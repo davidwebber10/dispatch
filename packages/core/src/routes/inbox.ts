@@ -77,6 +77,33 @@ interface Stored {
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const isStored = (v: unknown): v is Stored => !!v && typeof v === 'object' && typeof (v as Stored).id === 'string';
 
+/** Every stored drop: a document `preview:<id>` whose value names that id. */
+function storedDrops(db: Database.Database): Stored[] {
+  return pluginData.listDocs(db, INBOX_PLUGIN, { values: true })
+    .filter((d) => d.key.startsWith(DOC_PREFIX) && isStored(d.value) && (d.value as Stored).id === d.key.slice(DOC_PREFIX.length))
+    .map((d) => d.value as Stored);
+}
+
+/** The unread counts of `GET /api/inbox/unread`: all, per thread, per project. */
+function unreadCounts(db: Database.Database): { total: number; byThread: Record<string, number>; byProject: Record<string, number> } {
+  const byThread: Record<string, number> = {};
+  const byProject: Record<string, number> = {};
+  let total = 0;
+  for (const d of storedDrops(db)) {
+    if (str(d.seenAt)) continue;
+    total++;
+    const t = str(d.terminalId); const p = str(d.sessionId);
+    if (t) byThread[t] = (byThread[t] ?? 0) + 1;
+    if (p) byProject[p] = (byProject[p] ?? 0) + 1;
+  }
+  return { total, byThread, byProject };
+}
+
+/** The `total` of `GET /api/inbox/unread`: the app icon badge of an APNs notification. */
+export function inboxUnreadTotal(db: Database.Database): number {
+  return unreadCounts(db).total;
+}
+
 /** True when a secret drop's value is gone (removed by the plugin, or past its 24 hours). */
 function secretExpired(doc: Stored, now: number): boolean {
   if (doc.expired === true || doc.text === null || doc.text === undefined) return true;
@@ -138,9 +165,7 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
     return out;
   };
 
-  const all = (): Stored[] => pluginData.listDocs(db, INBOX_PLUGIN, { values: true })
-    .filter((d) => d.key.startsWith(DOC_PREFIX) && isStored(d.value) && (d.value as Stored).id === d.key.slice(DOC_PREFIX.length))
-    .map((d) => d.value as Stored);
+  const all = (): Stored[] => storedDrops(db);
   const one = (dropId: string): Stored | null => {
     const doc = pluginData.getDoc(db, INBOX_PLUGIN, `${DOC_PREFIX}${dropId}`);
     return doc && isStored(doc.value) && doc.value.id === dropId ? doc.value : null;
@@ -167,18 +192,8 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
 
   // Unread counts: all, per thread, per project.
   router.get('/inbox/unread', ownerOnly, (_req, res) => {
-    const byThread: Record<string, number> = {};
-    const byProject: Record<string, number> = {};
-    let total = 0;
-    for (const d of all()) {
-      if (str(d.seenAt)) continue;
-      total++;
-      const t = str(d.terminalId); const p = str(d.sessionId);
-      if (t) byThread[t] = (byThread[t] ?? 0) + 1;
-      if (p) byProject[p] = (byProject[p] ?? 0) + 1;
-    }
     noStore(res);
-    res.json({ total, byThread, byProject });
+    res.json(unreadCounts(db));
   });
 
   router.get('/inbox/drops/:dropId', ownerOnly, (req, res) => {

@@ -459,6 +459,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/push/apns': devices,
   'POST /api/push/apns/devices': devices,
   'DELETE /api/push/apns/devices': devices,
+  'POST /api/push/apns/test': devices,
   'GET /api/update/progress': allow(),
   'POST /api/update/check': allow(),
   'POST /api/update/apply': allow(), // hosted: asks the platform to move the workspace to the new image

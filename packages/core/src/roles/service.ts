@@ -464,6 +464,7 @@ export class RolesService implements RoleRunner {
         sessionId: run.project_id,
         title: 'Daily Digest',
         body: firstLine(summary),
+        kind: 'role',
       }).catch(() => { /* best-effort */ });
     }
 
@@ -608,6 +609,7 @@ export class RolesService implements RoleRunner {
       sessionId: schedule.project_id,
       title: `Role disabled: ${name}`,
       body: `2 consecutive failed nights — re-enable with dispatch roles enable ${name}`,
+      kind: 'role',
     }).catch(() => { /* best-effort */ });
   }
 }

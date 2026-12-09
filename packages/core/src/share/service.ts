@@ -192,7 +192,7 @@ export interface ShareServiceDeps {
   pty?: PtyLike;
   /** The structured managers: `busy` and the turn ends. */
   managers?: Iterable<EventEmitter>;
-  push?: { notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string }): Promise<void> };
+  push?: { notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string; kind?: 'share' }): Promise<void> };
   broadcast(event: { type: 'share:changed'; terminalId: string; mode: ShareMode }): void;
   assist?: AssistRunner | null;
   /** The viewer image decoder (image-decode.ts; a test passes a fake). */
@@ -1809,7 +1809,7 @@ export class ShareService {
     const text = p.text.length > PUSH_TEXT_MAX ? `${p.text.slice(0, PUSH_TEXT_MAX - 1)}…` : p.text;
     // An image never goes in a push payload; the alert says one is attached.
     const what = p.image ? (text ? 'send (an image is attached)' : 'send an image') : 'send';
-    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to ${what}${text ? `: ${text}` : ''}` }).catch(() => {});
+    void this.d.push.notifyThread({ terminalId: thread.id, sessionId: thread.sessionId, title: thread.label || 'Shared thread', body: `${p.name} wants to ${what}${text ? `: ${text}` : ''}`, kind: 'share' }).catch(() => {});
   }
 
   private changed(terminalId: string, mode: ShareMode): void {

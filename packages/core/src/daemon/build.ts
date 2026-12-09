@@ -140,6 +140,8 @@ import { ownerDisplayName } from '../share/owner-name.js';
 import { INBOX_PLUGIN_ID, INBOX_TAB, ShareFiles, ShareTabsSource, inboxImageReader } from '../share/tabs.js';
 import { pathPolicyFor as shareTabsPathPolicy } from '../files/path-policy-default.js';
 import { defaultSecretRoots as shareTabsSecretRoots } from '../files/secret-paths.js';
+import { apnsOriginFromEnv, createApnsSender, type ApnsSend } from '../push/apns.js';
+import { inboxUnreadTotal } from '../routes/inbox.js';
 import { createApnsKeyStore, type ApnsKeyStore } from '../push/apns-key.js';
 import { InboxSecretStore } from '../inbox/secret-store.js';
 import { readSessionBackfill } from '../sessions/cc-sessions.js';
@@ -205,6 +207,8 @@ export interface BuildDaemonOptions {
   cfAccess?: GateDeps['cfAccess'];
   /** The tailscale reader of the gate. */
   tailscale?: TailscaleAccess;
+  /** Test seam: the APNs send, in place of the HTTP/2 sender (no request to Apple). */
+  apnsSend?: ApnsSend;
 }
 
 /** Every service of the daemon, by name. W3-B takes the constructor inputs of the SessionService parts from here. */
@@ -510,7 +514,19 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Built ahead of rolesService so it can be handed in as RolesService's push dep — backs the
   // 2-consecutive-failed-nights auto-disable Needs-you (Task 7).
   const apnsKeys = createApnsKeyStore(dataDir);
-  const pushService = new PushService(db, { vapidDir: dataDir });
+  // The APNs sender (push/apns.ts). DISPATCH_APNS_ORIGIN is a test seam (D13): only a loopback http origin.
+  const apnsOrigin = apnsOriginFromEnv(env.DISPATCH_APNS_ORIGIN);
+  if (env.DISPATCH_APNS_ORIGIN && !apnsOrigin) console.warn('[push] DISPATCH_APNS_ORIGIN is not http://127.0.0.1:<port> or http://localhost:<port>; it is ignored.');
+  const apnsSender = createApnsSender(apnsOrigin ? { origin: () => apnsOrigin } : {});
+  const pushService = new PushService(db, {
+    vapidDir: dataDir,
+    apns: {
+      key: () => apnsKeys.get(),
+      send: opts.apnsSend ?? apnsSender.send,
+      deviceKnown: auth.devices ? (id) => auth.devices!.has(id) : undefined,
+      badge: () => inboxUnreadTotal(db),
+    },
+  });
   // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
   auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });
   const rolesService = new RolesService({ db, agentService, sessionService, pushService });
@@ -1130,6 +1146,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       usageLimits.stop();
       usageGauge.stop();
       boxHeartbeat.stop();
+      apnsSender.close();
       osConnections.stop();
       osSkills.stop();
       sharedIntegrations?.stopAll();

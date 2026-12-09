@@ -74,5 +74,14 @@ export function createApnsRouter(deps: { keys: ApnsKeyStore; push: PushService; 
     push.removeApnsDevice(deviceId);
     res.status(204).end();
   });
+
+  // Settings > Notifications > "Send a test": every APNs device, presence ignored. The answer names a failed
+  // device by its id and Apple's reason, never by its token.
+  router.post('/test', ownerOnlyStrict, (_req, res, next) => {
+    push.sendApnsTest().then((r) => {
+      if (!r) return void res.status(409).json({ error: 'apns_not_configured' });
+      res.json(r);
+    }).catch(next);
+  });
   return router;
 }

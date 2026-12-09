@@ -12,6 +12,7 @@ import { PushService } from '../push/service.js';
 import { createApnsKeyStore, type ApnsKeyStore } from '../push/apns-key.js';
 import { createApnsRouter, normalizeApnsToken } from './push-apns.js';
 import { createPushRouter } from './push.js';
+import type { ApnsMessage, ApnsResult } from '../push/apns.js';
 
 const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const PEM = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
@@ -148,5 +149,39 @@ describe('the APNs device routes', () => {
     expect(normalizeApnsToken(TOKEN.toUpperCase())).toBe(TOKEN);
     expect(normalizeApnsToken('ab'.repeat(100))).toBe('ab'.repeat(100));
     for (const bad of ['ab'.repeat(101), 'a1'.repeat(31), ` ${TOKEN}`, 'g'.repeat(64), undefined, {}]) expect(normalizeApnsToken(bad)).toBeNull();
+  });
+});
+
+describe('POST /api/push/apns/test', () => {
+  let apnsSent: ApnsMessage[];
+  let answers: Record<string, ApnsResult>;
+  beforeEach(() => {
+    apnsSent = []; answers = {};
+    push = new PushService(db, {
+      vapidDir: dir, send: async () => {},
+      apns: { key: () => keys.get(), send: async (_k, m) => { apnsSent.push(m); return answers[m.token] ?? { ok: true }; } },
+    });
+    app = express();
+    app.use(express.json());
+    app.use('/api/push/apns', createApnsRouter({ keys, push, deviceOf: () => current }));
+  });
+
+  it('POST /test with no key answers 409 apns_not_configured', async () => {
+    const r = await request(app).post('/api/push/apns/test');
+    expect(r.status).toBe(409);
+    expect(r.body).toEqual({ error: 'apns_not_configured' });
+  });
+
+  it('POST /test sends to every APNs device, ignores presence, and answers sent and failed', async () => {
+    keys.set(GOOD);
+    apnsDb.upsert(db, { deviceId: 'a1', token: TOKEN, environment: 'sandbox', label: null });
+    apnsDb.upsert(db, { deviceId: 'a2', token: TOKEN2, environment: 'sandbox', label: null });
+    push.setPresence('a1', true, null);
+    answers[TOKEN2] = { ok: false, status: 400, reason: 'BadDeviceToken' };
+    const r = await request(app).post('/api/push/apns/test');
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ sent: 1, failed: [{ deviceId: 'a2', reason: 'BadDeviceToken' }] });
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { alert: { title: 'Dispatch', body: 'Test notification' } }, dispatch: { kind: 'account' } });
+    expect(r.text).not.toContain(TOKEN2);
   });
 });

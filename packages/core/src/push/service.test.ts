@@ -6,6 +6,9 @@ import type Database from 'better-sqlite3';
 import { createDatabase } from '../db/connection.js';
 import * as pushDb from '../db/push.js';
 import { PushService, vapidSubject } from './service.js';
+import * as apnsDb from '../db/apns-devices.js';
+import { generateKeyPairSync } from 'node:crypto';
+import type { ApnsKey, ApnsMessage, ApnsResult, ApnsSend } from './apns.js';
 
 let dir: string;
 let db: Database.Database;
@@ -177,5 +180,149 @@ describe('PushService.notifyAccount (#127)', () => {
     release();
     await run;
     expect(got).toEqual(['phone']);
+  });
+});
+
+// ── 4.22.0 plan, task 4: one fan-out to Web Push and to APNs ─────────────────────────────────────
+describe('PushService fan-out to Web Push and APNs', () => {
+  const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const PEM = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  const GOOD: ApnsKey = { keyId: 'ABC1234DEF', teamId: 'TEAM123456', bundleId: 'com.example.dispatch', key: PEM };
+  const TOKEN = 'a1'.repeat(32), TOKEN2 = 'b2'.repeat(32);
+
+  let webSent: string[];
+  let apnsSent: ApnsMessage[];
+  let answers: Record<string, ApnsResult>;
+  let key: ApnsKey | null;
+  let known: (id: string) => boolean;
+  let push: PushService;
+  let apnsSend: ApnsSend;
+
+  beforeEach(() => {
+    db.prepare('DELETE FROM push_subscriptions').run();
+    pushDb.upsert(db, { deviceId: 'w1', endpoint: 'https://fcm.googleapis.com/fcm/send/w1', p256dh: 'k', auth: 'a' });
+    apnsDb.upsert(db, { deviceId: 'a1', token: TOKEN, environment: 'sandbox', label: null });
+    apnsDb.upsert(db, { deviceId: 'a2', token: TOKEN2, environment: 'production', label: null });
+    webSent = []; apnsSent = []; answers = {}; key = GOOD; known = () => true;
+    apnsSend = async (_k, m) => { apnsSent.push(m); return answers[m.token] ?? { ok: true }; };
+    push = new PushService(db, {
+      vapidDir: dir,
+      send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m), deviceKnown: (id) => known(id), badge: () => 2 },
+    });
+  });
+
+  it('one notification goes to Web Push and to APNs, with the same presence rule', async () => {
+    push.setPresence('a2', true, 't1');
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+    expect(webSent).toHaveLength(1);
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN]);
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(apnsSent[0].environment).toBe('sandbox');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'thread:t1', badge: 2 }, dispatch: { kind: 'thread', terminalId: 't1', sessionId: 's1' } });
+    expect(apnsDb.list(db).find((d) => d.deviceId === 'a1')!.lastSentAt).not.toBeNull();
+  });
+
+  it('a usage warning has its tag as the collapse id; a plugin push has the group plugin:<id>', async () => {
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    expect(apnsSent).toHaveLength(2);
+    expect(apnsSent[0].collapseId).toBe('usage-claude-5h');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'account' }, dispatch: { kind: 'account' } });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    apnsSent = []; webSent = [];
+    await push.notifyPlugin({ pluginId: 'coach', title: 'c', body: 'd', url: '/x' });
+    expect(apnsSent[0].collapseId).toBe('plugin:coach');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'plugin:coach' }, dispatch: { kind: 'plugin', url: '/x' } });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'c', body: 'd', tag: 'plugin:coach', url: '/x' });
+  });
+
+  it('a tag over 64 bytes becomes its SHA-256 as the collapse id', async () => {
+    await push.notifyPlugin({ pluginId: 'p'.repeat(80), title: 'c', body: 'd' });
+    expect(apnsSent[0].collapseId).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('roles send kind role and sharing sends kind share', async () => {
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'x', body: 'y', kind: 'role' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch.kind).toBe('role');
+    apnsSent = [];
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'x', body: 'y', kind: 'share' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch.kind).toBe('share');
+  });
+
+  it('a thread sender with no thread uses the group account and no terminalId', async () => {
+    await push.notifyThread({ terminalId: '', sessionId: 's1', title: 'Role disabled', body: 'b', kind: 'role' });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps['thread-id']).toBe('account');
+    expect(p.dispatch).toEqual({ kind: 'role', sessionId: 's1' });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'Role disabled', body: 'b', terminalId: '', sessionId: 's1' });
+  });
+
+  it("Apple's 410 and BadDeviceToken remove the row; another failure keeps the row and logs the reason only", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      answers = { [TOKEN]: { ok: false, status: 410, reason: 'Unregistered' }, [TOKEN2]: { ok: false, status: 429, reason: 'TooManyRequests' } };
+      await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a2']);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain('TooManyRequests');
+      expect(logged).not.toContain(TOKEN2);
+      expect(logged).not.toContain('PRIVATE KEY');
+      answers[TOKEN2] = { ok: false, status: 400, reason: 'BadDeviceToken' };
+      await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      expect(apnsDb.list(db)).toEqual([]);
+    } finally { warn.mockRestore(); }
+  });
+
+  it('with no key, APNs devices get nothing and Web Push still works', async () => {
+    key = null;
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(apnsSent).toEqual([]);
+    expect(webSent).toHaveLength(1);
+    expect(apnsDb.list(db)).toHaveLength(2);
+  });
+
+  it('a device that the device store does not know gets nothing, and its row goes', async () => {
+    known = (id) => id !== 'a1';
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN2]);
+    expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a2']);
+  });
+
+  it('a slow or broken APNs send does not hold the Web Push send or the other devices', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const apnsStarted: string[] = [];
+      apnsSend = async (_k, m) => {
+        apnsStarted.push(m.token);
+        if (m.token === TOKEN) { await gate; return { ok: true }; }
+        throw new Error(`boom ${m.token}`);
+      };
+      const done = push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      await vi.waitFor(() => { expect(webSent).toHaveLength(1); expect(apnsStarted).toEqual([TOKEN, TOKEN2]); });
+      release();
+      await expect(done).resolves.toBeUndefined();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN2);
+      expect(apnsDb.list(db)).toHaveLength(2);   // a throw is a failure with reason error: the row stays
+    } finally { warn.mockRestore(); }
+  });
+
+  it('a badge reader that throws gives badge 0, and the send goes on', async () => {
+    const p2 = new PushService(db, { vapidDir: dir, send: async () => {}, apns: { key: () => key, send: (k, m) => apnsSend(k, m), badge: () => { throw new Error('db closed'); } } });
+    await p2.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(JSON.parse(apnsSent[0].payload).aps.badge).toBe(0);
+  });
+
+  it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
+    key = null;
+    expect(await push.sendApnsTest()).toBeNull();
+    key = GOOD;
+    push.setPresence('a1', true, null);
+    answers = { [TOKEN2]: { ok: false, status: 400, reason: 'BadDeviceToken' } };
+    expect(await push.sendApnsTest()).toEqual({ sent: 1, failed: [{ deviceId: 'a2', reason: 'BadDeviceToken' }] });
+    expect(webSent).toEqual([]);
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { alert: { title: 'Dispatch', body: 'Test notification' }, 'thread-id': 'account' }, dispatch: { kind: 'account' } });
+    expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a1']);
   });
 });

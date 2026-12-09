@@ -5,11 +5,23 @@ import webpush from 'web-push';
 import type Database from 'better-sqlite3';
 import * as pushDb from '../db/push.js';
 import * as apnsDb from '../db/apns-devices.js';
-import { APNS_HOSTS, type ApnsEnvironment } from './apns.js';
+import { APNS_HOSTS, collapseIdOf, type ApnsEnvironment, type ApnsKey, type ApnsSend } from './apns.js';
+import { apnsPayload, webPayload, type PushNote } from './note.js';
 import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
 
 export type Sender = (sub: pushDb.PushSub, payload: string) => Promise<void>;
+
+/** What the fan-out needs for the iPhone app (design 6.1). Absent: no APNs device gets anything. */
+export interface ApnsDeps {
+  /** The saved key, or null: then no APNs device gets anything. */
+  key: () => ApnsKey | null;
+  send: ApnsSend;
+  /** False for a device that the device store does not know any more (a revoke or a rotate): its row goes. */
+  deviceKnown?: (deviceId: string) => boolean;
+  /** The app icon badge: the Inbox unread total at the time of the send. */
+  badge?: () => number;
+}
 const PRESENCE_TTL_MS = 90_000;
 
 /**
@@ -38,10 +50,12 @@ export class PushService {
   private db: Database.Database;
   private vapid: { publicKey: string; privateKey: string };
   private send: Sender;
+  private apns: ApnsDeps | null;
   private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; ts: number }>();
 
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender } = {}) {
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps } = {}) {
     this.db = db;
+    this.apns = opts.apns ?? null;
     const dir = opts.vapidDir ?? path.join(os.homedir(), '.dispatch');
     this.vapid = this.loadOrCreateVapid(dir);
     webpush.setVapidDetails(vapidSubject(), this.vapid.publicKey, this.vapid.privateKey);
@@ -119,9 +133,18 @@ export class PushService {
     return p.foreground && p.activeTerminalId === terminalId;
   }
 
-  async notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string }): Promise<void> {
-    const payload = JSON.stringify({ title: input.title, body: input.body, terminalId: input.terminalId, sessionId: input.sessionId });
-    await this.fanOut(payload, (deviceId) => this.isViewing(deviceId, input.terminalId));
+  /**
+   * A push about one thread: the bell (`push/notify.ts`), a role (`kind: 'role'`) or a share request
+   * (`kind: 'share'`). A device that views this thread in the foreground is skipped. A role push with no
+   * thread (an empty `terminalId`) has the group `account`.
+   */
+  async notifyThread(input: { terminalId: string; sessionId: string; title: string; body: string; kind?: 'thread' | 'role' | 'share' }): Promise<void> {
+    const note: PushNote = {
+      kind: input.kind ?? 'thread', title: input.title, body: input.body,
+      group: input.terminalId ? `thread:${input.terminalId}` : 'account',
+      terminalId: input.terminalId, sessionId: input.sessionId,
+    };
+    await this.fanOut(note, (deviceId) => this.isViewing(deviceId, input.terminalId));
   }
 
   /**
@@ -129,7 +152,7 @@ export class PushService {
    * foreground or not. `tag` coalesces repeats on the device; a tap opens `/`.
    */
   async notifyAccount(input: { title: string; body: string; tag: string }): Promise<void> {
-    await this.fanOut(JSON.stringify({ title: input.title, body: input.body, tag: input.tag }), () => false);
+    await this.fanOut({ kind: 'account', title: input.title, body: input.body, group: 'account', tag: input.tag }, () => false);
   }
 
   /**
@@ -137,10 +160,32 @@ export class PushService {
    * a repeat replaces the last one. `url` is an app path a tap opens.
    */
   async notifyPlugin(input: { pluginId: string; title: string; body: string; url?: string }): Promise<void> {
-    await this.fanOut(JSON.stringify({ title: input.title, body: input.body, tag: `plugin:${input.pluginId}`, ...(input.url ? { url: input.url } : {}) }), () => false);
+    const tag = `plugin:${input.pluginId}`;
+    await this.fanOut({ kind: 'plugin', title: input.title, body: input.body, group: tag, tag, ...(input.url ? { url: input.url } : {}) }, () => false);
   }
 
-  private async fanOut(payload: string, skip: (deviceId: string) => boolean): Promise<void> {
+  /**
+   * Settings > Notifications > "Send a test": one notification to every APNs device, presence ignored, and
+   * not to Web Push. Null when no key is saved. The answer names a device by its id and Apple's reason only.
+   */
+  async sendApnsTest(): Promise<{ sent: number; failed: { deviceId: string; reason: string }[] } | null> {
+    const key = this.apns?.key() ?? null;
+    if (!this.apns || !key) return null;
+    const results = await this.sendApns(key, { kind: 'account', title: 'Dispatch', body: 'Test notification', group: 'account' }, () => false);
+    const failed = results.filter((r) => !r.ok).map((r) => ({ deviceId: r.deviceId, reason: r.reason ?? 'unknown' }));
+    return { sent: results.filter((r) => r.ok).length, failed };
+  }
+
+  /** Web Push and APNs in parallel. A slow or broken send of one kind does not hold the other. */
+  private async fanOut(note: PushNote, skip: (deviceId: string) => boolean): Promise<void> {
+    const key = this.apns?.key() ?? null;
+    await Promise.all([
+      this.sendWeb(webPayload(note), skip),
+      key ? this.sendApns(key, note, skip) : Promise.resolve([]),
+    ]);
+  }
+
+  private async sendWeb(payload: string, skip: (deviceId: string) => boolean): Promise<void> {
     for (const sub of pushDb.list(this.db)) {
       // A subscription stored before the host check may point anywhere. Keep it, but never send to it.
       if (!isAllowedPushEndpoint(sub.endpoint)) continue;
@@ -156,5 +201,44 @@ export class PushService {
         else console.error('PushService: send failed', code ?? e?.message, String(e?.body ?? '').slice(0, 200));
       }
     }
+  }
+
+  /**
+   * One APNs send to each device, all at once. In order: a skipped device gets nothing; a device that the
+   * device store does not know loses its row; then the send. Apple's 410 and BadDeviceToken remove the row;
+   * any other failure logs Apple's reason only (never the token or the key). A send that throws is a
+   * failure with the reason `error`. Never rejects.
+   */
+  private async sendApns(key: ApnsKey, note: PushNote, skip: (deviceId: string) => boolean): Promise<{ deviceId: string; ok: boolean; reason?: string }[]> {
+    const apns = this.apns!;
+    let devices: apnsDb.ApnsDevice[];
+    try { devices = apnsDb.list(this.db); } catch { return []; }
+    let badge = 0;
+    try { badge = apns.badge?.() ?? 0; } catch { badge = 0; }
+    const payload = apnsPayload(note, badge);
+    const collapseId = note.tag ? collapseIdOf(note.tag) : undefined;
+    const one = async (d: apnsDb.ApnsDevice): Promise<{ deviceId: string; ok: boolean; reason?: string } | null> => {
+      try {
+        if (skip(d.deviceId)) return null;
+        if (apns.deviceKnown && !apns.deviceKnown(d.deviceId)) { this.removeApnsDevice(d.deviceId); return null; }
+        let reason: string;
+        let status = 0;
+        try {
+          const r = await apns.send(key, { token: d.token, environment: d.environment, payload, ...(collapseId ? { collapseId } : {}) });
+          if (r.ok) { apnsDb.markSent(this.db, d.deviceId); return { deviceId: d.deviceId, ok: true }; }
+          reason = r.reason; status = r.status;
+        } catch {
+          reason = 'error';
+        }
+        if (status === 410 || reason === 'BadDeviceToken') this.removeApnsDevice(d.deviceId);
+        else console.warn('[push] APNs send failed:', reason);
+        return { deviceId: d.deviceId, ok: false, reason };
+      } catch {
+        // The database closed under a send (a shutdown): nothing to record.
+        return { deviceId: d.deviceId, ok: false, reason: 'error' };
+      }
+    };
+    const out = await Promise.all(devices.map(one));
+    return out.filter((r): r is { deviceId: string; ok: boolean; reason?: string } => r !== null);
   }
 }
