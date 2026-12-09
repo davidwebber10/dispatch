@@ -36,6 +36,23 @@ of a business person). See `packages/core/src/os/approvals.ts`.
   has not connected yet gets a server too, with its one `connect` tool; when the person connects it,
   a running thread gets the real tools by MCP `list_changed` where its harness allows it (see "Live
   tool changes" below). The `connections` server also has the box's own `refresh` tool.
+- **How long one company tool call may take.** The box waits 110 s for OS to answer one call
+  (`os/tools-proxy.ts` `OS_TOOL_CALL_TIMEOUT_MS`). The chain: OS's own call to the vendor system takes
+  up to 70 s (a Databricks SQL statement waits 50 s under a 70 s HTTP timeout; an Acumatica read 60 s),
+  and a call can wait up to 30 s in OS's queue (4 calls at a time for each person) before it starts. OS
+  sends one JSON body, so the connection is silent the whole time, and the load balancer between the
+  box and OS closes an idle connection at 120 s. The value must stay below 120 s. The harness waits
+  longer than the box: Claude Code gets a per-server `timeout` of 120 s on each company-system server
+  (`os/os-servers.ts` `OS_HARNESS_TOOL_TIMEOUT_MS`; without it Claude Code ends a call to an HTTP
+  server after 60 s); Codex's default is 300 s and needs nothing. OpenCode (its MCP SDK's default
+  request timeout is 60 s) is not changed: its per-server `timeout` is also its connect timeout.
+- **One slow call is not an outage.** A call that OS does not answer in 110 s gets the tool error
+  `tool_timeout`: this one tool did not answer and Dispatch stopped waiting, OS and the other company
+  tools still work, the work may still finish in OS (for a change, read the record before you try
+  again; for a read, ask for less). The provider stays reachable and the thread gets no notice. Only a
+  refused or broken connection, or a 502/503/504 from the load balancer (OS is not there), gives
+  `os_unreachable`, flags the provider and posts the one "not reachable" notice. Any other OS 5xx for
+  a call is that call's own failure (`tool_failed`, with OS's message).
 - **The Inbox for a headless view.** `GET /api/inbox` and the routes of docs/headless-api.md section 11:
   the drops of the Inbox plugin and their files, for the owner only. The tool and server titles read
   "Inbox" on a hosted box (the plugin MCP server gets `DISPATCH_HOSTED=1`).

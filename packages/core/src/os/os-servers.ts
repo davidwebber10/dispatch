@@ -17,6 +17,16 @@
 // Pure functions only: no I/O here.
 import type { McpServerSpec } from '../mcp/injection.js';
 
+/**
+ * Claude Code's own limit for ONE tool call of a company-system server (the per-server `timeout` of its
+ * MCP config, in ms). Without it, Claude Code ends a call to an HTTP server after 60 s (its per-request
+ * timer: the greatest of 60 s, the server's tool timeout and MCP_TIMEOUT, which Dispatch sets to 30 s),
+ * before the box's own wait for OS (tools-proxy.ts OS_TOOL_CALL_TIMEOUT_MS, 110 s) can end the call
+ * with its plain answer. 120 s: longer than the box's wait, so the box always answers first.
+ * Codex needs nothing: its default per-tool timeout is 300 s (codex-rs 0.167.0, DEFAULT_TOOL_TIMEOUT).
+ */
+export const OS_HARNESS_TOOL_TIMEOUT_MS = 120_000;
+
 /** OS's own system (the connections tool). */
 export const OS_SELF_SYSTEM = 'os';
 /** The server name of OS's own system. */
