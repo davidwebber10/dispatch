@@ -797,5 +797,11 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
 `GET`/`PUT /api/settings/usage-limits` has `notificationText` (a boolean, default `true`). `PUT
 {"notificationText":false}` turns the text off: a Chat reply then says `Chat replied` and a notice
 says `Sent you a notice`, and a new Inbox item says `New item`. Each other notification keeps its text. Any value that is not a boolean
-answers `400 {"error":"notificationText must be a boolean"}`. With the text on, the text passes through
+answers `400 {"error":"notificationText must be a boolean"}`.
+
+The same route has two switches for browsers: `browserChatReplies` and `browserInboxItems` (booleans,
+default `true`). Off: Web Push subscriptions (a browser, the installed web app) get no Chat reply, or no
+new Inbox item. The iPhone app (APNs) still gets both, and thread bells and notices still reach every
+browser. Any value that is not a boolean answers `400 {"error":"browserChatReplies must be a boolean"}`
+(or `browserInboxItems`). The owner only: a key gets `403`. With the text on, the text passes through
 Apple's push servers and the browser's push servers.

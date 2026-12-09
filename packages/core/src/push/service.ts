@@ -64,6 +64,8 @@ export class PushService {
   private send: Sender;
   private apns: ApnsDeps | null;
   private showText: () => boolean;
+  /** Which kinds Web Push gets (final review D1). Read per send; a reader that throws keeps both on. */
+  private readonly browserKindsOf: () => { chat: boolean; inbox: boolean };
   /** The limits of Inbox notifications and the daemon-wide limit that `notify` shares (review B2). */
   readonly noticeLimits: NoticeLimits;
   /** `webPushId`: the Web Push subscription of a signed-in browser whose entry is keyed by its device cookie (security review S8). */
@@ -73,8 +75,9 @@ export class PushService {
    * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
    * a Chat reply says "Chat replied" and a notice says "Sent you a notice". Default: on.
    */
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits } = {}) {
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits; browserKinds?: () => { chat: boolean; inbox: boolean } } = {}) {
     this.db = db;
+    this.browserKindsOf = opts.browserKinds ?? (() => ({ chat: true, inbox: true }));
     this.noticeLimits = opts.noticeLimits ?? createNoticeLimits();
     this.apns = opts.apns ?? null;
     this.showText = opts.showText ?? (() => true);
@@ -169,6 +172,14 @@ export class PushService {
       if (p.foreground && p.view === 'chat' && now - p.ts <= PRESENCE_TTL_MS) return true;
     }
     return false;
+  }
+
+  /**
+   * The owner's switches "Chat replies" and "Inbox items" for browsers (final review D1): Web Push subscriptions
+   * get those two kinds only while their switch is on. APNs devices, thread bells and notices are not affected.
+   */
+  browserKinds(): { chat: boolean; inbox: boolean } {
+    try { const k = this.browserKindsOf(); return { chat: k.chat !== false, inbox: k.inbox !== false }; } catch { return { chat: true, inbox: true }; }
   }
 
   /** The text switch. A reader that throws (the database closed) keeps the default: on. */
@@ -304,8 +315,10 @@ export class PushService {
   /** Web Push and APNs in parallel. A slow or broken send of one kind does not hold the other. */
   private async fanOut(note: PushNote, skip: (deviceId: string) => boolean): Promise<void> {
     const key = this.apns?.key() ?? null;
+    const browser = this.browserKinds();
+    const webOff = (note.kind === 'chat' && !browser.chat) || (note.kind === 'inbox' && !browser.inbox);
     await Promise.all([
-      this.sendWeb(webPayload(note), skip),
+      webOff ? Promise.resolve() : this.sendWeb(webPayload(note), skip),
       key ? this.sendApns(key, note, skip) : Promise.resolve([]),
     ]);
   }

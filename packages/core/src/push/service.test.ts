@@ -448,6 +448,30 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'New item', 'New item']);
   });
 
+  // Final review D1: two browser switches. Off: no Web Push for that kind; APNs, bells and notices unchanged.
+  it('browser switches: Chat replies and Inbox items reach Web Push only while their switch is on; APNs always', async () => {
+    let browser = { chat: true, inbox: true };
+    const p3 = new PushService(db, {
+      vapidDir: dir, send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, browserKinds: () => browser,
+    });
+    const run = async () => {
+      webSent = []; apnsSent = [];
+      await p3.notifyChat({ stopped: false, reply: { i: 1, text: 'hi' } });
+      await p3.notifyInbox({ dropId: 'd1', title: 'Sales', source: 'plugin:previews' });
+      await p3.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+      await p3.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'P · T', text: 'x' });
+      return { web: webSent.map((w) => JSON.parse(w).title), apns: apnsSent.filter((m) => m.token === TOKEN).length };
+    };
+    expect(await run()).toEqual({ web: ['Chat', 'Inbox', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: false, inbox: true };
+    expect(await run()).toEqual({ web: ['Inbox', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: true, inbox: false };
+    expect(await run()).toEqual({ web: ['Chat', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: false, inbox: false };
+    expect(await run()).toEqual({ web: ['P · T', 'P · T'], apns: 4 });
+  });
+
   it('a text switch reader that throws keeps the text on', async () => {
     const p2 = new PushService(db, { vapidDir: dir, send: async () => {}, apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, showText: () => { throw new Error('db closed'); } });
     await p2.notifyChat({ stopped: false, reply: { i: 1, text: 'hello there' } });
