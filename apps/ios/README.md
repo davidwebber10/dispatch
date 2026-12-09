@@ -86,7 +86,8 @@ not change `Config/Local.xcconfig`.
    The first build takes some minutes. When it worked, the last lines are
    `Installed Dispatch on "<your iPhone>".` and
    `Next: Open Dispatch on the iPhone. Type the address and the code.`
-   - `--release` makes a Release build (faster, no test scenes).
+   - The script makes a Release build. `--debug` makes a Debug build (the test scenes and the debug tools,
+     for development).
    - `--device "<name or id>"` picks one iPhone when more than one is connected.
    - `--no-push` and `--no-tailscale` change the two switches for this build only.
 6. Free account only: the first launch shows "Untrusted Developer". On the iPhone, open
@@ -106,7 +107,10 @@ The messages of `scripts/install.sh`, and what to do:
 | `Developer Mode is off on "<name>". …` | Do step 4.3. |
 | `"<name>" is locked. …` | Unlock the iPhone. |
 | `A free Apple account cannot sign notifications. …` | Run `scripts/install.sh --no-push`, or `scripts/setup.sh --no-push` for each later build. |
-| `Xcode has no Apple account for this team. …` | Do step 1. |
+| `Xcode is not signed in to the Apple account of this team, …` | Open **Xcode › Settings › Accounts** and sign in (step 1). |
+| `Xcode could not register "<name>" with your Apple team …` | Connect the iPhone with the cable and unlock it. The script registers a new iPhone with your team by itself. |
+| `The provisioning profile of the build does not include "<name>". …` | Open **Xcode › Settings › Accounts** and sign in, connect the iPhone and unlock it, and run the script again. |
+| `"<name>" refused the install. …` | Connect the iPhone, unlock it, and tap **Trust** if it asks. |
 
 ## Pair
 

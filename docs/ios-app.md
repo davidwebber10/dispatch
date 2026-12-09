@@ -66,8 +66,8 @@ look again.
    **Trust**.
 
 If the script stops, it says why and what to do (the table "The messages of `scripts/install.sh`"
-in [apps/ios/README.md](../apps/ios/README.md)). Use `scripts/install.sh --release` for a faster
-Release build.
+in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release build. Use
+`scripts/install.sh --debug` for a Debug build (for development).
 
 ## 5. Pair
 
@@ -200,7 +200,7 @@ It passes when the launch takes 400 ms or less, the three scroll tests have no l
 ## 10. Update the app after a new release
 
 1. Update Dispatch on the Mac: `./bin/dispatch update`.
-2. In `apps/ios`, run `scripts/install.sh` (or `scripts/install.sh --release`).
+2. In `apps/ios`, run `scripts/install.sh` (a Release build).
 3. The app keeps its pairing and its cache. You do not pair again.
 
 With a free Apple account, do step 2 at least each 7 days. Else the app stops opening.
