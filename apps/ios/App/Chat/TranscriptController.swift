@@ -285,12 +285,10 @@ import DispatchKit
         // head are the end of the new ids: the head is deleted and the new head inserted before the first kept row.
         let common = Self.commonEnd(shownIDs, next)
         let oldHead = shownIDs.count - common
-        var stays: Set<String>?
         if common > 0, next.count - common >= oldHead, oldHead <= Self.headLimit {
             snapshot = shown
             if oldHead > 0 { snapshot.deleteItems(Array(shownIDs[..<oldHead])) }
             if next.count > common { snapshot.insertItems(next[..<(next.count - common)].map(\.id), beforeItem: shownIDs[oldHead]) }
-            stays = Set(shownIDs[oldHead...])
         } else {
             snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
@@ -298,7 +296,9 @@ import DispatchKit
             wholeSnapshots += 1
         }
         if liveChanged && old.contains("live") { changed.append("live") }
-        let kept = changed.filter { stays?.contains($0) ?? (shown.indexOfItem($0) != nil) }
+        // The data source diffs by id: an id in the old snapshot and in the new one keeps its cell (also an id of the head
+        // that was deleted and inserted again), so each such row whose layout changed is reconfigured.
+        let kept = changed.filter { shown.indexOfItem($0) != nil && snapshot.indexOfItem($0) != nil }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
         checkConsistency("before the apply", layoutHolds: shownIDs.count)

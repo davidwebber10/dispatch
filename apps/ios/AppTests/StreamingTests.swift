@@ -151,6 +151,29 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(cv.convert(try XCTUnwrap(c.frameOfRow("e63")), to: nil).minY, shown.minY, accuracy: 0.5)
     }
 
+    /// A fold that opens in place keeps its id; the rows before it are deleted and inserted again in one apply (the
+    /// head path of review D8). The data source diffs by id, so it keeps the fold's cell: that cell must take its new
+    /// state ("expanded"), as must each other kept row whose layout changed.
+    func testAFoldThatOpensInPlaceShowsItsNewState() async throws {
+        func row(_ i: Int, _ kind: RowKind, _ text: String, ref: String? = nil) -> ChatRow {
+            ChatRow(i: i, kind: kind, text: text, size: text.utf8.count, project: nil, ref: ref, media: [],
+                    createdAt: 1_796_810_400_000 + Int64(i) * 1000, isError: nil, projectName: nil, clientId: nil)
+        }
+        let tail = [row(1, .user, "Go"), row(2, .tool, #"Read {"file_path":"/a.swift"}"#, ref: "r2"), row(3, .echo, "one", ref: "r2"),
+                    row(4, .tool, #"Bash {"command":"ls"}"#, ref: "r4"), row(5, .echo, "two", ref: "r4"), row(6, .unii, "Done.")]
+        let (c, _, _) = try await controllerInWindow(rows: tail)
+        guard case .fold(let fold, false)? = c.rows.first(where: { if case .fold = $0 { true } else { false } }) else { return XCTFail("no closed fold") }
+        func shown() -> String? {
+            c.collectionView.visibleCells.compactMap { $0 as? FoldRowCell }.first?.stateForTests
+        }
+        XCTAssertEqual(shown(), "collapsed")
+        c.toggleFold(fold)
+        try await frames(2)
+        XCTAssertTrue(c.rows.contains { if case .step = $0 { true } else { false } })
+        XCTAssertEqual(shown(), "expanded")
+        XCTAssertNil(c.consistencyProblem())
+    }
+
     func testTheReplyRowReplacesTheLiveBubbleWithNoJump() async throws {
         let (c, store, _) = try await controllerInWindow(rows: rows(1...60))
         store.apply(.turn(.init(status: .running, error: nil)))

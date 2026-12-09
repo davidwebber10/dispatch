@@ -57,6 +57,8 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
     private var kindViews: [UIImageView] = []
     private(set) var state: FoldRowState?
     private let element = FoldRowElement()
+    /// The row's state as VoiceOver reads it ("expanded" or "collapsed"). Tests read it.
+    var stateForTests: String? { element.accessibilityValue }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
