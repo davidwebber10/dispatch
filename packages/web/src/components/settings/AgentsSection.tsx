@@ -58,20 +58,21 @@ function modelsOf(h: Harness, data: HarnessSettingsResponse): { label: string; m
   return harnessModels(h, data);
 }
 
-/** The row's value: the default model's name. OpenCode always pins a real model, so its "unset" is the first of its list. */
+/** The row's value: the default model's name. A curated list (`features.models`: OpenCode) always pins a real model, so its "unset" is the first of its list. */
 function modelValue(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsResponse): string {
   const models = modelsOf(h, data);
-  if (!s.defaultModel) return h.id === 'opencode' ? models[0]?.label ?? 'None' : models.find((m) => m.model === null)?.label ?? 'Default';
+  if (!s.defaultModel) return h.features.models === 'curated' ? models[0]?.label ?? 'None' : models.find((m) => m.model === null)?.label ?? 'Default';
   return models.find((m) => m.model === s.defaultModel)?.label ?? shortId(s.defaultModel);
 }
 
-/** The row's one line: how new threads open, the archive deadline, OpenCode's list size. */
+/** The row's one line: how new threads open, the archive deadline, a curated list's size. */
 function rowHint(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsResponse): React.ReactNode {
-  if (h.id === 'opencode' && !data.opencodeKey.present) return <StatusMark tone="yellow">No OpenRouter key yet</StatusMark>;
+  // The one API-key harness today (OpenCode) keeps its key state in `opencodeKey`.
+  if (h.features.signIn === 'api-key' && !data.opencodeKey.present) return <StatusMark tone="yellow">No OpenRouter key yet</StatusMark>;
   const parts = [
     h.modes.length > 1 ? `Opens in ${MODE_LABEL[s.defaultMode ?? defaultModeFor(h)]}` : `${MODE_LABEL[h.modes[0]]} only`,
     s.autoArchiveMs !== undefined ? `archives after ${archiveWords(s.autoArchiveMs)}` : null,
-    h.id === 'opencode' ? `${(data.opencodeModels ?? []).length} models` : null,
+    h.features.models === 'curated' ? `${(data.opencodeModels ?? []).length} models` : null,
   ];
   return parts.filter(Boolean).join(' · ');
 }
@@ -194,7 +195,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
             value={s.defaultModel ?? ''}
             onChange={(v) => void put({ [h.type]: { defaultModel: v || null } })}
             options={[
-              { value: '', label: h.id === 'opencode' ? `List default (${models[0]?.label ?? '—'})` : h.id === 'codex' && data.codexDefaultModel ? `Harness default (${data.codexDefaultModel.label})` : 'Harness default' },
+              { value: '', label: h.features.models === 'curated' ? `List default (${models[0]?.label ?? '—'})` : h.features.models === 'cli' && data.codexDefaultModel ? `Harness default (${data.codexDefaultModel.label})` : 'Harness default' },
               ...models.filter((m) => m.model !== null).map((m) => ({ value: m.model!, label: m.label })),
             ]}
           />
@@ -217,6 +218,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
           onChange={(on, ms) => void put({ [h.type]: { autoArchiveMs: on ? ms : null } })} />
       </SettingsGroup>
 
+      {/* The harness's own settings panels (adapter UI: settings only that CLI has). */}
       {h.type === 'claude-code' && (
         <SettingsGroup title="While Claude works">
           <SettingsRow label="Skip agent status summaries"

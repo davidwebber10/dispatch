@@ -24,6 +24,7 @@ import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
 import { accountProviderOf } from '../../stores/accounts';
+import { recentSessions } from '../../api/recentSessions';
 
 /** The harness (agent/shell) a new thread runs. Maps to the wire `type`. */
 type Harness = Harnesses['id'];
@@ -264,8 +265,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
-  // An added Codex account has its own folder and no config of the CLI login: its "Default" is not that login's model.
-  const models = modelsFor(spec, accountProvider === 'codex' && effectiveAccountId !== 'cli' && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
+  // A CLI-listed harness (`features.models === 'cli'`: Codex) reads its "Default" from the CLI login's config. An added
+  // account has its own folder and none of that config, so there its "Default" names no model.
+  const models = modelsFor(spec, spec.features.models === 'cli' && onSavedAccount && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
   // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
   const prettyDisabled = !spec.modes.includes('pretty') || (prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');
@@ -281,12 +283,12 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   useEffect(() => { api.getHarnessSettings().then(setHarnessSettings).catch(() => {}); }, []);
 
   /** The settings-configured default model for a harness, when it's still a valid option;
-   *  OpenCode falls back to its first curated model (it has no "let the CLI choose"). */
+   *  a curated list (`features.models`: OpenCode) falls back to its first model (it has no "let the CLI choose"). */
   const defaultModelFor = useCallback((h: Harnesses, hs: HarnessSettingsResponse | null): string | null => {
     const list = modelsFor(h, hs);
     const pref = hs?.settings?.[h.type]?.defaultModel;
     if (pref && list.some((m) => m.model === pref)) return pref;
-    return h.id === 'opencode' ? list[0]?.model ?? null : null;
+    return h.features.models === 'curated' ? list[0]?.model ?? null : null;
   }, [modelsFor]);
 
   // Apply the saved defaults to the INITIAL harness once settings arrive. Only while the
@@ -346,10 +348,9 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setRecent(null);
     if (!canResume) return;
     let on = true;
-    const fetcher = harness === 'codex' ? api.recentCodexSessions : api.recentCcSessions;
-    fetcher(sessionId).then((r) => { if (on) setRecent(r); }).catch(() => { if (on) setRecent([]); });
+    recentSessions(spec.type, sessionId).then((r) => { if (on) setRecent(r); }).catch(() => { if (on) setRecent([]); });
     return () => { on = false; };
-  }, [sessionId, harness, canResume]);
+  }, [sessionId, harness, spec.type, canResume]);
 
   // Esc closes the modal: the shared Modal does it (W3-E), and keeps Tab inside the picker.
 
@@ -684,7 +685,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 style={{ alignSelf: 'flex-start', background: 'none', border: 'none', padding: 0, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, color: 'var(--color-text-tertiary)', cursor: 'pointer' }}>Cancel</button>
             </div>
           )}
-          {(models.length > 0 || harness === 'opencode') && can('model-picker') && (
+          {(models.length > 0 || spec.features.models === 'curated') && can('model-picker') && (
             <Row mobile={m}>
               <span style={rowLabel}>Model</span>
               {/* A searchable select: it holds any number of models on one line, and the

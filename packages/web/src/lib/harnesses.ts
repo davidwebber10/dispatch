@@ -11,11 +11,21 @@ type DaemonLists = Pick<HarnessSettingsResponse, 'opencodeModels' | 'codexModels
  * to HARNESSES when the daemon sent no list (an older daemon, or the settings not loaded yet). The rest ship in HARNESSES.
  */
 export function harnessModels(h: Harness, hs: Partial<DaemonLists> | null | undefined): { label: string; model: string | null }[] {
-  if (h.id === 'opencode') return hs?.opencodeModels ?? [];
-  if (h.id !== 'codex') return h.models;
+  // The harness's `features.models` says where its list comes from, never its name.
+  if (h.features.models === 'curated') return hs?.opencodeModels ?? [];
+  if (h.features.models !== 'cli') return h.models;
   const def = hs?.codexDefaultModel?.label;
   const named = hs?.codexModels?.length ? hs.codexModels : h.models.filter((m) => m.model !== null);
   return [{ label: def ? `Default (${def})` : 'Default', model: null }, ...named];
+}
+
+/**
+ * The field of GET /api/settings/harnesses that carries a harness's daemon-sent model list (`features.models`):
+ * the person's curated list, or the installed CLI's. None for a harness whose list is the catalog's.
+ */
+export function daemonModelField(type: string | null | undefined): 'opencodeModels' | 'codexModels' | null {
+  const source = HARNESSES.find((h) => h.type === type)?.features.models;
+  return source === 'curated' ? 'opencodeModels' : source === 'cli' ? 'codexModels' : null;
 }
 
 /** Wire types for the agent CLIs — everything except the plain shell. */

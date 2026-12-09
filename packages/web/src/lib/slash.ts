@@ -4,4 +4,5 @@ export {
   parseSlash, slashCommandsFor, resolveModelArg, resolveEffortArg, catalogModelChoices, EFFORT_LEVELS,
 } from '../../../core/src/providers/slash-commands';
 export type { SlashCommand, SlashSurface, SlashHarness, ParsedSlash, ModelChoice } from '../../../core/src/providers/slash-commands';
+export { effortLevelsOf } from '../../../core/src/providers/slash-commands';
 export { codexEffortsFor, codexDefaultEffortFor, CODEX_COMMON_EFFORTS, CODEX_ALL_EFFORTS } from '../../../core/src/providers/codex-efforts';

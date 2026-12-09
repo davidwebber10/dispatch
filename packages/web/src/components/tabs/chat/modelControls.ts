@@ -4,7 +4,9 @@ import { api } from '../../../api/client';
 import { useActiveModel, useActiveModelFor } from '../../../stores/activeModel';
 import { useTabs } from '../../../stores/tabs';
 import { friendlyModelName, modelOptionsFor, type ModelOption, type NamedModel } from '../../../lib/modelName';
-import { EFFORT_LEVELS, codexDefaultEffortFor, codexEffortsFor, type SlashHarness } from '../../../lib/slash';
+import { effortLevelsOf, codexDefaultEffortFor, codexEffortsFor, type SlashHarness } from '../../../lib/slash';
+import { featuresOf } from '../../../lib/harnessFeatures';
+import { daemonModelField } from '../../../lib/harnesses';
 
 // ---------------------------------------------------------------------------------------------------------------
 // The model and effort controls of a Pretty thread, in one place: the chip in the status row (ModelSwitcher) and the
@@ -39,14 +41,17 @@ export interface EffortInfo {
 /** The effort levels of a thread, or undefined for a harness without an effort control yet (Grok, OpenCode, Antigravity). */
 export function useEffortInfo(harness: SlashHarness | null, savedEffort: string | null, model: string | undefined): EffortInfo | undefined {
   const [info, setInfo] = useState<CodexInfo>({ live: null, defaults: null });
+  // The harness's `features.effort` decides, never its name. The per-model source is the Codex adapter's
+  // (the only per-model harness today): its daemon route and built-in table.
+  const effort = featuresOf(harness).effort;
   useEffect(() => {
-    if (harness !== 'codex') return;
+    if (effort !== 'per-model') return;
     let on = true;
     void loadCodexInfo().then((i) => { if (on) setInfo(i); });
     return () => { on = false; };
-  }, [harness]);
-  if (harness === 'claude-code') return { levels: EFFORT_LEVELS['claude-code'], current: savedEffort };
-  if (harness === 'codex') return { levels: codexEffortsFor(model, info.live), current: savedEffort, defaultEffort: codexDefaultEffortFor(model, info.defaults) };
+  }, [effort]);
+  if (effort === 'fixed') return { levels: effortLevelsOf(harness) ?? [], current: savedEffort };
+  if (effort === 'per-model') return { levels: codexEffortsFor(model, info.live), current: savedEffort, defaultEffort: codexDefaultEffortFor(model, info.defaults) };
   return undefined;
 }
 
@@ -59,7 +64,7 @@ let daemonLists: { at: number; p: Promise<HarnessSettingsResponse | null> } | nu
 let lastLists: HarnessSettingsResponse | null = null;
 const NONE: NamedModel[] = [];
 export function useDaemonModels(type: string | undefined): NamedModel[] {
-  const key = type === 'opencode' ? 'opencodeModels' : type === 'codex' ? 'codexModels' : null;
+  const key = daemonModelField(type);
   // The list is kept with the key it is for, so a type change never shows the other type's list.
   const [got, setGot] = useState<{ key: string; list: NamedModel[] } | null>(key && lastLists?.[key] ? { key, list: lastLists[key]! } : null);
   useEffect(() => {

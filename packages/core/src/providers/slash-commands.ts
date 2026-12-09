@@ -1,6 +1,6 @@
 // The "/" command registry for Pretty threads, overseers and Chat. Pure and import-light on
 // purpose: the web imports it too (like catalog.ts), so the menu and the daemon's checks cannot drift.
-import { HARNESSES } from './catalog.js';
+import { HARNESSES, harnessFeatures } from './catalog.js';
 import { CODEX_ALL_EFFORTS } from './codex-efforts.js';
 
 export type SlashSurface = 'thread' | 'overseer' | 'chat';
@@ -26,7 +26,10 @@ const DEFS: Def[] = [
 ];
 const KNOWN = new Set(DEFS.map((d) => d.name));
 
-/** The effort levels each harness offers. Claude's list is `CLAUDE_EFFORT_LEVELS` (sessions/cc-sessions.ts). */
+/**
+ * The effort levels of each harness that has an effort control (catalog `features.effort`): its adapter's own
+ * data. Claude's list is `CLAUDE_EFFORT_LEVELS` (sessions/cc-sessions.ts).
+ */
 export const EFFORT_LEVELS: Record<'claude-code' | 'codex', readonly string[]> = {
   'claude-code': ['low', 'medium', 'high', 'xhigh', 'max'],
   // Every effort any Codex model takes. Which of them a given model takes is codexEffortsFor (codex-efforts.ts).
@@ -35,16 +38,24 @@ export const EFFORT_LEVELS: Record<'claude-code' | 'codex', readonly string[]> =
 
 const LATER = 'Not yet available for this agent';
 
+/** Every effort a harness takes, or null for a harness with no effort control (catalog `features.effort`). */
+export function effortLevelsOf(harness: string | null | undefined): readonly string[] | null {
+  if (harnessFeatures(harness).effort === 'none') return null;
+  return EFFORT_LEVELS[harness as keyof typeof EFFORT_LEVELS] ?? null;
+}
+
 /** The commands a composer lists, in menu order. A command the harness cannot run is kept, with a reason. */
 export function slashCommandsFor(surface: SlashSurface, harness: SlashHarness): SlashCommand[] {
-  const live = harness === 'claude-code' || harness === 'codex';
+  // Each command a harness cannot run reads its feature (catalog `features`, `modes`), never its name.
+  const f = harnessFeatures(harness);
+  const bothModes = (HARNESSES.find((h) => h.type === harness)?.modes.length ?? 0) > 1;
   return DEFS.filter((d) => d.surfaces.includes(surface))
-    .filter((d) => !(d.name === 'cli' && !live)) // Grok, OpenCode and Antigravity have no CLI mode to switch to
+    .filter((d) => !(d.name === 'cli' && !bothModes)) // a Pretty-only harness has no CLI mode to switch to
     .map((d) => {
       const c: SlashCommand = { name: d.name, description: d.description, takesArgs: d.takesArgs };
-      // /model works for all four harnesses (the chip switches Grok and OpenCode too); effort is Claude and Codex only for now.
-      if (!live && d.name === 'effort') c.disabledReason = LATER;
-      if (!live && d.name === 'compact') c.disabledReason = 'This agent has no compact';
+      // /model works for every harness (the chip switches them all); effort and compact only where the harness has them.
+      if (f.effort === 'none' && d.name === 'effort') c.disabledReason = LATER;
+      if (!f.compact && d.name === 'compact') c.disabledReason = 'This agent has no compact';
       return c;
     });
 }
@@ -88,7 +99,7 @@ export function resolveModelArg(options: readonly ModelChoice[], arg: string): {
 
 /** `levels`: the efforts to match against when the host knows better than the fixed list (a Codex model's own). */
 export function resolveEffortArg(harness: SlashHarness, arg: string, levels?: readonly string[]): { effort: string } | { error: string } {
-  const allowed = levels ?? (harness === 'claude-code' || harness === 'codex' ? EFFORT_LEVELS[harness] : null);
+  const allowed = levels ?? effortLevelsOf(harness);
   if (!allowed) return { error: LATER + '.' };
   const want = arg.trim().toLowerCase();
   if (allowed.includes(want)) return { effort: want };
@@ -104,11 +115,14 @@ export function validateEffort(
   effort: unknown,
   ctx?: { codexEfforts?: readonly string[]; codexModel?: string },
 ): string | null {
-  if (harness !== 'claude-code' && harness !== 'codex') return LATER + '.';
+  const all = effortLevelsOf(harness);
+  if (!all) return LATER + '.';
   if (typeof effort !== 'string' || !effort) return 'effort must be a level name.';
-  const allowed = harness === 'codex' && ctx?.codexEfforts ? ctx.codexEfforts : EFFORT_LEVELS[harness];
+  // A per-model harness (catalog `features.effort`): the efforts of the thread's model, when the caller knows them.
+  const perModel = harnessFeatures(harness).effort === 'per-model';
+  const allowed = perModel && ctx?.codexEfforts ? ctx.codexEfforts : all;
   if (!allowed.includes(effort)) {
-    const who = harness === 'codex' && ctx?.codexModel ? `${ctx.codexModel} does not take that effort. ` : 'Unknown effort level. ';
+    const who = perModel && ctx?.codexModel ? `${ctx.codexModel} does not take that effort. ` : 'Unknown effort level. ';
     return `${who}Choose one of: ${allowed.join(', ')}.`;
   }
   return null;

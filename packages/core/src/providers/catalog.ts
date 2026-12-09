@@ -64,12 +64,25 @@ export interface HarnessFeatures {
   usageLimits: boolean;
   /** Automations (scheduled agents) can run on it (agents/run-stream.ts parses its output). */
   automations: boolean;
+  /**
+   * Where its model list comes from. `catalog`: the `models` above. `curated`: a list the person keeps in
+   * Settings → Agents (the daemon sends it), with no "let the CLI choose" (OpenCode). `cli`: what the
+   * installed CLI offers (the daemon reads it), with a "Default (x)" row; `models` when none came (Codex).
+   */
+  models: 'catalog' | 'curated' | 'cli';
+  /** The effort control: one fixed list (`EFFORT_LEVELS`), a list per model (the daemon asks the CLI), or none. */
+  effort: 'fixed' | 'per-model' | 'none';
+  /** The thread can compact its context on request (/compact). */
+  compact: boolean;
+  /** An unknown /command reaches the CLI as text. Off: the CLI only passes it to the model, so the menu warns first. */
+  slashPassthrough: boolean;
 }
 
 /** The features of no harness: the plain shell, and an unknown type. */
 export const NO_FEATURES: HarnessFeatures = {
   branch: false, resume: false, resumesTurn: false, pageableHistory: false, shareInteract: false, coordinator: false,
   accounts: false, accountSwitchResumes: false, sharedPrettyProcess: false, signIn: 'none', usageLimits: false, automations: false,
+  models: 'catalog', effort: 'none', compact: false, slashPassthrough: false,
 };
 
 /** The features of a thread type (`claude-code`, `codex`, …). An unknown type, the shell and no type have none. */
@@ -85,7 +98,7 @@ export function defaultModeFor(h: Harness): 'cli' | 'pretty' {
 export const HARNESSES: Harness[] = [
   {
     id: 'claude', label: 'Claude Code', type: 'claude-code', provider: 'claude', modes: ['cli', 'pretty'], defaultMode: 'pretty',
-    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, shareInteract: true, coordinator: true, accounts: true, accountSwitchResumes: true, signIn: 'login', usageLimits: true, automations: true },
+    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, shareInteract: true, coordinator: true, accounts: true, accountSwitchResumes: true, signIn: 'login', usageLimits: true, automations: true, effort: 'fixed', compact: true, slashPassthrough: true },
     models: [
       { label: 'Default', model: null },
       { label: 'Fable', model: 'fable' },
@@ -96,7 +109,7 @@ export const HARNESSES: Harness[] = [
   },
   {
     id: 'codex', label: 'Codex', type: 'codex', provider: 'codex', modes: ['cli', 'pretty'],
-    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, coordinator: true, accounts: true, sharedPrettyProcess: true, signIn: 'login', usageLimits: true, automations: true },
+    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, coordinator: true, accounts: true, sharedPrettyProcess: true, signIn: 'login', usageLimits: true, automations: true, models: 'cli', effort: 'per-model', compact: true },
     models: [
       { label: 'Default', model: null },
       // The models Codex's own model/list offers (2026-11-12; providers/codex-efforts.ts has their efforts).
@@ -109,7 +122,7 @@ export const HARNESSES: Harness[] = [
   {
     // Pretty-ONLY since the ACP transport landed (grok agent stdio → GrokStructuredSessionManager).
     id: 'grok', label: 'Grok', type: 'grok', provider: 'grok', modes: ['pretty'],
-    features: { ...NO_FEATURES, branch: true, signIn: 'login' },
+    features: { ...NO_FEATURES, branch: true, signIn: 'login', slashPassthrough: true },
     models: [
       { label: 'Default', model: null },
       { label: 'Grok 4.5', model: 'grok-4.5' },
@@ -122,7 +135,7 @@ export const HARNESSES: Harness[] = [
     // per-user setting (Settings → Agents → OpenCode) seeded from the daemon's
     // curated defaults, and arrives as `opencodeModels` on GET /api/settings/harnesses.
     id: 'opencode', label: 'OpenCode', type: 'opencode', provider: 'opencode', modes: ['pretty'],
-    features: { ...NO_FEATURES, signIn: 'api-key' },
+    features: { ...NO_FEATURES, signIn: 'api-key', models: 'curated', slashPassthrough: true },
     models: [],
   },
   {
@@ -130,7 +143,7 @@ export const HARNESSES: Harness[] = [
     // The Gemini slugs of `agy models` on agy 1.5.19, signed in (2026-11-28). Google changes the list
     // often; `agy models` on the machine is the real list. Its Claude and GPT-OSS models are left out.
     id: 'antigravity', label: 'Antigravity', type: 'antigravity', provider: 'agy', modes: ['pretty'],
-    features: { ...NO_FEATURES, signIn: 'login' },
+    features: { ...NO_FEATURES, signIn: 'login', slashPassthrough: true },
     models: [
       { label: 'Default', model: null },
       { label: 'Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen-high' },

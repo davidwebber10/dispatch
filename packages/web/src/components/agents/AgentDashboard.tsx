@@ -7,6 +7,7 @@ import { deriveKpis, formatDuration, formatCost, formatTokens, runDurationMs, st
 import { StatusDot } from '../common/StatusDot';
 import type { AgentSchedule, AgentRun } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
+import { harnessLabel } from '../../lib/harnessFeatures';
 
 const panel: React.CSSProperties = { background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', padding: 14 };
 const label: React.CSSProperties = { font: `500 ${fontVar(10)} var(--font-mono)`, letterSpacing: '1.2px', color: 'var(--color-text-tertiary)' };
@@ -75,7 +76,7 @@ export function AgentDashboard({ onEdit, onOpenRun, onBack, onClose }: { onEdit:
         {onBack && <button onClick={onBack} title="Back" style={{ background: 'none', border: 'none', color: 'var(--color-accent)', cursor: 'pointer', fontSize: fontVar(16), padding: 0 }}>‹</button>}
         <StatusDot state={schedule.enabled ? 'idle' : 'disabled'} />
         <span style={{ fontSize: fontVar(20), fontWeight: 600 }}>{schedule.name}</span>
-        <span style={{ font: `500 ${fontVar(10)} var(--font-mono)`, letterSpacing: '0.4px', color: 'var(--color-text-secondary)', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: '2px 6px' }}>{schedule.provider === 'claude-code' ? 'Claude Code' : 'Codex'}</span>
+        <span style={{ font: `500 ${fontVar(10)} var(--font-mono)`, letterSpacing: '0.4px', color: 'var(--color-text-secondary)', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: '2px 6px' }}>{harnessLabel(schedule.provider)}</span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
           <button onClick={() => void api.runScheduleNow(schedule.id)} style={green}><Play size={13} weight="fill" /> Run now</button>
           <button onClick={onEdit} style={ghost}>Edit</button>

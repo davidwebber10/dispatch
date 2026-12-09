@@ -52,5 +52,10 @@ describe('harness features', () => {
     expect(pick('sharedPrettyProcess')).toEqual(['codex']);
     expect(pick('usageLimits')).toEqual(['claude-code', 'codex']);
     expect(pick('automations')).toEqual(['claude-code', 'codex']);
+    expect(pick('compact')).toEqual(['claude-code', 'codex']);
+    expect(pick('slashPassthrough')).toEqual(['claude-code', 'grok', 'opencode', 'antigravity']);
+    const by = (k: 'models' | 'effort') => Object.fromEntries(agents.map((h) => [h.type, h.features[k]]));
+    expect(by('models')).toEqual({ 'claude-code': 'catalog', codex: 'cli', grok: 'catalog', opencode: 'curated', antigravity: 'catalog' });
+    expect(by('effort')).toEqual({ 'claude-code': 'fixed', codex: 'per-model', grok: 'none', opencode: 'none', antigravity: 'none' });
   });
 });
