@@ -90,7 +90,12 @@ struct ComposerLayer: View {
             t.disablesAnimations = true
             withTransaction(t) { keyboard = height }
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { composer.saveDraft() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { composer.saveDraft() }
+            // MARK: Dictation (the background stops a recording and keeps it; active again sends it)
+            if phase == .background { composer.dictation.didEnterBackground() }
+            if phase == .active { composer.dictation.didBecomeActive() }
+        }
         // MARK: Notifications
         .onReceive(NotificationCenter.default.publisher(for: ReplyHandler.draftChanged)) { _ in composer.reloadDraft() }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images, preferredItemEncoding: .current)

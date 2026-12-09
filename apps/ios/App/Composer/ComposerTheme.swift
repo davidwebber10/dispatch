@@ -45,6 +45,9 @@ extension Theme.Text {
     static let usageTracked = Theme.TextStyle(size: 13, weight: .medium, mono: true, tracking: -0.02)
     /// `.lab`: 11 medium mono, upper case, tracking 0.1 em.
     static let sectionLabelTracked = Theme.TextStyle(size: 11, weight: .medium, mono: true, upperCase: true, tracking: 0.1)
+    /// The dictation row: the time (15 medium mono) and the state or the error (15).
+    static let dictationTime = Theme.TextStyle(size: 15, weight: .medium, mono: true)
+    static let dictationStatus = Theme.TextStyle(size: 15, weight: .regular, line: 1.35)
 }
 
 extension Theme.Metric {
@@ -117,4 +120,15 @@ extension Theme.Metric {
     static let composerFileChipMaxWidth: CGFloat = 220
     /// The remove badge takes a tap this far outside its circle.
     static let removeHitSlop: CGFloat = 6
+
+    /// The dictation row: the gap 10, the red dot 8, the pills' padding 0 12; the level meter: bars 3 wide with a
+    /// gap of 2, at most 18 tall.
+    static let dictationGap: CGFloat = 10
+    static let dictationDot: CGFloat = 8
+    static let dictationPillPaddingH: CGFloat = 12
+    static let meterBarWidth: CGFloat = 3
+    static let meterBarGap: CGFloat = 2
+    static let meterHeight: CGFloat = 18
+    /// A button that cannot be used now (the microphone during a voice call) shows at this opacity.
+    static let disabledOpacity: CGFloat = 0.4
 }
