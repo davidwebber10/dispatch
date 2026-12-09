@@ -40,10 +40,10 @@ final class ChatMenuTests: XCTestCase {
         let suite = "menu-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(ChatMenu.mode(in: defaults), .hidden)
         let c = try await controller(defaults)
+        XCTAssertEqual(c.model.toolCalls, .hidden)
         XCTAssertEqual(steps(c), 0)
-        defaults.set(ToolCallsMode.shown.rawValue, forKey: ChatMenu.toolCallsKey)          // what the menu writes
+        ChatMenu(model: c.model, onSearch: {}).toolCalls.wrappedValue = .shown          // what the menu does
         let end = Date().addingTimeInterval(2)
         while steps(c) == 0, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(steps(c), 7)
@@ -52,6 +52,34 @@ final class ChatMenuTests: XCTestCase {
         let again = try await controller(defaults)
         XCTAssertEqual(again.open.mode, .shown)
         XCTAssertEqual(steps(again), 7)
+    }
+
+    /// Review D9: one source of truth. The Chat menu and Settings read and write `AppModel.toolCalls`; the transcript
+    /// follows that value only (a write to the defaults alone changes nothing on screen), and the menu shows a change
+    /// made in Settings.
+    func testTheMenuAndSettingsShareOneChoice() async throws {
+        let suite = "menu-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let c = try await controller(defaults)
+        let menu = ChatMenu(model: c.model, onSearch: {})
+        c.model.toolCalls = .shown                                                          // what Settings does
+        XCTAssertEqual(menu.toolCalls.wrappedValue, .shown, "the menu shows the choice of Settings")
+        let end = Date().addingTimeInterval(2)
+        while steps(c) == 0, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(steps(c), 7)
+        // A write to the defaults alone is no second source.
+        defaults.set(ToolCallsMode.hidden.rawValue, forKey: AppModel.toolCallsKey)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(c.open.mode, .shown)
+        XCTAssertEqual(steps(c), 7)
+        menu.toolCalls.wrappedValue = .hidden
+        XCTAssertEqual(c.model.toolCalls, .hidden)
+        XCTAssertEqual(defaults.string(forKey: AppModel.toolCallsKey), "hidden")
+        // The menu's Settings item opens the Settings page.
+        XCTAssertFalse(c.model.showSettings)
+        menu.openSettings()
+        XCTAssertTrue(c.model.showSettings)
     }
 
     func testAFocusFindsItsStepOrItsFold() throws {

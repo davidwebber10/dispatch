@@ -42,6 +42,21 @@ final class SearchUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Changes"].exists)
     }
 
+    /// Review D9: the Chat menu's Settings item opens Settings, and Settings shows the choice that the menu made.
+    @MainActor
+    func testTheMenuOpensSettingsWithTheSameChoice() {
+        let app = XCUIApplication.launch(scene: "fold-done")
+        XCTAssertTrue(app.buttons["fold-row"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["chat-menu"].tap()
+        app.buttons["Tool calls"].tap()
+        app.buttons["Shown"].tap()
+        app.buttons["chat-menu"].tap()
+        app.buttons["chat-menu-settings"].tap()
+        let shown = app.buttons["settings-tool-calls-shown"]
+        XCTAssertTrue(shown.waitForExistence(timeout: 5))
+        XCTAssertTrue(shown.isSelected, "Settings shows the menu's choice")
+    }
+
     private func waitFor(_ check: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(3)
         while Date() < end { if check() { return true }; RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }

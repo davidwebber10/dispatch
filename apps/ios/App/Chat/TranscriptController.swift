@@ -115,10 +115,10 @@ import DispatchKit
 
     // MARK: Settings
 
-    /// Tool calls Hidden or Shown (`AppModel.toolCalls`, set by Settings or the Chat menu): a new open epoch and a
-    /// new render at each change, and the mode of the last run at the first draw.
+    /// Tool calls Hidden or Shown (`AppModel.toolCalls`, set by Settings or the Chat menu; the one source, review D9):
+    /// a new open epoch and a new render at each change, and the mode of the last run at the first draw.
     private func followToolCalls() {
-        if open.mode != model.toolCalls { open.setMode(model.toolCalls); render() }
+        toolCallsModeChanged()
         withObservationTracking { _ = model.toolCalls } onChange: { [weak self] in
             Task { @MainActor in self?.followToolCalls() }
         }
@@ -738,14 +738,9 @@ import DispatchKit
     private let focusMark = UIView()
     /// The search focus that the list has scrolled to.
     private var shownFocus: Int?
-    private var defaultsObserver: NSObjectProtocol?
 
     private func setUpSearch() {
-        let defaults = model.environment.defaults
-        open.setMode(ChatMenu.mode(in: defaults))
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.toolCallsModeChanged() }
-        }
+        open.setMode(model.toolCalls)
         var c = UIButton.Configuration.filled()
         c.cornerStyle = .capsule
         c.baseBackgroundColor = Theme.Color.raised2
@@ -770,9 +765,9 @@ import DispatchKit
         collectionView.addSubview(focusMark)
     }
 
-    /// Settings → Tool calls changed in the Chat menu: a new epoch of the open state.
+    /// Tool calls changed (the Chat menu or Settings): a new epoch of the open state.
     private func toolCallsModeChanged() {
-        let mode = ChatMenu.mode(in: model.environment.defaults)
+        let mode = model.toolCalls
         guard mode != open.mode else { return }
         // The first row on screen stays where it is; at the bottom the list stays at the bottom.
         guard let cv = collectionView, !isPinnedToBottom,

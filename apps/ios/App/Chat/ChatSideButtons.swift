@@ -22,7 +22,7 @@ struct ChatSideButtons: View {
             VStack(spacing: 0) {
                 HStack(spacing: Theme.Metric.roundButtonGap) {
                     Spacer(minLength: 0)
-                    ChatMenu(defaults: model.environment.defaults) { showSearch = true }
+                    ChatMenu(model: model) { showSearch = true }
                     threadsButton
                     inboxButton
                 }

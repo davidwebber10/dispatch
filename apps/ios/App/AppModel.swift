@@ -596,7 +596,7 @@ import DispatchKit
 
     nonisolated static let macNameOverrideKey = "settings.macName"
     nonisolated static let fallbackKey = "daemon.fallbackAddress"
-    /// The Chat menu's key (Task 22): Hidden or Shown.
+    /// The key of Tool calls (Hidden or Shown); `toolCalls` writes it, and only the launch reads it.
     nonisolated static let toolCallsKey = "chat.toolCalls"
 
     /// The owner's name for the Mac (Settings › Name); nil: the daemon's name.
