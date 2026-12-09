@@ -170,6 +170,8 @@ export function AccountsSection() {
   const signInGrok = async (a: Account) => {
     try { if (!(await openGrokSignIn(a))) setError(NO_PROJECT_FOR_SIGN_IN); } catch { setError('Could not start the sign-in.'); }
   };
+  /** The signed-in Antigravity account whose "Sign in again" shows on its page (review A11c). */
+  const [agySignInAgain, setAgySignInAgain] = useState<string | null>(null);
   /** The Antigravity account whose sign-in shows in the add sheet (plan 2026-12-08 Task 14). */
   const [agySignIn, setAgySignIn] = useState<string | null>(null);
   /** A new Antigravity account: make its folder, then sign it in here with Google's page and the code. */
@@ -288,6 +290,21 @@ export function AccountsSection() {
             <SettingsGroup title="Sign in">
               <SettingsRow label="Sign in to Antigravity" hint="This account has no login yet. Dispatch shows a link to Google’s sign-in page; paste the code here.">
                 <CliAppSignIn key={a.id} provider="agy" accountId={a.id} label={a.label} onDone={() => agySignedIn(a.id)} />
+              </SettingsRow>
+            </SettingsGroup>
+          )}
+
+          {/* An expired login of a Grok or Antigravity account that still reads as signed in (review A11c):
+              a quiet way to sign THAT account in again. */}
+          {(provider === 'grok' || provider === 'agy') && !a.isCli && a.signedIn === true && (
+            <SettingsGroup title="Sign in">
+              <SettingsRow label="Sign in again" hint="If threads on this account say it is signed out, sign it in again."
+                control={!(provider === 'agy' && agySignInAgain === a.id)
+                  ? <Button aria-label={`Sign in again to ${a.label}`} onClick={() => { if (provider === 'grok') void signInGrok(a); else setAgySignInAgain(a.id); }} variant="ghost" size="sm" icon={<SignIn size={14} />}>Sign in again</Button>
+                  : undefined}>
+                {provider === 'agy' && agySignInAgain === a.id && (
+                  <CliAppSignIn key={`again-${a.id}`} provider="agy" accountId={a.id} label={a.label} autoStart onDone={() => { setAgySignInAgain(null); agySignedIn(a.id); }} />
+                )}
               </SettingsRow>
             </SettingsGroup>
           )}

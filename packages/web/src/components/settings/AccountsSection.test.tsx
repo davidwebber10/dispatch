@@ -537,3 +537,38 @@ describe('<AccountsSection> a finished Antigravity sign-in reaches the signed-ou
     await waitFor(() => expect(useSignInRecovered.getState().at[signInKey('antigravity', 'a2')]).toBeGreaterThan(0));
   });
 });
+
+// Review A11c (4.22.0): a login that expired has a path in Settings. The page of an added Grok or
+// Antigravity account that is signed in has a quiet "Sign in again", which starts the sign-in of THAT account.
+describe('<AccountsSection> Sign in again for a signed-in Grok or Antigravity account', () => {
+  const cli = { id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null };
+  it('Grok: opens the sign-in thread of that account', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({ ...view(), grok: [cli, { id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }], defaults: { claude: 'w1', codex: 'cli', grok: 'cli' } });
+    const create = vi.spyOn(api, 'createTerminal').mockResolvedValue({ id: 'signin-g2' } as any);
+    render(<AccountsSection />);
+    const page = await openAccount('Grok: Second', 'grok', 'g2');
+    expect(within(page).queryByText('Sign in to Grok')).toBeNull(); // not the "no login yet" row
+    fireEvent.click(within(page).getByRole('button', { name: 'Sign in again to Second' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith('P', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+  });
+
+  it('Antigravity: starts the sign-in of that account, never the CLI login', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({ ...view(), agy: [cli, { id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }], defaults: { claude: 'w1', codex: 'cli', agy: 'cli' } });
+    const waiting = { id: 'as1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null } as any;
+    const login = vi.spyOn(api, 'accountsAgyLogin').mockResolvedValue(waiting);
+    vi.spyOn(api, 'accountsAgyLoginStatus').mockResolvedValue({ session: waiting });
+    const cliStart = vi.spyOn(api, 'cliSignInStart');
+    render(<AccountsSection />);
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    fireEvent.click(within(page).getByRole('button', { name: 'Sign in again to Second' }));
+    await waitFor(() => expect(login).toHaveBeenCalledWith('a2'));
+    expect(cliStart).not.toHaveBeenCalled();
+  });
+
+  it('the CLI login has no Sign in again here', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({ ...view(), grok: [cli], defaults: { claude: 'w1', codex: 'cli', grok: 'cli' } });
+    render(<AccountsSection />);
+    const page = await openAccount('Grok: CLI login (this computer)', 'grok', 'cli');
+    expect(within(page).queryByRole('button', { name: /Sign in again/ })).toBeNull();
+  });
+});
