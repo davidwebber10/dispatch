@@ -91,7 +91,7 @@ extension Theme.Metric {
     static let fileChipLeading: CGFloat = 11
     static let fileChipTrailing: CGFloat = 14
     static let fileChipGap: CGFloat = 10
-    static let fileChipIcon: CGFloat = 22
+    static let composerFileChipIcon: CGFloat = 22
     static let fileSizeTop: CGFloat = 2
     /// `.att u`: top and right -6, the x 10, the ring 2.
     static let removeOffset: CGFloat = 6
@@ -114,7 +114,7 @@ extension Theme.Metric {
     /// The sheet is at most this part of the screen; more scrolls.
     static let sheetMaxFraction: CGFloat = 0.9
     /// A file chip is at most this wide; a long name is cut in the middle.
-    static let fileChipMaxWidth: CGFloat = 220
+    static let composerFileChipMaxWidth: CGFloat = 220
     /// The remove badge takes a tap this far outside its circle.
     static let removeHitSlop: CGFloat = 6
 }

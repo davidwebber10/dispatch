@@ -18,7 +18,8 @@ final class ThreadsUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts[t].waitForExistence(timeout: 3), t)
         }
         // A thread of the owner with no bell is not listed (G9).
-        XCTAssertFalse(app.staticTexts["Fix login"].exists)
+        // The transcript behind the sheet can show a card with the same name, so the check is on the row's own bell.
+        XCTAssertFalse(app.buttons["bell-t-other"].exists)
     }
 
     @MainActor

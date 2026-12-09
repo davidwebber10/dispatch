@@ -82,7 +82,8 @@ extension DaemonClient: VoiceAPI {
     }
     public func pingVoice(_ id: String) async throws -> VoiceState? {
         let (data, _) = try await call("POST", "/api/voice/session/\(id)/ping")
-        return (try? JSONDecoder().decode(VoicePing.self, from: data))?.state
+        let state = (try? JSONDecoder().decode(VoicePing.self, from: data))?.state
+        return state == .unknown ? nil : state            // a state of a newer daemon is "no news", not a state
     }
     public func interruptVoice(_ id: String) async throws { _ = try await call("POST", "/api/voice/session/\(id)/interrupt") }
     public func endVoice(_ id: String) async throws { _ = try await call("POST", "/api/voice/session/\(id)/end") }
@@ -368,6 +369,7 @@ public enum VoiceProblem: Sendable, Equatable {
 
     private func applyState(_ next: VoiceState, reason: String?, error: String?) {
         if next == .ended { finish(reason: reason, error: error); return }
+        if next == .unknown { return }                      // a state of a newer daemon: keep the state that shows
         state = next
     }
 

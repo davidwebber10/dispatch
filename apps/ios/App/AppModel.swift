@@ -246,16 +246,35 @@ import DispatchKit
 
     // MARK: - Inside
 
+    /// A new client, the pairing check, a new socket and the tail, on the route of now. Connects run one after the
+    /// other: a route change in the middle of the first connect (the built-in Tailscale node came up) waits for it,
+    /// so no connect leaves the app with a socket and no rows, or with no facts of the Mac.
     private func connect(to address: DaemonAddress) async {
+        let previous = connecting
+        let task = Task { [weak self] in
+            await previous?.value
+            await self?.connectNow(to: address)
+        }
+        connecting = task
+        await task.value
+    }
+
+    private func connectNow(to address: DaemonAddress) async {
+        // A facts fetch of the old client drops its answer once the client changes, and blocks a new one: let it end.
+        await factsTask?.value
+        guard phase == .ready else { return }
+        let kind = route.kind
         let transport: HTTPTransport
         do { transport = try await makeTransport() } catch { lastUnreachable = .cannotConnectToHost; return }
         let client = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
         self.client = client
+        clientRouteKind = kind
         chatAPI.set(client)
         await check()
         guard phase == .ready, self.client === client else { return }
         await startSocket(client)
-        await chat.loadTail()
+        // After the first load the store resyncs by itself when the new socket opens (the reconnect path).
+        if !chat.loaded { await chat.loadTail() }
     }
 
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
@@ -375,6 +394,9 @@ import DispatchKit
     @ObservationIgnored private var tailscaleFailures = 0
     /// Route changes run one after the other.
     @ObservationIgnored private var routeSwitch: Task<Void, Never>?
+    /// The connect that runs or ran last (connects run one after the other), and the route of the client it made.
+    @ObservationIgnored private var connecting: Task<Void, Never>?
+    @ObservationIgnored private var clientRouteKind: RouteKind?
 
     private func setUpTailscale() {
         guard tailscale == nil, let (controller, route) = TailscaleSetup.make(environment: environment) else { return }
@@ -404,16 +426,13 @@ import DispatchKit
     /// A new client and a new socket on the route of now, with the same address and credential (no new pairing).
     /// The store resyncs when the new socket opens (the reconnect path), so no row is lost or shown two times.
     private func reconnectOnTheRoute() async {
-        // A facts fetch of the old client drops its answer once the client changes, and blocks a new one: let it end.
-        await factsTask?.value
-        guard phase == .ready, client != nil, let address, let transport = try? await makeTransport() else { return }
-        let client = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
-        self.client = client
-        chatAPI.set(client)
+        // No client yet: the first connect is not started, and it takes the route of now by itself.
+        guard phase == .ready, client != nil || connecting != nil, let address else { return }
+        await connecting?.value
+        // The client is on this route already (the route changed before the first connect made its client).
+        guard phase == .ready, clientRouteKind != route.kind else { return }
         lastUnreachable = nil
-        await check()
-        guard phase == .ready, self.client === client else { return }
-        await startSocket(client)
+        await connect(to: address)
     }
 
     private func tailscaleCheck(answered: Bool) {
