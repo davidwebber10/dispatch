@@ -43,7 +43,7 @@ describe('modelFromFrame — which frames name the active model', () => {
 describe('modelOptionsFor — the switcher list per harness', () => {
   it('the catalog models (no "Default": a switch needs a concrete model)', () => {
     expect(modelOptionsFor('claude-code').map((o) => o.value)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
-    expect(modelOptionsFor('codex').map((o) => o.label)).toEqual(['GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna']);
+    expect(modelOptionsFor('codex').map((o) => o.label)).toEqual(['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.1 Terra', 'GPT-6.1 Sol', 'GPT-6 Astra', 'GPT-6 Luna']);
     // The installed Codex's list, when the daemon sent one, replaces the built-in one.
     expect(modelOptionsFor('codex', [{ label: 'Nova (preview)', model: 'gpt-9.2-nova' }]).map((o) => [o.value, o.label])).toEqual([['gpt-9.2-nova', 'Nova (preview)']]);
   });
