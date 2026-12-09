@@ -240,9 +240,17 @@ const LOGIN_MAX_BUCKETS = 1000;
  */
 export const PROVE_GLOBAL_MAX = 6000;
 
+/**
+ * POST /api/access/prove for one caller in a minute (security check 4, F6). The sign-in rule's 10 was too low for
+ * a real phone: three returns to the foreground with one thread page open make 9 proofs, and then the page shows
+ * "Cannot reach your Mac". The proof key has 256 bits, so this bound does not protect a secret: it limits the work
+ * that one caller can ask for.
+ */
+export const PROVE_CALLER_MAX = 30;
+
 /** The sign-in failure count for each caller (a bucket: the peer, or the peer and the proxy's view of the client). */
 export interface LoginLimiter {
-  /** True while the caller has `LOGIN_MAX_FAILURES` failures in the current window. An ended window is forgotten. */
+  /** True while the caller has `max` failures (default `LOGIN_MAX_FAILURES`) in the current window. An ended window is forgotten. */
   blocked(bucket: string): boolean;
   /** Count one failed try. */
   fail(bucket: string): void;
@@ -258,7 +266,7 @@ export interface LoginLimiter {
  * It is never cleared as a whole: that let anyone free every blocked caller by failing from 1,000 other addresses.
  * A blocked caller is evicted only when every entry in the map is blocked.
  */
-export function createLoginLimiter(now: () => number = Date.now, cap: number = LOGIN_MAX_BUCKETS): LoginLimiter {
+export function createLoginLimiter(now: () => number = Date.now, cap: number = LOGIN_MAX_BUCKETS, max: number = LOGIN_MAX_FAILURES): LoginLimiter {
   // Insertion order is age order: `start` is set when the entry is made and kept on every later failure.
   const failures = new Map<string, { n: number; start: number }>();
   const live = (bucket: string) => {
@@ -270,7 +278,7 @@ export function createLoginLimiter(now: () => number = Date.now, cap: number = L
     for (const [k, v] of failures) if (now() - v.start >= LOGIN_WINDOW_MS) failures.delete(k);
     for (const [k, v] of failures) {
       if (failures.size < cap) return;
-      if (v.n < LOGIN_MAX_FAILURES) failures.delete(k);
+      if (v.n < max) failures.delete(k);
     }
     for (const k of failures.keys()) {
       if (failures.size < cap) return;
@@ -278,7 +286,7 @@ export function createLoginLimiter(now: () => number = Date.now, cap: number = L
     }
   };
   return {
-    blocked: (bucket) => (live(bucket)?.n ?? 0) >= LOGIN_MAX_FAILURES,
+    blocked: (bucket) => (live(bucket)?.n ?? 0) >= max,
     fail(bucket) {
       const rec = live(bucket);
       if (!rec && failures.size >= cap) makeRoom();
@@ -315,8 +323,9 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
   const now = opts.now ?? Date.now;
   const cookiePath = opts.basePath || '/';
   const failures = createLoginLimiter(now);
-  // POST /api/access/prove: the same limiter rule, its own counters, so a proof never locks out a sign-in.
-  const proveTries = createLoginLimiter(now);
+  // POST /api/access/prove: the same limiter, its own counters (a proof never locks out a sign-in) and its own
+  // bound for one caller (PROVE_CALLER_MAX).
+  const proveTries = createLoginLimiter(now, undefined, PROVE_CALLER_MAX);
   // And one fixed window of a minute for every proof of the daemon (PROVE_GLOBAL_MAX).
   const proveAll = { start: 0, n: 0 };
   // The HMAC key for a device id that is not in the device list: random, made once per process run.

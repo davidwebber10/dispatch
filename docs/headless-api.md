@@ -675,7 +675,7 @@ cookie to an address, it asks that address to prove that it knows the cookie, wi
 - A device id that is not in the device list (never made, revoked, or of a token before
   `dispatch access rotate`) gets the same `200` shape, made with a random key of this daemon run. It
   is stable for one run and does not verify, so the answer says nothing about which ids exist.
-- Limit: the rule of the sign-in route (10 requests a minute for each caller), with its own counters.
+- Limit: 30 requests a minute for each caller (the limiter of the sign-in route, with its own counters).
   Each request counts. Then `429 {"error":"too_many_tries"}`. And at most 6000 proofs a minute for the
   whole daemon, whatever the caller and its `X-Forwarded-For` header (a caller on the Mac names its
   client in that header), with the same `429`.

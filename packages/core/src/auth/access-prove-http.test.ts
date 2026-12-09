@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { createAccessGate, PROVE_GLOBAL_MAX } from './access-gate.js';
+import { createAccessGate, PROVE_CALLER_MAX, PROVE_GLOBAL_MAX } from './access-gate.js';
 import { createAccessConfig } from './known-hosts.js';
 import { createTokenSource, deviceCookieValue, rotateAccessToken } from './access-token.js';
 import { createDeviceStore, type DeviceStore } from './devices.js';
@@ -125,10 +125,10 @@ describe('POST /api/access/prove', () => {
     expect(broken.text).not.toContain('node_modules');
   });
 
-  test('the limiter of the sign-in route: 10 tries a minute for each caller, then its normal answer; another caller still gets in', async () => {
+  test('its own limiter: PROVE_CALLER_MAX (30) tries a minute for each caller, then 429; another caller still gets in', async () => {
     const b = build();
     const id = device(b);
-    for (let i = 0; i < 10; i++) expect((await prove(b.app, { deviceId: id, nonce: NONCE })).status).toBe(200);
+    for (let i = 0; i < PROVE_CALLER_MAX; i++) expect((await prove(b.app, { deviceId: id, nonce: NONCE })).status).toBe(200);
     const limited = await prove(b.app, { deviceId: id, nonce: NONCE });
     expect(limited.status).toBe(429);
     expect(limited.body).toEqual({ error: 'too_many_tries' });
@@ -161,7 +161,7 @@ describe('POST /api/access/prove', () => {
     const b = build();
     const id = device(b);
     peer = '127.0.0.1';
-    for (let i = 0; i < 10; i++) expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '203.0.113.7')).status).toBe(200);
+    for (let i = 0; i < PROVE_CALLER_MAX; i++) expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '203.0.113.7')).status).toBe(200);
     expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '203.0.113.7')).status).toBe(429);
     expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '198.51.100.4')).status).toBe(200);
   });
