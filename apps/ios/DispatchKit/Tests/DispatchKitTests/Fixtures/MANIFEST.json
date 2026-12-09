@@ -74,6 +74,7 @@
     "session:status": 2,
     "thread:prompt": 1,
     "thread:tool": 1,
+    "update:available": 1,
     "thread:turn": 1,
     "analytics-dirty": 1
   }

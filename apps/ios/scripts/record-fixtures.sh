@@ -298,6 +298,12 @@ fs.writeFileSync(path.join(RAW, 'events.jsonl'), kept.join('\n') + '\n');
 
 for (const d of read('inbox.json').drops) manifest.inboxKinds[d.kind] = 'recorded (the real Inbox MCP server, POST via the thread key)';
 
+// The update check of the daemon asks GitHub: the newer releases name their author (a person). The app reads
+// currentVersion only, so the fixture keeps the shape with no newer release.
+const update = read('update.json');
+Object.assign(update, { available: false, version: null, url: null, publishedAt: null, notes: [] });
+fs.writeFileSync(path.join(RAW, 'update.json'), JSON.stringify(update, null, 1) + '\n');
+
 // Clean: the temp path, the home path, the user name, the host name, the tailnet facts.
 const host = os.hostname().replace(/\.local$/, '');
 let tsName = null, tsIp = null;
@@ -327,9 +333,10 @@ fs.writeFileSync(path.join(FIX, 'MANIFEST.json'), JSON.stringify(manifest, null,
 // The check: no temp path, home, user, host, cookie value, access token or secret value in a fixture.
 const token = fs.readFileSync(path.join(D, 'home/.dispatch/access-token'), 'utf8').trim();
 const cookieValue = fs.readFileSync(path.join(D, 'cookie'), 'utf8').trim().replace(/^dispatch_access=/, '');
-const banned = [D, path.normalize(D), fs.realpathSync(D), '/var/folders/', '/private/var/', REAL_HOME, REAL_USER, token, cookieValue, 'dispatch_access=v2.', 'fixture-secret-value-0000', host && host.length > 2 ? host : null].filter(Boolean);
+const banned = [D, path.normalize(D), fs.realpathSync(D), '/var/folders/', '/private/var/', REAL_HOME, REAL_USER, token, cookieValue, 'dispatch_access=v2.', 'fixture-secret-value-0000', 'avatars.githubusercontent.com', host && host.length > 2 ? host : null].filter(Boolean);
 let bad = false;
-for (const n of fs.readdirSync(FIX)) {
+for (const n of fs.readdirSync(FIX, { recursive: true })) {
+  if (!fs.statSync(path.join(FIX, n)).isFile()) continue;     // Provision/ is a folder of other fixtures
   const text = fs.readFileSync(path.join(FIX, n), 'utf8');
   for (const b of banned) if (text.includes(b)) { console.error(`FAIL: ${n} holds a value that must not be in a fixture`); bad = true; }
   if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text)) { console.error(`FAIL: ${n} holds an e-mail address`); bad = true; }

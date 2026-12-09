@@ -232,7 +232,9 @@ fileprivate func shape(_ rows: [ChatRow]) -> [Shape] {
         guard case .tool(let failed) = items[5] else { Issue.record("not a tool item"); return }
         #expect(failed.result?.isError == true);  #expect(failed.result?.i == 8)
         guard case .user(let u) = items[3] else { Issue.record("not a user item"); return }
-        #expect(u.images == ["1796794789259-0-d99807b1.png"]);  #expect(u.files.map(ConvItems.displayName(media:)) == ["q4-notes.txt"])
+        // The media name has the time of the recording: the one PNG of the recorded rows (a new recording changes it).
+        let pngs = rows.flatMap(\.media).filter { $0.hasSuffix(".png") }
+        #expect(pngs.count == 1);  #expect(u.images == pngs);  #expect(u.files.map(ConvItems.displayName(media:)) == ["q4-notes.txt"])
         guard case .work(let n) = items[7] else { Issue.record("not a work item"); return }
         #expect(n.notice && n.title == "Fix login" && n.body == "The build is done." && n.terminalId != nil)
     }
