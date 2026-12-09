@@ -128,8 +128,8 @@ The messages of `scripts/install.sh`, and what to do:
 
 ## Addresses
 
-Use built-in Tailscale or an https address. Plain http works on a home network that you trust, with
-the limits below.
+Use built-in Tailscale (after the first pairing) or an https address. Plain http works on a home
+network that you trust, with the limits below.
 
 The app sends its sign-in (a cookie) with its requests. On plain `http`, the app first asks the
 address to prove that it is your Mac. The Mac proves it with a secret that only your Mac and this
@@ -165,7 +165,10 @@ What the proof does not stop:
 
 So:
 
-1. Do the first pairing at home, or with built-in Tailscale or an `https` address.
+1. The first pairing cannot use built-in Tailscale: the node starts only after a pairing. Do the
+   first pairing at home, or with an `https` address. Away from home, turn on the Tailscale app's
+   VPN for the first pairing (its traffic is encrypted). After the pairing, turn on **Built-in
+   Tailscale** in the app. Then the Tailscale app's VPN is not necessary.
 2. Did you pair on plain `http` on a network that you do not trust? Open **Settings › Devices &
    access** on the Mac. Revoke each device that you do not know.
 3. The pairing screen shows "Not encrypted. Pair only on a network that you trust." under a plain
@@ -233,7 +236,8 @@ in notifications. The text then does not pass through Apple's servers.
 
 There are two ways.
 
-**Built-in Tailscale (the app is its own device on your tailnet).**
+**Built-in Tailscale (the app is its own device on your tailnet).** Turn it on after the first
+pairing. The node starts only after a pairing.
 
 1. Install Go: `brew install go`.
 2. In this folder, run `scripts/build-tailscale.sh`. It takes about one minute. It ends with exit 0
