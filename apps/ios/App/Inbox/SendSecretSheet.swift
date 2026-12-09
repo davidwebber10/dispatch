@@ -66,7 +66,7 @@ extension ClientBox: SecretsAPI {
                 value = ""                       // the value leaves the phone at once
                 request.value = ""
                 made = record
-            } catch DaemonError.http(_, let e) {
+            } catch DaemonError.http(_, let e, _) {
                 request.value = ""
                 error = e
             } catch {

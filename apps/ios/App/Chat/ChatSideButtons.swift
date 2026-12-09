@@ -71,11 +71,11 @@ struct ChatSideButtons: View {
         .onChange(of: model.push.open) { _, open in
             guard let target = open?.target else { return }
             showThreads = false
-            showInbox = { if case .inbox = target { true } else { false } }()
+            // The Inbox opens at the item's page (Task 28), or at the list when the notification names no item.
+            if case .inbox(let item) = target { nav.open(itemId: item ?? "") } else { nav.close() }
             openThread = { if case .thread(let t) = target { t } else { nil } }()
-            if case .inbox(let item?) = target { Task { await inbox.load(); await inbox.open(item) } }
         }
-        .onChange(of: showInbox, initial: true) { _, shown in model.push.inboxShown = shown }
+        .onChange(of: nav.isOpen, initial: true) { _, shown in model.push.inboxShown = shown }
         .onChange(of: openThread?.id, initial: true) { _, id in model.push.threadShown = id }
         .onChange(of: showThreads, initial: true) { _, shown in model.push.threadsSheetShown = shown }
         .onChange(of: inbox.unread) { _, unread in Task { await model.push.badge(unread) } }

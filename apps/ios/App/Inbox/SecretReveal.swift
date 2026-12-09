@@ -149,8 +149,8 @@ struct SystemSecretPasteboard: SecretPasteboard {
         default: state = before == .working ? .hidden : before; return nil
         }
         do { return try await api.secret(dropId) }
-        catch DaemonError.http(status: 410, _) { state = .expired }
-        catch DaemonError.http(status: 404, _) { state = .failed(InboxDetailModel.goneText) }
+        catch DaemonError.http(status: 410, _, _) { state = .expired }
+        catch DaemonError.http(status: 404, _, _) { state = .failed(InboxDetailModel.goneText) }
         catch DaemonError.unreachable { state = .failed("No answer from the Mac. Try again.") }
         catch { state = .failed("The secret could not load. Try again.") }
         return nil

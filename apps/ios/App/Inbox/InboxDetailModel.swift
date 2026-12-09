@@ -41,7 +41,7 @@ import DispatchKit
             }
             drop = fresh
             if phase != .deleted { phase = .ready }
-        } catch DaemonError.http(status: 404, _) {
+        } catch DaemonError.http(status: 404, _, _) {
             if phase != .deleted { phase = .gone }
         } catch {
             if drop == nil { phase = .failed(Self.text(error)) }
@@ -53,7 +53,7 @@ import DispatchKit
         guard phase == .ready || phase == .loading else { return }
         if deleted { phase = .gone; return }
         do { drop = try await api.drop(id); phase = .ready }
-        catch DaemonError.http(status: 404, _) { phase = .gone }
+        catch DaemonError.http(status: 404, _, _) { phase = .gone }
         catch {}
     }
 
@@ -65,13 +65,13 @@ import DispatchKit
             return
         }
         do { try await api.delete(id); phase = .deleted }
-        catch DaemonError.http(status: 404, _) { phase = .deleted }
+        catch DaemonError.http(status: 404, _, _) { phase = .deleted }
         catch { phase = .failed(Self.text(error)) }
     }
 
     private static func text(_ error: Error) -> String {
         switch error {
-        case DaemonError.http(_, let e): e
+        case DaemonError.http(_, let e, _): e
         case DaemonError.unreachable: "No answer from the Mac."
         default: "The item could not load."
         }
