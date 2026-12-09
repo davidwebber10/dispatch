@@ -59,8 +59,10 @@ final class StreamingTests: XCTestCase {
 
     private func frames(_ n: Int) async throws { try await Task.sleep(for: .milliseconds(17 * n)) }
 
-    private func rows(_ r: ClosedRange<Int>) -> [ChatRow] {
-        r.map { ChatRow(i: $0, kind: .unii, text: "Reply \($0): the menu is done and the tests pass.", size: 40, project: nil, ref: nil, media: [],
+    /// `long`: replies of four lines, so the tail is more than `ScrollRule.olderLead` high.
+    private func rows(_ r: ClosedRange<Int>, long: Bool = false) -> [ChatRow] {
+        let tail = long ? String(repeating: " The menu is done, the tests pass, and the note is written.", count: 4) : ""
+        return r.map { ChatRow(i: $0, kind: .unii, text: "Reply \($0): the menu is done and the tests pass." + tail, size: 40, project: nil, ref: nil, media: [],
                         createdAt: 1_796_810_400_000 + Int64($0) * 1000, isError: nil, projectName: nil, clientId: nil) }
     }
 
@@ -97,7 +99,7 @@ final class StreamingTests: XCTestCase {
     }
 
     func testOlderRowsDoNotMoveTheRowsOnScreen() async throws {
-        let (c, store, _) = try await controllerInWindow(rows: rows(61...120), older: rows(1...60))
+        let (c, store, _) = try await controllerInWindow(rows: rows(61...120, long: true), older: rows(1...60))
         XCTAssertTrue(store.hasMore)
         let cv = c.collectionView!
         cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false)

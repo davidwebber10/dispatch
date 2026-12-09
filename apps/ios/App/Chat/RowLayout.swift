@@ -23,6 +23,10 @@ struct RowLayout: @unchecked Sendable {
         case live(LiveLayout)
         /// The row of a run of tool calls (Task 19). Its height does not change between running and done.
         case fold(FoldLayout)
+        /// One call of an open fold, on the rail (Task 20); a lone result is a step row with no shelf.
+        case step(StepLayout)
+        /// The open body of a step: its tabs and its view (Task 21).
+        case shelf(ShelfLayout)
     }
 
     static let empty = RowLayout(height: 0, body: .empty)
@@ -187,4 +191,31 @@ struct FoldLayout {
         return ceil(max(font.lineHeight, font.pointSize * (Theme.Text.foldLine.line ?? 1)))
     }
     static var height: CGFloat { Theme.Metric.foldPaddingV * 2 + lineHeight + Theme.Metric.foldMetaTop + secondLine }
+}
+
+/// A step row (screen 15): one call of an open fold, 38 pt high. Whether it is open and the time of a call
+/// that runs come from the controller when the cell is filled (they are not in the node).
+struct StepLayout {
+    /// The id of the call ("chat:t<i>"); nil for a lone result (no shelf, no tap).
+    var callID: String?
+    var view: CallView
+    var rail: RailPart
+    /// The title: "<server> · " in `dim` regular before the action of an MCP call.
+    var title: NSAttributedString
+    /// The summary line: the error line of a failed call, else the summary.
+    var summary: String?
+
+    static func make(callID: String?, view: CallView, rail: RailPart) -> StepLayout {
+        let font = Theme.Font.stepTitle()
+        let title = NSMutableAttributedString()
+        if let server = view.server {
+            let regular = Theme.Text.stepServer.font()
+            title.append(NSAttributedString(string: "\(server) \u{00B7} ", attributes: [.font: regular, .foregroundColor: Theme.Color.dim]))
+        }
+        title.append(NSAttributedString(string: view.title, attributes: [.font: font, .foregroundColor: Theme.Color.body, .kern: -0.01 * font.pointSize]))
+        let summary = view.error ?? view.summary
+        // One line: the first line of a summary that has more (a command of many lines).
+        let line = summary.map { s in s.split(whereSeparator: \.isNewline).first.map(String.init) ?? s }
+        return StepLayout(callID: callID, view: view, rail: rail, title: title, summary: line.map { String($0.prefix(400)) })
+    }
 }

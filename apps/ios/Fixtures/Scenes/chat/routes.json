@@ -41,5 +41,13 @@
       "live": null,
       "defaults": null
     }
-  }
+  },
+  "GET /api/endless/search": {
+    "status": 200,
+    "body": {
+      "results": []
+    }
+  },
+  "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
+  "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json"
 }

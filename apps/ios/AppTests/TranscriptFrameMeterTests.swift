@@ -94,14 +94,15 @@ final class TranscriptFrameMeterTests: XCTestCase {
         let seconds = CACurrentMediaTime() - began
         print("FrameMeter 2000 rows preload=\(preload): frames=\(meter.total) long=\(meter.long) worstMs=\(Int(meter.worstMs)) seconds=\(String(format: "%.1f", seconds)) rows=\(c.store.rows.count) first=\(c.store.rows.first?.i ?? -1)")
         for r in c.renderTimes where r.buildMs + r.measureMs + r.applyMs > 8 {
-            print(String(format: "render rows=%d measured=%d build=%.1f measure=%.1f apply=%.1f", r.rows, r.measured, r.buildMs, r.measureMs, r.applyMs))
+            print(String(format: "render rows=%d measured=%d build=%.1f measure=%.1f apply=%.1f prepared=%d", r.rows, r.measured, r.buildMs, r.measureMs, r.applyMs, r.prepared ? 1 : 0))
         }
         XCTAssertEqual(c.store.rows.first?.i, 1, "the scroll reached the first row")
         if preload {
             XCTAssertLessThanOrEqual(meter.long, 2)
         } else {
-            // Known: each page of older rows costs one snapshot apply of each id and a layout on the main thread
-            // (about 8 ms at 1,000 rows). Measured 4 to 15 long frames in 27 s at 5,000 pt/s; 0 with the rows loaded.
+            // A page of older rows is 200 rows, asked for 2,500 pt before the top, and inserted before the first row
+            // (no whole new snapshot). Measured 1 to 3 long frames in 10 runs (worst 33 to 38 ms; before: 1 to 10);
+            // the long frame left is the first page's apply. 0 with the rows loaded.
             XCTExpectFailure("A page of older rows can give a long frame (the snapshot apply on the main thread).", strict: false) {
                 XCTAssertLessThanOrEqual(meter.long, 2)
             }

@@ -95,12 +95,28 @@ enum Theme {
         static let foldLineLive = TextStyle(size: 15.5, weight: .medium, line: 22/15.5)
         static let foldMeta = TextStyle(size: 12, weight: .regular, mono: true)
         static let stepTitle = TextStyle(size: 14.5, weight: .medium)
+        /// The tool server before the action of an MCP step (`.tt small`: 400 14.5px, `dim`).
+        static let stepServer = TextStyle(size: 14.5, weight: .regular)
         static let stepArgs = TextStyle(size: 12.5, weight: .regular, mono: true)
         static let chip = TextStyle(size: 12, weight: .medium, mono: true)
         static let shelfTab = TextStyle(size: 13, weight: .regular)
         static let shelfTabOn = TextStyle(size: 13, weight: .semibold)
         static let shelfText = TextStyle(size: 12.5, weight: .regular, mono: true, line: 1.6)
         static let diffHeader = TextStyle(size: 12, weight: .regular, mono: true)
+        /// The plan of a TodoWrite shelf (TodoView.tsx: 12.5, the entry in progress semibold).
+        static let shelfTodo = TextStyle(size: 12.5, weight: .regular)
+        static let shelfTodoActive = TextStyle(size: 12.5, weight: .semibold)
+        /// The facts of a web shelf (WebView.tsx): the URL (500 12 mono), the query (500 12.5), the prompt (12).
+        static let shelfURL = TextStyle(size: 12, weight: .medium, mono: true)
+        static let shelfQuery = TextStyle(size: 12.5, weight: .medium)
+        static let shelfPrompt = TextStyle(size: 12, weight: .regular)
+        /// "View file" in the tabs of a shelf (`.shelf .tabs a`: 500 13px).
+        static let shelfViewFile = TextStyle(size: 13, weight: .medium)
+        /// A hit of Chat search: the snippet and the line under it (the kind and the date).
+        static let searchSnippet = TextStyle(size: 15, weight: .regular)
+        static let searchMeta = TextStyle(size: 12, weight: .regular)
+        /// "Back to latest" over the composer while Chat shows a window of a search jump.
+        static let latestPill = TextStyle(size: 14, weight: .medium)
         static let placeholder = TextStyle(size: 17, weight: .regular)
         static let modelPill = TextStyle(size: 14, weight: .medium)
         static let sheetTitle = TextStyle(size: 24, weight: .bold)
@@ -168,6 +184,13 @@ enum Theme {
         static func shelfTabOn() -> UIFont { Text.shelfTabOn.font() }
         static func shelfText() -> UIFont { Text.shelfText.font() }
         static func diffHeader() -> UIFont { Text.diffHeader.font() }
+        static func shelfTodo() -> UIFont { Text.shelfTodo.font() }
+        static func shelfTodoActive() -> UIFont { Text.shelfTodoActive.font() }
+        static func shelfURL() -> UIFont { Text.shelfURL.font() }
+        static func shelfQuery() -> UIFont { Text.shelfQuery.font() }
+        static func shelfPrompt() -> UIFont { Text.shelfPrompt.font() }
+        static func shelfViewFile() -> UIFont { Text.shelfViewFile.font() }
+        static func latestPill() -> UIFont { Text.latestPill.font() }
         static func placeholder() -> UIFont { Text.placeholder.font() }
         static func modelPill() -> UIFont { Text.modelPill.font() }
         static func sheetTitle() -> UIFont { Text.sheetTitle.font() }
@@ -251,6 +274,8 @@ enum Theme {
         static let transcriptBottom: CGFloat = 16
         /// The round button that goes back to the newest row sits this far over the composer.
         static let latestButtonGap: CGFloat = 12
+        static let latestPillHeight: CGFloat = 36
+        static let latestPillPaddingH: CGFloat = 16
         /// A fold row reaches 4 pt into the gap above and below it (`.fold` margin -4px).
         static let foldOutset: CGFloat = 4
         /// An image of a message: a tile of this size, and the gap between tiles and chips.
@@ -316,12 +341,18 @@ enum Theme {
         static let stepIconBoxWidth: CGFloat = 20
         static let stepIconBoxHeight: CGFloat = 24
         static let stepIcon: CGFloat = 16
+        /// The ring in the icon box of a step that runs (the web client's spinner at 80% of the icon).
+        static let stepSpinner: CGFloat = 13
         static let railX: CGFloat = 29.25
         static let railWidth: CGFloat = 1.5
         static let railGap: CGFloat = 2
         /// A fraction of the row width.
         static let stepTitleMax: CGFloat = 0.6
         static let chipGap: CGFloat = 8
+        /// The steps of an open fold start 12 pt into the gap under the fold row (`.strip` margin-top -12),
+        /// with 2 pt of padding over the first step and under the last one.
+        static let stripPull: CGFloat = 12
+        static let stripPadding: CGFloat = 2
 
         // Shelf
         static let shelfTop: CGFloat = 2
@@ -338,6 +369,14 @@ enum Theme {
         static let diffHeaderTop: CGFloat = 9
         static let diffHeaderH: CGFloat = 13
         static let diffHeaderBottom: CGFloat = 7
+        /// The tab bar (`.shelf .tabs`: padding 6 8 0, gap 2) and "View file" (icon 14, gap 5).
+        static let shelfTabBarTop: CGFloat = 6
+        static let shelfTabBarLeading: CGFloat = 8
+        static let shelfTabGap: CGFloat = 2
+        static let shelfViewFileIcon: CGFloat = 14
+        static let shelfViewFileGap: CGFloat = 5
+        /// The gap between the facts of a web or query shelf (WebView.tsx gap 8).
+        static let shelfFactGap: CGFloat = 8
 
         // Composer
         static let composerInset: CGFloat = 12

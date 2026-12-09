@@ -14,6 +14,9 @@ final class TranscriptLayout: UICollectionViewLayout {
     private var total: CGFloat = 0
     /// Empty space over the first row when the rows are shorter than the view.
     private(set) var topFill: CGFloat = 0
+    /// A fill over the first row that a short list keeps after a tap opened a fold or a step, so the row under
+    /// the finger stays where it was (the rows that came grow down, not up). 0: none.
+    var floorFill: CGFloat = 0
     private var builtFor = CGSize.zero
 
     /// All rows: their heights, and the gap before each.
@@ -32,7 +35,7 @@ final class TranscriptLayout: UICollectionViewLayout {
         heights[index] = h
         rebuild(from: index)
         let oldFill = topFill
-        if let cv = collectionView { topFill = max(0, visibleHeight(cv) - total) }
+        if let cv = collectionView { topFill = max(0, visibleHeight(cv) - total, floorFill) }
         // A short list sits at the bottom of the view: when its fill changes, each row moves.
         if topFill != oldFill { invalidateLayout(); return }
         let ctx = UICollectionViewLayoutInvalidationContext()
@@ -64,8 +67,11 @@ final class TranscriptLayout: UICollectionViewLayout {
         super.prepare()
         guard let cv = collectionView else { return }
         builtFor = cv.bounds.size
-        topFill = max(0, visibleHeight(cv) - total)
+        topFill = max(0, visibleHeight(cv) - total, floorFill)
     }
+
+    /// The fill that a short list has with no floor.
+    var naturalFill: CGFloat { collectionView.map { max(0, visibleHeight($0) - total) } ?? 0 }
 
     override var collectionViewContentSize: CGSize {
         CGSize(width: collectionView?.bounds.width ?? 0, height: total + topFill)

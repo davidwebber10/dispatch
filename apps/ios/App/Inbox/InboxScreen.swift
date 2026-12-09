@@ -24,8 +24,7 @@ struct InboxScreen: View {
                 chips
                 list
             }
-            .padding(.top, Theme.Metric.statusBarHeight)
-            .ignoresSafeArea(edges: .top)
+            // The top bar starts at the real safe area (the status bar of this phone), not at the mockup's 58.
             // The fade and the button sit on the screen's edge, not on the safe area (`.fab` bottom 34).
             VStack(spacing: 0) {
                 Spacer(minLength: 0)

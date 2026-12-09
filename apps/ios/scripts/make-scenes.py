@@ -41,9 +41,9 @@ class Rows:
     def reply(self, text):
         return self.add("unii", text)
 
-    def tool(self, name, inp, out=None, error=False):
+    def tool(self, name, inp, out=None, error=False, project=None):
         ref = "toolu_scene_%d" % self.i
-        self.add("tool", "%s %s" % (name, json.dumps(inp, separators=(",", ":"))), ref=ref)
+        self.add("tool", "%s %s" % (name, json.dumps(inp, separators=(",", ":"))), ref=ref, project=project)
         if out is not None:
             extra = {"ref": ref}
             if error:
@@ -58,23 +58,36 @@ def lines(n, word="line"):
 REPO = "/Users/owner/Sites/dispatch/packages/web/src/components"
 
 
+SEARCH_OLD = "\n".join(['<li key={o.value} role="option">', '  <span>{o.label}</span>', '  {o.hint && <Hint text={o.hint} />}'])
+SEARCH_NEW = "\n".join(['<li key={o.value} role="option">', '  <span className="row">', '    <span>{o.label}</span>',
+                        '    {o.meta && <Meta text={o.meta} />}', '  </span>', '  {o.hint && <Hint text={o.hint} />}',
+                        '  {o.usage !== undefined && (', '    <span className="usage" data-hot={o.usage >= 95}>', '      {o.usage}%',
+                        '    </span>', '  )}', '</li>'])
+TEST_FAIL = ("Exit code 1\nFAIL SearchSelect.test.tsx\n  \u00d7 draws a row with a label and a hint\n    expected 2 children, received 3\n\n"
+             " Tests  1 failed | 61 passed (62)\n  Time  4.31s")
+
+
 def seven_steps(r, running=False):
-    """The fold of screens 1 and 14: two reads, one search, two edits (+12 -3, +4 -1), two runs of the menu tests.
+    """The fold of screens 1 and 14 to 17: two reads, one search, two edits (+12 -3, +4 -1), two runs of the menu tests.
     `running`: screen 12, the first five steps and a test run that has no result yet (6 steps)."""
     r.tool("Read", {"file_path": REPO + "/common/SearchSelect.tsx"}, lines(229))
-    r.tool("Read", {"file_path": REPO + "/NewThreadModal.tsx"}, lines(140))
-    r.tool("Grep", {"pattern": "useUsageLimits", "path": REPO}, lines(14, REPO + "/a.tsx:"))
-    r.tool("Edit", {"file_path": REPO + "/common/SearchSelect.tsx", "old_string": "a\nb\nc",
-                    "new_string": "\n".join("n%d" % k for k in range(12))}, "The file was updated.")
-    r.tool("Edit", {"file_path": REPO + "/NewThreadModal.tsx", "old_string": "x", "new_string": "w\nx\ny\nz"},
-           "The file was updated.")
+    r.tool("Read", {"file_path": REPO + "/sidebar/NewThreadModal.tsx"}, lines(809))
+    r.tool("Grep", {"pattern": "useUsageLimits", "path": "/Users/owner/Sites/dispatch/packages/web/src"}, lines(14, REPO + "/a.tsx:"))
+    # The edit has the project of the turn: its shelf offers "View file" (screen 17).
+    r.tool("Edit", {"file_path": REPO + "/common/SearchSelect.tsx", "old_string": SEARCH_OLD, "new_string": SEARCH_NEW}, "The file was updated.",
+           project="dispatch")
     test = {"command": "pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/NewThreadModal.test.tsx",
             "description": "Run the menu tests"}
     if running:
+        r.tool("Edit", {"file_path": REPO + "/sidebar/NewThreadModal.tsx", "old_string": "x", "new_string": "w\nx\ny\nz"},
+               "The file was updated.")
         # Screen 12 names the command of the run that goes on (a call with no description).
         r.tool("Bash", {"command": test["command"]})
         return
-    r.tool("Bash", test, "Exit code 1\nFAIL src/components/common/SearchSelect.test.tsx > keeps the old label", error=True)
+    # The order of screen 15: the first run fails, the second edit fixes it, the second run passes.
+    r.tool("Bash", test, TEST_FAIL, error=True)
+    r.tool("Edit", {"file_path": REPO + "/sidebar/NewThreadModal.tsx", "old_string": "x", "new_string": "w\nx\ny\nz"},
+           "The file was updated.")
     r.tool("Bash", test, lines(62, "ok"))
 
 
@@ -181,6 +194,39 @@ def streaming():
     return rows, events
 
 
+def fold_grow():
+    """The fold of screen 12 (6 steps, the last one runs); 4 s after the start the run ends and 3 more calls come."""
+    rows = fold_rows(False)
+    run = rows[-1]
+    nxt = Rows(run["i"] + 1, run["createdAt"] + 4000)
+    nxt.add("echo", lines(62, "ok"), ref=run["ref"])
+    nxt.tool("Read", {"file_path": REPO + "/common/SearchSelect.test.tsx"}, lines(88))
+    nxt.tool("Grep", {"pattern": "usage", "path": REPO}, lines(6, REPO + "/b.tsx:"))
+    nxt.tool("Bash", {"command": "pnpm tsc --noEmit", "description": "Check the types"}, "")
+    events = [json.dumps({"type": "endless:delta", "kind": "thinking", "_afterMs": 100,
+                          "text": "The tests run. When they pass, read the test file, look for the other uses of the usage figure, and check the types."})]
+    events += [json.dumps({"type": "endless:message", "message": m, "_afterMs": 4000 if k == 0 else 150}) for k, m in enumerate(nxt.rows)]
+    return rows, events
+
+
+def fold_200():
+    """One fold of 200 calls (Task 35): reads, searches, edits and runs in turn, then the reply."""
+    r = Rows(1)
+    r.user("Port the tool call tests to the phone.")
+    for k in range(200):
+        m = k % 4
+        if m == 0:
+            r.tool("Read", {"file_path": REPO + "/common/File%d.tsx" % k}, lines(40 + k))
+        elif m == 1:
+            r.tool("Grep", {"pattern": "needle%d" % k, "path": REPO}, lines(k % 9 + 1, REPO + "/a.tsx:"))
+        elif m == 2:
+            r.tool("Edit", {"file_path": REPO + "/common/File%d.tsx" % k, "old_string": "a", "new_string": "a\nb"}, "The file was updated.")
+        else:
+            r.tool("Bash", {"command": "pnpm vitest run src/File%d.test.tsx" % k, "description": "Run test %d" % k}, lines(12, "ok"))
+    r.reply("Done. The 200 steps ran.")
+    return r.rows
+
+
 def main():
     media = {
         "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
@@ -191,11 +237,24 @@ def main():
     # The composer's sheet (Task 25): accounts.json and usage-summary.json are kept by hand in the chat scene.
     sheet = {"GET /api/accounts": "accounts.json", "GET /api/usage-limits/summary": "usage-summary.json",
              "GET /api/codex/model-efforts": {"status": 200, "body": {"live": None, "defaults": None}}}
-    write("chat", chat_rows(), routes_extra={**media, **sheet}, files_extra=files)
+    # Search (Task 22): "pair" has one hit at i 3; a jump there answers a window of the first 11 rows, with rows after it.
+    chat = chat_rows()
+    search = {"GET /api/endless/search": {"status": 200, "body": {"results": []}},
+              "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
+              "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json"}
+    hit = {"i": 3, "kind": "unii", "project": None, "createdAt": chat[3]["createdAt"], "projectName": None,
+           "snippet": "Make a \u0002pair\u0003ing code on the Mac."}
+    files["search-pair.json"] = json.dumps({"results": [hit]}, indent=1).encode()
+    files["messages-around-3.json"] = json.dumps({"messages": chat[:11], "hasMore": False, "hasMoreAfter": True}, indent=1).encode()
+    write("chat", chat, routes_extra={**media, **sheet, **search}, files_extra=files)
     rows, events = streaming()
     write("streaming", rows, turn="running", events=events)
     write("fold-done", fold_rows(True))
     write("fold-running", fold_rows(False), turn="running")
+    write("fold-open", fold_rows(True))
+    rows, events = fold_grow()
+    write("fold-grow", rows, turn="running", events=events)
+    write("fold-200", fold_200())
 
 
 if __name__ == "__main__":

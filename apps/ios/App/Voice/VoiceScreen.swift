@@ -11,6 +11,11 @@ struct VoiceScreen: View {
     private var session: VoiceSession { voice.session }
 
     var body: some View {
+        // The close button sits under the real status bar of this phone (the safe area), not under the mockup's 58.
+        GeometryReader { geo in screen(top: geo.safeAreaInsets.top) }
+    }
+
+    private func screen(top: CGFloat) -> some View {
         ZStack(alignment: .top) {
             background
             VStack(spacing: 0) {
@@ -22,7 +27,7 @@ struct VoiceScreen: View {
                         .accessibilityIdentifier("voice-close")
                     Spacer(minLength: 0)
                 }
-                .padding(.top, Theme.Metric.statusBarHeight + VoiceTheme.closeTop)
+                .padding(.top, top + VoiceTheme.closeTop)
                 .padding(.leading, VoiceTheme.closeLeading)
 
                 OrbView(state: session.state)
