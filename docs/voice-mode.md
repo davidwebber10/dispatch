@@ -145,8 +145,10 @@ A pipeline call (`voice/pipeline/`):
   voice as PCM16 24 kHz, and `clear`.
 
 Keys: each key is the NAME of a secret, read at the start of a call. A key goes in a request header
-of the vendor only: never into a URL, an answer, an event or a log line. A pipeline provider whose
-speech key or speech-to-text key has no value shows "Needs key" and cannot be picked (409 `no_key`).
+of the vendor only: never into a URL, an answer, an event or a log line. A provider whose speech key or
+speech-to-text key has no value shows "Add a key" with the reason. It can still be picked (2026-12-08,
+owner: "selectable but show a clear add a key state"); when it is the picked one, a line says "<provider>
+needs a key before Talk works". Only a call refuses, at its start: 409 `no_key` with the provider.
 
 Voices: `GET /api/voice/voices?provider=` (Cartesia and ElevenLabs from their APIs, kept an hour;
 Deepgram Aura-2 and the OpenAI voices from curated lists), `POST /api/voice/preview` (a short WAV,
@@ -170,6 +172,50 @@ parts with keys were measured with the built modules (speech clips made with `sa
 So with OpenAI speech-to-text the first sentence is ready 1.3 to 1.5 s after the owner stops, before
 the speech vendor starts. The vendors state 0.1 to 0.3 s to the first audio. Deepgram's own
 speech-to-text should end the turn sooner; that is not measured.
+
+On 2026-12-08 Doppler (`dispatch` prd and ls, `example-project` all configs) still had no Cartesia,
+ElevenLabs or Deepgram key, so these three providers are still not tested end to end.
+
+## Echo and barge-in (4.18.0)
+
+The browser asks for echo cancellation, but it is not sure: a speaker at full volume, a phone on the
+table, or audio that a pipeline plays through WebAudio, which some browsers do not cancel. Then the
+speech-to-text model writes the voice's own words as the owner's. A test showed the harm: the voice
+asked "Push the branch now? Say yes to go.", its own "yes" came back, and the risky message went.
+
+- **The echo guard** (`voice/echo.ts`, in the session for every provider and target). An utterance
+  that began while the voice spoke, or 1.2 s after, and that is made of the voice's words of the last
+  15 s, is its echo. The session drops it before it reaches the yes gate, the echo hold, a card pick
+  or the record. A "no", "wait" or "stop" is never an echo: to lose a real one would let a held
+  message go. The providers give the voice's words as it speaks them (`assistant_text`).
+- **Pipeline barge-in: duck, then the words decide** (`voice/pipeline/control.ts`). Sound over the
+  voice ducks it at once (the browser plays it at 0.2). Real words stop it and go to the mind. The
+  voice's own echo, or a filler ("uh-huh", "okay", "got it"), brings it back and starts no reply.
+  Sound with no words (a cough) brings it back 2.5 s after it ends. When the voice is silent and the
+  mind answers, the owner's speech stops the mind at once, as before.
+- **Realtime and GPT-Live** keep the provider's own barge-in (`interrupt_response`). The voice plays
+  from the WebRTC connection, which the browser's echo canceller handles well. If an echo still
+  leaks, the provider can cut the voice off or answer the echo, but the guard keeps the echo out of
+  every decision. Not tested on an iPhone.
+
+## First audio with OpenAI (2026-12-08)
+
+Method: a script streamed speech clips (made with `say`) in real time to the Realtime API over a
+WebSocket, with the real thread prompt (5,590 characters) and its 21 tools from the built core, then
+silence. Four questions in one session (the first turn has no prompt cache), three sessions for each
+setup. Tool calls got an instant fake answer. The time is from the last loud sample of the clip to
+the first audio delta from the server. A WebRTC call in a browser adds a small playback delay.
+
+| Setup | Median | Range | Note |
+|---|---|---|---|
+| `gpt-realtime-2.1`, `server_vad` 300 ms (the default) | 1.56 s | 0.95 to 1.95 s | A direct answer: 0.95 to 1.1 s. A `thread_status` call first: 1.5 to 1.95 s |
+| The same, with a fresh thread state as a conversation item at the start of speech | 1.43 s | 1.07 to 2.51 s | No status calls, but the model time varied. Within the noise: not shipped |
+| `gpt-realtime-2.1`, `server_vad` 200 ms | 1.32 s | 0.85 to 1.92 s | |
+| `gpt-realtime-2.1-mini`, `server_vad` 300 ms | 1.18 s | 0.80 to 1.51 s | The one setup at the 1.2 s mark |
+
+The provider hears the end of speech 0.47 to 0.52 s after the last loud sample (300 ms wait). So the
+model needs 0.5 to 1.5 s of the rest. The default stays the full model (owner decision, 2026-11-28);
+the mini model is in Settings > Voice > Voice model.
 
 ## The hybrid voice (4.17.0)
 
