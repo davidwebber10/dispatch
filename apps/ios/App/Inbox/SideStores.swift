@@ -7,9 +7,11 @@ import DispatchKit
 @MainActor final class SideStores {
     let api = ClientBox()
     let inbox: InboxStore
+    let threads: ThreadsStore
 
     init() {
         inbox = InboxStore(api: api)
+        threads = ThreadsStore(api: api, sleep: { try? await Task.sleep(for: $0) })
     }
 
     /// The client of the moment (ChatSideButtons sets it when Chat shows). A new client (a new pairing)
@@ -17,6 +19,7 @@ import DispatchKit
     func attach(_ client: DaemonClient?) {
         guard api.set(client) else { return }
         inbox.clear()
+        threads.clear()
     }
 
     /// Each event of the socket, after Chat took it.
@@ -25,6 +28,8 @@ import DispatchKit
         case .pluginData:
             let inbox = inbox
             Task { await inbox.apply(event) }
+        case .terminal:
+            threads.apply(event)
         default:
             break
         }
@@ -71,3 +76,9 @@ enum SceneClock {
     }
 }
 
+extension ClientBox: ThreadsAPI {
+    func projects() async throws -> ProjectsPage { try await client().projects() }
+    func bell(_ id: String) async throws -> Bool { try await client().bell(id) }
+    func setBell(_ id: String, on: Bool) async throws { try await client().setBell(id, on: on) }
+    func archive(_ id: String) async throws { try await client().archive(id) }
+}

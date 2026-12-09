@@ -2,13 +2,16 @@ import SwiftUI
 import DispatchKit
 
 /// The round buttons at the right of the top bar of Chat (screen 1) and what they open:
-/// the Inbox (`tray`, the unread count; Task 27). ChatScreen draws this layer over the conversation.
+/// the Threads sheet (`treeStructure`, the count that needs you; Task 30) and the Inbox (`tray`, the unread count; Task 27). ChatScreen draws this layer over the conversation.
 struct ChatSideButtons: View {
     let model: AppModel
     @State private var showInbox = false
     @State private var showUpdate = false
+    @State private var showThreads = false
+    @State private var openThread: PaneThread?
 
     private var inbox: InboxStore { model.side.inbox }
+    private var threads: ThreadsStore { model.side.threads }
     /// Off only when the Mac answered and has no `inbox-v1`; with no answer yet the button works.
     private var inboxOn: Bool { model.facts.map { $0.has(.inbox) } ?? true }
 
@@ -17,6 +20,7 @@ struct ChatSideButtons: View {
             VStack(spacing: 0) {
                 HStack(spacing: Theme.Metric.roundButtonGap) {
                     Spacer(minLength: 0)
+                    threadsButton
                     inboxButton
                 }
                 .padding(.trailing, Theme.Metric.topBarTrailing)
@@ -31,21 +35,54 @@ struct ChatSideButtons: View {
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
+            BottomSheet(isPresented: $showThreads) {
+                ThreadsSheet(store: threads) { t in
+                    showThreads = false
+                    openThread = t
+                }
+            }
+            .zIndex(2)
         }
         .animation(.snappy(duration: 0.3), value: showInbox)
+        .fullScreenCover(item: $openThread) { t in
+            ThreadWebScreen(model: model, thread: t) { openThread = nil }
+                .preferredColorScheme(.dark)
+        }
         .task(id: model.client.map(ObjectIdentifier.init)) {
             model.side.attach(model.client)
-            if model.client != nil { await inbox.refreshUnread() }
+            if model.client != nil {
+                async let unread: Void = inbox.refreshUnread()
+                async let listed: Void = threads.load()
+                _ = await (unread, listed)
+            }
         }
         .onChange(of: model.link) { _, link in
             // Events were lost while the link was down: the count again.
-            if link == .open { Task { await inbox.refreshUnread() } }
+            if link == .open { Task { await inbox.refreshUnread(); await threads.load() } }
         }
         .alert(updateText, isPresented: $showUpdate) { Button("OK", role: .cancel) {} }
         #if DEBUG
-        // A screen check opens the Inbox at launch: `-open inbox`.
-        .onAppear { if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-open"), ProcessInfo.processInfo.arguments.dropFirst(i + 1).first == "inbox" { showInbox = true } }
+        // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`.
+        .onAppear {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-open"), let what = args.dropFirst(i + 1).first else { return }
+            if what == "inbox" { showInbox = true }
+            if what == "threads" { showThreads = true }
+        }
         #endif
+    }
+
+    private var threadsButton: some View {
+        Button { showThreads = true } label: {
+            RoundIcon(icon: .treeStructure)
+                .overlay(alignment: .topTrailing) {
+                    if threads.needsYou > 0 { CountBadge(count: threads.needsYou, quiet: true).accessibilityIdentifier("threads-badge") }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Threads")
+        .accessibilityValue(threads.needsYou > 0 ? "\(threads.needsYou) need you" : "")
+        .accessibilityIdentifier("threads-button")
     }
 
     private var inboxButton: some View {

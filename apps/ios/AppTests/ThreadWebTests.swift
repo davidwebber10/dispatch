@@ -1,0 +1,65 @@
+import XCTest
+import WebKit
+import DispatchKit
+@testable import DispatchApp
+
+/// The one web view of the app: one cookie, for the Mac's host only, in a store that is not kept.
+@MainActor
+final class ThreadWebTests: XCTestCase {
+    private let A = DaemonAddress("http://mini.tail1a2b.ts.net:3456")!
+
+    /// The cookies of a web view's store, after the cookie that `makeWebView` set arrived there (2 s at most).
+    private func cookies(_ web: WKWebView, atLeast n: Int = 1) async -> [HTTPCookie] {
+        var all: [HTTPCookie] = []
+        for _ in 0..<40 {
+            all = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
+            if all.count >= n { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return all
+    }
+
+    func testTheWebViewHasOneCookieForTheMacOnly() async {
+        let s = ThreadWebScreen.makeWebView(address: A, credential: "v2.dev-1.sig", proxy: nil)
+        let cookies = await cookies(s)
+        XCTAssertEqual(cookies.map(\.name), ["dispatch_access"]);  XCTAssertEqual(cookies[0].domain, "mini.tail1a2b.ts.net");  XCTAssertFalse(s.configuration.websiteDataStore.isPersistent)
+        XCTAssertEqual(cookies[0].value, "v2.dev-1.sig");  XCTAssertEqual(cookies[0].path, "/");  XCTAssertFalse(cookies[0].isSecure)
+    }
+
+    func testAnHTTPSAddressGivesASecureCookie() async {
+        let c = ThreadWebScreen.accessCookie(address: DaemonAddress("https://mini.tail1a2b.ts.net")!, value: "v2.dev-1.sig")
+        XCTAssertEqual(c?.isSecure, true);  XCTAssertEqual(c?.domain, "mini.tail1a2b.ts.net")
+        // `prepare` (what the screen uses) returns after the store has the cookie: no wait here.
+        let s = await ThreadWebScreen.prepare(address: DaemonAddress("https://mini.tail1a2b.ts.net")!, credential: "v2.dev-1.sig", proxy: nil)
+        let cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
+        XCTAssertEqual(cookies.count, 1);  XCTAssertTrue(cookies[0].isSecure)
+    }
+
+    func testNoCredentialGivesNoCookie() async {
+        let s = await ThreadWebScreen.prepare(address: A, credential: nil, proxy: nil)
+        let cookies = await s.configuration.websiteDataStore.httpCookieStore.allCookies()
+        XCTAssertTrue(cookies.isEmpty)
+    }
+
+    func testEachWebViewHasItsOwnStore() {
+        let a = ThreadWebScreen.makeWebView(address: A, credential: "x", proxy: nil), b = ThreadWebScreen.makeWebView(address: A, credential: "x", proxy: nil)
+        XCTAssertFalse(a.configuration.websiteDataStore === WKWebsiteDataStore.default())
+        XCTAssertFalse(a.configuration.websiteDataStore === b.configuration.websiteDataStore)
+    }
+
+    func testAnotherHostIsRefused() {
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://example.com/x")!, address: A), .openInSafari)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3456/p/s1/t1")!, address: A), .allow)
+    }
+
+    func testTheOriginMustMatch() {
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3457/x")!, address: A), .openInSafari)        // another port
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net:3456/x")!, address: A), .openInSafari)       // another scheme
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net.evil.com:3456/x")!, address: A), .openInSafari)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://MINI.tail1a2b.ts.net:3456/p/s1/t/t1")!, address: A), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net/x")!, address: DaemonAddress("https://mini.tail1a2b.ts.net:443")!), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "file:///etc/hosts")!, address: A), .refuse)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "javascript:alert(1)")!, address: A), .refuse)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "about:blank")!, address: A), .allow)
+    }
+}

@@ -6,6 +6,7 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` (no credential,
 - revoked: whoami answers {"kind":"owner"} with no deviceId: the Mac revoked this iPhone.
 - chat: a paired Mac ("Mac mini", Dispatch 4.22.0) with the recorded rows (screen 10 with the sheet open).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
+- threads: screen 8, five threads of Chat (bells on for two) and one thread of the owner with no bell (not listed). `-open threads` opens the sheet.
 
 The JSON files are copies of DispatchKit/Tests/DispatchKitTests/Fixtures (recorded), but for
 whoami, host-context, update and tailscale, which are by hand.
