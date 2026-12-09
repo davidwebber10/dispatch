@@ -43,9 +43,9 @@ export function SignInFlowBody({ flow, account, onDone, onCancel }: {
   return <ClaudeLogin autoStart onDone={onDone} buttonLabel="Sign in" />;
 }
 
-/** A sign-in finished: the accounts load again, and every signed-out card of that account hears it. */
+/** A sign-in finished: the accounts load again (not `load`, which keeps a list it has), and every signed-out card of that account hears it. */
 export function noteSignedIn(provider: string, accountId: string | undefined): void {
-  void useAccounts.getState().load();
+  void useAccounts.getState().reload();
   useSignInRecovered.getState().mark(provider, accountId);
 }
 

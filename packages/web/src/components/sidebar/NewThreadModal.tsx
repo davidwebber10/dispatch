@@ -25,7 +25,7 @@ import { can } from '../../lib/profile';
 import { hostCopy } from '../../lib/hostCopy';
 import { useNavigation } from '../../stores/navigation';
 import { useUsageLimits } from '../../stores/usageLimits';
-import { usageAccessOf, canAddAccount } from '../../stores/accounts';
+import { usageAccessOf, canAddAccount, useAccounts } from '../../stores/accounts';
 import { accountProviderOfType } from '../../lib/accountProviders';
 import { useNow } from '../../hooks/useNow';
 import { accountUsageMeta } from './accountUsageMeta';
@@ -202,6 +202,12 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     void store.refreshFor(spec.type);
   }, [spec.type, accountProvider, hasAccountRow]);
 
+  /**
+   * The accounts changed here (an add, a finished sign-in): the shared list loads again too (review A3),
+   * so the thread menu's "Switch account…" and a signed-out card know the new account at once.
+   */
+  const accountsChanged = () => { void useAccounts.getState().reload(); };
+
   /** After a Claude login finished: reload the list and pick the account that was not there before. */
   async function accountAdded() {
     const before = new Set(accountList.map((a) => a.id));
@@ -209,6 +215,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     try {
       const v = await api.getAccounts();
       setAccounts(v);
+      accountsChanged();
       const fresh = accountProvider ? v[accountProvider]?.find((a) => !before.has(a.id)) : undefined;
       if (fresh) setAccountId(fresh.id);
     } catch { /* the list stays as it was; the account is still in Settings → Accounts */ }
@@ -225,6 +232,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setAccountError(null);
     try {
       const a = await api.accountsAddCodex(accountLabel.trim());
+      accountsChanged();
       setCodexSignIn(a.id);
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : 'Could not add the Codex account.');
@@ -244,6 +252,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setAccountError(null);
     try {
       const a = await api.accountsAdd('grok', accountLabel.trim());
+      accountsChanged();
       try { setAccounts(await api.getAccounts()); } catch { /* the list stays; Settings → Accounts has it */ }
       setAccountId(a.id);
       setAddingAccount(false);
@@ -265,6 +274,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setAccountError(null);
     try {
       const a = await api.accountsAdd('agy', accountLabel.trim());
+      accountsChanged();
       setAgySignIn(a.id);
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : 'Could not add the Antigravity account.');
@@ -276,13 +286,13 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   async function agySignInEnded(id: string) {
     setAgySignIn(null);
     setAddingAccount(false);
-    try { setAccounts(await api.getAccounts()); setAccountId(id); } catch { /* the list stays; Settings → Accounts has it */ }
+    try { setAccounts(await api.getAccounts()); setAccountId(id); accountsChanged(); } catch { /* the list stays; Settings → Accounts has it */ }
   }
   /** A Codex sign-in ended (done or cancelled): reload the list and keep that account picked. */
   async function codexSignInEnded(id: string) {
     setCodexSignIn(null);
     setAddingAccount(false);
-    try { setAccounts(await api.getAccounts()); setAccountId(id); } catch { /* the list stays; Settings → Accounts has it */ }
+    try { setAccounts(await api.getAccounts()); setAccountId(id); accountsChanged(); } catch { /* the list stays; Settings → Accounts has it */ }
   }
   const statusFor = useCallback(
     (p: ProviderName | null) => (p === null ? null : providers?.find((s) => s.name === p) ?? null),

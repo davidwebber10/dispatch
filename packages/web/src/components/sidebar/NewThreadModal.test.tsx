@@ -6,6 +6,7 @@ import { useTabs } from '../../stores/tabs';
 import { codexLoginTiming } from '../settings/CodexLogin';
 import { pickOption, selectedText } from '../../test/select';
 import { useUsageLimits } from '../../stores/usageLimits';
+import { useAccounts } from '../../stores/accounts';
 import { act } from '@testing-library/react';
 
 vi.mock('../../api/client', () => ({
@@ -745,6 +746,20 @@ describe('NewThreadModal accounts', () => {
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 's1'));
     expect(api.accountsAddCodex).not.toHaveBeenCalled();
+  });
+
+  // Review A3 (4.22.0): the shared account list (thread menu, signed-out card) loads again after an add.
+  it('adding a Grok account loads the shared account list again', async () => {
+    useAccounts.setState({ view: withGrok() as any, loading: false });
+    (api.getAccounts as any).mockResolvedValueOnce(withGrok()).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/Add account/);
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(useAccounts.getState().view?.grok?.map((a) => a.id)).toEqual(['cli', 'g2']));
   });
 
   it('a picked Grok account that is not signed in offers its sign-in thread', async () => {

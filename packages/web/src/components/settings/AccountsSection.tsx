@@ -9,7 +9,7 @@ import { CodexLogin } from './CodexLogin';
 import { SettingsPage, SettingsGroup, SettingsRow, SettingsSubPage, StatusMark, Sheet, fieldFor, noteText } from './ui';
 import { useSubPage } from './subPageNav';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { USAGE_ACCESS_TEXT, updatedAgo, usageAccessOf, canAddAccount } from '../../stores/accounts';
+import { USAGE_ACCESS_TEXT, updatedAgo, usageAccessOf, canAddAccount, useAccounts } from '../../stores/accounts';
 import { hostCopy } from '../../lib/hostCopy';
 import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
@@ -81,7 +81,7 @@ export function AccountsSection() {
   const [checking, setChecking] = useState(false);
   const checkUsage = async (id: string) => {
     setChecking(true);
-    try { await api.accountsCheckUsage(id); await new Promise((r) => setTimeout(r, 1500)); await load(); } catch { setError('Could not check the account.'); }
+    try { await api.accountsCheckUsage(id); await new Promise((r) => setTimeout(r, 1500)); await changed(); } catch { setError('Could not check the account.'); }
     finally { setChecking(false); }
   };
 
@@ -89,9 +89,14 @@ export function AccountsSection() {
     try { setView(await api.getAccounts()); setError(null); } catch { setError(hostCopy('accounts.load.failed', 'Could not load the accounts. Is the daemon up to date?')); }
   };
   useEffect(() => { void load(); }, []);
+  /**
+   * The accounts changed here (an add, a remove, a rename, a new default, a finished sign-in): this page
+   * and the shared list load again (review A3), so the thread menu and the signed-out card know at once.
+   */
+  const changed = async () => { void useAccounts.getState().reload(); await load(); };
 
   const setDefault = async (provider: AccountProvider, id: string) => {
-    try { await api.accountsSetDefault(provider, id); await load(); } catch { setError('Could not change the default.'); }
+    try { await api.accountsSetDefault(provider, id); await changed(); } catch { setError('Could not change the default.'); }
   };
   const askRemove = async (provider: AccountProvider, a: Account) => {
     let threads: AccountThread[] = [];
@@ -102,10 +107,10 @@ export function AccountsSection() {
     const r = removing;
     setRemoving(null);
     if (!r) return;
-    try { await api.accountsRemove(r.provider, r.account.id); nav.close(); await load(); } catch { setError('Could not remove the account.'); }
+    try { await api.accountsRemove(r.provider, r.account.id); nav.close(); await changed(); } catch { setError('Could not remove the account.'); }
   };
   const rename = async (provider: AccountProvider, id: string, name: string) => {
-    try { await api.accountsRename(provider, id, name); nav.retitle(name); await load(); return true; } catch { setError('Could not rename the account.'); return false; }
+    try { await api.accountsRename(provider, id, name); nav.retitle(name); await changed(); return true; } catch { setError('Could not rename the account.'); return false; }
   };
   /** The notice under "Remove …?": which threads run on it, and what they fall back to. */
   const removeMessage = (r: { provider: AccountProvider; account: Account; threads: AccountThread[] }) => {
@@ -122,7 +127,7 @@ export function AccountsSection() {
     try {
       const a = await api.accountsAddCodex(label);
       setCodexSignIn(a.id);
-      await load();
+      await changed();
     } catch { setError('Could not add the Codex account.'); }
     finally { setBusy(false); }
   };
@@ -146,7 +151,7 @@ export function AccountsSection() {
     setGrokNote(null);
     try {
       const a = await api.accountsAdd('grok', label);
-      await load();
+      await changed();
       if (await openGrokSignIn(a)) { setAdding(null); setLabel(''); }
       else setGrokNote(NO_PROJECT_FOR_SIGN_IN);
     } catch { setError('Could not add the Grok account.'); }
@@ -163,14 +168,14 @@ export function AccountsSection() {
     try {
       const a = await api.accountsAdd('agy', label);
       setAgySignIn(a.id);
-      await load();
+      await changed();
     } catch { setError('Could not add the Antigravity account.'); }
     finally { setBusy(false); }
   };
   /** An Antigravity account signed in (here or on its page): the list reads its sign-in again. */
-  const agySignedIn = (id: string) => { useSignInRecovered.getState().mark('agy', id); void load(); };
+  const agySignedIn = (id: string) => { useSignInRecovered.getState().mark('agy', id); void changed(); };
   const agySignInEnded = (id: string) => { setAgySignIn(null); setAdding(null); setLabel(''); agySignedIn(id); };
-  const codexSignInEnded = () => { setCodexSignIn(null); setAdding(null); setLabel(''); void load(); };
+  const codexSignInEnded = () => { setCodexSignIn(null); setAdding(null); setLabel(''); void changed(); };
   const closeAdd = () => {
     if (adding === 'codex' && codexSignIn) { codexSignInEnded(); return; }
     if (adding === 'agy' && agySignIn) { void api.accountsAgyLoginCancel(agySignIn).catch(() => {}); setAgySignIn(null); void load(); }
@@ -245,7 +250,7 @@ export function AccountsSection() {
                   ? <Button aria-label={`Sign in again to ${a.label}`} onClick={() => setClaudeSignIn(a.id)} variant="primary" size="sm" icon={<SignIn size={14} weight="bold" />}>Sign in</Button>
                   : undefined}>
                 {claudeSignIn === a.id && (
-                  <ClaudeLogin autoStart buttonLabel="Sign in again" start={() => api.accountsClaudeLogin(a.label, a.id)} onDone={() => { setClaudeSignIn(null); useSignInRecovered.getState().mark('claude', a.id); void load(); }} />
+                  <ClaudeLogin autoStart buttonLabel="Sign in again" start={() => api.accountsClaudeLogin(a.label, a.id)} onDone={() => { setClaudeSignIn(null); useSignInRecovered.getState().mark('claude', a.id); void changed(); }} />
                 )}
               </SettingsRow>
             </SettingsGroup>
@@ -389,7 +394,7 @@ export function AccountsSection() {
               // `key`: another kind is another sign-in, so a link from the first kind is not kept.
               <ClaudeLogin key={claudeKind} buttonLabel="Log in to the new Claude account"
                 start={() => (view?.claudeFullSignIn === true && claudeKind === 'folder' ? api.accountsClaudeLogin(label, undefined, 'folder') : api.accountsClaudeLogin(label))}
-                onDone={() => { setAdding(null); setLabel(''); void load(); }} />
+                onDone={() => { setAdding(null); setLabel(''); void changed(); }} />
             ) : codexSignIn ? (
               <CodexLogin accountId={codexSignIn} onDone={codexSignInEnded} onCancel={codexSignInEnded} />
             ) : adding === 'agy' ? (

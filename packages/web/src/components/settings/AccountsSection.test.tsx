@@ -5,6 +5,7 @@ import { codexLoginTiming } from './CodexLogin';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
 import { useTabs } from '../../stores/tabs';
+import { useAccounts } from '../../stores/accounts';
 import type { AccountsView } from '../../api/types';
 
 const view = (): AccountsView => ({
@@ -425,5 +426,65 @@ describe('<AccountsSection> a Claude account with a full sign-in', () => {
     const page = await openAccount('Claude: Team', 'claude', 'f1');
     fireEvent.click(within(page).getByRole('button', { name: 'Sign in again to Team' }));
     await waitFor(() => expect(start).toHaveBeenCalledWith('Team', 'f1'));
+  });
+});
+
+// Review A3 (4.22.0): the shared account list (the thread menu, the signed-out card) loads again after
+// every change here, so a new account is known at once (its "Switch account…", its card).
+describe('<AccountsSection> keeps the shared account list fresh', () => {
+  const stale: AccountsView = { ...view(), grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }], defaults: { claude: 'w1', codex: 'cli', grok: 'cli' }, addable: ['claude', 'codex', 'grok', 'agy'] };
+  const fresh: AccountsView = { ...stale, grok: [...stale.grok!, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08', signedIn: false }] };
+  const shared = () => useAccounts.getState().view?.grok?.map((a) => a.id);
+  beforeEach(() => { useAccounts.setState({ view: stale, loading: false }); });
+
+  it('after an add', async () => {
+    const get = vi.spyOn(api, 'getAccounts').mockResolvedValue(stale);
+    vi.spyOn(api, 'accountsAdd').mockImplementation(async () => { get.mockResolvedValue(fresh); return { id: 'g2', label: 'Second' }; });
+    vi.spyOn(api, 'createTerminal').mockResolvedValue({ id: 'signin-g2' } as any);
+    render(<AccountsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Grok account' }));
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(shared()).toEqual(['cli', 'g2']));
+  });
+
+  it('after a remove, a rename and a set-default', async () => {
+    const get = vi.spyOn(api, 'getAccounts').mockResolvedValue(fresh);
+    vi.spyOn(api, 'accountsThreads').mockResolvedValue([]);
+    vi.spyOn(api, 'accountsRemove').mockImplementation(async () => { get.mockResolvedValue(stale); return { unpinned: 0 }; });
+    render(<AccountsSection />);
+    let page = await openAccount('Grok: Second', 'grok', 'g2');
+    // Set-default: the shared list hears it.
+    vi.spyOn(api, 'accountsSetDefault').mockImplementation(async () => { get.mockResolvedValue({ ...fresh, defaults: { ...fresh.defaults, grok: 'g2' } }); return {} as any; });
+    fireEvent.click(within(page).getByRole('button', { name: 'Make Second the default' }));
+    await waitFor(() => expect(useAccounts.getState().view?.defaults.grok).toBe('g2'));
+    // Rename.
+    vi.spyOn(api, 'accountsRename').mockImplementation(async () => { get.mockResolvedValue({ ...fresh, grok: [fresh.grok![0], { ...fresh.grok![1], label: 'Side' }] }); return fresh; });
+    page = await screen.findByTestId('account-detail-grok-g2');
+    const input = within(page).getByLabelText('New name');
+    fireEvent.change(input, { target: { value: 'Side' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(useAccounts.getState().view?.grok?.[1]?.label).toBe('Side'));
+    // Remove.
+    page = await screen.findByTestId('account-detail-grok-g2');
+    fireEvent.click(within(page).getByRole('button', { name: 'Remove account' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(shared()).toEqual(['cli']));
+  });
+
+  it('after a finished Antigravity sign-in on the account page', async () => {
+    const agy = (signedIn: boolean): AccountsView => ({ ...view(), agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn }], defaults: { claude: 'w1', codex: 'cli', agy: 'cli' } });
+    const get = vi.spyOn(api, 'getAccounts').mockResolvedValue(agy(false));
+    useAccounts.setState({ view: agy(false), loading: false });
+    const waiting = { id: 'as1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null } as any;
+    vi.spyOn(api, 'accountsAgyLogin').mockResolvedValue(waiting);
+    vi.spyOn(api, 'accountsAgyLoginStatus').mockResolvedValue({ session: waiting });
+    vi.spyOn(api, 'accountsAgyLoginCode').mockImplementation(async () => { get.mockResolvedValue(agy(true)); return { ...waiting, status: 'complete', url: null }; });
+    render(<AccountsSection />);
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    fireEvent.click(await within(page).findByRole('button', { name: 'Sign in to Second' }));
+    fireEvent.change(await screen.findByLabelText('Sign-in code'), { target: { value: 'CODE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+    await waitFor(() => expect(useAccounts.getState().view?.agy?.[1]?.signedIn).toBe(true));
   });
 });

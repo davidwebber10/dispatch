@@ -8,6 +8,7 @@ import { NewThreadModal } from './NewThreadModal';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
 import { useTabs } from '../../stores/tabs';
+import { useAccounts } from '../../stores/accounts';
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -129,6 +130,19 @@ describe('NewThreadModal: Antigravity accounts', () => {
     fireEvent.click(screen.getByRole('button', { name: /start new thread/i }));
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
     expect((api.createTerminal as any).mock.calls[0][1]).toMatchObject({ type: 'antigravity', config: { accountId: 'a2' } });
+  });
+
+  // Review A3 (4.22.0): the shared account list loads again after the add, also when the sign-in is left.
+  it('adding an Antigravity account loads the shared account list again, before the sign-in ends', async () => {
+    useAccounts.setState({ view: view() as any, loading: false });
+    (api.getAccounts as any).mockResolvedValueOnce(view()).mockResolvedValue(view([{ id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Antigravity' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/Add account/);
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(useAccounts.getState().view?.agy?.map((a) => a.id)).toEqual(['cli', 'a2']));
   });
 
   it('a picked Antigravity account that is not signed in shows its sign-in in the "account-signin" panel', async () => {
