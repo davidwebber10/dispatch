@@ -184,6 +184,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`GET ${T}/agents/:agentId/journal`]: allow(),
   [`POST ${T}/agents/:agentId/stop`]: allow(),
   [`POST ${T}/agents/stop-all`]: allow(),
+  // A person's message for a subagent goes to the thread's main agent: the verdict of a message to the thread.
+  [`POST ${T}/agents/:agentId/message`]: onChat(),
   [`POST ${T}/message`]: onChat(),
   [`GET ${T}/permission`]: allow(),
   [`POST ${T}/permission`]: onChat(),
