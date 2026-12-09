@@ -99,10 +99,7 @@ def chat_rows():
     r.reply("I will. Your phone gets a notification when the thread reports.")
     r.user("How do I pair a second phone?")
     r.tool("Read", {"file_path": "/Users/owner/Sites/dispatch/docs/pairing.md"}, lines(80))
-    r.reply("Make a pairing code on the Mac. The code works one time and lasts 5 minutes.\n\n"
-            "```bash\n./bin/dispatch access --link mini.tail1a2b.ts.net\n```\n\n"
-            "Then open the app on the new phone and scan the code. The phone shows in **Settings › Devices**, "
-            "and you can remove it there.")
+    r.reply(PAIR_REPLY)
     return recorded + r.rows
 
 
@@ -156,6 +153,29 @@ def write(name, rows, turn="idle", copy_from="chat", routes_extra=None, files_ex
     open(os.path.join(d, "events.jsonl"), "w").write("\n".join([settings] + (events or [])) + "\n")
 
 
+PAIR_REPLY = ("Make a pairing code on the Mac. The code works one time and lasts 5 minutes.\n\n"
+              "```bash\n./bin/dispatch access --link mini.tail1a2b.ts.net\n```\n\n"
+              "Then open the app on the new phone and scan the code. The phone shows in **Settings › Devices**, "
+              "and you can remove it there.")
+
+
+def streaming():
+    """Screen 2 while the reply streams: the rows up to the question and its fold; then the socket plays the
+    turn, the deltas of the reply (40 ms apart, after 1.5 s), the reply row and the end of the turn."""
+    rows = chat_rows()
+    reply = rows.pop()
+    assert reply["kind"] == "unii" and reply["text"] == PAIR_REPLY
+    events = [json.dumps({"type": "endless:turn", "status": "running", "error": None, "_afterMs": 300}),
+              json.dumps({"type": "endless:delta", "kind": "thinking", "text": "The owner asks how to pair a phone.", "_afterMs": 200})]
+    text = reply["text"]
+    for k in range(0, len(text), 4):
+        events.append(json.dumps({"type": "endless:delta", "kind": "text", "text": text[k:k + 4], "_afterMs": 1500 if k == 0 else 40},
+                                 ensure_ascii=False))
+    events.append(json.dumps({"type": "endless:message", "message": reply, "_afterMs": 400}, ensure_ascii=False))
+    events.append(json.dumps({"type": "endless:turn", "status": "idle", "error": None, "_afterMs": 50}))
+    return rows, events
+
+
 def main():
     media = {
         "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
@@ -164,6 +184,8 @@ def main():
     files = {"media-chart.png": png(320, 200, (0x4A, 0x8E, 0x9A)),
              "media-notes.txt": b"Q4 notes\n\nThe menu ships in 4.22.0.\n"}
     write("chat", chat_rows(), routes_extra=media, files_extra=files)
+    rows, events = streaming()
+    write("streaming", rows, turn="running", events=events)
     write("fold-done", fold_rows(True))
     write("fold-running", fold_rows(False), turn="running")
 

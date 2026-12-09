@@ -19,6 +19,8 @@ struct RowLayout: @unchecked Sendable {
         case user(UserLayout)
         case blocks(BlocksLayout)
         case card(CardLayout)
+        /// The reply that streams: its thinking (if any) over the reply text so far.
+        case live(LiveLayout)
     }
 
     static let empty = RowLayout(height: 0, body: .empty)
@@ -156,4 +158,13 @@ struct CardLayout {
     /// The report's body, in card coordinates.
     var body: BlocksLayout?
     var bodyOrigin: CGPoint
+}
+
+/// The live bubble: the reply text so far as Markdown blocks (the same blocks as its reply row, so the row
+/// that replaces it has the same height), with the thinking text over it in `sec` italics.
+struct LiveLayout {
+    var thinking: NSAttributedString?
+    var thinkingFrame: CGRect
+    var blocks: BlocksLayout
+    var blocksOrigin: CGPoint
 }

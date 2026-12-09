@@ -74,6 +74,41 @@ enum RowSizer {
         return BlocksLayout(blocks: placed, media: media, height: y)
     }
 
+    // MARK: - The live bubble
+
+    static func thinkingText(_ text: String) -> NSAttributedString {
+        let base = Theme.Font.reply()
+        let font = base.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: base.pointSize) } ?? base
+        let p = MarkdownRenderer.Style.paragraph(font: font, lineMultiple: Theme.Text.reply.line ?? 1.5)
+        return NSAttributedString(string: text.trimmingCharacters(in: .whitespacesAndNewlines), attributes: [
+            .font: font, .foregroundColor: Theme.Color.sec, .paragraphStyle: p,
+            .kern: -0.012 * font.pointSize, .baselineOffset: max(0, (p.maximumLineHeight - font.lineHeight) / 4),
+        ])
+    }
+
+    /// The live bubble for a width of the list. With no thinking, its height is the height of the reply row of
+    /// the same text.
+    static func liveLayout(text: String, thinking: String, width: CGFloat) -> RowLayout {
+        let content = max(1, width - Theme.Metric.sidePadding * 2)
+        var y: CGFloat = 0
+        var t: NSAttributedString?
+        var tf = CGRect.zero
+        if !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let s = thinkingText(thinking)
+            let h = measurer.height(of: s, width: content)
+            t = s
+            tf = CGRect(x: 0, y: 0, width: content, height: h)
+            y = h
+        }
+        let b = blocksLayout(text, width: content)
+        if t != nil && b.height > 0 { y += Theme.Metric.paragraphGap }
+        let origin = CGPoint(x: 0, y: y)
+        y += b.height
+        // An empty reply with no thinking yet still shows the caret on one line.
+        if y == 0 { y = ceil(MarkdownRenderer.Style.base().para.maximumLineHeight) }
+        return RowLayout(height: y, body: .live(LiveLayout(thinking: t, thinkingFrame: tf, blocks: b, blocksOrigin: origin)))
+    }
+
     // MARK: - The owner's message
 
     static func bubbleText(_ text: String) -> NSAttributedString {

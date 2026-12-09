@@ -28,11 +28,17 @@ final class TranscriptLayout: UICollectionViewLayout {
     /// One row changed its height: only the rows after it move.
     func setHeight(_ h: CGFloat, at index: Int) {
         guard index < heights.count, heights[index] != h else { return }
+        let oldSize = collectionViewContentSize.height
         heights[index] = h
         rebuild(from: index)
+        let oldFill = topFill
+        if let cv = collectionView { topFill = max(0, visibleHeight(cv) - total) }
+        // A short list sits at the bottom of the view: when its fill changes, each row moves.
+        if topFill != oldFill { invalidateLayout(); return }
         let ctx = UICollectionViewLayoutInvalidationContext()
         ctx.invalidateItems(at: (index..<heights.count).map { IndexPath(item: $0, section: 0) })
-        ctx.contentSizeAdjustment = .zero
+        // The collection view takes the new content size only from this adjustment.
+        ctx.contentSizeAdjustment = CGSize(width: 0, height: collectionViewContentSize.height - oldSize)
         invalidateLayout(with: ctx)
     }
 
@@ -50,16 +56,15 @@ final class TranscriptLayout: UICollectionViewLayout {
         total = y
     }
 
-    private var visibleHeight: CGFloat {
-        guard let cv = collectionView else { return 0 }
-        return cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
+    private func visibleHeight(_ cv: UICollectionView) -> CGFloat {
+        cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
     }
 
     override func prepare() {
         super.prepare()
         guard let cv = collectionView else { return }
         builtFor = cv.bounds.size
-        topFill = max(0, visibleHeight - total)
+        topFill = max(0, visibleHeight(cv) - total)
     }
 
     override var collectionViewContentSize: CGSize {

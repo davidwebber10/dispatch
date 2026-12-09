@@ -19,8 +19,11 @@ import Observation
     public private(set) var atTail = true
     public private(set) var focus: Int?
     public private(set) var turn = TurnState(status: .idle, error: nil)
-    public private(set) var liveText = ""
-    public private(set) var liveThinking = ""
+    public private(set) var liveText = "" { didSet { if liveText != oldValue { liveRevision &+= 1 } } }
+    public private(set) var liveThinking = "" { didSet { if liveThinking != oldValue { liveRevision &+= 1 } } }
+    /// One more for each change of the live texts (each delta, each clear). The transcript reads it once for
+    /// each frame and draws the live bubble when it moved; it is not observed (a delta must not render the list).
+    @ObservationIgnored public private(set) var liveRevision = 0
     public private(set) var settings: ChatSettings?
     /// "Chat is unavailable" while the daemon answers 503; nil after the next good load.
     public private(set) var unavailable: String?

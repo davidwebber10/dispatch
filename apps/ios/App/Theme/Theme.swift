@@ -249,6 +249,8 @@ enum Theme {
         static let transcriptFade: CGFloat = 54
         /// The space under the last row.
         static let transcriptBottom: CGFloat = 16
+        /// The round button that goes back to the newest row sits this far over the composer.
+        static let latestButtonGap: CGFloat = 12
         /// A fold row reaches 4 pt into the gap above and below it (`.fold` margin -4px).
         static let foldOutset: CGFloat = 4
         /// An image of a message: a tile of this size, and the gap between tiles and chips.

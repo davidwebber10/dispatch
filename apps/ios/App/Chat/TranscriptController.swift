@@ -67,6 +67,7 @@ import DispatchKit
         let reply = UICollectionView.CellRegistration<ReplyCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let card = UICollectionView.CellRegistration<CardCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let empty = UICollectionView.CellRegistration<EmptyCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
+        let live = UICollectionView.CellRegistration<LiveBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
             switch self?.cellKind(id) ?? .empty {
             case .day: cv.dequeueConfiguredReusableCell(using: day, for: path, item: id)
@@ -74,8 +75,11 @@ import DispatchKit
             case .reply: cv.dequeueConfiguredReusableCell(using: reply, for: path, item: id)
             case .card: cv.dequeueConfiguredReusableCell(using: card, for: path, item: id)
             case .empty: cv.dequeueConfiguredReusableCell(using: empty, for: path, item: id)
+            case .live: cv.dequeueConfiguredReusableCell(using: live, for: path, item: id)
             }
         }
+        setUpLatestButton()
+        ticker.onFrame = { [weak self] in self?.frameTick() }
         updateInsets()
         observeStore()
     }
@@ -106,6 +110,8 @@ import DispatchKit
             cv.verticalScrollIndicatorInsets = insets
             if pinned { scrollToBottom() }
         }
+        latestButton.frame.origin = CGPoint(x: (view.bounds.width - Theme.Metric.roundButton) / 2,
+                                            y: view.bounds.height - insets.bottom - Theme.Metric.roundButton - Theme.Metric.latestButtonGap)
     }
 
     // MARK: - The store
@@ -147,12 +153,20 @@ import DispatchKit
         measuredCategory = category
 
         let next = buildRows()
-        // Measure the rows that are new or changed, many at once off the main thread.
+        // Measure the rows that are new or changed, many at once off the main thread. The live bubble is
+        // measured here from the store's text (its node holds no text).
         var missing: [(Int, RowNode)] = []
+        var liveChanged = false
         for (k, node) in next.enumerated() {
+            if case .live = node {
+                measured[node.id] = Measured(node: node, width: width, category: category, layout: liveLayout(width: width))
+                liveChanged = true
+                continue
+            }
             if let m = measured[node.id], m.width == width, m.category == category, m.node == node { continue }
             missing.append((k, node))
         }
+        drawnRevision = store.liveRevision
         let made = Self.measure(missing.map(\.1), width: width)
         var changed: [String] = []
         let old = Set(rows.map(\.id))
@@ -179,10 +193,141 @@ import DispatchKit
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(next.map(\.id))
+        if liveChanged && old.contains("live") { changed.append("live") }
         let kept = changed.filter { dataSource.snapshot().indexOfItem($0) != nil }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         dataSource.apply(snapshot, animatingDifferences: false)
         renderedOnce = renderedOnce || !next.isEmpty
+        let streaming = [.running, .waiting].contains(store.turn.status) || index["live"] != nil
+        if streaming { ticker.start() } else { ticker.stop() }
+        updateLatestButton()
+    }
+
+    // MARK: - The stream (Task 18)
+
+    /// The live bubble's layout passes (one at most for each display frame).
+    private(set) var liveLayouts = 0
+    private let ticker = FrameTicker()
+    /// The `liveRevision` of the store that is on screen.
+    private var drawnRevision = -1
+
+    private func liveLayout(width: CGFloat) -> RowLayout {
+        RowSizer.liveLayout(text: store.liveText, thinking: store.liveThinking, width: width)
+    }
+
+    /// Once for each display frame while a turn runs: when the live text moved, set the text of the one live
+    /// cell and lay out that cell (and move the rows after it): no snapshot, no reload. When the bubble
+    /// comes or goes, one snapshot.
+    private func frameTick() {
+        let rev = store.liveRevision
+        guard rev != drawnRevision, let cv = collectionView else { return }
+        let hasLive = !store.liveText.isEmpty || !store.liveThinking.isEmpty
+        let pinned = isPinnedToBottom
+        guard hasLive, let k = index["live"] else {
+            // The bubble comes or goes: the rows change.
+            render()
+            if pinned { scrollToBottom() }
+            return
+        }
+        drawnRevision = rev
+        let l = liveLayout(width: cv.bounds.width)
+        measured["live"] = Measured(node: .live, width: cv.bounds.width, category: traitCollection.preferredContentSizeCategory, layout: l)
+        layout.setHeight(l.height, at: k)
+        if let cell = cv.cellForItem(at: IndexPath(item: k, section: 0)) as? LiveBubbleCell {
+            var f = cell.frame
+            f.size.height = l.height
+            cell.frame = f
+            cell.configure(l, actions: self)
+            cell.layoutIfNeeded()
+        }
+        liveLayouts += 1
+        if pinned { scrollToBottom() } else { updateLatestButton() }
+    }
+
+    // MARK: - Back to the newest row
+
+    private let latestButton = UIButton(type: .custom)
+
+    /// The round button over the composer shows (the owner moved the list away from its bottom).
+    var showsLatestButton: Bool { !latestButton.isHidden }
+
+    private func setUpLatestButton() {
+        let b = latestButton
+        let side = Theme.Metric.roundButton
+        b.frame = CGRect(x: 0, y: 0, width: side, height: side)
+        b.backgroundColor = Theme.Color.raised2
+        b.layer.cornerRadius = side / 2
+        b.layer.borderWidth = Theme.Metric.hairline
+        b.layer.borderColor = Theme.Color.hair2.cgColor
+        b.setImage(IconName.caretDown.image.resized(to: Theme.Metric.roundButtonIcon), for: .normal)
+        b.tintColor = Theme.Color.body
+        b.accessibilityLabel = "Scroll to the newest message"
+        b.accessibilityIdentifier = "scroll-to-latest"
+        b.isHidden = true
+        b.addAction(UIAction { [weak self] _ in self?.scrollToLatest(animated: true) }, for: .primaryActionTriggered)
+        view.addSubview(b)
+    }
+
+    private func updateLatestButton() {
+        guard renderedOnce else { latestButton.isHidden = true; return }
+        latestButton.isHidden = isPinnedToBottom
+    }
+
+    func scrollToLatest(animated: Bool) {
+        guard let cv = collectionView else { return }
+        cv.layoutIfNeeded()
+        let y = max(-cv.adjustedContentInset.top, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
+        cv.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
+        if !animated { updateLatestButton() } else { latestButton.isHidden = true }
+    }
+
+    // MARK: - Older rows
+
+    private var loadingOlder = false
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateLatestButton()
+        maybeLoadOlder()
+    }
+
+    /// Near the top: the page before the first row. The rows on screen do not move.
+    private func maybeLoadOlder() {
+        guard let cv = collectionView, renderedOnce, !loadingOlder, store.hasMore, store.loaded,
+              ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top)) else { return }
+        loadingOlder = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.loadingOlder = false }
+            let first = self.store.rows.first?.i
+            await self.store.loadOlder()
+            guard self.store.rows.first?.i != first else { return }
+            let lastID = self.rows.last?.id
+            let oldHeight = cv.contentSize.height, oldOffset = cv.contentOffset.y
+            let anchor = self.firstVisibleRow()
+            self.render()
+            cv.layoutIfNeeded()
+            if self.rows.last?.id == lastID {
+                // Rows came only before: the rows on screen move down by the height that came in.
+                cv.contentOffset.y = CGFloat(ScrollRule.offsetAfterPrepend(offsetY: Double(oldOffset), oldContentHeight: Double(oldHeight),
+                                                                           newContentHeight: Double(cv.contentSize.height)))
+            } else if let anchor {
+                self.keepingRowInPlace(anchor.id, offsetBefore: anchor.screenY)
+            }
+        }
+    }
+
+    private func firstVisibleRow() -> (id: String, screenY: CGFloat)? {
+        guard let cv = collectionView else { return nil }
+        let top = cv.contentOffset.y
+        guard let k = (0..<rows.count).first(where: { layout.frame(at: $0).maxY > top && layout.height(at: $0) > 0 }) else { return nil }
+        return (rows[k].id, layout.frame(at: k).minY - top)
+    }
+
+    private func keepingRowInPlace(_ id: String, offsetBefore before: CGFloat) {
+        guard let cv = collectionView, let k = index[id] else { return }
+        let minY = -cv.adjustedContentInset.top
+        let maxY = max(minY, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
+        cv.contentOffset = CGPoint(x: 0, y: min(max(layout.frame(at: k).minY - before, minY), maxY))
     }
 
     /// The nodes of the store's rows, in order.
@@ -222,7 +367,7 @@ import DispatchKit
 
     // MARK: - Cells
 
-    enum CellKind { case day, user, reply, card, empty }
+    enum CellKind { case day, user, reply, card, empty, live }
 
     private func cellKind(_ id: String) -> CellKind {
         guard let m = measured[id] else { return .empty }
@@ -232,6 +377,7 @@ import DispatchKit
         case .blocks: return .reply
         case .card: return .card
         case .empty: return .empty
+        case .live: return .live
         }
     }
 
@@ -241,19 +387,15 @@ import DispatchKit
 
     // MARK: - Scroll
 
-    /// The bottom of the rows shows (within 40 pt).
+    /// The bottom of the rows shows (`ScrollRule.isAtBottom`, 40 pt of slack).
     var isPinnedToBottom: Bool {
         guard let cv = collectionView else { return true }
-        let maxY = cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height
-        return cv.contentOffset.y >= maxY - 40
+        let i = cv.adjustedContentInset
+        return ScrollRule.isAtBottom(offsetY: Double(cv.contentOffset.y + i.top), viewHeight: Double(cv.bounds.height - i.top - i.bottom),
+                                     contentHeight: Double(cv.contentSize.height))
     }
 
-    func scrollToBottom() {
-        guard let cv = collectionView else { return }
-        cv.layoutIfNeeded()
-        let y = max(-cv.adjustedContentInset.top, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
-        cv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-    }
+    func scrollToBottom() { scrollToLatest(animated: false) }
 
     /// Runs `change` (which renders) so that the row `id` keeps its place on the screen.
     func keepingRowInPlace(_ id: String, _ change: () -> Void) {
