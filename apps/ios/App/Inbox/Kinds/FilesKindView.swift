@@ -60,7 +60,13 @@ struct FilesKindView: View {
 
     private func open(_ f: InboxFile) async {
         guard let url = await load(f) else { return }
-        if InboxItem.canQuickLook(f) { ItemPresenter.quickLook([url]) } else { ItemPresenter.share([url]) }
+        // Quick Look only for a passive extension whose type agrees (`InboxItem.quickLookName`), under that name (a text
+        // kind as `.txt`); every other file goes to Share with its real name.
+        if let name = InboxItem.quickLookName(f), let shown = try? InboxFileLoader.quickLookCopy(of: url, named: name) {
+            ItemPresenter.quickLook([shown])
+        } else {
+            ItemPresenter.share([url])
+        }
     }
 
     private func share(_ f: InboxFile) async {

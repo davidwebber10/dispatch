@@ -35,6 +35,18 @@ actor InboxFileLoader {
         for u in all where !keep.contains(u.lastPathComponent) { try? FileManager.default.removeItem(at: u) }
     }
 
+    /// The file under the name that Quick Look gets: the same file when the name is the same, else a hard link named
+    /// `name` in a folder beside it (Quick Look picks its renderer from that name's extension).
+    nonisolated static func quickLookCopy(of url: URL, named name: String) throws -> URL {
+        if url.lastPathComponent == name { return url }
+        let dir = url.deletingLastPathComponent().appendingPathComponent("quicklook", isDirectory: true)
+        let out = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.linkItem(at: url, to: out)
+        return out
+    }
+
     func file(dropId: String, _ f: InboxFile) async throws -> URL {
         let dir = folder.appendingPathComponent(InboxItem.segment(f.id), isDirectory: true)
         let url = dir.appendingPathComponent(InboxItem.diskName(f.name))

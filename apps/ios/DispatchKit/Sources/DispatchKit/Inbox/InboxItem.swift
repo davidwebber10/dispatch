@@ -143,14 +143,38 @@ public enum InboxItem {
     /// A picture the app draws itself (SVG is markup: it is a file, not a picture).
     public static func isImage(_ f: InboxFile) -> Bool { f.type.hasPrefix("image/") && f.type != "image/svg+xml" }
 
-    /// Quick Look shows pictures, PDF, plain text, CSV, JSON, Markdown, audio and video. Markup (HTML, SVG, XML)
-    /// goes to Share only: a file that a thread made never runs as a page (routes/inbox.ts says the same).
-    public static func canQuickLook(_ f: InboxFile) -> Bool {
-        let t = f.type.lowercased()
-        if t.contains("html") || t.contains("svg") || t.contains("xml") || t.contains("javascript") { return false }
-        if isImage(f) || t.hasPrefix("video/") || t.hasPrefix("audio/") { return true }
-        return ["application/pdf", "text/plain", "text/csv", "text/markdown", "application/json"].contains(t)
+    /// The files that Quick Look may show: a passive extension, and the types that agree with it. Quick Look picks its
+    /// renderer from the extension of the file on disk, and both the name and the type come from a thread, so both
+    /// must agree. Markdown, CSV, JSON and logs go to disk with `.txt` added: Quick Look shows them as plain text.
+    private static let quickLook: [String: (types: Set<String>, asText: Bool)] = [
+        "pdf": (["application/pdf"], false),
+        "png": (["image/png"], false),
+        "jpg": (["image/jpeg", "image/jpg"], false),
+        "jpeg": (["image/jpeg", "image/jpg"], false),
+        "gif": (["image/gif"], false),
+        "webp": (["image/webp"], false),
+        "heic": (["image/heic", "image/heif"], false),
+        "txt": (["text/plain"], false),
+        "md": (["text/markdown", "text/x-markdown", "text/plain"], true),
+        "csv": (["text/csv", "text/plain"], true),
+        "json": (["application/json", "text/plain"], true),
+        "log": (["text/plain"], true),
+    ]
+
+    /// The name of the file that Quick Look gets (the safe disk name, `.txt` added for a text kind), or nil: the file
+    /// goes to Share only, with its real name (HTML, SVG, webloc, mobileconfig, shortcut, an unknown extension, or a
+    /// type that does not agree with the extension).
+    public static func quickLookName(_ f: InboxFile) -> String? {
+        let name = diskName(f.name)
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+        let ext = name[name.index(after: dot)...].lowercased()
+        let type = f.type.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+        guard let rule = quickLook[ext], rule.types.contains(type) else { return nil }
+        return rule.asText ? name + ".txt" : name
     }
+
+    /// Quick Look, or Share only (`quickLookName`).
+    public static func canQuickLook(_ f: InboxFile) -> Bool { quickLookName(f) != nil }
 
     /// A file name that is safe as the last part of a path on the phone.
     public static func diskName(_ name: String) -> String {

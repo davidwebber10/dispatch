@@ -86,6 +86,34 @@ import Testing
         #expect(InboxItem.isImage(file("a.jpg", "image/jpeg")) && !InboxItem.isImage(file("a.svg", "image/svg+xml")))
     }
 
+    /// Quick Look picks its renderer from the EXTENSION of the file on disk; the name and the type both come from a
+    /// thread. A markup name with a harmless type never goes to Quick Look (review G4).
+    @Test(arguments: [
+        ("report.html", "text/plain"), ("report.htm", "application/pdf"), ("page.xhtml", "text/markdown"),
+        ("logo.svg", "image/png"), ("go.webloc", "text/plain"), ("wifi.mobileconfig", "application/json"),
+        ("run.shortcut", "text/plain"), ("model.usdz", "image/png"), ("feed.xml", "text/csv"), ("a.js", "text/plain"),
+    ])
+    func aMarkupNameWithAHarmlessTypeNeverGoesToQuickLook(name: String, type: String) {
+        #expect(InboxItem.canQuickLook(file(name, type)) == false, "\(name) as \(type) opens in Quick Look")
+        #expect(InboxItem.quickLookName(file(name, type)) == nil)
+    }
+
+    /// The allow list: a passive extension AND a type that agrees with it. Text kinds go to disk as `.txt`.
+    @Test func quickLookTakesOnlyPassiveFilesWhoseTypeAgrees() {
+        #expect(InboxItem.quickLookName(file("a.pdf", "application/pdf")) == "a.pdf")
+        #expect(InboxItem.quickLookName(file("A.JPG", "image/jpeg")) == "A.JPG")
+        #expect(InboxItem.quickLookName(file("p.heic", "image/heic")) == "p.heic")
+        #expect(InboxItem.quickLookName(file("n.txt", "text/plain; charset=utf-8")) == "n.txt")
+        #expect(InboxItem.quickLookName(file("notes.md", "text/markdown")) == "notes.md.txt")
+        #expect(InboxItem.quickLookName(file("t.csv", "text/csv")) == "t.csv.txt")
+        #expect(InboxItem.quickLookName(file("d.json", "application/json")) == "d.json.txt")
+        #expect(InboxItem.quickLookName(file("run.log", "text/plain")) == "run.log.txt")
+        #expect(InboxItem.quickLookName(file("a.png", "image/jpeg")) == nil, "the type does not agree")
+        #expect(InboxItem.quickLookName(file("a.pdf", "text/plain")) == nil)
+        #expect(InboxItem.quickLookName(file("clip.mp4", "video/mp4")) == nil)
+        #expect(InboxItem.quickLookName(file("noext", "text/plain")) == nil)
+    }
+
     @Test func aFileNameIsSafeOnDisk() {
         #expect(InboxItem.diskName("../../etc/passwd") == "passwd")
         #expect(InboxItem.diskName("a/b c.png") == "b c.png")
