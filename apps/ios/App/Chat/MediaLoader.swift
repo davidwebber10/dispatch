@@ -10,11 +10,17 @@ actor MediaLoader {
     private let folder: URL
     private var loading: [String: Task<URL, Error>] = [:]
 
+    /// Caches/media: the files of the paired Mac. A Disconnect or a revoke removes it (`removeAll`, security A5).
+    nonisolated static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("media", isDirectory: true)
+
     init(client: DaemonClient) {
         self.client = client
-        folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("media", isDirectory: true)
+        folder = Self.folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
+
+    /// The media of the Mac, gone (a load that ends later writes its file again only for a client that is still there).
+    nonisolated static func removeAll() { try? FileManager.default.removeItem(at: folder) }
 
     enum Problem: Error { case badName, http(Int) }
 

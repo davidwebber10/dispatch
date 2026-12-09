@@ -473,9 +473,22 @@ import DispatchKit
         lastUnreachable = nil
         proofProblem = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
+        removeFilesOfTheMac()                       // security A5
         clearFallback()                             // MARK: Settings
         // MARK: Notifications
         push.forget()
+    }
+
+    /// Every file that the app wrote for this Mac, but the SQLite cache (`cache.wipe()`) and the node's state folder
+    /// (`signOutTailscaleNode`): Chat's media (Caches/media), the Inbox files with their Quick Look copies and the
+    /// downloads in progress (tmp/inbox-files), and the Outbox's files (beside the cache).
+    private func removeFilesOfTheMac() {
+        MediaLoader.removeAll()
+        InboxFileLoader.removeAll()
+        try? FileManager.default.removeItem(at: InboxFileLoader.staging)
+        Outbox.waitForDisk()
+        let fm = FileManager.default
+        for url in (try? fm.contentsOfDirectory(at: environment.outboxURL, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: url) }
     }
 
     private func makeTransport() async throws -> HTTPTransport {

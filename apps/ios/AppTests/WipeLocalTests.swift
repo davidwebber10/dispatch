@@ -83,4 +83,36 @@ final class WipeLocalTests: XCTestCase {
         XCTAssertEqual(m.tailscaleRemoveNotice, "Remove dispatch-iphone in the Tailscale admin console.")
         XCTAssertEqual(AppModel.tailscaleWipeLimit, .seconds(5))
     }
+
+    // MARK: - A5
+
+    /// The files of that Mac go: Chat's media (Caches/media), the Inbox files and their Quick Look copies (tmp/inbox-files),
+    /// the Outbox's files, and the SQLite cache's rows.
+    func testADisconnectRemovesEveryFileOfThatMac() async throws {
+        let m = try model(node: WipeTestNode())
+        await m.start()
+        await waitFor { !m.chat.rows.isEmpty }
+        let fm = FileManager.default
+        let media = MediaLoader.folder.appendingPathComponent("photo.png")
+        let inbox = InboxFileLoader.root.appendingPathComponent("drop-1/file-1/report.pdf")
+        let quickLook = InboxFileLoader.root.appendingPathComponent("drop-1/file-1/quicklook/report.pdf")
+        let outbox = m.environment.outboxURL.appendingPathComponent("c-1.json")
+        for url in [media, inbox, quickLook, outbox] {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+        }
+        await m.disconnect()
+        for url in [media, inbox, quickLook, outbox] { XCTAssertFalse(fm.fileExists(atPath: url.path), url.path) }
+        XCTAssertTrue(try ChatCache(url: cacheURL).tail(limit: 10).isEmpty)
+    }
+
+    func testARevokeRemovesTheMedia() async throws {
+        let media = MediaLoader.folder.appendingPathComponent("revoked.png")
+        try FileManager.default.createDirectory(at: MediaLoader.folder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: media)
+        let m = try model(scene: "revoked", node: WipeTestNode())
+        await m.start()
+        XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: media.path))
+    }
 }
