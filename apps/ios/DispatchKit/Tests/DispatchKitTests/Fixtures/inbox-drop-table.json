@@ -1,0 +1,25 @@
+{
+ "drop": {
+  "id": "2cd49e12-b32e-4bf2-8bb5-5b4721c82986",
+  "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+  "threadTitle": "Fix login",
+  "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+  "projectName": "Reports",
+  "title": "Sales by region",
+  "note": "This week, from the order system.",
+  "kind": "table",
+  "createdAt": "2026-12-09T05:39:51.395Z",
+  "read": false,
+  "readAt": null,
+  "files": [
+   {
+    "id": "f6e7cf39-8370-4516-8770-6ba324d0c514",
+    "name": "sales.csv",
+    "size": 66,
+    "type": "text/csv",
+    "url": "/api/inbox/drops/2cd49e12-b32e-4bf2-8bb5-5b4721c82986/files/f6e7cf39-8370-4516-8770-6ba324d0c514"
+   }
+  ],
+  "text": null
+ }
+}

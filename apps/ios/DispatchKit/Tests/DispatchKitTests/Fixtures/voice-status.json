@@ -1,0 +1,89 @@
+{
+ "keyState": "none",
+ "keySet": false,
+ "settings": {
+  "provider": "realtime",
+  "model": "gpt-realtime-2.1",
+  "secretName": "",
+  "keys": {
+   "openai": "",
+   "cartesia": "",
+   "elevenlabs": "",
+   "deepgram": ""
+  },
+  "voices": {},
+  "stt": "openai"
+ },
+ "keyStates": {
+  "openai": "none",
+  "cartesia": "none",
+  "elevenlabs": "none",
+  "deepgram": "none"
+ },
+ "providers": [
+  {
+   "id": "realtime",
+   "label": "OpenAI Realtime",
+   "models": [
+    "gpt-realtime-2.1",
+    "gpt-realtime-2.1-mini"
+   ],
+   "kind": "webrtc",
+   "needsKey": "openai",
+   "keyState": "none",
+   "defaultVoice": "marin"
+  },
+  {
+   "id": "live",
+   "label": "GPT-Live",
+   "models": [
+    "gpt-live-1.1"
+   ],
+   "kind": "webrtc",
+   "needsKey": "openai",
+   "keyState": "none",
+   "defaultVoice": "marin"
+  },
+  {
+   "id": "cartesia",
+   "label": "Cartesia Sonic",
+   "models": [
+    "sonic-2"
+   ],
+   "kind": "pipeline",
+   "needsKey": "cartesia",
+   "keyState": "none",
+   "defaultVoice": ""
+  },
+  {
+   "id": "elevenlabs",
+   "label": "ElevenLabs Flash",
+   "models": [
+    "eleven_flash_v2_5"
+   ],
+   "kind": "pipeline",
+   "needsKey": "elevenlabs",
+   "keyState": "none",
+   "defaultVoice": "21m00Tcm4TlvDq8ikWAM"
+  },
+  {
+   "id": "deepgram",
+   "label": "Deepgram Aura",
+   "models": [
+    "aura-2"
+   ],
+   "kind": "pipeline",
+   "needsKey": "deepgram",
+   "keyState": "none",
+   "defaultVoice": "aura-2-thalia-en"
+  }
+ ],
+ "idleEndSeconds": 180,
+ "session": null,
+ "usage": {
+  "monthUsd": 0,
+  "monthSeconds": 0,
+  "monthSessions": 0,
+  "last": null
+ }
+}

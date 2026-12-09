@@ -1,0 +1,27 @@
+{
+ "claude": [
+  {
+   "id": "cli",
+   "label": "CLI login (this computer)",
+   "isCli": true,
+   "kind": "cli",
+   "addedAt": null,
+   "threadCount": 0
+  }
+ ],
+ "codex": [
+  {
+   "id": "cli",
+   "label": "CLI login (this computer)",
+   "isCli": true,
+   "kind": "cli",
+   "addedAt": null,
+   "threadCount": 0
+  }
+ ],
+ "defaults": {
+  "claude": "cli",
+  "codex": "cli"
+ },
+ "claudeFullSignIn": true
+}

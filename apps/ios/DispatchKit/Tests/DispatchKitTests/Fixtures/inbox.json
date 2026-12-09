@@ -1,0 +1,245 @@
+{
+ "drops": [
+  {
+   "id": "5ebd293d-93cf-44e3-b876-7e41b2bef58c",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Orders",
+   "note": null,
+   "kind": "card",
+   "createdAt": "2026-12-09T05:39:51.431Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "Three orders wait for review.",
+   "url": "https://example.com/orders"
+  },
+  {
+   "id": "d26eb723-e669-4e73-81d7-3f454322d98f",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Chart and page",
+   "note": null,
+   "kind": "files",
+   "createdAt": "2026-12-09T05:39:51.426Z",
+   "read": false,
+   "readAt": null,
+   "files": [
+    {
+     "id": "4b609349-aecf-4018-845c-fec20ffac5da",
+     "name": "chart.png",
+     "size": 70,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d26eb723-e669-4e73-81d7-3f454322d98f/files/4b609349-aecf-4018-845c-fec20ffac5da"
+    },
+    {
+     "id": "af8d8aba-2148-4a59-8b73-6aff4f81a81a",
+     "name": "page.html",
+     "size": 59,
+     "type": "text/html",
+     "url": "/api/inbox/drops/d26eb723-e669-4e73-81d7-3f454322d98f/files/af8d8aba-2148-4a59-8b73-6aff4f81a81a"
+    },
+    {
+     "id": "35ff3e32-8794-4a5e-be3c-9059622433cb",
+     "name": "sales.csv",
+     "size": 66,
+     "type": "text/csv",
+     "url": "/api/inbox/drops/d26eb723-e669-4e73-81d7-3f454322d98f/files/35ff3e32-8794-4a5e-be3c-9059622433cb"
+    }
+   ],
+   "text": null
+  },
+  {
+   "id": "38d566c7-8c02-4553-85cc-5ff72f871084",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "The chart",
+   "note": null,
+   "kind": "images",
+   "createdAt": "2026-12-09T05:39:51.413Z",
+   "read": false,
+   "readAt": null,
+   "files": [
+    {
+     "id": "afefec6c-3eba-4a07-be2d-30716649c90d",
+     "name": "chart.png",
+     "size": 70,
+     "type": "image/png",
+     "url": "/api/inbox/drops/38d566c7-8c02-4553-85cc-5ff72f871084/files/afefec6c-3eba-4a07-be2d-30716649c90d"
+    }
+   ],
+   "text": null
+  },
+  {
+   "id": "12531510-f515-4551-9118-20e0e18be8d7",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Deploy",
+   "note": null,
+   "kind": "text",
+   "createdAt": "2026-12-09T05:39:51.405Z",
+   "read": true,
+   "readAt": "2026-12-09T05:39:51.435Z",
+   "files": [],
+   "text": "The deploy finished at 10:42."
+  },
+  {
+   "id": "f4dc3166-05fb-4d85-bb52-493028d9b76c",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Release notes",
+   "note": null,
+   "kind": "doc",
+   "createdAt": "2026-12-09T05:39:51.400Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "# Release notes\n\n- The iPhone app\n- Notifications\n"
+  },
+  {
+   "id": "2cd49e12-b32e-4bf2-8bb5-5b4721c82986",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Sales by region",
+   "note": "This week, from the order system.",
+   "kind": "table",
+   "createdAt": "2026-12-09T05:39:51.395Z",
+   "read": false,
+   "readAt": null,
+   "files": [
+    {
+     "id": "f6e7cf39-8370-4516-8770-6ba324d0c514",
+     "name": "sales.csv",
+     "size": 66,
+     "type": "text/csv",
+     "url": "/api/inbox/drops/2cd49e12-b32e-4bf2-8bb5-5b4721c82986/files/f6e7cf39-8370-4516-8770-6ba324d0c514"
+    }
+   ],
+   "text": null
+  },
+  {
+   "id": "1560b59a-e4d0-4832-8be3-f0eb42b7a8c6",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "The fix",
+   "note": null,
+   "kind": "diff",
+   "createdAt": "2026-12-09T05:39:51.385Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "--- a/app.ts\n+++ b/app.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n const b = 3;\n"
+  },
+  {
+   "id": "5e7dd7c6-e3cf-4a57-8bfd-b20dbb728d5e",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Pair the phone",
+   "note": null,
+   "kind": "steps",
+   "createdAt": "2026-12-09T05:39:51.379Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "1. Open Settings\n2. Add a device\n   dispatch access",
+   "steps": [
+    {
+     "text": "Open Settings"
+    },
+    {
+     "text": "Add a device",
+     "command": "dispatch access"
+    }
+   ]
+  },
+  {
+   "id": "e1eb5af5-3178-4d5f-b26c-d5016f2cd237",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "API token",
+   "note": "For the import.",
+   "kind": "secret",
+   "createdAt": "2026-12-09T05:39:51.370Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": null,
+   "secret": {
+    "present": true,
+    "expired": false
+   }
+  },
+  {
+   "id": "15579820-cd21-44c0-8559-7909f4923b21",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "The constant",
+   "note": null,
+   "kind": "code",
+   "createdAt": "2026-12-09T05:39:51.365Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "export const answer = 42;\n",
+   "language": "ts"
+  },
+  {
+   "id": "148bce20-af73-430c-bf34-b04232ea37fc",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "example.com",
+   "note": "The shared report.",
+   "kind": "link",
+   "createdAt": "2026-12-09T05:39:51.358Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "https://example.com/report",
+   "url": "https://example.com/report"
+  },
+  {
+   "id": "cf4d0b8d-856a-4aed-8cf3-7322aac225d7",
+   "threadId": "d8a6a494-9b5e-4970-a935-d71146b831fb",
+   "threadTitle": "Fix login",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Reports",
+   "title": "Build it",
+   "note": "Run these on the Mac.",
+   "kind": "command",
+   "createdAt": "2026-12-09T05:39:51.348Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": "pnpm install\npnpm build",
+   "commands": [
+    "pnpm install",
+    "pnpm build"
+   ],
+   "cwd": "~/work"
+  }
+ ],
+ "hasMore": false,
+ "unread": 11
+}

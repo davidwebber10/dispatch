@@ -1,0 +1,23 @@
+{
+ "profile": "developer",
+ "hosted": false,
+ "osBaseUrl": null,
+ "ownerEmail": null,
+ "capabilities": [
+  "base-path",
+  "os-tools-proxy",
+  "profile",
+  "headless-v1",
+  "idle-info",
+  "gate-v2",
+  "inbox-v1",
+  "live-tools-v1",
+  "subagents-v1",
+  "codex-signout-v1",
+  "host-identity-v1",
+  "apns-v1",
+  "notify-v1",
+  "chat-client-id",
+  "company-claude-v1"
+ ]
+}

@@ -1,0 +1,57 @@
+{"type":"endless:settings","harness":"claude","harnesses":["claude","codex"],"model":null,"effort":"high","defaultModel":"opus","fast":false,"fastAvailable":true,"accountId":null}
+{"type":"endless:settings","harness":"claude","harnesses":["claude","codex"],"model":null,"effort":null,"defaultModel":"opus","fast":false,"fastAvailable":true,"accountId":null}
+{"type":"terminal:created","terminal":{"id":"d8a6a494-9b5e-4970-a935-d71146b831fb","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","type":"claude-code","label":"Fix login","pid":12841,"externalId":null,"skipPermissions":false,"workingDir":"/fixture/home/work","status":"waiting","createdAt":"2026-12-09T05:39:47.206Z","lastActivityAt":"2026-12-09T05:39:47.206Z","config":{"transport":"structured","spawnDepth":0,"toolsAvailable":["dispatch","plugin-previews"]},"archivedAt":null,"sortOrder":0,"labelSource":"user","origin":null}}
+{"type":"session:tabs-changed","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"}
+{"type":"endless:turn","status":"waiting"}
+{"type":"endless:message","message":{"i":0,"kind":"user","text":"What is in /etc/hosts?","size":22,"project":null,"ref":null,"media":[],"createdAt":1796794787329,"clientId":"fixture-1","projectName":null}}
+{"type":"endless:turn","status":"running"}
+{"type":"endless:delta","kind":"thinking","text":"The owner asks "}
+{"type":"endless:delta","kind":"thinking","text":"about the hosts file."}
+{"type":"endless:delta","kind":"text","text":"I will read "}
+{"type":"endless:delta","kind":"text","text":"the file."}
+{"type":"endless:message","message":{"i":1,"kind":"tool","text":"Read {\"file_path\":\"/etc/hosts\"}","size":31,"project":null,"ref":"toolu_fixture_bb600c4cf8a0","media":[],"createdAt":1796794787489,"projectName":null}}
+{"type":"endless:message","message":{"i":2,"kind":"echo","text":"127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1\tlocalhost","size":63,"project":null,"ref":"toolu_fixture_bb600c4cf8a0","media":[],"createdAt":1796794787541,"projectName":null}}
+{"type":"endless:delta","kind":"text","text":"## What I found\n\n"}
+{"type":"endless:delta","kind":"text","text":"The file `/etc/hosts` maps "}
+{"type":"endless:message","message":{"i":3,"kind":"unii","text":"## What I found\n\nThe file `/etc/hosts` maps three names:\n\n1. `localhost` to the loopback address\n2. `broadcasthost` to the broadcast address\n3. the IPv6 loopback\n\n| Name | Address |\n|---|---|\n| localhost | 127.0.0.1 |\n| broadcasthost | 255.255.255.255 |\n\n```bash\ngrep -v \"^#\" /etc/hosts\n```","size":290,"project":null,"ref":null,"media":[],"createdAt":1796794787655,"projectName":null}}
+{"type":"endless:turn","status":"idle"}
+{"type":"endless:turn","status":"waiting"}
+{"type":"endless:message","message":{"i":4,"kind":"user","text":"Look at this chart and the notes, then read /etc/hosts again.","size":61,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":null,"media":["1796794789259-0-d99807b1.png","1796794789259-1-be722dd4-q4-notes.txt"],"createdAt":1796794789260,"clientId":"fixture-2","projectName":"Reports"}}
+{"type":"endless:turn","status":"running"}
+{"type":"endless:delta","kind":"thinking","text":"The owner asks "}
+{"type":"endless:delta","kind":"thinking","text":"about the hosts file."}
+{"type":"endless:delta","kind":"text","text":"I will read "}
+{"type":"endless:delta","kind":"text","text":"the file."}
+{"type":"endless:message","message":{"i":5,"kind":"tool","text":"Read {\"file_path\":\"/etc/hosts\"}","size":31,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":"toolu_fixture_13e94870476d","media":[],"createdAt":1796794789434,"projectName":"Reports"}}
+{"type":"endless:message","message":{"i":6,"kind":"echo","text":"127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1\tlocalhost","size":63,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":"toolu_fixture_13e94870476d","media":[],"createdAt":1796794789486,"projectName":"Reports"}}
+{"type":"endless:message","message":{"i":7,"kind":"tool","text":"Bash {\"command\":\"cat /etc/hosts.bak\",\"description\":\"Read the old hosts file\"}","size":77,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":"toolu_fixture_c7285f731758","media":[],"createdAt":1796794789538,"projectName":"Reports"}}
+{"type":"endless:message","message":{"i":8,"kind":"echo","text":"cat: /etc/hosts.bak: No such file or directory","size":46,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":"toolu_fixture_c7285f731758","media":[],"createdAt":1796794789589,"isError":true,"projectName":"Reports"}}
+{"type":"endless:delta","kind":"text","text":"## What I found\n\n"}
+{"type":"endless:delta","kind":"text","text":"The file `/etc/hosts` maps "}
+{"type":"endless:message","message":{"i":9,"kind":"unii","text":"## What I found\n\nThe file `/etc/hosts` maps three names:\n\n1. `localhost` to the loopback address\n2. `broadcasthost` to the broadcast address\n3. the IPv6 loopback\n\n| Name | Address |\n|---|---|\n| localhost | 127.0.0.1 |\n| broadcasthost | 255.255.255.255 |\n\n```bash\ngrep -v \"^#\" /etc/hosts\n```","size":290,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":null,"media":[],"createdAt":1796794789707,"projectName":"Reports"}}
+{"type":"endless:turn","status":"idle"}
+{"type":"endless:message","message":{"i":10,"kind":"work","text":"[Fix login] notice: The build is done.","size":38,"project":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e","ref":"d8a6a494-9b5e-4970-a935-d71146b831fb","media":[],"createdAt":1796794791298,"projectName":"Reports"}}
+{"type":"plugin:data","id":"previews","key":"preview:cf4d0b8d-856a-4aed-8cf3-7322aac225d7"}
+{"type":"plugin:data","id":"previews","key":"preview:148bce20-af73-430c-bf34-b04232ea37fc"}
+{"type":"plugin:data","id":"previews","key":"preview:15579820-cd21-44c0-8559-7909f4923b21"}
+{"type":"plugin:data","id":"previews","key":"preview:e1eb5af5-3178-4d5f-b26c-d5016f2cd237"}
+{"type":"plugin:data","id":"previews","key":"preview:5e7dd7c6-e3cf-4a57-8bfd-b20dbb728d5e"}
+{"type":"plugin:data","id":"previews","key":"preview:1560b59a-e4d0-4832-8be3-f0eb42b7a8c6"}
+{"type":"plugin:data","id":"previews","key":"preview:2cd49e12-b32e-4bf2-8bb5-5b4721c82986"}
+{"type":"plugin:data","id":"previews","key":"preview:f4dc3166-05fb-4d85-bb52-493028d9b76c"}
+{"type":"plugin:data","id":"previews","key":"preview:12531510-f515-4551-9118-20e0e18be8d7"}
+{"type":"plugin:data","id":"previews","key":"preview:38d566c7-8c02-4553-85cc-5ff72f871084"}
+{"type":"plugin:data","id":"previews","key":"preview:d26eb723-e669-4e73-81d7-3f454322d98f"}
+{"type":"plugin:data","id":"previews","key":"preview:5ebd293d-93cf-44e3-b876-7e41b2bef58c"}
+{"type":"plugin:data","id":"previews","key":"preview:12531510-f515-4551-9118-20e0e18be8d7"}
+{"type":"terminal:status","terminalId":"d8a6a494-9b5e-4970-a935-d71146b831fb","status":"working","threadStatus":"working","activity":"Working…","turnOpen":true,"generation":1796794786405,"sequence":1}
+{"type":"pong"}
+{"type":"terminal:status","terminalId":"d8a6a494-9b5e-4970-a935-d71146b831fb","status":"waiting","threadStatus":"idle","activity":null,"turnOpen":false,"generation":1796794786405,"sequence":2}
+{"type":"endless:signed-out","entries":[{"provider":"claude","accountId":"cli","signedOut":true,"at":1796794797298,"reason":"The login expired","chat":true,"threads":[{"id":"d8a6a494-9b5e-4970-a935-d71146b831fb","label":"Fix login","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"}]}]}
+{"type":"voice:state","id":"voice-fixture-1","state":"listening"}
+{"type":"voice:state","id":"voice-fixture-1","state":"ended","reason":"hangup"}
+{"type":"voice:send","sessionId":"voice-fixture-1","item":{"id":"card-1","kind":"card","title":"Orders","body":"Three orders wait for review.","url":"https://example.com/orders","fields":[{"label":"Orders","value":"3"}],"at":1796794797298}}
+{"type":"terminal:exit","terminalId":"d8a6a494-9b5e-4970-a935-d71146b831fb","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"}
+{"type":"terminal:removed","terminalId":"d8a6a494-9b5e-4970-a935-d71146b831fb","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"}
+{"type":"session:tabs-changed","sessionId":"3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"}
+{"type":"usage-limits","at":1796794792112,"epoch":"2dc560cb-4729-4f5c-9de9-c1f37241eb1f","rev":1796794792112,"warnPercent":80,"pushOnWarn":true,"providers":[],"paused":[]}

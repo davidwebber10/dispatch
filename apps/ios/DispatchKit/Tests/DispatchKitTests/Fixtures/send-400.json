@@ -1,0 +1,6 @@
+{
+ "status": 400,
+ "body": {
+  "error": "clientId must be 1 to 64 characters: letters, digits, _ or -"
+ }
+}

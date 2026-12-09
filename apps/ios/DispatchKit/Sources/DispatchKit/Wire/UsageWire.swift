@@ -1,0 +1,44 @@
+import Foundation
+
+// GET /api/usage-limits/summary, the `usage-limits` frame (packages/core/src/limits/gauge.ts), and GET /api/accounts.
+
+public struct UsageWindow: Decodable, Sendable, Equatable {
+    /// Null when the window has no figure yet.
+    public var usedPercent: Double?
+    /// Milliseconds since 1970, or null.
+    public var resetsAt: Int64?
+    public init(usedPercent: Double?, resetsAt: Int64?) { self.usedPercent = usedPercent; self.resetsAt = resetsAt }
+}
+
+public struct UsageProvider: Decodable, Sendable, Equatable {
+    public var provider: String
+    public var accountId: String
+    public var label: String
+    /// Milliseconds since 1970.
+    public var asOf: Int64?
+    public var windows: [String: UsageWindow]
+    public init(provider: String, accountId: String, label: String, asOf: Int64?, windows: [String: UsageWindow]) {
+        self.provider = provider; self.accountId = accountId; self.label = label; self.asOf = asOf; self.windows = windows
+    }
+}
+
+public struct UsageSummary: Decodable, Sendable, Equatable {
+    public var warnPercent: Double
+    public var providers: [UsageProvider]
+    public init(warnPercent: Double, providers: [UsageProvider]) { self.warnPercent = warnPercent; self.providers = providers }
+}
+
+public struct PublicAccount: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var isCli: Bool
+    /// Absent for the CLI login, and when the daemon does not know.
+    public var signedIn: Bool?
+    public init(id: String, label: String, isCli: Bool, signedIn: Bool?) { self.id = id; self.label = label; self.isCli = isCli; self.signedIn = signedIn }
+}
+
+public struct AccountsPage: Decodable, Sendable, Equatable {
+    public var claude: [PublicAccount]
+    public var codex: [PublicAccount]
+    public init(claude: [PublicAccount], codex: [PublicAccount]) { self.claude = claude; self.codex = codex }
+}

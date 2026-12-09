@@ -1,0 +1,68 @@
+{
+ "results": [
+  {
+   "i": 9,
+   "kind": "unii",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "createdAt": 1796794789707,
+   "snippet": "## What I found\n\nThe file `/etc/\u0002hosts\u0003` maps three names:\n\n1. `localhost` to the…",
+   "projectName": "Reports"
+  },
+  {
+   "i": 8,
+   "kind": "echo",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "createdAt": 1796794789589,
+   "snippet": "cat: /etc/\u0002hosts\u0003.bak: No such file or directory",
+   "projectName": "Reports"
+  },
+  {
+   "i": 7,
+   "kind": "tool",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "createdAt": 1796794789538,
+   "snippet": "Bash {\"command\":\"cat /etc/\u0002hosts\u0003.bak\",\"description\":\"Read the old \u0002hosts\u0003 file\"}",
+   "projectName": "Reports"
+  },
+  {
+   "i": 5,
+   "kind": "tool",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "createdAt": 1796794789434,
+   "snippet": "Read {\"file_path\":\"/etc/\u0002hosts\u0003\"}",
+   "projectName": "Reports"
+  },
+  {
+   "i": 4,
+   "kind": "user",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "createdAt": 1796794789260,
+   "snippet": "Look at this chart and the notes, then read /etc/\u0002hosts\u0003 again.",
+   "projectName": "Reports"
+  },
+  {
+   "i": 3,
+   "kind": "unii",
+   "project": null,
+   "createdAt": 1796794787655,
+   "snippet": "## What I found\n\nThe file `/etc/\u0002hosts\u0003` maps three names:\n\n1. `localhost` to the…",
+   "projectName": null
+  },
+  {
+   "i": 1,
+   "kind": "tool",
+   "project": null,
+   "createdAt": 1796794787489,
+   "snippet": "Read {\"file_path\":\"/etc/\u0002hosts\u0003\"}",
+   "projectName": null
+  },
+  {
+   "i": 0,
+   "kind": "user",
+   "project": null,
+   "createdAt": 1796794787329,
+   "snippet": "What is in /etc/\u0002hosts\u0003?",
+   "projectName": null
+  }
+ ]
+}
