@@ -10,6 +10,7 @@ final class InboxDetailTests: XCTestCase {
         var dropCalls: [String] = [], markReadCalls: [String] = [], deleteCalls: [String] = []
         var unreadTotal = 3
         var failMarkRead = false
+        var failDelete: Error?
         func inbox(unreadOnly: Bool, limit: Int, before: String?) async throws -> InboxPage {
             InboxPage(drops: drops.values.sorted { $0.createdAt > $1.createdAt }, hasMore: false, unread: unreadTotal)
         }
@@ -27,7 +28,11 @@ final class InboxDetailTests: XCTestCase {
             return d
         }
         func markAllRead() async throws {}
-        func delete(_ id: String) async throws { deleteCalls.append(id); drops[id] = nil }
+        func delete(_ id: String) async throws {
+            deleteCalls.append(id)
+            if let failDelete { throw failDelete }
+            drops[id] = nil
+        }
         func secret(_ id: String) async throws -> String { "sk-test-EXAMPLE-not-a-key" }
     }
 
@@ -113,6 +118,38 @@ final class InboxDetailTests: XCTestCase {
         nav.apply(.pluginData(id: "analytics", key: "preview:d2", deleted: false))
         nav.apply(.pluginData(id: "previews", key: "other:d3", deleted: false))
         XCTAssertEqual(nav.dropEvents, 1)
+    }
+
+    /// Review G9f: a Delete that fails keeps the page open, with the reason; the list keeps the item.
+    func testAFailedDeleteOfAListItemKeepsThePageAndShowsTheReason() async {
+        let api = API()
+        api.drops["d1"] = drop("d1", read: true)
+        let store = InboxStore(api: api)
+        await store.load()
+        let m = InboxDetailModel(id: "d1", store: store, api: api)
+        await m.load()
+        api.failDelete = DaemonError.unreachable(.timedOut)
+        await m.delete()
+        XCTAssertEqual(m.phase, .ready, "the page stays")
+        XCTAssertEqual(m.deleteProblem, "Not deleted. No answer from the Mac.")
+        XCTAssertEqual(store.drops.map(\.id), ["d1"], "the list has the item again")
+        api.failDelete = nil
+        await m.delete()
+        XCTAssertEqual(m.phase, .deleted)
+        XCTAssertNil(m.deleteProblem)
+    }
+
+    func testAFailedDeleteOfAnItemNotInTheListKeepsThePage() async {
+        let api = API()
+        api.drops["d9"] = drop("d9", read: true)
+        let store = InboxStore(api: api)
+        let m = InboxDetailModel(id: "d9", store: store, api: api)
+        await m.load()
+        api.failDelete = DaemonError.http(status: 500, error: "disk full")
+        await m.delete()
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertNotNil(m.drop)
+        XCTAssertEqual(m.deleteProblem, "Not deleted. disk full")
     }
 
     func testDeleteRemovesTheItem() async {

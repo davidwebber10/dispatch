@@ -6,6 +6,8 @@ import DispatchKit
 /// It never holds a secret's value (a drop answer has none; `SecretReveal` fetches it on request).
 @MainActor @Observable final class InboxDetailModel {
     enum Phase: Equatable { case loading, ready, failed(String), gone, deleted }
+    /// Why the last Delete failed; nil after a new try (review G9f).
+    private(set) var deleteProblem: String?
 
     static let goneText = "This item is no longer in the Inbox."
 
@@ -73,16 +75,19 @@ import DispatchKit
     }
 
     /// Delete (after the owner said yes): the store's delete when the list has the item, else the route.
+    /// A Delete that fails keeps the page and gives the reason in `deleteProblem` (review G9f).
     func delete() async {
+        deleteProblem = nil
         if store.drops.contains(where: { $0.id == id }) {
-            await store.delete(id)
-            phase = .deleted
+            if let reason = await store.delete(id) { deleteProblem = Self.notDeleted(reason) } else { phase = .deleted }
             return
         }
         do { try await api.delete(id); phase = .deleted }
         catch DaemonError.http(status: 404, _, _) { phase = .deleted }
-        catch { phase = .failed(Self.text(error)) }
+        catch { deleteProblem = Self.notDeleted(Self.text(error)) }
     }
+
+    static func notDeleted(_ reason: String) -> String { "Not deleted. \(reason)" }
 
     private static func text(_ error: Error) -> String {
         switch error {

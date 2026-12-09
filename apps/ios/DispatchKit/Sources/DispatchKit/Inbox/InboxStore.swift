@@ -165,13 +165,20 @@ extension DaemonClient: InboxAPI {
         }
     }
 
-    public func delete(_ id: String) async {
-        guard let k = drops.firstIndex(where: { $0.id == id }) else { return }
+    /// Delete: the row goes at once. Nil when the Mac deleted it (or no longer had it); else the reason, and the list
+    /// loads again so the item comes back (review G9f).
+    @discardableResult
+    public func delete(_ id: String) async -> String? {
+        guard let k = drops.firstIndex(where: { $0.id == id }) else { return nil }
         let gone = drops.remove(at: k)
         if !gone.read { unread = max(0, unread - 1) }
-        do { try await api.delete(id) }
-        catch DaemonError.http(status: 404, _, _) {}
-        catch { await load() }
+        do { try await api.delete(id); return nil }
+        catch DaemonError.http(status: 404, _, _) { return nil }
+        catch {
+            let reason = Self.text(error)
+            await load()
+            return reason
+        }
     }
 
     /// The pairing ended: nothing of the old Mac stays.

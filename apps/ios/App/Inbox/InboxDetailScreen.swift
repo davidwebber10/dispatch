@@ -95,6 +95,9 @@ struct InboxDetailScreen: View {
     @ViewBuilder private var content: some View {
         if let d = model.drop {
             VStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
+                if let problem = model.deleteProblem {
+                    ItemHint(text: problem).accessibilityIdentifier("item-delete-problem")
+                }
                 fromLine(d)
                 Text(d.title)
                     .themeText(Theme.Text.itemTitle)
