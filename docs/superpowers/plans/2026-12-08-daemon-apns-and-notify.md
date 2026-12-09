@@ -1337,7 +1337,7 @@ Task 11 checks this list against the code. The release note, the version bump an
 - Notifications that are new: Chat replied (or stopped with an error); a thread's `notify`; a new Inbox item. The thread bell, the usage warning, roles, plugins and sharing now also reach the app.
 - A reply that the owner reads in Chat on a device rings no device for 90 seconds. A browser counts only while its page is visible and the owner used it in the last 3 minutes. Each browser reports this, also with notifications off.
 - A notification now shows text: the first 140 characters of a Chat reply, and a thread's notice. The text passes through Apple's servers (and the browser's push servers). The switch "Show message text in notifications" turns it off; the default is on.
-- A thread can use `notify` at most 6 times in an hour. The daemon sets the title (`<project> · <thread label>`). The notice is also a line in Chat's log, and it starts no Chat turn.
+- A thread can use `notify` at most 6 times in an hour. The daemon sets the title (`<project> · <thread label>`; Task 11 check: only the label when the thread's project has no name, and `Thread` when the thread has no label). The notice is also a line in Chat's log, and it starts no Chat turn.
 - An iPhone with the installed web page (notifications on) and the app gets each notification two times. Remove the web page's row in Settings > Notifications.
 - A revoke of the iPhone in Settings > Devices, and `dispatch access rotate`, stop its notifications. The app shows as "iPhone app" in the device list and in the notification list.
 - The paid Apple Developer Program is necessary for the key.
@@ -1346,10 +1346,10 @@ Task 11 checks this list against the code. The release note, the version bump an
 
 - Capabilities: `apns-v1`, `notify-v1`, `chat-client-id` in `GET /api/host-context`.
 - `GET /api/whoami` answers `{kind: 'owner', deviceId}` for a device cookie. No `deviceId` means that the app must pair again.
-- `POST /api/push/apns/devices` needs the device cookie. A tailnet or local admission with no cookie, and a bearer token, answer `403 {error: 'device_required'}`. The token is hex, 64 to 200 characters; the daemon stores it in lower case.
+- `POST /api/push/apns/devices` needs the device cookie. A tailnet or local admission with no cookie, and a bearer token, answer `403 {error: 'device_required'}`. The token is hex, 64 to 200 characters, an even length; the daemon stores it in lower case. (Task 11 check: the code also refuses an odd length.)
 - Presence: `POST /api/push/presence {deviceId, foreground, view: 'chat'}` with the `deviceId` of the register answer. An entry is good for 90 seconds, so the app sends it again inside that time.
 - A send: `202 {ok: true}` for a new message, `200 {ok: true, duplicate: true}` for the same `clientId` inside 10 minutes (a daemon restart included). A bad `clientId` answers `400`.
-- The payload is in the Contract of this plan. A thread bell, a role message and a share request have `terminalId` and `sessionId`. A Chat reply and a notice have `i` when Chat logged a row. An Inbox item has `dropId`. `badge` is the Inbox unread total at the time of the send.
+- The payload is in the Contract of this plan. A thread bell, a role message and a share request have `terminalId` and `sessionId` (Task 11 check: a role message with no thread, such as "role disabled", has only `sessionId` and the group `account`). A Chat reply and a notice have `i` when Chat logged a row. An Inbox item has `dropId`. `badge` is the Inbox unread total at the time of the send.
 - `apns-collapse-id` is set only for a usage warning and for a plugin notification.
 - The user agent `Dispatch-iOS/<version> (iPhone)` gives the name "iPhone app".
 - Not in this version: a notification for an Inbox item that a voice call made; an "end every device" action (the code has no such action).

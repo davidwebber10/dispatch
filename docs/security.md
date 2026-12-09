@@ -120,6 +120,21 @@ push service host, when it was added and when Dispatch last sent it an alert. Re
 alerts to that one device. The list never shows the full push address. Only the owner can list
 or revoke (a thread key gets 403).
 
+The Dispatch iPhone app gets its notifications through Apple's push service (APNs). Dispatch sends
+them only to `api.push.apple.com` and `api.sandbox.push.apple.com`. The APNs key that the owner
+pastes in Settings > Notifications > iPhone app is in `~/.dispatch/apns.json` (mode 0600). No route
+gives it back, the file routes do not serve it, and no log line holds it or a device token.
+
+A device token belongs to one signed-in device: only the cookie of that device can register it, and
+a bearer token cannot. A revoke of the device in Settings > Devices, and `dispatch access rotate`,
+remove its token, so that phone gets no more notifications.
+
+A notification shows the text of a Chat reply and of a thread's notice. That text passes through
+Apple's push servers (and, for a browser, the push servers of its maker). Turn off "Show message text
+in notifications" to send only "Chat replied" or "Sent you a notice". A thread that uses `notify`
+cannot set the title: the daemon sets it to the project and the thread's name, and a thread may send
+at most 6 notices in an hour.
+
 ## If the daemon hits an error nothing caught
 
 Dispatch logs the error with its stack and keeps running. An exit would end every live agent

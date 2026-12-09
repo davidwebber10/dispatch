@@ -96,6 +96,7 @@ import type { UsageLimitService } from '../limits/service.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import type { UsageGauge } from '../limits/gauge.js';
 import { fetchClaudeProfile } from '../limits/claude-usage.js';
+import * as gaugeSettings from '../limits/gauge-settings.js';
 import type { TerminalMonitor } from '../terminal-monitor.js';
 import { ThreadAutoNamer } from '../sessions/thread-auto-namer.js';
 import { claudeTitleGenerator, codexTitleGenerator, firstTitle, usable } from '../sessions/cli-namer.js';
@@ -527,6 +528,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       deviceKnown: auth.devices ? (id) => auth.devices!.has(id) : undefined,
       badge: () => inboxUnreadTotal(db),
     },
+    // "Show message text in notifications" (Settings > Notifications, D7).
+    showText: () => gaugeSettings.get(db).notificationText,
   });
   // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
   auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });

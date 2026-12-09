@@ -10,6 +10,9 @@ describe('deviceLabelFromUserAgent', () => {
     ['Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36', 'Android · Chrome'],
   ])('%s', (ua, label) => expect(deviceLabelFromUserAgent(ua)).toBe(label));
 
+  // 4.22.0 plan, task 10: the native app's user agent, before each other test.
+  it.each(['Dispatch-iOS/1.0 (iPhone)', 'Dispatch-iOS/12.3.1 (iPhone)'])('%s is the iPhone app', (ua) => expect(deviceLabelFromUserAgent(ua)).toBe('iPhone app'));
+
   it('falls back for a missing or odd user agent', () => {
     expect(deviceLabelFromUserAgent(undefined)).toBe('Unknown device');
     expect(deviceLabelFromUserAgent('')).toBe('Unknown device');

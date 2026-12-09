@@ -224,4 +224,12 @@ describe('deviceNameFromUserAgent', () => {
     ['', 'Unknown device'],
     [undefined, 'Unknown device'],
   ])('%s', (ua, name) => { expect(deviceNameFromUserAgent(ua)).toBe(name); });
+
+  // 4.22.0 plan, task 10: the native app names itself, before each other test (its string holds "iPhone").
+  test.each(['Dispatch-iOS/1.0 (iPhone)', 'Dispatch-iOS/12.3.1 (iPhone)'])('%s is the iPhone app', (ua) => {
+    expect(deviceNameFromUserAgent(ua)).toBe('iPhone app');
+  });
+  test('a browser string that only holds Dispatch-iOS later is not the app', () => {
+    expect(deviceNameFromUserAgent(`${IPHONE} Dispatch-iOS/1.0`)).toBe('iPhone (Safari)');
+  });
 });

@@ -19,18 +19,32 @@ describe('/api/settings/usage-limits', () => {
   it('GET returns the defaults', async () => {
     const r = await request(app()).get('/api/settings/usage-limits');
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ warnPercent: 80, pushOnWarn: true });
+    expect(r.body).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true });
   });
 
   it('PUT stores, returns the stored values and applies them once', async () => {
     const r = await request(app()).put('/api/settings/usage-limits').send({ warnPercent: 85.4 });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ warnPercent: 85, pushOnWarn: true });
+    expect(r.body).toEqual({ warnPercent: 85, pushOnWarn: true, notificationText: true });
     expect(changes).toBe(1);
     const r2 = await request(app()).put('/api/settings/usage-limits').send({ pushOnWarn: false });
-    expect(r2.body).toEqual({ warnPercent: 85, pushOnWarn: false });
+    expect(r2.body).toEqual({ warnPercent: 85, pushOnWarn: false, notificationText: true });
     expect(changes).toBe(2);
-    expect((await request(app()).get('/api/settings/usage-limits')).body).toEqual({ warnPercent: 85, pushOnWarn: false });
+    expect((await request(app()).get('/api/settings/usage-limits')).body).toEqual({ warnPercent: 85, pushOnWarn: false, notificationText: true });
+  });
+
+  it('notificationText is true by default, and PUT takes a boolean only', async () => {
+    expect((await request(app()).get('/api/settings/usage-limits')).body.notificationText).toBe(true);
+    const off = await request(app()).put('/api/settings/usage-limits').send({ notificationText: false });
+    expect(off.status).toBe(200);
+    expect(off.body).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: false });
+    expect((await request(app()).get('/api/settings/usage-limits')).body.notificationText).toBe(false);
+    const bad = await request(app()).put('/api/settings/usage-limits').send({ notificationText: 'no' });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'notificationText must be a boolean' });
+    expect((await request(app()).get('/api/settings/usage-limits')).body.notificationText).toBe(false);
+    const empty = await request(app()).put('/api/settings/usage-limits').send({});
+    expect(empty.body).toEqual({ error: 'warnPercent, pushOnWarn or notificationText is required' });
   });
 
   it('clamps an out-of-range threshold', async () => {
@@ -44,6 +58,6 @@ describe('/api/settings/usage-limits', () => {
       expect(r.status).toBe(400);
     }
     expect(changes).toBe(0);
-    expect((await request(app()).get('/api/settings/usage-limits')).body).toEqual({ warnPercent: 80, pushOnWarn: true });
+    expect((await request(app()).get('/api/settings/usage-limits')).body).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true });
   });
 });
