@@ -1317,6 +1317,7 @@ describe('provider polls (Antigravity)', () => {
     calls = [];
     g = new UsageGauge({ db, snapshots: snaps, accountFor: (_p, id) => `acct:${id ?? 'cli'}`, now: () => clock, zone: ZONE, broadcast: () => {}, accounts: refs,
       polls: { antigravity: async (id: string) => { calls.push(id); if (id === 'cli') throw new Error('boom'); return true; } } });
+    thread('ag0', 'antigravity'); // the CLI login was used once (C3), so it gets its first read
     g.tick(); await flush();
     expect(calls.sort()).toEqual(['a2', 'cli']);
   });
@@ -1325,6 +1326,7 @@ describe('provider polls (Antigravity)', () => {
     const claudeReads: string[] = [];
     build({ accounts: () => [{ provider: 'claude-code', accountId: 'cli', label: 'CLI' }, ...refs()], readClaudeUsage: async (id = 'cli') => { claudeReads.push(id); return true; } });
     figure('cli'); figure('a2');
+    thread('ag0', 'antigravity'); // the CLI login was used once (C3): the Refresh of every account reads it
     await g.refreshNow('antigravity');
     expect(calls).toEqual(['cli', 'a2']);
     expect(claudeReads).toEqual([]);
@@ -1333,6 +1335,27 @@ describe('provider polls (Antigravity)', () => {
     await g.refreshNow();
     expect(calls).toHaveLength(4);
     expect(claudeReads).toEqual(['cli']);
+  });
+
+  it('security review 2, C3: no Antigravity account added and no Antigravity thread ever: no `agy` at the start, later, or on Refresh', async () => {
+    build({ accounts: () => [{ provider: 'antigravity', accountId: 'cli', label: 'CLI login' }] });
+    active('c1', 'claude-code');
+    g.tick(); await flush();
+    clock += 61 * MIN;
+    g.tick(); await flush();
+    await g.refreshNow();
+    expect(calls).toEqual([]);
+    // The owner picks Antigravity in the New Thread window: that read still runs.
+    await g.refreshNow('antigravity');
+    expect(calls).toEqual(['cli']);
+  });
+
+  it('security review 2, C3: the CLI login gets its first read once the Mac had an Antigravity thread (archived counts)', async () => {
+    build({ accounts: () => [{ provider: 'antigravity', accountId: 'cli', label: 'CLI login' }] });
+    active('ag1', 'antigravity', clock - 5 * 60 * MIN);
+    db.prepare('UPDATE terminals SET archived_at = ? WHERE id = ?').run(new Date(clock).toISOString(), 'ag1');
+    g.tick(); await flush();
+    expect(calls).toEqual(['cli']);
   });
 
   it('the summary of an Antigravity account carries its groups', () => {
