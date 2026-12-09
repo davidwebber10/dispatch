@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import DispatchKit
 
@@ -31,6 +32,35 @@ import Testing
         c.extend(with: rows(200...210));  #expect(c.tail(limit: 100).map(\.i) == Array(200...210))      // a gap: replaced
         c.extend(with: rows(0...4));  #expect(c.tail(limit: 100).map(\.i) == Array(0...4))              // a log that started again
         c.prepend(rows(-10 ... -3));  #expect(c.tail(limit: 100).map(\.i) == Array(0...4))             // a gap before: left out
+    }
+
+    /// Review C11: a file of another build with another `rows` table (another `user_version`) is started again.
+    @Test func aFileWithAnotherSchema() throws {
+        let url = tmp()
+        var db: OpaquePointer?
+        sqlite3_open(url.path, &db)
+        sqlite3_exec(db, "CREATE TABLE rows (i INTEGER PRIMARY KEY, body TEXT NOT NULL, v INTEGER NOT NULL); INSERT INTO rows VALUES (1, 'x', 2); PRAGMA user_version = 2;", nil, nil, nil)
+        sqlite3_close(db)
+        let c = try ChatCache(url: url)
+        c.upsert(rows(1...3));  c.set("draft", "d")
+        #expect(c.tail(limit: 10).map(\.i) == [1, 2, 3]);  #expect(c.value("draft") == "d")
+    }
+
+    /// Review C11: a file of this build's first form (no `user_version`, tables there) and a file that is not
+    /// SQLite are started again too; a file of this version keeps its rows.
+    @Test func aFileWithNoVersionOrNotSQLiteStartsAgain() throws {
+        let old = tmp()
+        var db: OpaquePointer?
+        sqlite3_open(old.path, &db)
+        sqlite3_exec(db, "CREATE TABLE rows (i INTEGER PRIMARY KEY, json BLOB NOT NULL); CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv VALUES ('draft', 'old');", nil, nil, nil)
+        sqlite3_close(db)
+        let c = try ChatCache(url: old)
+        #expect(c.value("draft") == nil);  c.upsert(rows(1...2));  #expect(c.tail(limit: 10).count == 2)
+
+        let junk = tmp()
+        try Data(repeating: 0x41, count: 8192).write(to: junk)
+        let j = try ChatCache(url: junk)
+        j.upsert(rows(1...3));  #expect(j.tail(limit: 10).count == 3)
     }
 
     @Test func theRowsAndTheValuesOutliveTheCacheObject() throws {

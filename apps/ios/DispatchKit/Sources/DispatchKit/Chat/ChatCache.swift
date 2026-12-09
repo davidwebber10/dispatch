@@ -14,8 +14,22 @@ public final class ChatCache: Sendable {
     private let db: Mutex<OpaquePointer?>
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    /// The form of the tables. A file with another `user_version` (another build) is deleted and started again.
+    public static let schemaVersion: Int32 = 1
+
+    /// Opens the file. A file that does not open, has another `user_version`, or fails to set up is deleted (with its
+    /// WAL and SHM files) and started again: it is only a cache.
     public init(url: URL) throws {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let handle: OpaquePointer
+        do { handle = try Self.open(url) } catch {
+            Self.removeFiles(url)
+            handle = try Self.open(url)
+        }
+        db = Mutex(handle)
+    }
+
+    private static func open(_ url: URL) throws -> OpaquePointer {
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let rc = sqlite3_open_v2(url.path, &handle, flags, nil)
@@ -24,19 +38,34 @@ public final class ChatCache: Sendable {
             sqlite3_close(handle)
             throw OpenError(code: rc, message: message)
         }
-        let setup = """
-            PRAGMA secure_delete = ON;
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            CREATE TABLE IF NOT EXISTS rows (i INTEGER PRIMARY KEY, json BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """
-        guard sqlite3_exec(handle, setup, nil, nil, nil) == SQLITE_OK else {
-            let message = String(cString: sqlite3_errmsg(handle))
+        func fail(_ message: String) -> OpenError {
+            let e = OpenError(code: SQLITE_ERROR, message: message)
             sqlite3_close(handle)
-            throw OpenError(code: SQLITE_ERROR, message: message)
+            return e
         }
-        db = Mutex(handle)
+        guard sqlite3_exec(handle, "PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;", nil, nil, nil) == SQLITE_OK else {
+            throw fail(String(cString: sqlite3_errmsg(handle)))
+        }
+        var version: Int32 = -1, tables: Int32 = -1
+        query(handle, "PRAGMA user_version", bind: { _ in }) { version = sqlite3_column_int($0, 0) }
+        query(handle, "SELECT COUNT(*) FROM sqlite_master", bind: { _ in }) { tables = sqlite3_column_int($0, 0) }
+        if version == schemaVersion { return handle }
+        // Only an empty new file gets the tables; any other version is another build's file.
+        guard version == 0, tables == 0 else { throw fail("schema version \(version), this build has \(schemaVersion)") }
+        let setup = """
+            BEGIN;
+            CREATE TABLE rows (i INTEGER PRIMARY KEY, json BLOB NOT NULL);
+            CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            PRAGMA user_version = \(schemaVersion);
+            COMMIT;
+            """
+        guard sqlite3_exec(handle, setup, nil, nil, nil) == SQLITE_OK else { throw fail(String(cString: sqlite3_errmsg(handle))) }
+        return handle
+    }
+
+    /// Deletes the file and its WAL and SHM files.
+    static func removeFiles(_ url: URL) {
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
     }
 
     deinit { db.withLock { sqlite3_close($0); $0 = nil } }
