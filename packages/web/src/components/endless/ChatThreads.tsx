@@ -63,23 +63,38 @@ export function chatRowMeta(t: ChatThread, project: string | undefined, now: num
 
 const heading: React.CSSProperties = { font: `600 ${fontVar(12)} var(--font-sans)`, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--color-text-secondary)', marginTop: 4 };
 
+/**
+ * Another source for the ONE list (a thread's subagents in a Pretty thread): its rows, grouped like
+ * Chat's, and what a tap does. Absent: Chat's own threads.
+ */
+export interface ThreadsListSource {
+  groups: ChatThreadGroups;
+  open: (t: ChatThread) => void;
+  meta: (t: ChatThread, now: number) => { text: string; color?: string };
+  /** The last section's heading (Chat: "Finished today"). */
+  finishedHeading?: string;
+  emptyText: string;
+}
+
 /** The ONE list of Chat's threads: the right column on the desktop, a sheet on the phone. */
-export function ChatThreadsList({ onNavigate }: { onNavigate?: () => void }) {
+export function ChatThreadsList({ onNavigate, source }: { onNavigate?: () => void; source?: ThreadsListSource }) {
   const mobile = useIsMobile();
   const now = useNow(30_000);
   const projects = useEndless((s) => s.projects);
   const names = new Map(projects.map((p) => [p.id, p.name]));
-  const g = useChatThreads();
-  const sections: [string, ChatThread[]][] = [['Needs you', g.needs], ['Running', g.running], ['Queued', g.queued], ['Finished today', g.finished]];
+  const chat = useChatThreads();
+  const g = source?.groups ?? chat;
+  const sections: [string, ChatThread[]][] = [['Needs you', g.needs], ['Running', g.running], ['Queued', g.queued], [source?.finishedHeading ?? 'Finished today', g.finished]];
   const shown = sections.filter(([, rows]) => rows.length > 0);
-  const open = (t: EndlessPaneThread) => { onNavigate?.(); void openThreadInPlace(t.project, t.id); };
+  const open = (t: ChatThread) => { onNavigate?.(); if (source) source.open(t); else void openThreadInPlace(t.project, t.id); };
+  const meta = (t: ChatThread) => (source ? source.meta(t, now) : chatRowMeta(t, names.get(t.project), now));
   return (
     <div data-testid="chat-threads" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      {shown.length === 0 && <p style={{ margin: 0, padding: '12px 0', fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Chat has not started a thread today.</p>}
+      {shown.length === 0 && <p style={{ margin: 0, padding: '12px 0', fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>{source?.emptyText ?? 'Chat has not started a thread today.'}</p>}
       {shown.map(([name, rows]) => (
         <div key={name} style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ ...heading, color: name === 'Needs you' ? 'var(--color-status-yellow)' : heading.color }}>{name} · {rows.length}</div>
-          {rows.map((t) => <ThreadRow key={t.id} t={t} onOpen={open} mobile={mobile} meta={chatRowMeta(t, names.get(t.project), now)} glyph={<AgentThreadGlyph harness={t.harness} structured={t.structured} mobile={mobile} />} />)}
+          {rows.map((t) => <ThreadRow key={t.id} t={t} onOpen={(row) => open(row as ChatThread)} mobile={mobile} meta={meta(t)} glyph={<AgentThreadGlyph harness={t.harness} structured={t.structured} mobile={mobile} />} />)}
         </div>
       ))}
     </div>
@@ -89,16 +104,28 @@ export function ChatThreadsList({ onNavigate }: { onNavigate?: () => void }) {
 /**
  * At the bottom right of the messages while a thread that Chat started runs: a spinner and the count.
  * It has no position of its own: EndlessColumn's float dock places it, left of the jump-to-latest arrow.
+ * A Pretty thread's float dock (ChatBody) shows the same pill for its subagents: `count`, `spinning` and
+ * `label` replace Chat's running threads then.
  */
-export function RunningPill({ onOpen }: { onOpen?: () => void }) {
+export function RunningPill({ onOpen, count, spinning = true, label = threadCount, testId = 'running-pill' }: {
+  onOpen?: () => void;
+  /** Another source's count. Absent: Chat's running threads. */
+  count?: number;
+  /** The spinner shows (Chat: always, the pill shows only while threads run). */
+  spinning?: boolean;
+  /** "3 threads" by default. */
+  label?: (n: number) => string;
+  testId?: string;
+}) {
   const { running } = useChatThreads();
   const mobile = useIsMobile();
-  if (running.length === 0) return null;
+  const n = count ?? running.length;
+  if (n === 0) return null;
   return (
-    <button type="button" data-testid="running-pill" aria-label={`${threadCount(running.length)} running`} onClick={onOpen}
+    <button type="button" data-testid={testId} aria-label={`${label(n)}${count === undefined ? ' running' : ''}`} onClick={onOpen}
       style={{ flex: 'none', height: mobile ? 40 : 34, padding: '0 14px 0 12px', display: 'flex', alignItems: 'center', gap: 8, borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border-strong)', background: 'var(--color-elevated)', color: 'var(--color-text-primary)', boxShadow: '0 8px 24px -8px var(--color-shadow-strong)', cursor: 'pointer', font: 'inherit', fontSize: fontVar(13), fontWeight: 600 }}>
-      <Spinner size={14} />
-      {threadCount(running.length)}
+      {spinning && <Spinner size={14} />}
+      {label(n)}
     </button>
   );
 }

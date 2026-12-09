@@ -840,6 +840,39 @@ export interface JournalItem {
 }
 
 /** GET /api/terminals/:id/journal. `firstSeq`: the oldest sequence the journal has; older history is the transcript route's. */
+/**
+ * One subagent of a thread (core structured/shared/subagents.ts SubagentInfo, capability `subagents-v1`).
+ * The same shape for every harness: a view reads `can` and the list's `support`, never `harness`.
+ */
+export interface ThreadSubagent {
+  id: string;
+  parentId: string | null;
+  harness: string;
+  title: string;
+  kind?: string;
+  prompt?: string;
+  model?: string;
+  state: 'starting' | 'working' | 'needs_input' | 'failed' | 'stopped' | 'done' | 'lost';
+  /** Epoch ms. */
+  startedAt?: number;
+  endedAt?: number;
+  tokens?: number;
+  steps?: number;
+  result?: string;
+  error?: string;
+  /** What a view may offer for it now (the harness adapter's flags). Absent on an older daemon: nothing. */
+  can?: { stop: boolean; message: boolean };
+}
+/** GET /api/terminals/:id/agents. `support` is absent on an older daemon. */
+export interface ThreadSubagentList {
+  agents: ThreadSubagent[];
+  live: boolean;
+  running: number;
+  support?: { subagents: boolean; stop: boolean; message: 'via-parent' | false };
+}
+/** GET /api/terminals/:id/agents/:agentId/journal: its journal items, or its harness history when the journal has none. */
+export interface ThreadSubagentJournal extends JournalPage { agent: ThreadSubagent; history?: unknown[] }
+
 export interface JournalPage {
   items: JournalItem[];
   firstSeq: number;

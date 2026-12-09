@@ -12,6 +12,7 @@ import { InterruptedCard } from './InterruptedCard';
 import { ModelSwitcher } from './ModelSwitcher';
 import { loginItemFor, authProseToHide } from './authItems';
 import { MessageScroller } from '@shadcn/react/message-scroller';
+import { ThreadSubagentsPill } from './ThreadSubagents';
 import { ChatBody, type ChatBodySource } from './ChatBody';
 import type { ConvItem } from '../../../api/types';
 import { api, type ContentBlock } from '../../../api/client';
@@ -179,6 +180,8 @@ export function ChatView({ terminalId }: { terminalId: string }) {
         hidden={authHidden}
         relayName={relayName}
         noticeFilter={noticeFilter}
+        /* The thread's subagents (any harness that reports them): Chat's running pill, in Chat's float dock. */
+        floatDock={<ThreadSubagentsPill terminalId={terminalId} />}
         rowsWrap={nameRows}
         question={hasPendingQuestion && pending?.questions ? (
           /* Interactive AskUserQuestion — answering unblocks the CLI (which is

@@ -6,6 +6,7 @@ import { threadViewCache } from '../../../lib/threadViewCache';
 import { ToolCallsScope } from '../../../lib/toolCallsMode';
 import { WorkingIndicator, CompactingBar, ApiRetryIndicator } from '../../WorkingIndicator';
 import { Spinner } from '../../common/Spinner';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 import { renderTimeline, EmptyState, ReconnectingState, StickToEndOnLoad, BootstrapOlderPages, LoadEarlierButton, LoadingOlderPill, JumpButton, ThreadStartMarker, CHAT_VIEWPORT_STYLE, CHAT_COLUMN_STYLE, type TimelineExtensions } from './timeline';
 
 /**
@@ -78,6 +79,11 @@ export interface ChatBodyProps {
    * end, every new piece of content (a running turn) took the view back to the end, over the follow scroll.
    */
   following?: boolean;
+  /**
+   * Controls that float at the bottom right, left of the jump-to-latest arrow (a Pretty thread's subagents
+   * pill): drawn in Chat's own float dock (EndlessColumn), with the same place and gap. Absent: the arrow alone.
+   */
+  floatDock?: ReactNode;
 }
 
 /**
@@ -106,7 +112,8 @@ export function usePageBoundaries(items: ConvItem[]): Set<ConvItem> {
 
 const NO_HIDDEN = new Set<ConvItem>();
 
-export function ChatBody({ scopeId, toolCalls, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef, following = false }: ChatBodyProps) {
+export function ChatBody({ scopeId, toolCalls, source, ext, onViewFile, loginItem = null, hidden = NO_HIDDEN, relayName, noticeFilter, rowsWrap, question, trailing, overlay, viewport, emptyText, onScrollerRef, following = false, floatDock }: ChatBodyProps) {
+  const mobile = useIsMobile();
   const { items, busy, compacting, apiRetry, connected, model, stale, paging } = source;
   const hasMore = paging?.hasMore ?? false;
   const loadingOlder = paging?.loadingOlder ?? false;
@@ -242,7 +249,14 @@ export function ChatBody({ scopeId, toolCalls, source, ext, onViewFile, loginIte
         {/* Floating (NOT a Content child — see LoadingOlderPill's doc comment for why)
             "Loading earlier…" pill while a loadOlder() fetch is in flight. */}
         {paging && <LoadingOlderPill show={loadingOlder} />}
-        <JumpButton />
+        {floatDock ? (
+          // Chat's float dock (EndlessColumn): left to right the pill, then the arrow, so the arrow keeps the corner.
+          <div data-testid="chat-float-dock"
+            style={{ position: 'absolute', right: mobile ? 14 : 18, bottom: 12, zIndex: 5, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {floatDock}
+            <JumpButton docked />
+          </div>
+        ) : <JumpButton />}
         <StickToEndOnLoad terminalId={scopeId} count={items.length} onReady={handleReady} paused={following} />
         {paging && <BootstrapOlderPages hasMore={hasMore} loadingOlder={loadingOlder} loadOlder={paging.loadOlder} />}
       </MessageScroller.Root>

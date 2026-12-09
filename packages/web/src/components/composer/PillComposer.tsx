@@ -38,7 +38,8 @@ export interface PillComposerProps {
   stopMode?: boolean;
   onStop?: () => void;
   placeholder: string;
-  onAddFile: () => void;
+  /** The + menu's Add file. Absent (with no menuExtra): no + menu (a box that sends text only). */
+  onAddFile?: () => void;
   /** Extra rows at the top of the + menu (Chat's project choice). */
   menuExtra?: (close: () => void) => ReactNode;
   /** A control right of the + (the CLI composer's keyboard button, 2026-11-07). */
@@ -336,11 +337,13 @@ export function PillComposer({
       border: `1px solid ${dragActive || flash ? 'var(--color-accent)' : 'var(--color-border)'}`, transition: flash ? 'none' : 'border-color .5s ease-out, background .12s, box-shadow .5s ease-out',
     }}>
       <div style={{ gridArea: 'plus', display: 'flex', alignItems: 'center', gap: 2 }}>
-        <InputActionsMenu
-          onAddFile={onAddFile}
-          extra={menuExtra}
-          triggerStyle={{ ...circle, background: 'transparent', color: ask ? 'var(--color-text-secondary)' : 'var(--color-text-primary)', cursor: 'pointer' }}
-        />
+        {(onAddFile || menuExtra) && (
+          <InputActionsMenu
+            onAddFile={onAddFile ?? (() => {})}
+            extra={menuExtra}
+            triggerStyle={{ ...circle, background: 'transparent', color: ask ? 'var(--color-text-secondary)' : 'var(--color-text-primary)', cursor: 'pointer' }}
+          />
+        )}
         {afterPlus}
       </div>
       {recording ? (
