@@ -1,0 +1,209 @@
+# Dispatch for iPhone: set up
+
+This guide takes you from zero to a paired iPhone with notifications. Do the steps in order. Each
+step says what you see when it worked. All the details are in
+[apps/ios/README.md](../apps/ios/README.md).
+
+Run each command in Terminal on the Mac, in the folder `apps/ios` of your Dispatch checkout:
+
+```bash
+cd ~/Sites/dispatch/apps/ios
+```
+
+## 1. What you need
+
+- The Mac that runs Dispatch 4.22.0 or later (`./bin/dispatch status` shows the version).
+- Xcode 27 or later (App Store), opened one time.
+- XcodeGen: `brew install xcodegen`.
+- An Apple ID. Notifications need the paid Apple Developer Program. A free Apple account gives the
+  app with no notifications, and the app stops after 7 days until you install it again.
+- An iPhone with iOS 26 or later, and its USB cable.
+- Go, only for built-in Tailscale: `brew install go`.
+
+## 2. Xcode, the Apple account and the setup script
+
+1. Open **Xcode › Settings › Accounts**.
+2. Click **+**, select **Apple Account**, and sign in with your Apple ID. Your team shows in the list.
+3. Find your team id (10 characters):
+   - Paid programme: <https://developer.apple.com/account> › **Membership details** › **Team ID**.
+   - Free account: see step 2 of "Build and install" in [apps/ios/README.md](../apps/ios/README.md).
+4. Run the setup script:
+
+   ```bash
+   scripts/setup.sh
+   ```
+
+5. Answer the three questions: the team id; a bundle id with your own name (for example
+   `com.yourname.dispatch`); `Y` for the paid programme or `n` for a free account.
+6. You see `Wrote Config/Local.xcconfig (notifications: YES).` and
+   `Generated Dispatch.xcodeproj (built-in Tailscale: false).`
+
+The script writes your values only in `Config/Local.xcconfig`. Git ignores that file.
+
+## 3. The iPhone
+
+1. Connect the iPhone to the Mac with the cable.
+2. Unlock the iPhone. Tap **Trust** when it asks "Trust This Computer?", and type the passcode.
+3. On the iPhone, open **Settings › Privacy & Security › Developer Mode**. Turn it on.
+4. The iPhone restarts. Unlock it, tap **Turn On**, and type the passcode.
+
+If the **Developer Mode** row is not there, open Xcode on the Mac with the iPhone connected, then
+look again.
+
+## 4. Install the app
+
+1. Run:
+
+   ```bash
+   scripts/install.sh
+   ```
+
+2. Wait for the build. The first build takes some minutes.
+3. You see `Installed Dispatch on "<your iPhone>".` and
+   `Next: Open Dispatch on the iPhone. Type the address and the code.`
+4. Free account only: the first launch says "Untrusted Developer". Open
+   **Settings › General › VPN & Device Management** on the iPhone, tap your Apple ID, and tap
+   **Trust**.
+
+If the script stops, it says why and what to do (the table "The messages of `scripts/install.sh`"
+in [apps/ios/README.md](../apps/ios/README.md)). Use `scripts/install.sh --release` for a faster
+Release build.
+
+## 5. Pair
+
+1. On the Mac, open Dispatch in the browser.
+2. Open **Settings › Devices & access**.
+3. Check the field **Address the phone will use**. Use your Tailscale address
+   (`http://<mac>.<tailnet>.ts.net:3456`) or an `https` address. A Wi-Fi address
+   (`http://192.168…`) works only on that Wi-Fi.
+4. Click **Make a code**. A code `XXXX-XXXX` and a QR code show. The code works one time, for
+   5 minutes.
+5. On the iPhone, open Dispatch. "Connect to your Mac" shows.
+6. Point the camera at the QR code. Or tap **Type the address**, type the address and the code, and
+   tap **Connect**.
+7. Chat opens. The top line shows the name of the Mac with a green dot.
+
+## 6. Notifications (paid programme only)
+
+1. Open <https://developer.apple.com/account> › **Certificates, Identifiers & Profiles** › **Keys**.
+2. Click **+**. Type the name "Dispatch push". Select **Apple Push Notifications service (APNs)**.
+   If a **Configure** button shows, select **Sandbox & Production** and save.
+3. Click **Continue**, then **Register**.
+4. Click **Download**. Keep the file `AuthKey_<Key ID>.p8` in a safe place: Apple gives it one
+   time only.
+5. Write down the **Key ID** (on that page) and the **Team ID** (**Membership details**).
+6. On the Mac, in Dispatch in the browser, open **Settings › Notifications**. Find **iPhone app**.
+7. Type the **Key ID**, the **Team ID** and the **Bundle ID** (the one that you gave
+   `scripts/setup.sh`).
+8. Open the `.p8` file in TextEdit. Copy all its text and paste it in the big field.
+9. Click **Save key**. The row shows **Saved**.
+10. On the iPhone, the app asks for notifications after the first pairing. Tap
+    **Turn on notifications**, then **Allow**.
+11. On the Mac, click **Send a test**. The iPhone shows "Dispatch · Test notification".
+12. If the Dispatch web page is also on this iPhone with notifications on, remove its row in
+    **Settings › Notifications** on the Mac. Else each notification comes two times.
+
+The environment: a build from Xcode or `scripts/install.sh` uses Apple's sandbox. A TestFlight
+build would use production. The app tells the Mac which one. You set nothing.
+
+What rings the iPhone: a Chat reply (title "Chat"), a Chat turn that failed, a thread with the bell
+on that ends, a thread's `notify` (title "<project> · <thread>"), a new Inbox item (title "Inbox"),
+and the usage warnings, roles, plugins and share requests. A Chat reply does not ring while Chat is
+open on a screen (the iPhone or a browser).
+
+## 7. Built-in Tailscale (optional)
+
+With built-in Tailscale the app joins your tailnet by itself. The Tailscale app is not necessary.
+
+1. Run `scripts/build-tailscale.sh`. It takes about one minute. It ends with exit 0.
+2. Run `scripts/install.sh`. It prints `Generate the project (built-in Tailscale: true).`
+3. In the app, tap the status line at the top of Chat. The Connection sheet opens.
+4. Turn on **Built-in Tailscale**. Tap **Sign in to Tailscale** and sign in.
+5. The state says "Connected to <tailnet> as <address>". The **Route** row says
+   "Built-in Tailscale".
+6. The iPhone is a device named `dispatch-iphone` in your tailnet.
+
+To remove it: open <https://login.tailscale.com/admin/machines>, find `dispatch-iphone`, and select
+**Remove**. In the app, **Sign out of Tailscale** in the Connection sheet signs it out.
+
+The fallback rule: when the built-in route gives no answer two times in a row, the app uses the
+address directly, and tries the built-in route again after 30 s, 60 s, then each 120 s, and at each
+return to the foreground.
+
+Without built-in Tailscale: use the Tailscale app, and turn on **VPN On Demand** in its settings.
+
+## 8. A thread can notify you
+
+A thread has the tool `notify`. It sends you one short notification: the title is
+"<project> · <thread>", the body is the thread's text, and a tap opens Chat at the line of the notice.
+
+- The text: 1 to 500 characters, on one line.
+- At most 6 notices for one thread in one hour.
+- A thread can notify only for itself.
+
+Say this to a thread, for example:
+
+> When the build is done, use the notify tool to tell me if it passed.
+
+## 9. Checks on the real iPhone
+
+The simulator cannot do these. Do each list one time on the iPhone.
+
+**Notifications (7 steps).**
+
+1. Lock the iPhone. Close Chat on all other screens.
+2. Send Chat a message from the Mac. The iPhone shows a "Chat" notification with the start of the reply.
+3. Tap it. Chat opens at the reply.
+4. Press and hold a "Chat" notification, type a reply, and tap **Send**. The message shows in Chat.
+5. Ask a thread with the bell on to `notify` you. The notification has the title "<project> · <thread>".
+6. Make a new Inbox item (ask a thread to put something in your Inbox). The notification has the
+   title "Inbox". A tap opens the item.
+7. Open Chat on the Mac and send a message. The iPhone does not ring for that reply.
+
+**One voice call (10 steps).** The Mac needs a voice key (**Settings › Voice** on the Mac).
+
+1. In Chat, tap the round button with the waveform ("Talk to Chat").
+2. Allow the microphone when iOS asks.
+3. The state line under the orb shows "Listening".
+4. Say a short question. The state line shows "Hearing you", "Thinking", then "Speaking".
+5. Hear the answer.
+6. Lock the iPhone during the call. The call continues.
+7. Unlock the iPhone. The voice screen is still there.
+8. Connect a Bluetooth headset. The sound goes to the headset, and the call continues.
+9. Ask Chat for something that makes a card. The card shows under the orb.
+10. Tap the red button to end the call. The state line shows "Ended".
+
+**Tailscale sign-in and route (9 steps).**
+
+1. Install a build with built-in Tailscale (step 7).
+2. Turn off the Tailscale app on the iPhone (its VPN switch off).
+3. Open the Connection sheet. Turn on **Built-in Tailscale**.
+4. Tap **Sign in to Tailscale** and sign in.
+5. The state says "Connected to <tailnet> as <address>".
+6. Turn off Wi-Fi. Use mobile data.
+7. Chat loads, and a new message gets its reply (the events socket works).
+8. Open a thread from the Threads sheet. The thread page loads.
+9. Close the app, wait one minute, and open it again. Chat connects with no new sign-in, and the
+   **Route** row says "Built-in Tailscale".
+
+**The scroll budget.** With the iPhone connected and unlocked, from `apps/ios`:
+
+```bash
+TEST_RUNNER_PERF_STRICT=1 xcodebuild -project Dispatch.xcodeproj -scheme Dispatch \
+  -destination 'platform=iOS,name=<your iPhone>' -configuration Release \
+  -only-testing:DispatchUITests/BudgetUITests -only-testing:DispatchTests/SendBudgetTests test
+```
+
+It passes when the launch takes 400 ms or less, the three scroll tests have no long frame, and
+`SendBudgetTests` passes. (`BudgetUITests` comes with the speed work of release 4.22.0.)
+
+## 10. Update the app after a new release
+
+1. Update Dispatch on the Mac: `./bin/dispatch update`.
+2. In `apps/ios`, run `scripts/install.sh` (or `scripts/install.sh --release`).
+3. The app keeps its pairing and its cache. You do not pair again.
+
+With a free Apple account, do step 2 at least each 7 days. Else the app stops opening.
+
+If you changed `project.yml` or the files of the app folder, `scripts/install.sh` generates the
+project again by itself.

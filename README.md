@@ -528,6 +528,7 @@ the rest when `launchd` starts the daemon.
 | Security | [docs/security.md](docs/security.md) |
 | Sharing | [docs/sharing.md](docs/sharing.md) |
 | Talk (voice) | [docs/voice-mode.md](docs/voice-mode.md) |
+| iPhone app | [docs/ios-app.md](docs/ios-app.md) |
 | Plugins | [docs/plugins.md](docs/plugins.md) |
 | Integrations (MCP) | [docs/integrations.md](docs/integrations.md) |
 | Secrets (Doppler) | [docs/secrets.md](docs/secrets.md) |
