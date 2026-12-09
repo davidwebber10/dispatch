@@ -72,6 +72,7 @@ export function refreshAgyAccountHome(spec: AgyAccountHomeSpec): void {
     if (g?.isSymbolicLink()) { try { fs.unlinkSync(gemini); } catch { return; } }
     if (!lstat(gemini)) { try { fs.mkdirSync(gemini, { mode: 0o700 }); } catch { /* best effort */ } }
     // No known login file: no link at all in `.gemini` (one from an earlier, longer list goes too).
-    if (!mirrorGemini) removeLinksBelow(gemini);
+    // Only the mirror's links: a link that agy made in its own .gemini stays (review A7).
+    if (!mirrorGemini) removeLinksBelow(gemini, path.join(realHome, '.gemini'));
   } catch { /* best effort: a thread still starts, and the CLI says what it misses */ }
 }

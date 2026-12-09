@@ -139,13 +139,37 @@ describe('linkEntries', () => {
     expect(snapshot(real)).toEqual(before); // nothing was written into, or deleted from, real/sub
   });
 
-  it('a link that points somewhere else is re-pointed; its old target keeps its file', () => {
+  // Review A7: a link the mirror did not make (the CLI's own) is left alone, as a real file is.
+  it('a link that points somewhere else is left as it is; its target keeps its file', () => {
     const other = path.join(root, 'other.txt');
     fs.writeFileSync(other, 'other');
     fs.symlinkSync(other, path.join(dir, 'a.txt'));
     linkEntries(real, dir, []);
-    expect(fs.readlinkSync(path.join(dir, 'a.txt'))).toBe(path.join(real, 'a.txt'));
+    expect(fs.readlinkSync(path.join(dir, 'a.txt'))).toBe(other);
     expect(fs.readFileSync(other, 'utf8')).toBe('other');
+  });
+
+  it('a dead link that the mirror did not make stays; a dead mirror link goes', () => {
+    fs.symlinkSync(path.join(root, 'nowhere'), path.join(dir, 'own-dead'));
+    linkEntries(real, dir, []);
+    fs.rmSync(path.join(real, 'a.txt'));
+    linkEntries(real, dir, []);
+    expect(fs.readlinkSync(path.join(dir, 'own-dead'))).toBe(path.join(root, 'nowhere'));
+    expect(() => fs.lstatSync(path.join(dir, 'a.txt'))).toThrow();
+  });
+
+  it('at a hole: a foreign link stays, and a link that reaches the real entry in another spelling goes', () => {
+    const other = path.join(root, 'other.json');
+    fs.writeFileSync(other, 'other');
+    fs.mkdirSync(path.join(dir, 'sub'));
+    fs.symlinkSync(other, path.join(dir, 'sub', 'secret.json'));
+    linkEntries(real, dir, ['sub/secret.json']);
+    expect(fs.readlinkSync(path.join(dir, 'sub', 'secret.json'))).toBe(other);
+    fs.unlinkSync(path.join(dir, 'sub', 'secret.json'));
+    fs.symlinkSync(path.join('..', '..', 'real', 'sub', 'secret.json'), path.join(dir, 'sub', 'secret.json'));
+    linkEntries(real, dir, ['sub/secret.json']);
+    expect(() => fs.lstatSync(path.join(dir, 'sub', 'secret.json'))).toThrow();
+    expect(fs.readFileSync(path.join(real, 'sub', 'secret.json'), 'utf8')).toBe('real secret');
   });
 
   it('a dead link is removed, and only the link', () => {

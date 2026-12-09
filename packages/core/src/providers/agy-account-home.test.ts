@@ -70,6 +70,34 @@ describe('the shipped values (outcome K, no login file known)', () => {
     expect(fs.readFileSync(path.join(realHome, '.gemini', 'login.json'), 'utf8')).toBe('first login');
   });
 
+  // Review A7 (4.22.0): the clean-up removes only the links that the mirror made (a link to the matching
+  // entry below the real folder). A link that agy made in its own .gemini stays.
+  it('links that agy made in the account .gemini stay at the next start; a mirror link (or one that reaches the real .gemini file) goes', () => {
+    refreshAgyAccountHome({ dir, realHome });
+    const cliDir = path.join(dir, '.gemini', 'antigravity-cli');
+    fs.mkdirSync(path.join(cliDir, 'v1'), { recursive: true });
+    fs.symlinkSync('v1', path.join(cliDir, 'current')); // relative, as a CLI makes it
+    fs.symlinkSync(path.join(cliDir, 'v1'), path.join(dir, '.gemini', 'latest')); // absolute, inside the account
+    fs.symlinkSync(path.join(realHome, '.gemini', 'GEMINI.md'), path.join(dir, '.gemini', 'GEMINI.md')); // a mirror link
+    fs.symlinkSync(path.join('..', '..', '..', '..', 'home', '.gemini', 'login.json'), path.join(dir, '.gemini', 'login.json')); // reaches the first login
+    refreshAgyAccountHome({ dir, realHome });
+    expect(fs.readlinkSync(path.join(cliDir, 'current'))).toBe('v1');
+    expect(fs.readlinkSync(path.join(dir, '.gemini', 'latest'))).toBe(path.join(cliDir, 'v1'));
+    expect(gone(path.join(dir, '.gemini', 'GEMINI.md'))).toBe(true);
+    expect(gone(path.join(dir, '.gemini', 'login.json'))).toBe(true);
+    expect(fs.readFileSync(path.join(realHome, '.gemini', 'login.json'), 'utf8')).toBe('first login');
+  });
+
+  it('a link that agy made at the top of the account folder, or a dead one of its own, stays', () => {
+    refreshAgyAccountHome({ dir, realHome });
+    fs.writeFileSync(path.join(dir, 'own.txt'), 'own');
+    fs.symlinkSync('own.txt', path.join(dir, 'own-link'));
+    fs.symlinkSync(path.join(root, 'nowhere'), path.join(dir, 'dead-own'));
+    refreshAgyAccountHome({ dir, realHome });
+    expect(fs.readlinkSync(path.join(dir, 'own-link'))).toBe('own.txt');
+    expect(fs.readlinkSync(path.join(dir, 'dead-own'))).toBe(path.join(root, 'nowhere'));
+  });
+
   it('a link at .gemini (an old or a planted one) becomes a real folder; the real .gemini is untouched', () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.symlinkSync(path.join(realHome, '.gemini'), path.join(dir, '.gemini'));
