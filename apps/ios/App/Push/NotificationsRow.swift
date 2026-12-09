@@ -28,6 +28,13 @@ struct NotificationsRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("push-row-text")
             }
+            if push.canSwitch, push.rowText == PushModel.notConfirmedText {
+                Text(PushModel.notConfirmedText)
+                    .themeText(Theme.Text.statSub)
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("push-not-confirmed")
+            }
             if let e = push.switchError {
                 Text(e)
                     .themeText(Theme.Text.statSub)

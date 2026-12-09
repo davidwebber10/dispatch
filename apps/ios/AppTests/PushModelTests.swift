@@ -51,8 +51,10 @@ func facts(apns: Bool) -> DaemonFacts {
 @MainActor
 final class PushModelTests: XCTestCase {
     private func model(system: FakePushSystem = FakePushSystem(), api: AppFakePushAPI = AppFakePushAPI(), store: KeyValueStore = MemoryKeyValueStore(),
-                       buildHasPush: Bool = true) -> PushModel {
-        PushModel(store: store, system: system, api: api, buildHasPush: buildHasPush, environment: .sandbox, registersForRemote: true, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
+                       buildHasPush: Bool = true, retrySleep: (@Sendable (Duration) async -> Void)? = nil) -> PushModel {
+        PushModel(store: store, system: system, api: api, buildHasPush: buildHasPush, environment: .sandbox, registersForRemote: true,
+                  sleep: { _ in try? await Task.sleep(for: .seconds(3600)) },
+                  retrySleep: retrySleep ?? { _ in try? await Task.sleep(for: .seconds(3600)) })
     }
 
     /// The permission is asked after the pairing (not at a first start before the owner sees any value), one time.
@@ -290,6 +292,42 @@ final class PushModelTests: XCTestCase {
         await m.sceneBecameActive()
         await waitFor(.seconds(2)) { m.push.badgeCount == 3 }
         XCTAssertEqual(m.push.badgeCount, 3)
+    }
+
+    /// Review F10b: a token upload with no answer is tried again after 5 s, 30 s and 120 s, and the row says that
+    /// the Mac has not confirmed it yet.
+    func testAFailedUploadIsTriedAgainAndTheRowSaysSo() async {
+        let system = FakePushSystem(), api = AppFakePushAPI(), ticker = AppTicker()
+        system.status = .authorized
+        api.registerError.withLock { $0 = .unreachable(.timedOut) }
+        let m = model(system: system, api: api, retrySleep: ticker.sleep)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        XCTAssertEqual(m.rowText, PushModel.notConfirmedText)
+        await waitFor { ticker.sleepers == 1 }
+        ticker.tick()
+        await waitFor { ticker.sleepers == 1 && api.all.filter { $0.what == "register" }.count == 2 }
+        api.registerError.withLock { $0 = nil }
+        ticker.tick()
+        await waitFor { m.rowText == "On" }
+        XCTAssertEqual(m.rowText, "On")
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 3)
+        XCTAssertEqual(ticker.slept.withLock { $0 }, [.seconds(5), .seconds(30)])
+    }
+
+    /// Review F10b: a foreground tries a failed upload again at once.
+    func testAForegroundTriesAFailedUploadAgain() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        api.registerError.withLock { $0 = .unreachable(.timedOut) }
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        api.registerError.withLock { $0 = nil }
+        await m.update(active: true, voice: false)
+        await waitFor { m.rowText == "On" }
+        XCTAssertEqual(m.rowText, "On")
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 2)
     }
 
     func testTheRowText() async {

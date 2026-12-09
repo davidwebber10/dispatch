@@ -14,6 +14,7 @@ import DispatchKit
     static let noPushBuildText = "This build has no notifications. They need a paid Apple Developer team."
     static let deviceRequiredText = "Pair this iPhone again to get notifications."
     static let deniedText = "Off in iOS Settings"
+    static let notConfirmedText = "On this iPhone; the Mac has not confirmed yet"
     static let askedKey = "push.asked", offKey = "push.off"
     /// The owner turned notifications off and the Mac did not take the removal: it goes again at the next connect
     /// and the next foreground (only while paired).
@@ -53,6 +54,11 @@ import DispatchKit
     /// `connected` ran for this pairing (late facts may then register the token).
     @ObservationIgnored private var isConnected = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
+    /// A token upload with no answer is tried again after these delays, and at each foreground.
+    nonisolated static let uploadRetryDelays: [Duration] = [.seconds(5), .seconds(30), .seconds(120)]
+    @ObservationIgnored private let retrySleep: @Sendable (Duration) async -> Void
+    @ObservationIgnored private var uploadRetry: Task<Void, Never>?
+    @ObservationIgnored private var uploadRetryRound = 0
     /// `registerForRemoteNotifications` ran in this launch for this pairing (one time each).
     @ObservationIgnored private var registeredForRemote = false
     /// A scene with `-askPush`: the sheet shows one time whatever iOS answered before (UI tests).
@@ -61,7 +67,8 @@ import DispatchKit
 
     /// `api`: the push routes (nil: the client of the moment). `registersForRemote`: false in a scene (no APNs).
     init(store: KeyValueStore, system: PushSystem, api: PushAPI? = nil, buildHasPush: Bool, environment: APSEnvironment,
-         registersForRemote: Bool, sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+         registersForRemote: Bool, sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         retrySleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.store = store
         self.system = system
         self.buildHasPush = buildHasPush
@@ -70,6 +77,7 @@ import DispatchKit
         let api: PushAPI = api ?? box
         let registrar = PushRegistrar(api: api, store: store)
         self.registrar = registrar
+        self.retrySleep = retrySleep
         reporter = PresenceReporter(api: api, deviceId: { await registrar.deviceId }, sleep: sleep)
     }
 
@@ -112,6 +120,7 @@ import DispatchKit
         if registration == .deviceRequired { return Self.deviceRequiredText }
         if permission == .denied { return Self.deniedText }
         if offInApp || permission != .on { return "Off" }
+        if registration == .failed { return Self.notConfirmedText }
         return "On"
     }
 
@@ -249,6 +258,8 @@ import DispatchKit
         open = nil
         isConnected = false
         registeredForRemote = false
+        uploadRetry?.cancel(); uploadRetry = nil
+        uploadRetryRound = 0
         switchError = nil
         store.set(Self.pendingOffKey, nil)
         hasAPNS = false
@@ -268,6 +279,7 @@ import DispatchKit
         await registrar.register(token: token, environment: environment, hasCapability: hasAPNS)
         let before = registration
         registration = await registrar.state
+        if registration == .failed { scheduleUploadRetry() } else { uploadRetryRound = 0 }
         if registration == .registered, before != .registered {
             // The device id is new: the presence of the moment goes now.
             await reporter.stop()
@@ -275,11 +287,36 @@ import DispatchKit
         }
     }
 
+    /// The next try of a token upload that got no answer (5 s, 30 s, 120 s; then the next foreground).
+    private func scheduleUploadRetry() {
+        guard uploadRetry == nil, uploadRetryRound < Self.uploadRetryDelays.count else { return }
+        let delay = Self.uploadRetryDelays[uploadRetryRound]
+        uploadRetryRound += 1
+        let sleep = retrySleep
+        uploadRetry = Task { [weak self] in
+            await sleep(delay)
+            guard !Task.isCancelled, let self else { return }
+            self.uploadRetry = nil
+            await self.registerIfReady()
+        }
+    }
+
+    /// A foreground: a failed upload goes again at once, with the delays from the start.
+    private func retryUploadNow() async {
+        guard registration == .failed else { return }
+        uploadRetry?.cancel(); uploadRetry = nil
+        uploadRetryRound = 0
+        await registerIfReady()
+    }
+
     // MARK: - The screen
 
     /// The scene's phase or a cover changed: presence, and the notifications of the place that opened go.
     func update(active: Bool, voice: Bool) async {
-        if active, !self.active, isConnected { await sendPendingOff() }      // a foreground: a removal that waits
+        if active, !self.active, isConnected {                               // a foreground: what waits goes again
+            await sendPendingOff()
+            await retryUploadNow()
+        }
         self.active = active
         let now: ScreenPlace = !active || voice ? .other : threadShown.map(ScreenPlace.thread) ?? (inboxShown ? .inbox : .chat)
         let changed = now != place
