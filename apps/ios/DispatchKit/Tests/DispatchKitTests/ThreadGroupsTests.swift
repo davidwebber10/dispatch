@@ -57,4 +57,13 @@ func thread(_ id: String, _ state: PaneState, by: String, question: String? = ni
         #expect(ThreadGroups.pageURL(address: DaemonAddress("http://mini.tail1a2b.ts.net:3456")!, sessionId: "s1", terminalId: "t1").absoluteString == "http://mini.tail1a2b.ts.net:3456/p/s1/t/t1")
         #expect(ThreadGroups.pageURL(address: DaemonAddress("https://mini.tail1a2b.ts.net")!, sessionId: "a/b", terminalId: "t?1").absoluteString == "https://mini.tail1a2b.ts.net/p/a%2Fb/t/t%3F1")
     }
+
+    /// Final review R8b: each thread type of the daemon (`THREAD_TYPES` in packages/core/src/providers/agent-types.ts:
+    /// claude-code, codex, grok, opencode, antigravity, shell) and the CLI names (claude, agy) have a name for a person.
+    @Test func everyHarnessOfTheDaemonHasItsName() {
+        let names = ["claude-code": "Claude Code", "claude": "Claude Code", "codex": "Codex", "grok": "Grok",
+                     "opencode": "OpenCode", "antigravity": "Antigravity", "agy": "Antigravity", "gemini": "Gemini", "shell": "Shell"]
+        for (id, name) in names { #expect(ThreadGroups.harnessName(id) == name, "\(id)") }
+        #expect(ThreadGroups.harnessName("next-cli") == "next-cli", "a harness of a newer Mac shows its id")
+    }
 }

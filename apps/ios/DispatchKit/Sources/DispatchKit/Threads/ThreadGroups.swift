@@ -63,14 +63,17 @@ public enum ThreadGroups {
         return label == model ? String(model.prefix(1)).uppercased() + String(model.dropFirst()) : label
     }
 
-    /// The name of a harness for a person.
+    /// The name of a harness for a person: the thread types of the daemon (`THREAD_TYPES`, agent-types.ts) and the names of
+    /// their CLIs. An id of a newer Mac shows as it is.
     public static func harnessName(_ id: String) -> String {
         switch id {
         case "claude-code", "claude": "Claude Code"
         case "codex": "Codex"
         case "grok": "Grok"
         case "opencode": "OpenCode"
+        case "antigravity", "agy": "Antigravity"
         case "gemini": "Gemini"
+        case "shell": "Shell"
         default: id
         }
     }
