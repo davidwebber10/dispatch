@@ -12,6 +12,10 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     CURRENT_PROJECT_VERSION: 1
     MARKETING_VERSION: "1.0"
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 158.0.0
 targets:
   SpikeTailscale:
     type: application
@@ -44,6 +48,33 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(inherited).spiketailscale.uitests
         TEST_TARGET_NAME: SpikeTailscale
         GENERATE_INFOPLIST_FILE: YES
+  SpikeWebRTC:
+    type: application
+    platform: iOS
+    sources: [WebRTC]
+    dependencies:
+      - package: WebRTC
+    info:
+      path: WebRTC/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: Talk to Chat.
+        UIBackgroundModes: [audio]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).spikewebrtc
+  SpikeWebRTCTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [WebRTCTests]
+    dependencies:
+      - target: SpikeWebRTC
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).spikewebrtc.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/SpikeWebRTC.app/SpikeWebRTC
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   SpikeTailscale:
     build:
@@ -51,3 +82,9 @@ schemes:
         SpikeTailscale: all
     test:
       targets: [SpikeTailscaleUITests]
+  SpikeWebRTC:
+    build:
+      targets:
+        SpikeWebRTC: all
+    test:
+      targets: [SpikeWebRTCTests]

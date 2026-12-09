@@ -78,7 +78,45 @@ Decision: tailscale-builds yes
 
 ## Spike B: WebRTC (Task 2)
 
-(pending)
+Decision: webrtc stasel
+
+- Package: `https://github.com/stasel/WebRTC.git`, `exactVersion: 158.0.0`, resolved revision
+  `3b7fca3bf68209386d7c9818235bd178281f90af`. `Package.swift` (tools 5.3) is one
+  `binaryTarget` from `https://github.com/stasel/WebRTC/releases/download/158.0.0/WebRTC-M158.xcframework.zip`,
+  checksum `dd26ba28fb9c8dbc82f4be3085e8d112a4e2a4e654e1786a9977a748c24c4912`.
+- Slices in the xcframework: `ios-arm64`, `ios-x86_64_arm64-simulator`,
+  `ios-x86_64_arm64-maccatalyst`, `macos-x86_64_arm64` (the plan said only iOS arm64 and the
+  arm64 simulator; there are more). Module `WebRTC`, an Objective-C framework (headers only, no
+  Swift interface), class names with the prefix `RTC`.
+- Step 3: the test failed with `cannot find 'OfferMaker' in scope` (as expected).
+- Step 5: `xcodebuild … -scheme SpikeWebRTC -destination "$SIM" test` exit 0
+  (`testOfferHasAudioAndTheEventsChannel` passed in 0.026 s). `generic/platform=iOS
+  CODE_SIGNING_ALLOWED=NO build` exit 0. Both in Swift 6 mode (`-swift-version 6`,
+  `SWIFT_STRICT_CONCURRENCY = complete`) with zero warnings.
+- Size: `WebRTC.framework` in the built (Debug, device) app is 12 MB (the binary is all of it);
+  the whole `SpikeWebRTC.app` is 12 MB.
+- The fallback (livekit) was not needed and not tried.
+
+### Concurrency facts for Task 29
+
+- **`@preconcurrency import WebRTC` is required.** The headers have no Sendable marks. With a
+  plain `import WebRTC`, Swift 6 gives an error on a `static let` of type
+  `RTCPeerConnectionFactory` ("not concurrency-safe because non-'Sendable' type …") and itself
+  suggests `@preconcurrency`. With `@preconcurrency` the same code compiles with no warning.
+- The completion-handler methods import as `async` in Swift, and they work in a nonisolated
+  `async` method of a non-Sendable `final class`:
+  `try await pc.offer(for: RTCMediaConstraints) -> RTCSessionDescription`,
+  `try await pc.setLocalDescription(RTCSessionDescription)`.
+- Swift names seen: `RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())`,
+  `factory.peerConnection(with: RTCConfiguration, constraints:, delegate: nil) -> RTCPeerConnection?`,
+  `factory.audioSource(with: constraints)`, `factory.audioTrack(with: source, trackId:)`,
+  `pc.add(track, streamIds: [String]) -> RTCRtpSender?`,
+  `pc.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration()) -> RTCDataChannel?`,
+  `RTCConfiguration.sdpSemantics = .unifiedPlan` (the default is already unified plan),
+  `RTCInitializeSSL()` once before the factory.
+- An offer with an audio track and no microphone permission works on the simulator: creating a
+  track does not open the microphone. Not verified: the audio session and a real call
+  (Task 4 / Task 29 on the iPhone).
 
 ## Spike C: scroll budget (Task 3)
 
