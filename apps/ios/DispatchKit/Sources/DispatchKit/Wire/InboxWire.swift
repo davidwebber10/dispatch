@@ -66,11 +66,20 @@ public struct InboxDrop: Decodable, Sendable, Equatable, Identifiable {
 }
 
 /// `GET /api/inbox`.
+/// A drop that does not decode is left out; the drops beside it stay.
 public struct InboxPage: Decodable, Sendable, Equatable {
     public var drops: [InboxDrop]
     public var hasMore: Bool
     public var unread: Int
     public init(drops: [InboxDrop], hasMore: Bool, unread: Int) { self.drops = drops; self.hasMore = hasMore; self.unread = unread }
+
+    private enum CodingKeys: String, CodingKey { case drops, hasMore, unread }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        drops = try c.decode(Lossy<InboxDrop>.self, forKey: .drops).values
+        hasMore = try c.decode(Bool.self, forKey: .hasMore)
+        unread = try c.decode(Int.self, forKey: .unread)
+    }
 }
 
 /// `GET /api/inbox/unread` (the answer also has `byThread` and `byProject`).
