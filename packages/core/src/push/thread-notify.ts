@@ -1,6 +1,6 @@
 /**
  * The rules of the `notify` thread tool (design 6.2 rule 3, plan 4.22.0 task 8): a thread tells the owner one
- * short thing. The text is cleaned to one line, the daemon sets the title (`<project> · <thread label>`), one
+ * short thing. The text is cleaned to one line, the daemon sets the title (`<project> <middle dot> <thread label>`, see `threadPushTitle`), one
  * `work` row goes to Chat's log (it starts no turn), and one notification goes to every device that does not
  * view the thread. A thread may send 6 notices in a rolling hour.
  */
@@ -13,11 +13,15 @@ export const NOTIFY_WINDOW_MS = 3_600_000;
 export const NOTIFY_TEXT_MAX = 500;
 
 /**
- * Line breaks (CR, LF, U+2028, U+2029), C0 and C1 control characters, DEL, the zero-width and direction marks
- * U+200B to U+200F, the direction embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069, and
- * U+FEFF. Each run becomes one space: a notice is one clean line that cannot reorder the text around it.
+ * Line breaks (CR, LF, U+2028, U+2029), C0 and C1 control characters, DEL, the soft hyphen U+00AD, the Arabic
+ * letter mark U+061C, the zero-width and direction marks U+200B to U+200F, the direction embeddings and
+ * overrides U+202A to U+202E, the word joiner and invisible operators U+2060 to U+2064, the isolates U+2066 to
+ * U+2069, the deprecated format characters U+206A to U+206F, U+FEFF, and the tag characters U+E0000 to U+E007F.
+ * Each run becomes one space: a notice is one clean line that cannot reorder or hide the text around it.
+ * Keep this source ASCII: write each character as a `\u` escape (the `u` flag reads the tag characters as one
+ * code point each, not as surrogate halves).
  */
-const UNSAFE_RUN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
+const UNSAFE_RUN = /[\u{0000}-\u{001F}\u{007F}-\u{009F}\u{00AD}\u{061C}\u{200B}-\u{200F}\u{2028}\u{2029}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{206F}\u{FEFF}\u{E0000}-\u{E007F}]+/gu;
 
 /** The notice as one clean line, or null: not a string, empty after the clean-up, or over 500 code points. */
 export function cleanNoticeText(raw: unknown): string | null {

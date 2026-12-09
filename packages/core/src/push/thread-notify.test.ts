@@ -56,6 +56,21 @@ describe('the notify rules', () => {
     ['\u{1F600}'.repeat(501), null],
   ])('cleanNoticeText(%j)', (raw, out) => expect(cleanNoticeText(raw)).toBe(out));
 
+  it.each([
+    ['U+061C ARABIC LETTER MARK', '\u061C'], ['U+00AD SOFT HYPHEN', '\u00AD'],
+    ['U+2060 WORD JOINER', '\u2060'], ['U+2064 INVISIBLE PLUS', '\u2064'],
+    ['U+206A INHIBIT SYMMETRIC SWAPPING', '\u206A'], ['U+206F NOMINAL DIGIT SHAPES', '\u206F'],
+    ['U+E0000', '\u{E0000}'], ['U+E0001 LANGUAGE TAG', '\u{E0001}'], ['U+E0041 TAG LATIN CAPITAL A', '\u{E0041}'], ['U+E007F CANCEL TAG', '\u{E007F}'],
+  ])('cleanNoticeText removes the invisible %s', (_name, ch) => {
+    expect(cleanNoticeText(`a${ch}b`)).toBe('a b');
+    expect(cleanNoticeText(`a${ch}${ch}${ch}b`)).toBe('a b');
+    expect(cleanNoticeText(`${ch}`)).toBeNull();
+  });
+
+  it('cleanNoticeText keeps the characters next to the new ranges', () => {
+    expect(cleanNoticeText('a\u061Bb\u00ACc\u205Fd\u2065e\u2070f\u{E0080}g\u{1F600}')).toBe('a\u061Bb\u00ACc\u205Fd\u2065e\u2070f\u{E0080}g\u{1F600}');
+  });
+
   it('the seventh notice inside one hour is refused, and a place is free again after the hour', () => {
     for (let k = 0; k < 6; k++) { expect(n.notify('t1', `n${k}`)).toEqual({ ok: true }); now += 60_000; }
     expect(n.notify('t1', 'seven')).toEqual({ ok: false, status: 429, error: 'rate_limited', message: 'This thread sent 6 notices in the last hour. That is the limit. Try again later.' });
