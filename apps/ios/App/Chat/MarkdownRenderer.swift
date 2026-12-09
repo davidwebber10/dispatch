@@ -431,8 +431,10 @@ enum MarkdownRenderer {
                 st.font = Theme.Font.inlineCode()
                 st.color = Theme.Color.text
                 st.code = true
-                // A thin space each side stands for the 6 pt padding of the mockup's code.
-                text.append(NSAttributedString(string: "\u{2009}" + c.code + "\u{2009}", attributes: st.attributes))
+                // A narrow space each side stands for the 6 pt padding of the mockup's code. It is the no-break kind (U+202F,
+                // the width of a thin space): a thin space (U+2009) is a place where a line may break, so a line could end
+                // with the padding alone in an empty box while the code went to the next line.
+                text.append(NSAttributedString(string: "\u{202F}" + c.code + "\u{202F}", attributes: st.attributes))
             case let l as Markdown.Link:
                 // Only a web or mail link is a link (review D6). Any other target is the link's text with the target after it.
                 if let url = LinkPolicy.url(l.destination) {
