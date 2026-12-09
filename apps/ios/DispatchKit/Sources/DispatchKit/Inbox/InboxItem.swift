@@ -141,11 +141,28 @@ public enum InboxItem {
     /// Quick Look, or Share only (`quickLookName`).
     public static func canQuickLook(_ f: InboxFile) -> Bool { quickLookName(f) != nil }
 
-    /// A file name that is safe as the last part of a path on the phone.
+    /// The most characters of a name on disk before its extension (review G9b).
+    public static let diskNameMax = 120
+    /// The longest extension that stays an extension; a longer one is part of the name.
+    static let diskExtensionMax = 16
+
+    /// The name of a file on disk (review G9b): the last part after "/", with no control, format, direction or
+    /// separator character (`InboxHidden.isHidden`, tab and newline too), trimmed, the part before the extension cut to
+    /// `diskNameMax` characters, never more than 255 bytes, and never empty, "." or "..".
     public static func diskName(_ name: String) -> String {
         let last = name.split(separator: "/").last.map(String.init) ?? ""
-        let clean = last.replacingOccurrences(of: "\0", with: "")
-        return clean.isEmpty || clean == "." || clean == ".." ? "file" : clean
+        let scalars = last.unicodeScalars.filter { !InboxHidden.isHidden($0) && $0 != "\t" && $0 != "\n" }
+        let clean = JS.trim(String(String.UnicodeScalarView(scalars)))
+        guard !clean.isEmpty, clean != ".", clean != ".." else { return "file" }
+        var stem = clean, ext = ""
+        if let dot = clean.lastIndex(of: "."), dot != clean.startIndex {
+            let e = String(clean[clean.index(after: dot)...])
+            if !e.isEmpty, e.count <= diskExtensionMax { stem = String(clean[..<dot]); ext = "." + e }
+        }
+        stem = String(stem.prefix(diskNameMax))
+        while !stem.isEmpty, (stem + ext).utf8.count > 255 { stem.removeLast() }
+        if JS.trim(stem).isEmpty || stem == "." || stem == ".." { stem = "file" }
+        return stem + ext
     }
 
     /// One path segment (or folder name): a "/" or ".." cannot leave its place.

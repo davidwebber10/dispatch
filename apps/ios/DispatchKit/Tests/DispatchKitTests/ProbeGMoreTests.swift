@@ -74,4 +74,27 @@ import Foundation
         #expect(Punycode.encode("ü") == "tda")
         #expect(Punycode.encode("例え") == "r8jz45g")
     }
+
+    // MARK: G9b the name on disk
+
+    @Test func aLongNameFitsTheFileSystem() {
+        for long in [String(repeating: "a", count: 400) + ".png", String(repeating: "日", count: 300) + ".png", String(repeating: "👍🏽", count: 200) + ".png"] {
+            let n = InboxItem.diskName(long)
+            #expect(n.utf8.count <= 255)
+            #expect(n.hasSuffix(".png"))
+            #expect(n.count <= InboxItem.diskNameMax + 4)
+        }
+        #expect(InboxItem.diskName("short.pdf") == "short.pdf")
+    }
+
+    @Test func aNameHasNoControlOrDirectionCharacters() {
+        #expect(InboxItem.diskName("in\u{202E}gnp.exe") == "ingnp.exe")
+        #expect(InboxItem.diskName("a\u{0}b\u{1B}c\u{200B}.txt") == "abc.txt")
+        #expect(InboxItem.diskName("../../etc/passwd") == "passwd")
+        for empty in ["", "\u{202E}", "\u{200B}\u{200B}", "..", ".", "/"] {
+            #expect(!InboxItem.diskName(empty).isEmpty)
+            #expect(InboxItem.diskName(empty) != "." && InboxItem.diskName(empty) != "..")
+        }
+        #expect(!InboxHidden.has(InboxItem.diskName("x\u{2066}y\u{2028}z.md")))
+    }
 }
