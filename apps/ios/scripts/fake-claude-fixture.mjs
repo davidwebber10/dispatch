@@ -75,6 +75,21 @@ async function chatTurn(line) {
   send({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, result: REPLY, session_id: session, usage, total_cost_usd: 0 });
 }
 
+// scripts/e2e.sh: a message that starts with "Count slowly" gets a long turn (one text delta each 300 ms for 120 s), so
+// that the test can tap Stop while the turn runs. Stop makes the daemon kill this process.
+// The daemon's line holds the recent Chat rows first (a <chat> block): only the last text, the new message, counts.
+const slow = (msg) => {
+  const c = msg?.message?.content;
+  const last = Array.isArray(c) ? c[c.length - 1]?.text : c;
+  return typeof last === 'string' && /^user: Count slowly/.test(last);
+};
+async function slowTurn() {
+  turn += 1;
+  for (let k = 1; k <= 400; k++) { delta(0, { type: 'text_delta', text: `${k} ` }); await sleep(300); }
+  send({ type: 'assistant', session_id: session, parent_tool_use_id: null, message: { model: modelId, id: `msg_s${turn}`, type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Done counting.' }], usage } });
+  send({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Done counting.', session_id: session, usage, total_cost_usd: 0 });
+}
+
 async function compactionTurn() {
   send({ type: 'assistant', session_id: session, parent_tool_use_id: null, message: { model: modelId, id: 'msg_c', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'The owner asked about /etc/hosts; Chat read it and listed its names.' }], usage } });
   send({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'The owner asked about /etc/hosts; Chat read it and listed its names.', session_id: session, usage, total_cost_usd: 0 });
@@ -86,5 +101,5 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (msg?.type !== 'user') return;  // control frames and the rest: nothing to answer
-  queue = queue.then(() => (compaction ? compactionTurn() : chatTurn(line)));
+  queue = queue.then(() => (compaction ? compactionTurn() : slow(msg) ? slowTurn() : chatTurn(line)));
 }).on('close', () => { queue.then(() => process.exit(0)); });

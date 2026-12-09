@@ -355,9 +355,16 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(m.deviceId)
         await m.disconnectThisIPhone()
         XCTAssertEqual(gate.count("/api/access/devices/dev-scene"), 1)
-        XCTAssertEqual(m.disconnectNotice, "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices.")
+        XCTAssertEqual(m.disconnectNotice, "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices & access.")
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
         XCTAssertNil(try m.environment.credentials.read())
+    }
+
+    /// The pairing screen names the web client's real place for a code (packages/web/src/components/settings:
+    /// the section "Devices & access", its button "Make a code"). Found by the end-to-end run (Task 36).
+    func testThePairingTextsNameTheRealMenuPath() {
+        XCTAssertEqual(AppModel.pairingCodePath, ["Settings", "Devices & access", "Make a code"])
+        XCTAssertTrue(AppModel.disconnectNoAnswerText.hasSuffix("Settings › Devices & access."))
     }
 
     func testDisconnectWipesTheCacheAndKeepsTheAddress() async throws {

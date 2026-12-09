@@ -1,0 +1,323 @@
+# Dispatch for iPhone
+
+Dispatch for iPhone is a native app for the Chat of Dispatch. Dispatch runs on your Mac. The app
+connects to it over your network, over Tailscale, or over an `https` address. The app shows the
+conversation, the composer, the Inbox, voice, the Threads sheet and notifications.
+
+The app is open source. You build it with your own Apple account. Git holds no team id, no bundle
+id of a person and no key.
+
+The owner's short setup guide is [docs/ios-app.md](../../docs/ios-app.md). This file has all the
+details.
+
+## What you need
+
+- A Mac with Xcode 27 or later. Install it from the App Store and open it one time.
+- XcodeGen. Install it with `brew install xcodegen`.
+- An Apple ID. A free Apple account is enough for the app. Notifications need the paid Apple
+  Developer Program (see "Free or paid Apple account" below).
+- An iPhone with iOS 26 or later, and a USB cable.
+- Dispatch 4.22.0 or later on the Mac. An older Dispatch works, but without notifications and some
+  other parts. The app then says "Update Dispatch on the Mac to 4.22.0 or later".
+- Go, only for built-in Tailscale. Install it with `brew install go`.
+
+## Free or paid Apple account
+
+| | Free Apple account | Paid Apple Developer Program |
+|---|---|---|
+| The app works | Yes | Yes |
+| Notifications | No | Yes |
+| How long the app works | 7 days. Then install it again with `scripts/install.sh`. | One year (the profile renews when you install again) |
+| The first launch | Trust the developer one time on the iPhone (step 5 of "Build and install") | No extra step |
+
+A free account cannot sign an app that has notifications (the `aps-environment` entitlement). Use
+the switch `DISPATCH_PUSH = NO` for a free account (see "The two build switches").
+
+## The two build switches
+
+| Switch | Where | What it does | When to use it |
+|---|---|---|---|
+| `DISPATCH_PUSH` | `Config/Local.xcconfig` (`scripts/setup.sh` asks), or `scripts/install.sh --no-push` for one build | `YES`: the app has notifications. `NO`: the app is signed with no notification entitlement and never asks for notifications. All else works. | `NO` with a free Apple account. `YES` with the paid programme. |
+| `DISPATCH_TAILSCALE` | Set by `scripts/setup.sh`, `scripts/install.sh` and `xcodegen` from the files on disk, or `scripts/install.sh --no-tailscale` for one build | `true`: the app has built-in Tailscale (it joins your tailnet by itself; the Tailscale app is not necessary). `false`: the app uses the address that you type, directly. | `true` only when `Frameworks/TailscaleKit.xcframework` exists (made by `scripts/build-tailscale.sh`, which needs Go). Without the framework the app builds with the direct address only. |
+
+The flags `--no-push` and `--no-tailscale` of `scripts/install.sh` change only that build. They do
+not change `Config/Local.xcconfig`.
+
+## Build and install
+
+1. Add your Apple ID to Xcode. Open **Xcode › Settings › Accounts**, click **+**, select
+   **Apple Account**, and sign in. Your team shows in the list. A free account shows as
+   "(Personal Team)".
+2. Find your team id (10 characters, letters and digits):
+   - Paid programme: open <https://developer.apple.com/account>, then **Membership details**. The
+     value is **Team ID**.
+   - Free account: in **Xcode › Settings › Accounts**, select your team and click
+     **Manage Certificates…**. If the list has no **Apple Development** certificate, click **+** and
+     select **Apple Development**. Then open the app **Keychain Access** on the Mac, find the
+     certificate "Apple Development: <your name>", and open it. The **Organizational Unit** is
+     your team id.
+3. Run the setup script in this folder (`apps/ios`):
+
+   ```bash
+   scripts/setup.sh
+   ```
+
+   It asks three questions: the team id, a bundle id (for example `com.yourname.dispatch`; it must
+   be unique for Apple, so use your own name), and "Is your Apple team a paid Apple Developer
+   Program team? [Y/n]". It writes `Config/Local.xcconfig` and generates `Dispatch.xcodeproj`.
+   When it worked, you see `Wrote Config/Local.xcconfig (notifications: YES).` (or `NO`) and
+   `Generated Dispatch.xcodeproj (built-in Tailscale: false).` (or `true`).
+   You can also give the values on the command line:
+   `scripts/setup.sh --team <your team id> --bundle com.yourname.dispatch --no-push`.
+4. Prepare the iPhone:
+   1. Connect the iPhone to the Mac with the cable.
+   2. Unlock the iPhone. When the iPhone asks "Trust This Computer?", tap **Trust** and type the
+      passcode.
+   3. On the iPhone, open **Settings › Privacy & Security › Developer Mode** and turn it on. The
+      iPhone restarts. After the restart, tap **Turn On** and type the passcode.
+      (The **Developer Mode** row shows only after the Mac connected to the iPhone one time. If it
+      is not there, open Xcode with the iPhone connected, and look again.)
+5. Build and install:
+
+   ```bash
+   scripts/install.sh
+   ```
+
+   The first build takes some minutes. When it worked, the last lines are
+   `Installed Dispatch on "<your iPhone>".` and
+   `Next: Open Dispatch on the iPhone. Type the address and the code.`
+   - `--release` makes a Release build (faster, no test scenes).
+   - `--device "<name or id>"` picks one iPhone when more than one is connected.
+   - `--no-push` and `--no-tailscale` change the two switches for this build only.
+6. Free account only: the first launch shows "Untrusted Developer". On the iPhone, open
+   **Settings › General › VPN & Device Management**, tap your Apple ID under
+   **Developer App**, and tap **Trust "<your Apple ID>"**. Then open Dispatch again.
+
+The messages of `scripts/install.sh`, and what to do:
+
+| Message | What to do |
+|---|---|
+| `Run scripts/setup.sh first.` | Do step 3. |
+| `Config/Local.xcconfig has no team id. Run scripts/setup.sh again.` | Do step 3 again. |
+| `XcodeGen is not installed. …` | Run `brew install xcodegen`. |
+| `Xcode is not installed. …` or `The active developer folder is not Xcode. …` | Install Xcode, then run `sudo xcode-select -s /Applications/Xcode.app`. |
+| `No iPhone is connected. …` | Connect the cable, unlock the iPhone, and tap **Trust**. |
+| `More than one iPhone is connected. Pick one with --device:` | Run one of the lines that the script prints. |
+| `Developer Mode is off on "<name>". …` | Do step 4.3. |
+| `"<name>" is locked. …` | Unlock the iPhone. |
+| `A free Apple account cannot sign notifications. …` | Run `scripts/install.sh --no-push`, or `scripts/setup.sh --no-push` for each later build. |
+| `Xcode has no Apple account for this team. …` | Do step 1. |
+
+## Pair
+
+1. On the Mac, open Dispatch in a browser (for example `http://localhost:3456`).
+2. Open **Settings › Devices & access**.
+3. In **Address the phone will use**, check the address. Use the address that the iPhone will use
+   (see "Addresses").
+4. Click **Make a code**. Dispatch shows a code (`XXXX-XXXX`) and a QR code. The code works one
+   time, for 5 minutes.
+5. On the iPhone, open Dispatch. The screen "Connect to your Mac" shows.
+6. Point the camera at the QR code. Or tap **Type the address**, type the address and the code,
+   and tap **Connect**.
+7. Chat opens. The line at the top shows the name of the Mac with a green dot.
+8. On the Mac, **Settings › Devices & access** now lists the iPhone.
+
+## Addresses
+
+The app sends its sign-in (a cookie) with each request. Pick an address that always reaches your
+Mac and no other machine.
+
+| Address | Example | Safe on every network? | What the app does |
+|---|---|---|---|
+| `https` | `https://dispatch.example.com` | Yes | Pairs with no question. |
+| Tailscale | `http://mini.tail1a2b.ts.net:3456`, `http://100.101.102.103:3456` | Yes (the tailnet encrypts the traffic and only your devices are on it) | Pairs with no question. |
+| Plain `http` on your Wi-Fi | `http://192.168.1.20:3456`, `http://mini.local:3456` | No. It works only on that Wi-Fi. On another network the same address can be another machine, and the app would send your sign-in to it, unencrypted. | Pairs with no question and no warning (it is a private address). |
+| Plain `http` on a public address | `http://203.0.113.7:3456` | No. Other people can read the traffic. | Shows "This address uses plain HTTP on a public network. Other people can read the traffic." and asks "This address is not encrypted and is not on your tailnet or your Wi-Fi network. The code and your messages could be read on the way. Pair anyway?" **Cancel** is the default. |
+
+Use an `https` address or a Tailscale address. A Wi-Fi address is acceptable only for a phone that
+never leaves that Wi-Fi.
+
+**Settings › Fallback address** (in the app) takes only an `https` or a Tailscale address. The app
+tries it when the first address gives no answer two times in a row.
+
+## Notifications
+
+Notifications need the paid Apple Developer Program and `DISPATCH_PUSH = YES`.
+
+1. Make an APNs key:
+   1. Open <https://developer.apple.com/account> and select **Certificates, Identifiers & Profiles**.
+   2. Select **Keys**, then **+**.
+   3. Type a name (for example "Dispatch push"), and select **Apple Push Notifications service (APNs)**.
+      If a **Configure** button shows, select the environment **Sandbox & Production**, and save.
+   4. Click **Continue**, then **Register**.
+   5. Click **Download**. You get a file `AuthKey_<Key ID>.p8`. Apple lets you download it one
+      time only: keep it in a safe place.
+   6. Write down the **Key ID** (10 characters, on the same page) and your **Team ID**
+      (**Membership details**).
+2. Give the key to Dispatch on the Mac:
+   1. In the browser on the Mac, open **Settings › Notifications**. Find the group **iPhone app**.
+   2. Type the **Key ID**, the **Team ID** and the **Bundle ID** (the bundle id of your build, the
+      one in `Config/Local.xcconfig`).
+   3. Open the `.p8` file in TextEdit, copy all its text (with the `-----BEGIN PRIVATE KEY-----`
+      line), and paste it into the big field.
+   4. Click **Save key**. The row shows **Saved**, with the key id, the team id and the bundle id.
+3. On the iPhone, after the first pairing, the app asks "Dispatch can tell you when Chat replies,
+   when a thread is done, and when the Inbox has a new item." Tap **Turn on notifications**, then
+   **Allow**. (Later: the app's **Settings › Notifications**.)
+4. Send a test. On the Mac: **Settings › Notifications › iPhone app › Send a test**. Or in the
+   app: **Settings › Send a test notification**. The iPhone shows "Dispatch · Test notification".
+5. If the web page of Dispatch is also on this iPhone (added to the Home Screen) with
+   notifications on, each notification comes two times. On the Mac, open
+   **Settings › Notifications** and remove the row of the web page.
+
+The APNs environment: a build that Xcode or `scripts/install.sh` signs uses Apple's sandbox. A
+TestFlight or App Store build uses production. The app reads its own signature and tells the Mac
+which one to use. You do not set it.
+
+**Settings › Show message text** (in the app) turns the text of Chat replies and thread notices off
+in notifications. The text then does not pass through Apple's servers.
+
+## Reach the Mac away from home
+
+There are two ways.
+
+**Built-in Tailscale (the app is its own device on your tailnet).**
+
+1. Install Go: `brew install go`.
+2. In this folder, run `scripts/build-tailscale.sh`. It takes about one minute. It ends with exit 0
+   and `Frameworks/TailscaleKit.xcframework` exists. Exit 3 means that Go is not installed.
+3. Run `scripts/install.sh` again. It prints `Generate the project (built-in Tailscale: true).`
+4. In the app, tap the status line at the top of Chat. The Connection sheet opens.
+5. Turn on **Built-in Tailscale** and tap **Sign in to Tailscale**. Sign in to Tailscale in the page
+   that opens.
+6. The state line says "Connected to <your tailnet> as <address>". The **Route** row says
+   "Built-in Tailscale".
+7. The iPhone shows in the Tailscale admin console as `dispatch-iphone`. To remove it, open
+   <https://login.tailscale.com/admin/machines>, find `dispatch-iphone`, and select
+   **Remove** in its menu.
+
+When the built-in route gives no answer two times in a row, the app uses the direct address, and
+tries the built-in route again after 30 s, 60 s, then each 120 s, and at each return to the
+foreground. "Disconnect this iPhone" does not sign out of Tailscale. Only **Sign out of Tailscale**
+in the Connection sheet does.
+
+**The Tailscale app with VPN On Demand (no Go, no extra build).**
+
+1. Install the Tailscale app from the App Store and sign in.
+2. In the Tailscale app, open **Settings › VPN On Demand** and turn it on. The iPhone then starts
+   the tailnet when an app needs it.
+3. Pair Dispatch with the Tailscale address of the Mac (`http://<mac>.<tailnet>.ts.net:3456`).
+4. When the Tailscale app is off, the status line says "Tailscale is off" and shows
+   **Open Tailscale**.
+
+## Limits
+
+- A daemon behind `DISPATCH_BASE_PATH` (an address with a path) is not supported. The pairing
+  screen says "Use the address only, with no path."
+- iOS 26 or later, and an iPhone only (no iPad layout).
+- One Mac for each app. To use another Mac, **Settings › Disconnect this iPhone**, then pair with
+  the other Mac.
+- A reply in progress does not stream again after a reconnect in the middle of it. It shows when it
+  ends.
+- Voice needs a voice key on the Mac (**Settings › Voice** in Dispatch on the Mac).
+- A free Apple account: no notifications, and the app stops after 7 days until you install it
+  again.
+
+## Privacy and security
+
+- **The credential.** The sign-in cookie is in the iPhone's Keychain, on this device only, readable
+  after the first unlock (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). It is never in a
+  file, a log or a backup.
+- **The conversation cache.** The last 2,000 rows of Chat are in a SQLite file in the app's own
+  folder (Application Support, not in a backup), with iOS file protection. A Disconnect or a revoke
+  on the Mac deletes it.
+- **No analytics.** The app sends nothing to a third party. It talks only to your Mac, plus Apple's
+  push service when notifications are on, plus Tailscale's control server when built-in Tailscale
+  is on.
+- **Tailscale logs.** `scripts/build-tailscale.sh` builds the library with the log upload left out
+  (the build tag `ts_omit_logtail`), and checks the device library for the name of Tailscale's log
+  server. The app's Settings say so.
+- **Photos.** The app writes a new image before it sends a photo: the location data (GPS) and the
+  maker notes of the photo do not go to the Mac.
+- **Keyboards.** The app refuses keyboards of other companies in the whole app, so that no other
+  company's keyboard sees a secret or a message.
+- **Secrets.** A secret of the Inbox shows only after Face ID or the passcode. It is never in the
+  cache, a log or the pasteboard history (a copy leaves the clipboard after 60 seconds, and stays
+  on this iPhone).
+
+## Troubleshooting
+
+The pairing screen:
+
+| Text | Cause | What to do |
+|---|---|---|
+| `Type the address of the Mac, for example mini.tail1a2b.ts.net:3456.` | The address field is empty or is not an address. | Type the address. |
+| `The port must be a number from 1 to 65535.` | The port is not correct. | Use the port of Dispatch (3456 by default). |
+| `Use the address only, with no path.` | The address has a path (`/x`) or a query. | Remove the path. A daemon behind `DISPATCH_BASE_PATH` is not supported. |
+| `That code is not correct, or it is too old. Make a new code on the Mac.` | A typing error, a used code, or a code older than 5 minutes. | Make a new code (**Settings › Devices & access › Make a code**). |
+| `Too many tries. Wait one minute.` | Too many wrong codes. | Wait one minute. |
+| `<host> does not answer like Dispatch. Check the address.` | Another program answers at that address and port. | Check the address and the port. |
+| `Cannot reach <host>.` | No answer: the Mac is off, Dispatch does not run, or the phone is on another network. | Check that `./bin/dispatch status` on the Mac says HTTP reachable, and that the phone can reach the Mac. |
+| `The Mac's address sent the app to another address.` | The address answers with a redirect (often a proxy or a sign-in page). | Use the address of Dispatch itself. |
+| `Update Dispatch on the Mac to 4.22.0 or later` | Dispatch on the Mac is older than 4.22.0: it does not name the device. | Run `./bin/dispatch update` on the Mac. |
+| `The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices & access.` | "Disconnect this iPhone" got no answer from the Mac. | Remove the iPhone in that list on the Mac. |
+
+The status line and the Connection sheet (tap the status line):
+
+| Text | Cause | What to do |
+|---|---|---|
+| `Connecting to <Mac>` / `Reconnecting to <Mac>` | The app opens the link. | Wait a few seconds. |
+| `No network` | The iPhone has no network. | Turn on Wi-Fi or mobile data. |
+| `Tailscale is off` | The address is a Tailscale address, and no VPN is up. | Tap **Open Tailscale** and turn it on, or use built-in Tailscale. |
+| `<Mac> does not answer` | The Mac is asleep, off, or not on this network. | Wake the Mac. Check the network. |
+| `Dispatch is not running on <Mac>` | The Mac answers, but nothing listens on the port. | On the Mac: `./bin/dispatch status`, then `./bin/dispatch restart`. |
+| `The Mac gave an answer that the app cannot read` | A proxy or another program answers. | Check the address. |
+| `The Mac's certificate is not trusted` | The `https` certificate is not valid for the iPhone. | Fix the certificate, or use a Tailscale address. |
+
+Built-in Tailscale (the state line in the Connection sheet):
+
+| Text | What to do |
+|---|---|
+| `Off. Not signed in to Tailscale.` | Turn on the switch and sign in. |
+| `Waiting for you to sign in to Tailscale` | Finish the sign-in in the page. |
+| `Signed in. The admin of your tailnet must approve this iPhone.` | Approve `dispatch-iphone` in the Tailscale admin console. |
+| `The sign-in address was not Tailscale's.` | The app refused a sign-in page that is not on `login.tailscale.com` or `controlplane.tailscale.com`. Try again. |
+| `The Tailscale node stopped. Turn the switch off and on to start it again.` | Do that. |
+
+## Tests
+
+From this folder (`apps/ios`):
+
+```bash
+(cd DispatchKit && swift test)                                    # the package, on the Mac
+xcodegen generate                                                 # once, or after a change to project.yml
+xcodebuild -project Dispatch.xcodeproj -scheme Dispatch \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test   # the app's unit and UI tests
+scripts/e2e.sh --simulator "iPhone 17 Pro"                        # the whole flow against a real, isolated daemon
+```
+
+- `swift test` needs no simulator and no Apple account.
+- A simulator build needs no Apple account: Xcode signs it for local use.
+- `scripts/e2e.sh` builds Dispatch of this checkout, starts an isolated daemon (a temporary home
+  folder, a free port, and a stand-in `claude`: no model runs and no account is used), pairs the app
+  on the simulator with a real pairing code, and runs `EndToEndUITests`. It never touches
+  `~/.dispatch` or a daemon on port 3456. It exits 0 when the flow passed. Add
+  `--skip-daemon-build` when the daemon is built already. Without `scripts/e2e.sh`,
+  `EndToEndUITests` is skipped.
+- `scripts/record-fixtures.sh` records the wire fixtures of `DispatchKit` from an isolated daemon.
+
+## What is not in git
+
+- `Config/Local.xcconfig`: your team id, your bundle id and the push switch (`scripts/setup.sh`).
+- `Dispatch.xcodeproj`: XcodeGen makes it from `project.yml`.
+- `Frameworks/TailscaleKit.xcframework`: `scripts/build-tailscale.sh` makes it.
+- `.build/`: the builds of the scripts.
+
+Never add a team id, a `.p8` key, a device token or a host name of a person to git.
+
+## Licences
+
+The app's own code has the licence of Dispatch. The app shows the licences of the parts that it
+includes in **Settings › Licences** (`App/Resources/Licenses.txt`, and
+`Licenses-libtailscale.txt` for built-in Tailscale): `stasel/WebRTC`, `swiftlang/swift-markdown`,
+`tailscale/libtailscale`, and the Phosphor icons (`App/Resources/PHOSPHOR-LICENSE`).

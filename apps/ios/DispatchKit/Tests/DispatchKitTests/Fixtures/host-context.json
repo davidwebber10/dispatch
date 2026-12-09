@@ -18,6 +18,7 @@
   "apns-v1",
   "notify-v1",
   "chat-client-id",
+  "chat-after-page",
   "company-claude-v1"
  ]
 }

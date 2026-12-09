@@ -19,9 +19,37 @@
    "threadCount": 0
   }
  ],
+ "grok": [
+  {
+   "id": "cli",
+   "label": "CLI login (this computer)",
+   "isCli": true,
+   "kind": "cli",
+   "addedAt": null,
+   "threadCount": 0
+  }
+ ],
+ "agy": [
+  {
+   "id": "cli",
+   "label": "CLI login (this computer)",
+   "isCli": true,
+   "kind": "cli",
+   "addedAt": null,
+   "threadCount": 0
+  }
+ ],
  "defaults": {
   "claude": "cli",
-  "codex": "cli"
+  "codex": "cli",
+  "grok": "cli",
+  "agy": "cli"
  },
- "claudeFullSignIn": true
+ "claudeFullSignIn": true,
+ "addable": [
+  "claude",
+  "codex",
+  "grok",
+  "agy"
+ ]
 }

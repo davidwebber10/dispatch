@@ -198,6 +198,12 @@ still work, because they connect over loopback.
 DISPATCH_BIND=127.0.0.1 ./bin/dispatch install
 ```
 
+### iPhone app
+
+Dispatch for iPhone is a native app for Chat, with notifications. You build it on this Mac with
+Xcode and your own Apple account, and install it on your iPhone with a cable. The guide, from zero
+to a paired iPhone with notifications: [ios-app.md](ios-app.md).
+
 ## 7. Optional: your own share server (advanced)
 
 Sharing a thread needs no setup: Dispatch shares through lookwith.me, the relay built into Dispatch

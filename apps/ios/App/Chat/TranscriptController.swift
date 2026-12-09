@@ -791,7 +791,7 @@ import DispatchKit
         created.reserveCapacity(rows.count)
         for r in rows { created[r.i] = r.createdAt }
         let items = ConvItems.build(rows, cache: &cache)
-        let nodes = Timeline.build(items, liveText: liveText, liveThinking: liveThinking, calendar: .current, now: Date(), createdAt: { created[$0] })
+        let nodes = Timeline.build(items, liveText: liveText, liveThinking: liveThinking, calendar: .current, now: SceneClock.now, createdAt: { created[$0] })
         return rowNodes(nodes, open: open, focus: focus)
     }
 
