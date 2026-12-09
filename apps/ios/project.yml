@@ -73,6 +73,12 @@ targets:
         UIRequiresFullScreen: true
         # 120 Hz on a ProMotion iPhone (the transcript scroll, the Marquee line, the voice orb).
         CADisableMinimumFrameDurationOnPhone: true
+        # Security A8: the key stays. The owner types the Mac's address, and the app must load plain http from it:
+        # a Wi-Fi IP, a .local name, a name with no dot, a tailnet name (mini.tail1a2b.ts.net), another LAN name
+        # (mac.lan, mac.home.arpa), and a public address after "Pair anyway". NSAllowsLocalNetworking covers names
+        # with no dot and .local names only, so a narrower key would break the other forms. The app
+        # protects the sign-in itself: on plain http it sends no cookie before the address proved that it is the
+        # Mac (ProofGate, security A1), and it follows no redirect.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSCameraUsageDescription: Scan the pairing code, and attach a photo.

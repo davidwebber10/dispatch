@@ -16,6 +16,17 @@ import Testing
         #expect(!ConnectionStatus.connected(mac: "Mac mini").showsOpenTailscale)
     }
 
+    /// Security A1: an address that did not prove that it is the Mac.
+    @Test func aFailedProofHasItsOwnLine() {
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .notMyMac).line == "Another machine answers at this address")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldDaemon).line == "Update Dispatch on Mac mini")
+        #expect(ConnectionStatus.unreachable(mac: "Mac mini", .oldPairing).line == "Pair this iPhone again")
+        #expect(UnreachableReason(proof: .notMyMac) == .notMyMac)
+        #expect(UnreachableReason(proof: .oldDaemon) == .oldDaemon)
+        #expect(UnreachableReason(proof: .oldPairing) == .oldPairing)
+        #expect(UnreachableReason(proof: .unreachable(.timedOut)) == nil)
+    }
+
     @Test func noLineIsEmpty() {
         let all: [ConnectionStatus] = [.connected(mac: "m"), .connecting(mac: "m"), .reconnecting(mac: "m"),
                                        .unreachable(mac: "m", .noNetwork), .unreachable(mac: "m", .vpnOff), .unreachable(mac: "m", .noAnswer),

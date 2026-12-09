@@ -600,7 +600,7 @@ private let answerV1 = VoiceAnswer(id: "v1", sdp: "v=0 answer", provider: "realt
     @Test func theRoutesAndTheirMethods() async throws {
         let t = RecordingTransport([.json(201, #"{"id":"v1","sdp":"v=0 a","provider":"realtime","model":"m","target":{"kind":"chat","id":"chat","label":"Chat"}}"#),
                                     .json(200, #"{"ok":true,"state":"listening"}"#), .json(200, #"{"ok":true}"#), .json(200, #"{"ok":true}"#)])
-        let c = DaemonClient(address: DaemonAddress("http://mini:3456")!, credentials: MemoryCredentialStore("v2.d.s"), transport: t, appVersion: "1.0")
+        let c = DaemonClient(address: DaemonAddress("http://mini:3456")!, credentials: MemoryCredentialStore("v2.device-01.sig"), transport: t, appVersion: "1.0")
         let a = try await c.startVoice(sdp: "v=0 o", project: "p")
         #expect(a == VoiceAnswer(id: "v1", sdp: "v=0 a", provider: "realtime", model: "m"))
         #expect(try await c.pingVoice("v1") == .listening)
@@ -611,7 +611,7 @@ private let answerV1 = VoiceAnswer(id: "v1", sdp: "v=0 answer", provider: "realt
 
     @Test func aPingAnswerWithAStateThisAppDoesNotKnowIsNoState() async throws {
         let t = RecordingTransport([.json(200, #"{"ok":true,"state":"pondering"}"#)])
-        let c = DaemonClient(address: DaemonAddress("http://mini:3456")!, credentials: MemoryCredentialStore("v2.d.s"), transport: t, appVersion: "1.0")
+        let c = DaemonClient(address: DaemonAddress("http://mini:3456")!, credentials: MemoryCredentialStore("v2.device-01.sig"), transport: t, appVersion: "1.0")
         #expect(try await c.pingVoice("v1") == nil)
     }
 

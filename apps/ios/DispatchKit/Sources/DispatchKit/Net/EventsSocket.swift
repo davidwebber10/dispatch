@@ -20,9 +20,10 @@ public enum LinkState: Sendable, Equatable { case connecting, open, closed }
 public enum SocketSignal: Sendable, Equatable { case link(LinkState), event(ServerEvent) }
 
 extension DaemonClient {
-    /// The upgrade request of `WS /api/events`: the app's headers (the cookie, the User-Agent, no Origin) on the ws:// or wss:// URL.
-    public nonisolated func eventsRequest() -> URLRequest {
-        var r = request("GET", "/api/events")
+    /// The upgrade request of `WS /api/events`: the app's headers (the cookie, the User-Agent, no Origin) on the ws:// or
+    /// wss:// URL. Like each request, it waits for the gate: on plain http no upgrade goes before a proof (it throws).
+    public func eventsRequest() async throws -> URLRequest {
+        var r = try await request("GET", "/api/events")
         r.url = address.eventsURL
         return r
     }
@@ -42,9 +43,13 @@ public actor EventsSocket {
     private let eventsOut: AsyncStream<ServerEvent>.Continuation
     private let statesOut: AsyncStream<LinkState>.Continuation
 
-    private let makeRequest: @Sendable () -> URLRequest
+    /// The upgrade request; a throw (the address did not prove that it is the Mac) counts as a failed connect.
+    private let makeRequest: @Sendable () async throws -> URLRequest
     private let connector: SocketConnector
     private let sleep: @Sendable (Duration) async -> Void
+    /// A connect that failed or timed out, or an open connection that ended: a transport error of the client (the app
+    /// drops the client's proof, security A1). Not called for a request that the gate refused, nor for `stop`/`reconnect`.
+    private let transportFailed: @Sendable () async -> Void
 
     private var policy = ReconnectPolicy()
     private var running = false
@@ -57,11 +62,13 @@ public actor EventsSocket {
     private var aliveWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var aliveTimers: [UUID: Task<Void, Never>] = [:]
 
-    public init(request: @escaping @Sendable () -> URLRequest, connector: SocketConnector,
-                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+    public init(request: @escaping @Sendable () async throws -> URLRequest, connector: SocketConnector,
+                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                transportFailed: @escaping @Sendable () async -> Void = {}) {
         self.makeRequest = request
         self.connector = connector
         self.sleep = sleep
+        self.transportFailed = transportFailed
         (signals, signalsOut) = AsyncStream.makeStream(of: SocketSignal.self, bufferingPolicy: .unbounded)
         (events, eventsOut) = AsyncStream.makeStream(of: ServerEvent.self, bufferingPolicy: .bufferingNewest(Self.unreadLimit))
         (states, statesOut) = AsyncStream.makeStream(of: LinkState.self, bufferingPolicy: .bufferingNewest(Self.unreadLimit))
@@ -142,25 +149,35 @@ public actor EventsSocket {
 
     private func current(_ gen: Int) -> Bool { running && gen == generation && !Task.isCancelled }
 
-    private enum Outcome: Sendable { case open(SocketConnection), timedOut, failed }
+    private enum Outcome: Sendable { case open(SocketConnection), timedOut, failed, notAllowed }
 
     private func run(_ gen: Int) async {
         while current(gen) {
             report(.connecting)
-            let outcome = await open(makeRequest())
+            let outcome: Outcome
+            do { outcome = await open(try await makeRequest()) } catch { outcome = .notAllowed }
             guard current(gen) else { if case .open(let c) = outcome { c.cancel() }; return }
             switch outcome {
             case .timedOut:
                 // Not open after 8 s: report the loss and try again at once (no wait, the wait does not grow).
+                await transportFailed()
+                guard current(gen) else { return }
                 report(.closed)
                 continue
             case .failed:
+                await transportFailed()
+                guard current(gen) else { return }
+                report(.closed)
+            case .notAllowed:
+                // The gate refused the cookie (no proof): no connect; the next try proves again, with the usual wait.
                 report(.closed)
             case .open(let conn):
                 connection = conn
                 policy.opened()
                 report(.open)
                 await receiveAll(conn, gen)
+                guard current(gen) else { return }
+                await transportFailed()
                 guard current(gen) else { return }
                 connection = nil
                 conn.cancel()

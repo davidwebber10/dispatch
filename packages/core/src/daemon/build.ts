@@ -533,6 +533,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     },
     // "Show message text in notifications" (Settings > Notifications, D7).
     showText: () => gaugeSettings.get(db).notificationText,
+    browserKinds: () => { const g = gaugeSettings.get(db); return { chat: g.browserChatReplies, inbox: g.browserInboxItems }; },
   });
   // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
   auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });

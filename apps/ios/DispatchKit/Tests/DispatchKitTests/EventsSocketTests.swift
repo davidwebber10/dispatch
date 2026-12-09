@@ -75,8 +75,11 @@ func waitUntil(isolation: isolated (any Actor)? = #isolation, _ condition: () ->
 }
 
 let socketAddress = DaemonAddress("http://mini.tail1a2b.ts.net:3456")!
-func socketRequest() -> URLRequest {
-    DaemonClient(address: socketAddress, credentials: MemoryCredentialStore("v2.dev-1.sig"), transport: RecordingTransport(), appVersion: "1.0").eventsRequest()
+/// The upgrade of a client on the built-in Tailscale route (no proof: these tests are of the socket; the gate's are in
+/// AddressProofTests).
+@Sendable func socketRequest() async throws -> URLRequest {
+    try await DaemonClient(address: socketAddress, credentials: MemoryCredentialStore("v2.device-01.sig"), transport: RecordingTransport(), appVersion: "1.0",
+                           route: .tailscale).eventsRequest()
 }
 
 @Suite struct EventsSocketTests {
@@ -292,7 +295,7 @@ func socketRequest() -> URLRequest {
         await states.wait { $0.contains(.open) }
         let r = connector.requests[0]
         #expect(r.url?.absoluteString == "ws://mini.tail1a2b.ts.net:3456/api/events")
-        #expect(r.value(forHTTPHeaderField: "Cookie") == "dispatch_access=v2.dev-1.sig")
+        #expect(r.value(forHTTPHeaderField: "Cookie") == "dispatch_access=v2.device-01.sig")
         #expect(r.value(forHTTPHeaderField: "User-Agent") == "Dispatch-iOS/1.0 (iPhone)")
         #expect(r.value(forHTTPHeaderField: "Origin") == nil)
         await s.stop()
@@ -304,7 +307,7 @@ func socketRequest() -> URLRequest {
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data((#"{"type":"endless:turn","status":"running"}"# + "\n" + #"{"_afterMs":10,"type":"endless:delta","kind":"text","text":"Hi"}"# + "\n").utf8)
             .write(to: dir.appendingPathComponent("events.jsonl"))
-        let conn = try await FixtureSocket(directory: dir).connect(socketRequest())
+        let conn = try await FixtureSocket(directory: dir).connect(try await socketRequest())
         #expect(ServerEvent.decode(try await conn.receive()) == .turn(TurnState(status: .running, error: nil)))
         #expect(ServerEvent.decode(try await conn.receive()) == .delta(.text, "Hi"))
         try await conn.send(text: "ping")

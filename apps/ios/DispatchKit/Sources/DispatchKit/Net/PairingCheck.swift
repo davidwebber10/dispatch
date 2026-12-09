@@ -29,6 +29,8 @@ public struct DaemonFacts: Sendable, Equatable {
 
 public enum PairingCheck: Sendable, Equatable {
     case paired(DaemonFacts), mustPair, unreachable(URLError.Code)
+    /// Plain http: the address did not prove that it is the Mac. No cookie went; the credential stays.
+    case notProven(ProofFailure)
     /// The credential cannot be read now (a locked Keychain): nothing was asked and nothing changes.
     case credentialLocked
 }
@@ -36,6 +38,8 @@ public enum PairingCheck: Sendable, Equatable {
 /// The answer of `GET /api/whoami` alone: the pairing decision.
 public enum WhoamiCheck: Sendable, Equatable {
     case paired(deviceId: String, responseTime: Duration), mustPair, unreachable(URLError.Code)
+    /// Plain http: the address did not prove that it is the Mac. No cookie went; the credential stays.
+    case notProven(ProofFailure)
     /// The credential cannot be read now (a locked Keychain): nothing was asked, the credential stays.
     case credentialLocked
 }
@@ -52,13 +56,15 @@ public enum FallbackCheck: Sendable, Equatable {
 extension DaemonClient {
     /// The check on the fallback address. It never clears the credential: only the address that the owner paired
     /// with can say "pair again". `knownDeviceId`: this iPhone's device id (of the last whoami of the first address).
+    /// A plain-http fallback gets no cookie before it proved that it is the Mac: a failed proof is `.notMyMac`, but
+    /// no answer to it is `.unreachable`.
     public func checkFallback(knownDeviceId: String) async -> FallbackCheck {
         do { guard try credentials.read() != nil else { return .notMyMac } } catch { return .credentialLocked }
         let clock = ContinuousClock(), start = clock.now
         let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
         switch w {
-        case .failure(.unreachable(let code)): return .unreachable(code)
-        case .failure(.http(status: 401, _, _)): return .notMyMac
+        case .failure(.unreachable(let code)), .failure(.notProven(.unreachable(let code))): return .unreachable(code)
+        case .failure(.http(status: 401, _, _)), .failure(.notProven): return .notMyMac
         case .failure: return .unreachable(.badServerResponse)
         case .success(let answer):
             guard answer.kind == "owner", answer.deviceId == knownDeviceId else { return .notMyMac }
@@ -69,7 +75,9 @@ extension DaemonClient {
     /// Asks `whoami` alone: the pairing decision waits for no other answer.
     /// `.mustPair` (and the credential is cleared): no credential, a 401, or an owner answer with no `deviceId`
     /// (the Mac revoked this iPhone; over a tailnet the gate still admits reads, so only this tells).
-    /// `.unreachable`: no answer; the credential stays.
+    /// `.unreachable`: no answer; the credential stays. `.notProven`: plain http, and the address did not prove that it
+    /// is the Mac; nothing with the cookie went, and the credential stays (so a machine that answers 401 to
+    /// everything cannot clear it: on http only a proven Mac reaches the 401 below).
     public func checkWhoami() async -> WhoamiCheck {
         let credential: String?
         do { credential = try credentials.read() } catch { return .credentialLocked }
@@ -78,6 +86,7 @@ extension DaemonClient {
         let w: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
         switch w {
         case .failure(.unreachable(let code)): return .unreachable(code)
+        case .failure(.notProven(let f)): return .notProven(f)
         case .failure(.http(status: 401, _, _)): credentials.clear(); return .mustPair
         case .failure: return .unreachable(.badServerResponse)
         case .success(let answer):
@@ -105,6 +114,7 @@ extension DaemonClient {
         case .mustPair: return .mustPair
         case .unreachable(let code): return .unreachable(code)
         case .credentialLocked: return .credentialLocked
+        case .notProven(let f): return .notProven(f)
         case .paired(let id, let took): return .paired(await facts(deviceId: id, responseTime: took))
         }
     }

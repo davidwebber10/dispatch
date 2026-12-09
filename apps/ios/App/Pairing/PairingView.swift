@@ -72,6 +72,15 @@ struct PairingView: View {
                     .padding(.top, Theme.Metric.paragraphGap)
                     .accessibilityIdentifier("pairing-disconnect-notice")
             }
+            // MARK: Tailscale (security A4: the node's logout did not reach the control server)
+            if let notice = model.tailscaleRemoveNotice {
+                Text(notice)
+                    .themeText(Theme.Text.preview)
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, Theme.Metric.paragraphGap)
+                    .accessibilityIdentifier("pairing-tailscale-notice")
+            }
             if let message {
                 Text(message)
                     .themeText(Theme.Text.preview)

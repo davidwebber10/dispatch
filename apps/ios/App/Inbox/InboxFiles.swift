@@ -69,7 +69,8 @@ actor InboxFileLoader {
         if FileManager.default.fileExists(atPath: url.path) { return url }
         if let t = loading[f.id] { return try await t.value }
         let gen = generation
-        let request = try box.client().request("GET", InboxItem.filePath(dropId: dropId, file: f))
+        // The client's request: the cookie only after its gate allowed it (security A1).
+        let request = try await box.client().request("GET", InboxItem.filePath(dropId: dropId, file: f))
         let landing = Self.staging.appendingPathComponent(UUID().uuidString)
         let downloader = downloader, declared = f.size
         let t = Task<URL, Error> {

@@ -198,6 +198,25 @@ final class EndToEndUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(wait(5) { !app.staticTexts["E2E thread"].exists && app.buttons["chat-menu"].isHittable }, "the Threads sheet did not close")
 
+        // A cold start with the stored credential. The address is plain http on the direct route, so the app
+        // must get a good proof from the real daemon (POST /api/access/prove) before it sends its cookie.
+        // A turn that runs shows that the daemon took a send that carried the cookie.
+        step("cold start and proof")
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        let afterRestart = el(app, "composer-text")
+        XCTAssertTrue(afterRestart.waitForExistence(timeout: 20), "no Chat after a cold start")
+        XCTAssertFalse(text(app, "Another machine answers").exists, "the real daemon did not prove the address")
+        afterRestart.tap()
+        afterRestart.typeText("Count slowly to four hundred")
+        app.buttons["Send"].tap()
+        let stopAgain = app.buttons["Stop"]
+        XCTAssertTrue(stopAgain.waitForExistence(timeout: 20), "no turn ran after a cold start: the proof or the send failed")
+        stopAgain.tap()
+        XCTAssertTrue(app.buttons["Talk to Chat"].waitForExistence(timeout: 20), "the turn did not stop after a cold start")
+        XCTAssertFalse(text(app, "Not sent").exists, "the send after a cold start failed")
+
         // Settings: the Mac's name and version; then Disconnect this iPhone.
         step("settings")
         XCTAssertTrue(app.buttons["chat-menu"].waitForExistence(timeout: 10))

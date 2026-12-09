@@ -147,6 +147,9 @@ export function wireAuth(i: AuthInputs): AuthServices {
         // Through a policyRouter like every route (the profile guard first; `publicRoute`: anyone may try to sign in).
         const login = policyRouter();
         login.post('/api/access/login', publicRoute, createLoginKeyCheck({ registry: keys }), ...accessGate.loginRoute);
+        // The address check of the iPhone app (security review S1): no credential, and a key is not looked at,
+        // so a thread, Chat or a plugin gets exactly what a caller with nothing gets.
+        login.post('/api/access/prove', publicRoute, ...accessGate.proveRoute);
         mountRouter(app, '', login);
         app.use(accessGate.middleware);
       }

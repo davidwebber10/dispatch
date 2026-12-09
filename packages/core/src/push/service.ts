@@ -11,6 +11,7 @@ import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
 import { createNoticeLimits, type NoticeLimits } from './notice-limits.js';
 import { cleanNoticeLine } from './thread-notify.js';
+import { threadPushTitle } from './notify.js';
 
 export type Sender = (sub: pushDb.PushSub, payload: string) => Promise<void>;
 
@@ -63,16 +64,20 @@ export class PushService {
   private send: Sender;
   private apns: ApnsDeps | null;
   private showText: () => boolean;
+  /** Which kinds Web Push gets (final review D1). Read per send; a reader that throws keeps both on. */
+  private readonly browserKindsOf: () => { chat: boolean; inbox: boolean };
   /** The limits of Inbox notifications and the daemon-wide limit that `notify` shares (review B2). */
   readonly noticeLimits: NoticeLimits;
-  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number }>();
+  /** `webPushId`: the Web Push subscription of a signed-in browser whose entry is keyed by its device cookie (security review S8). */
+  private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number; webPushId: string | null }>();
 
   /**
    * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
    * a Chat reply says "Chat replied" and a notice says "Sent you a notice". Default: on.
    */
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits } = {}) {
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits; browserKinds?: () => { chat: boolean; inbox: boolean } } = {}) {
     this.db = db;
+    this.browserKindsOf = opts.browserKinds ?? (() => ({ chat: true, inbox: true }));
     this.noticeLimits = opts.noticeLimits ?? createNoticeLimits();
     this.apns = opts.apns ?? null;
     this.showText = opts.showText ?? (() => true);
@@ -144,14 +149,15 @@ export class PushService {
   /**
    * A device's report: in the foreground or not, the thread it views, and `view: 'chat'` while Chat is on its
    * screen. Each report drops the entries older than the TTL, and the map keeps at most PRESENCE_MAX entries
-   * (the oldest report goes first), so a caller that invents device ids cannot grow it.
+   * (the oldest report goes first), so a caller that invents device ids cannot grow it. `webPushId`: the entry
+   * also stands for that Web Push subscription (a signed-in browser reports under its device cookie's id).
    */
-  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view: 'chat' | null = null): void {
+  setPresence(deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view: 'chat' | null = null, webPushId: string | null = null): void {
     const now = Date.now();
     for (const [id, p] of this.presence) if (now - p.ts > PRESENCE_TTL_MS) this.presence.delete(id);
     // Delete first, so the Map's insertion order is the order of the last report.
     this.presence.delete(deviceId);
-    this.presence.set(deviceId, { foreground, activeTerminalId, view: view === 'chat' ? 'chat' : null, ts: now });
+    this.presence.set(deviceId, { foreground, activeTerminalId, view: view === 'chat' ? 'chat' : null, ts: now, webPushId });
     while (this.presence.size > PRESENCE_MAX) {
       const oldest = this.presence.keys().next().value;
       if (oldest === undefined) break;
@@ -168,17 +174,38 @@ export class PushService {
     return false;
   }
 
+  /**
+   * The owner's switches "Chat replies" and "Inbox items" for browsers (final review D1): Web Push subscriptions
+   * get those two kinds only while their switch is on. APNs devices, thread bells and notices are not affected.
+   */
+  browserKinds(): { chat: boolean; inbox: boolean } {
+    try { const k = this.browserKindsOf(); return { chat: k.chat !== false, inbox: k.inbox !== false }; } catch { return { chat: true, inbox: true }; }
+  }
+
   /** The text switch. A reader that throws (the database closed) keeps the default: on. */
   private textShown(): boolean {
     try { return this.showText() !== false; } catch { return true; }
   }
 
-  /** "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread. */
+  /** True when some device can get a notification: a stored Web Push subscription or an APNs device (final review D2). */
+  hasNotificationDevice(): boolean {
+    return pushDb.count(this.db) > 0 || apnsDb.list(this.db).length > 0;
+  }
+
+  /** True when a Web Push subscription with this device id is stored. */
+  hasWebPushDevice(deviceId: string): boolean { return pushDb.has(this.db, deviceId); }
+
+  /**
+   * "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread, by the device itself
+   * or by the signed-in browser whose entry stands for this Web Push subscription.
+   */
   private isViewing(deviceId: string, terminalId: string): boolean {
-    const p = this.presence.get(deviceId);
-    if (!p) return false;
-    if (Date.now() - p.ts > PRESENCE_TTL_MS) return false;
-    return p.foreground && p.activeTerminalId === terminalId;
+    const now = Date.now();
+    const viewing = (p: { foreground: boolean; activeTerminalId: string | null; ts: number } | undefined) =>
+      !!p && now - p.ts <= PRESENCE_TTL_MS && p.foreground && p.activeTerminalId === terminalId;
+    if (viewing(this.presence.get(deviceId))) return true;
+    for (const p of this.presence.values()) if (p.webPushId === deviceId && viewing(p)) return true;
+    return false;
   }
 
   /**
@@ -253,17 +280,26 @@ export class PushService {
 
   /**
    * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for a new, unseen item that a thread key or
-   * a plugin key wrote). Title `Inbox`; the body is the item's title as one clean line (the notice cleaner),
-   * clipped to 140 code points, or `New item` when that is empty. Never the item's text or note. Every device
-   * gets it (no skip), kind `inbox`, group `inbox`, no tag. `source` (`thread:<id>` or `plugin:<id>`) has 12
-   * in a rolling hour, inside the daemon-wide limit; over a limit nothing is sent (the item is saved as
-   * before). Never rejects.
+   * a plugin key wrote). The body is the item's title as one clean line (the notice cleaner), clipped to 140
+   * code points, or `New item` when that is empty or the text switch is off. Never the item's text or note.
+   * Every device gets it (no skip), kind `inbox`, group `inbox`, no tag. Over a limit nothing is sent (the
+   * item is saved as before). Never rejects.
+   * - `thread:<terminalId>` (security review S3): the title is the daemon's own title of that thread
+   *   (`composeThreadTitle`, as `notify` has), never the thread's text, and the send uses the thread's ONE
+   *   budget with its `notify` notices (6 in a rolling hour).
+   * - `plugin:<id>`: title `Inbox`, 12 in a rolling hour for the plugin.
+   * Both are inside the daemon-wide limit.
    */
   async notifyInbox(t: { dropId: string; title: string; source: string }): Promise<void> {
     try {
-      if (!this.noticeLimits.allowInbox(t.source)) return;
-      const body = cleanNoticeLine(t.title, CHAT_BODY_MAX) || 'New item';
-      await this.fanOut({ kind: 'inbox', title: 'Inbox', body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
+      const terminalId = t.source.startsWith('thread:') ? t.source.slice('thread:'.length) : null;
+      let title = 'Inbox';
+      if (terminalId !== null) {
+        if (this.noticeLimits.allowThread(terminalId) !== 'ok') return;
+        title = threadPushTitle(this.db, terminalId)?.title ?? 'Inbox';
+      } else if (!this.noticeLimits.allowInbox(t.source)) return;
+      const body = (this.textShown() && cleanNoticeLine(t.title, CHAT_BODY_MAX)) || 'New item';
+      await this.fanOut({ kind: 'inbox', title, body, group: 'inbox', ...(t.dropId ? { dropId: t.dropId } : {}) }, () => false);
     } catch (err) {
       console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err));
     }
@@ -284,8 +320,10 @@ export class PushService {
   /** Web Push and APNs in parallel. A slow or broken send of one kind does not hold the other. */
   private async fanOut(note: PushNote, skip: (deviceId: string) => boolean): Promise<void> {
     const key = this.apns?.key() ?? null;
+    const browser = this.browserKinds();
+    const webOff = (note.kind === 'chat' && !browser.chat) || (note.kind === 'inbox' && !browser.inbox);
     await Promise.all([
-      this.sendWeb(webPayload(note), skip),
+      webOff ? Promise.resolve() : this.sendWeb(webPayload(note), skip),
       key ? this.sendApns(key, note, skip) : Promise.resolve([]),
     ]);
   }

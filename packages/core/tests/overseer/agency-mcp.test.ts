@@ -565,6 +565,13 @@ describe('agency-mcp', () => {
       expect(JSON.parse(call[1].body)).toEqual({ text: 'Build is done' });
     });
 
+    it('notify with no device answers the daemon\'s sentence, not "Sent." (final review D2)', async () => {
+      process.env.DISPATCH_TERMINAL = 'self-1';
+      const message = 'No device is set up for notifications. The notice is in Chat\'s log.';
+      global.fetch = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ ok: true, noDevice: true, message }) }) as any;
+      expect(await callTool('notify', { text: 'Build is done' })).toEqual({ content: [{ type: 'text', text: message }] });
+    });
+
     it('notify gives the limit message as an error text', async () => {
       process.env.DISPATCH_TERMINAL = 'self-1';
       const message = 'This thread sent 6 notices in the last hour. That is the limit. Try again later.';

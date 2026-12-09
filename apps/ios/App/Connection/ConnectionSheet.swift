@@ -43,6 +43,26 @@ struct ConnectionSheet: View {
             if status.showsOpenTailscale {
                 OpenTailscaleButton().padding(.top, Theme.Metric.paragraphGap)
             }
+            // Security A1: the address did not prove that it is the Mac.
+            if let problem = model.proofProblem, let text = Self.proofText(problem) {
+                Text(text)
+                    .themeText(Theme.Text.preview)
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Theme.Metric.paragraphGap)
+                    .accessibilityIdentifier("proof-text")
+                Spacer().frame(height: Theme.Metric.paragraphGap)
+                list {
+                    if problem != .oldPairing {
+                        actionRow("Try again", icon: .arrowClockwise, tint: Theme.Color.accent, id: "proof-try-again") { Task { await model.retryProof() } }
+                    }
+                    if problem != .oldDaemon {
+                        actionRow("Pair again", icon: .qrCode, tint: problem == .oldPairing ? Theme.Color.accent : Theme.Color.sec, id: "proof-pair-again") {
+                            Task { await model.pairAgain() }
+                        }
+                    }
+                }
+            }
             section("Connection")
             list {
                 row("Route", model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address")
@@ -70,7 +90,7 @@ struct ConnectionSheet: View {
             }
             // MARK: Tailscale
             if model.tailscale != nil {
-                Text("Disconnect this iPhone ends the pairing with the Mac. It does not sign out of Tailscale.")
+                Text("Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale.")
                     .themeText(Theme.Text.meta)
                     .foregroundStyle(Theme.Color.dim.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)
@@ -94,6 +114,35 @@ struct ConnectionSheet: View {
                 .accessibilityIdentifier("connection-settings")
             }
         }
+    }
+
+    /// What the sheet says about a failed proof (security A1). No answer at all keeps the "not connected" words.
+    static func proofText(_ problem: ProofFailure) -> String? {
+        switch problem {
+        case .unreachable: nil
+        case .notMyMac: notMyMacText
+        case .oldDaemon: "If this is your Mac, update Dispatch on the Mac to 4.22.0 or later."
+        case .oldPairing: "This iPhone was paired with a Dispatch older than 4.22.0. Pair it again to connect."
+        }
+    }
+
+    static let notMyMacText = "A machine answered at this address, but it is not your Mac. Dispatch sent no sign-in to it."
+
+    /// A row that is a button: an icon and a text in one tint.
+    private func actionRow(_ title: String, icon: IconName, tint: UIColor, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Metric.statusDotGap) {
+                IconView(icon, size: Theme.Metric.foldCaret).foregroundStyle(tint.swiftUI)
+                Text(title).themeText(Theme.Text.kvLabel).foregroundStyle(tint.swiftUI)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, Theme.Metric.listRowV)
+            .padding(.horizontal, Theme.Metric.listRowH)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
     }
 
     static func milliseconds(_ d: Duration) -> String {

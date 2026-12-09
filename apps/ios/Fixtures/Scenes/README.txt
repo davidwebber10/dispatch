@@ -5,6 +5,9 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` and `pairing-42
 - pairing: screen 9. Any code signs in; the code ZZZZ-2222 answers 401 bad_code.
 - pairing-421: a Mac with Dispatch 4.21: the sign-in works, but whoami names no device (review C8).
 - revoked: whoami answers {"kind":"owner"} with no deviceId: the Mac revoked this iPhone.
+- not-my-mac: security A1. Another machine has the address: POST /api/access/prove answers a proof that does not
+  verify, and whoami answers 401. No request with the cookie leaves; the status line and the Connection sheet
+  (`-sheet connection`) say "not your Mac", with "Try again" and "Pair again".
 - chat: a paired Mac ("Mac mini", Dispatch 4.22.0) with the recorded rows, then the conversation of screens 1
   and 2 (scripts/make-scenes.py): the transcript (Task 17), and screen 10 with the sheet open.
   Screens 1, 3 and 4 too: `-attachDemo 1` (two attachments, the plus menu open), `-sheet model` (the model sheet;
@@ -22,6 +25,9 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` and `pairing-42
   Fixtures/Push/<kind>.apns to the handler of a tap, as from a cold start (Task 31). `-askPush` shows the permission sheet.
 - voice: screen 7. The voice button starts a call with a stand-in media (no WebRTC, no microphone); after the
   start the app plays voice-events.jsonl (listening, one card). `-open voice` starts it at launch, `-voiceElapsed 42` sets the clock.
+
+Each scene's Mac proves itself (POST /api/access/prove, security A1): FixtureTransport answers it in a DEBUG
+build from the scene's cookie (FixtureTransport.sceneCookie), unless the scene has a route for it (not-my-mac).
 
 The JSON files are copies of DispatchKit/Tests/DispatchKitTests/Fixtures (recorded), but for
 whoami, host-context, update and tailscale, which are by hand.

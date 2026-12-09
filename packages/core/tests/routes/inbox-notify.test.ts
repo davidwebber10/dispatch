@@ -50,7 +50,8 @@ describe('the Inbox sender', () => {
     expect((await put('preview:d1', item('d1'), as.t1)).status).toBe(200);
     await vi.waitFor(() => expect(apnsSent).toHaveLength(1));
     expect(JSON.parse(apnsSent[0].payload)).toEqual({
-      aps: { alert: { title: 'Inbox', body: 'Sales by region' }, sound: 'default', 'thread-id': 'inbox', badge: 1 },
+      // A thread's item has the daemon's title of that thread (security review S3), never "Inbox".
+      aps: { alert: { title: 'salsify \u00B7 One', body: 'Sales by region' }, sound: 'default', 'thread-id': 'inbox', badge: 1 },
       dispatch: { kind: 'inbox', dropId: 'd1' } });
     expect(apnsSent[0].collapseId).toBeUndefined();
     expect((await put('preview:d1', item('d1', { seenAt: new Date().toISOString() }))).status).toBe(200);
@@ -128,15 +129,24 @@ describe('the Inbox sender', () => {
     expect(body).not.toMatch(/[\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2060]/);
   });
 
-  // Review B2(c): 12 in a rolling hour for one source; the item is still saved and listed.
-  it('a thread gets 12 Inbox notifications in an hour; its 13th item is saved and listed but rings nothing', async () => {
-    for (let n = 0; n < 13; n++) expect((await put(`preview:l${n}`, item(`l${n}`), as.t1)).status).toBe(200);
+  // Review B2(c), security review S3: a thread has ONE budget of 6 in a rolling hour for its notices and its Inbox
+  // notifications; a plugin has 12. The item is still saved and listed.
+  it('a thread gets 6 Inbox notifications in an hour; its 7th item is saved and listed but rings nothing', async () => {
+    for (let n = 0; n < 7; n++) expect((await put(`preview:l${n}`, item(`l${n}`), as.t1)).status).toBe(200);
+    await vi.waitFor(() => expect(apnsSent).toHaveLength(6));
+    await settle();
+    expect(apnsSent).toHaveLength(6);
+    const list = await request(k.daemon.app).get('/api/plugins/previews/data');
+    expect(list.body.docs.filter((d: { key: string }) => d.key.startsWith('preview:l'))).toHaveLength(7);
+    await put('preview:m1', item('m1'), as.t2);
+    await vi.waitFor(() => expect(apnsSent).toHaveLength(7));
+  });
+
+  it('the Inbox plugin\'s own key gets 12 Inbox notifications in an hour, with the title "Inbox"', async () => {
+    for (let n = 0; n < 13; n++) expect((await put(`preview:q${n}`, item(`q${n}`), as.plugin)).status).toBe(200);
     await vi.waitFor(() => expect(apnsSent).toHaveLength(12));
     await settle();
     expect(apnsSent).toHaveLength(12);
-    const list = await request(k.daemon.app).get('/api/plugins/previews/data');
-    expect(list.body.docs.filter((d: { key: string }) => d.key.startsWith('preview:l'))).toHaveLength(13);
-    await put('preview:m1', item('m1'), as.t2);
-    await vi.waitFor(() => expect(apnsSent).toHaveLength(13));
+    expect(JSON.parse(apnsSent[0].payload).aps.alert.title).toBe('Inbox');
   });
 });

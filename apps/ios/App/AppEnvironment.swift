@@ -53,7 +53,8 @@ struct AppEnvironment {
         let args = ProcessInfo.processInfo.arguments
         let keepCache = args.firstIndex(of: "-keepCache").map { $0 + 1 < args.count && args[$0 + 1] == "1" } ?? false
         for suffix in ["", "-wal", "-shm", "-outbox"] where !keepCache { try? FileManager.default.removeItem(atPath: (suffix == "-outbox" ? cacheURL.deletingPathExtension().path : cacheURL.path) + suffix) }
-        return AppEnvironment(credentials: MemoryCredentialStore(paired ? "v2.dev-scene.sig" : nil), defaults: defaults, cacheURL: cacheURL,
+        // The scene's Mac proves itself with the scene's cookie (security A1; `FixtureTransport` in DEBUG only).
+        return AppEnvironment(credentials: MemoryCredentialStore(paired ? FixtureTransport.sceneCookie : nil), defaults: defaults, cacheURL: cacheURL,
                               appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)), connector: FixtureSocket(directory: dir), isScene: true)
     }
     #endif

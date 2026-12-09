@@ -28,4 +28,27 @@ final class ConnectionUITests: XCTestCase {
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(app.staticTexts["Connect to your Mac"].waitForExistence(timeout: 5))
     }
+
+    /// Security A1: a machine at the address answers, but its proof does not verify (scene `not-my-mac`; it also
+    /// answers 401 to whoami). The sheet says so, the credential stays, and only the owner's "Pair again" ends the pairing.
+    @MainActor
+    func testAMachineThatIsNotTheMacIsNamedAndGetsNoSignIn() {
+        let app = XCUIApplication.launch(scene: "not-my-mac")
+        let line = app.buttons["status-line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let words = app.staticTexts["Another machine answers at this address"]
+        XCTAssertTrue(words.waitForExistence(timeout: 5), "the status line")
+        line.tap()
+        let text = app.staticTexts["proof-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 3))
+        XCTAssertEqual(text.label, "A machine answered at this address, but it is not your Mac. Dispatch sent no sign-in to it.")
+        XCTAssertTrue(app.staticTexts["Not connected"].exists)
+        let again = app.buttons["proof-try-again"]
+        XCTAssertTrue(again.exists)
+        again.tap()
+        XCTAssertTrue(text.waitForExistence(timeout: 3), "a new proof fails the same way")
+        XCTAssertFalse(app.staticTexts["Connect to your Mac"].exists, "the 401 of whoami did not end the pairing")
+        app.buttons["proof-pair-again"].tap()
+        XCTAssertTrue(app.staticTexts["Connect to your Mac"].waitForExistence(timeout: 5))
+    }
 }

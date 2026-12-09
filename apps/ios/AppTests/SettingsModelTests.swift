@@ -229,7 +229,7 @@ final class SettingsModelTests: XCTestCase {
             s.submitFallback("https://mac.example.com:3456")
             t.noAnswer(from: "mini.tail1a2b.ts.net", code)
             t.noAnswer(from: "mac.example.com", code)
-            // A switch: a whoami to the other host (all that happened in one second of the clock has its time).
+            // A switch: a whoami (or a proof) to the other host (all that happened in one second of the clock has its time).
             var host = a.client?.address.url.host() ?? ""
             var read = t.seen.count
             var switches: [Duration] = []
@@ -238,7 +238,8 @@ final class SettingsModelTests: XCTestCase {
                 await a.check()
                 try await Task.sleep(for: .milliseconds(15))
                 let seen = t.seen
-                for r in seen[read...] where r.path == "/api/whoami" && r.host != host { switches.append(clock); host = r.host }
+                // On plain http the first request to an address is its proof (security A1).
+                for r in seen[read...] where (r.path == "/api/whoami" || r.path == AddressProof.path) && r.host != host { switches.append(clock); host = r.host }
                 read = seen.count
             }
             if !network {

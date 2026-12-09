@@ -117,6 +117,8 @@ import DispatchKit
                 return .accepted
             } catch DaemonError.unreachable(let code) where code != .cancelled {
                 return .noAnswer
+            } catch DaemonError.notProven(.unreachable(let code)) where code != .cancelled {
+                return .noAnswer
             } catch {
                 return .refused
             }
