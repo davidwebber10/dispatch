@@ -74,6 +74,9 @@ import DispatchKit
     @ObservationIgnored private var credentialLocked = false
 
     init(environment: AppEnvironment, voice: VoiceModel = VoiceModel()) {
+        #if DEBUG
+        LaunchClock.mark("model-init")
+        #endif
         self.environment = environment
         self.voice = voice
         cache = AppModel.openCache(at: environment.cacheURL)
@@ -94,7 +97,16 @@ import DispatchKit
         PushRelay.shared.attach(push)
         // MARK: Settings
         loadSettings()
+        // Task 35: the cached rows are in the store before the first draw (the transcript's first layout has them; `start`
+        // runs after the first frame).
+        if phase == .ready {
+            chat.openFromCache()
+            cacheOpenedAtInit = true
+        }
     }
+
+    /// The cache was read in `init`: the first `start` does not read it again.
+    @ObservationIgnored private var cacheOpenedAtInit = false
 
     /// The Chat routes go to the client of the moment (the store is made before there is one).
     @ObservationIgnored private let chatAPI: CurrentChatAPI
@@ -116,7 +128,10 @@ import DispatchKit
     /// Draws the cache first (no network), then checks the pairing, then opens the socket and loads the tail.
     func start() async {
         guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
-        chat.openFromCache()
+        #if DEBUG
+        LaunchClock.mark("start")
+        #endif
+        if cacheOpenedAtInit { cacheOpenedAtInit = false } else { chat.openFromCache() }
         outbox.confirm(chat.rows)                   // MARK: Send (a send whose row is in the cache is not "Not sent")
         phase = .ready
         // MARK: Tailscale
@@ -764,6 +779,7 @@ final class CurrentChatAPI: ChatAPI {
         return a
     }
     func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage { try await api().messages(limit: limit, before: before, around: around) }
+    func messages(after: Int, limit: Int) async throws -> MessagesPage { try await api().messages(after: after, limit: limit) }
     func state() async throws -> ChatState { try await api().state() }
     func settings() async throws -> ChatSettings { try await api().settings() }
     func putSettings(_ patch: SettingsPatch) async throws { try await api().putSettings(patch) }

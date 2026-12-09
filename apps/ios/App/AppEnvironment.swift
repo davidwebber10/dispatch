@@ -49,7 +49,10 @@ struct AppEnvironment {
         let paired = !name.hasPrefix("pairing")
         if paired { defaults.set(sceneAddress, forKey: AppModel.addressKey) }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")
-        for suffix in ["", "-wal", "-shm", "-outbox"] { try? FileManager.default.removeItem(atPath: (suffix == "-outbox" ? cacheURL.deletingPathExtension().path : cacheURL.path) + suffix) }
+        // `-keepCache 1` (Task 35): the cache of the last launch stays (a cold start to the cached conversation).
+        let args = ProcessInfo.processInfo.arguments
+        let keepCache = args.firstIndex(of: "-keepCache").map { $0 + 1 < args.count && args[$0 + 1] == "1" } ?? false
+        for suffix in ["", "-wal", "-shm", "-outbox"] where !keepCache { try? FileManager.default.removeItem(atPath: (suffix == "-outbox" ? cacheURL.deletingPathExtension().path : cacheURL.path) + suffix) }
         return AppEnvironment(credentials: MemoryCredentialStore(paired ? "v2.dev-scene.sig" : nil), defaults: defaults, cacheURL: cacheURL,
                               appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)), connector: FixtureSocket(directory: dir), isScene: true)
     }

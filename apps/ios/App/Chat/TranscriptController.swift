@@ -54,6 +54,11 @@ import DispatchKit
     /// A test puts a finger on the list (`isTracking` and `isDragging` are read-only).
     var fingerDownForTests = false
     var interactiveKeyboardMoves = 0
+    #if DEBUG
+    /// `-perf 1` (Task 35): the launch time and the frame meter over the list. Nil with no flag.
+    private(set) var perf: PerfOverlay?
+    private var renderedOnceWithRows = false
+    #endif
 
     struct Measured: @unchecked Sendable { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
 
@@ -68,6 +73,9 @@ import DispatchKit
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        #if DEBUG
+        LaunchClock.mark("transcript-load")
+        #endif
         view.backgroundColor = Theme.Color.bg
         let cv = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -118,6 +126,9 @@ import DispatchKit
         updateInsets()
         observeStore()
         followToolCalls()                       // MARK: Settings
+        #if DEBUG
+        if PerfOverlay.isOn { perf = PerfOverlay(in: view, liveLayouts: { [weak self] in self?.liveLayouts ?? 0 }) }
+        #endif
     }
 
     // MARK: Settings
@@ -339,6 +350,9 @@ import DispatchKit
                                       applyMs: (t3 - t2) * 1000, prepared: prepared != nil))
         if renderTimes.count > 400 { renderTimes.removeFirst(200) }
         renderedOnce = renderedOnce || !next.isEmpty
+        #if DEBUG
+        if !next.isEmpty, !renderedOnceWithRows { renderedOnceWithRows = true; LaunchClock.mark("first-rows-applied"); perf?.rowsDrawn() }
+        #endif
         let streaming = [.running, .waiting].contains(store.turn.status) || index["live"] != nil
         if streaming { ticker.start() } else { ticker.stop() }
         updateLatestButton()

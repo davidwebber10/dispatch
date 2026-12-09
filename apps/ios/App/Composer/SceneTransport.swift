@@ -15,6 +15,8 @@ final class SceneTransport: HTTPTransport {
     /// `-sendFails offline`: each send gets no answer (no network). `-sendFails <status>`: each send answers that status
     /// with an error text. Else the scene's route.
     private let sendFails: String?
+    /// `-offline 1` (Task 35): each request fails as with no network, so only the cache draws.
+    private let offline: Bool
 
     init(_ inner: HTTPTransport, arguments: [String] = ProcessInfo.processInfo.arguments) {
         self.inner = inner
@@ -24,6 +26,7 @@ final class SceneTransport: HTTPTransport {
             logURL = nil
         }
         sendFails = arguments.firstIndex(of: "-sendFails").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+        offline = arguments.firstIndex(of: "-offline").map { $0 + 1 < arguments.count && arguments[$0 + 1] == "1" } ?? false
     }
 
     /// The line of a request in the log (review D11i): `<METHOD> <path> <body>`. A request to a path with `/secrets`
@@ -40,6 +43,7 @@ final class SceneTransport: HTTPTransport {
         let method = request.httpMethod ?? "GET"
         let path = request.url?.path ?? ""
         log(Self.logLine(request))
+        if offline { throw URLError(.notConnectedToInternet) }
         // MARK: Send
         if method == "POST", path == "/api/endless/send", let fails = sendFails, let url = request.url {
             if fails == "offline" { throw URLError(.notConnectedToInternet) }
