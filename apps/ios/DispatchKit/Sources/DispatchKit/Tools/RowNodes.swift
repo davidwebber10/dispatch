@@ -1,0 +1,52 @@
+import Foundation
+
+// The rows of the transcript list: a closed fold is one row; an open fold is its row, one step row for
+// each call on a rail (plan G6: no group row), and a shelf row under each open step.
+
+/// The rail segments that a step row draws: up to the step above, down to the step below, both or none.
+public enum RailPart: Sendable { case none, below, both, above }
+
+public enum RowNode: Sendable, Equatable, Identifiable {
+    case day(String)
+    case item(ConvItem)
+    case fold(Fold, open: Bool)
+    case step(ToolCall, foldID: String, rail: RailPart)
+    /// The open body of a step. `railThrough`: the rail goes on past it to the next step.
+    case shelf(callID: String, foldID: String, railThrough: Bool)
+    case live
+
+    /// "day:<label>", "e<i>", "fold:<call id>", "step:<call id>", "shelf:<call id>", "live".
+    public var id: String {
+        switch self {
+        case .day(let label): "day:\(label)"
+        case .item(let item): item.id
+        case .fold(let f, _): f.id
+        case .step(let c, _, _): "step:\(c.id)"
+        case .shelf(let id, _, _): "shelf:\(id)"
+        case .live: "live"
+        }
+    }
+}
+
+public func rowNodes(_ nodes: [TimelineNode], open: OpenState, focus: Int?) -> [RowNode] {
+    var rows: [RowNode] = []
+    rows.reserveCapacity(nodes.count)
+    for node in nodes {
+        switch node {
+        case .day(let label): rows.append(.day(label))
+        case .item(let item): rows.append(.item(item))
+        case .live: rows.append(.live)
+        case .fold(let f):
+            let isOpen = open.isFoldOpen(f, focus: focus)
+            rows.append(.fold(f, open: isOpen))
+            guard isOpen else { continue }
+            let last = f.calls.count - 1
+            for (k, c) in f.calls.enumerated() {
+                let rail: RailPart = last == 0 ? .none : k == 0 ? .below : k == last ? .above : .both
+                rows.append(.step(c, foldID: f.id, rail: rail))
+                if open.isStepOpen(c.id) { rows.append(.shelf(callID: c.id, foldID: f.id, railThrough: k != last)) }
+            }
+        }
+    }
+    return rows
+}
