@@ -164,6 +164,32 @@ describe('SearchSelect meta', () => {
     expect(screen.queryByTestId('trigger-meta')).toBeNull();
   });
 
+  // Review A9 (4.22.0): a long usage text must not push the account name out of a narrow menu. The
+  // name keeps at least 8 characters; the meta shrinks and ends with an ellipsis.
+  it('the closed menu: the name keeps 8ch, and the meta shrinks with an ellipsis', () => {
+    render(<SearchSelect value="w" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    const box = screen.getByRole('combobox', { name: 'Account' });
+    const label = within(box).getByText('Work');
+    expect(label.style.minWidth).toBe('8ch');
+    const meta = within(box).getByTestId('trigger-meta');
+    expect(meta.style.flexShrink).toBe('1');
+    expect(meta.style.minWidth).toBe('0');
+    expect(meta.style.overflow).toBe('hidden');
+    expect(meta.style.textOverflow).toBe('ellipsis');
+  });
+
+  it('a row: the name keeps 8ch, and the meta shrinks with an ellipsis', () => {
+    render(<SearchSelect value="cli" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
+    const row = screen.getByRole('option', { name: /Work/ });
+    expect(within(row).getByText('Work').style.minWidth).toBe('8ch');
+    const meta = within(row).getByTestId('option-meta');
+    expect(meta.style.flexShrink).toBe('1');
+    expect(meta.style.minWidth).toBe('0');
+    expect(meta.style.overflow).toBe('hidden');
+    expect(meta.style.textOverflow).toBe('ellipsis');
+  });
+
   it('the search does not match meta', () => {
     render(<SearchSelect value="cli" options={ACC} onChange={() => {}} ariaLabel="Account" />);
     fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
