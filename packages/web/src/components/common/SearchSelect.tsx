@@ -9,7 +9,17 @@ export interface SearchSelectOption {
   hint?: string;
   /** Shown, muted, and not pickable (a provider that is coming soon). */
   disabled?: boolean;
+  /** A short text at the right of the label (a usage figure). Not searched. */
+  meta?: string;
+  /** The colour of `meta`. */
+  metaTone?: 'normal' | 'warn' | 'danger';
 }
+
+export const META_COLOR = {
+  normal: 'var(--color-text-secondary)',
+  warn: 'var(--color-status-yellow)',
+  danger: 'var(--color-status-red)',
+} as const;
 
 /**
  * A select with a search box: the trigger reads like a native `<select>`, the popover
@@ -185,6 +195,9 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
           {current?.label ?? (options.length ? placeholder : '—')}
         </span>
+        {current?.meta && (
+          <span data-testid="trigger-meta" style={{ flexShrink: 0, marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{current.meta}</span>
+        )}
         <span aria-hidden="true" style={{ position: 'absolute', right: lg ? 13 : 10, top: lg ? 14 : 11, width: 7, height: 7, borderRight: '1.5px solid var(--color-text-secondary)', borderBottom: '1.5px solid var(--color-text-secondary)', transform: 'rotate(45deg)', pointerEvents: 'none' }} />
       </button>
 
@@ -215,7 +228,10 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
                     background: hot && !o.disabled ? 'color-mix(in srgb, var(--color-accent) 12%, var(--color-elevated))' : 'transparent',
                     color: selected ? 'var(--color-accent)' : 'var(--color-text-primary)',
                   }}>
-                  <span style={{ fontSize: fontVar(lg ? 14 : 12.5), fontWeight: selected ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.label}</span>
+                  <span style={{ display: 'flex', flexWrap: 'wrap', columnGap: 8, alignItems: 'baseline', minWidth: 0 }}>
+                    <span style={{ flex: '1 1 8ch', minWidth: 0, fontSize: fontVar(lg ? 14 : 12.5), fontWeight: selected ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.label}</span>
+                    {o.meta && <span data-testid="option-meta" style={{ flex: '0 0 auto', marginLeft: 'auto', whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[o.metaTone ?? 'normal'] }}>{o.meta}</span>}
+                  </span>
                   {o.hint && <span style={{ font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.hint}</span>}
                 </li>
               );

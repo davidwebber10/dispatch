@@ -141,3 +141,34 @@ describe('SearchSelect', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 });
+
+describe('SearchSelect meta', () => {
+  const ACC = [
+    { value: 'cli', label: 'CLI login', hint: 'this computer' },
+    { value: 'w', label: 'Work', hint: 'w@example.com', meta: '5h 41% · wk 59%', metaTone: 'warn' as const },
+  ];
+
+  it('a row shows its meta in the colour of its tone', () => {
+    render(<SearchSelect value="cli" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
+    const m = within(screen.getByRole('option', { name: /Work/ })).getByTestId('option-meta');
+    expect(m).toHaveTextContent('5h 41% · wk 59%');
+    expect(m.style.color).toBe('var(--color-status-yellow)');
+    expect(within(screen.getByRole('option', { name: /CLI login/ })).queryByTestId('option-meta')).toBeNull();
+  });
+
+  it('the closed menu shows the meta of the picked option', () => {
+    const { rerender } = render(<SearchSelect value="w" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    expect(within(screen.getByRole('combobox', { name: 'Account' })).getByTestId('trigger-meta')).toHaveTextContent('5h 41% · wk 59%');
+    rerender(<SearchSelect value="cli" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    expect(screen.queryByTestId('trigger-meta')).toBeNull();
+  });
+
+  it('the search does not match meta', () => {
+    render(<SearchSelect value="cli" options={ACC} onChange={() => {}} ariaLabel="Account" />);
+    fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search account' }), { target: { value: '59%' } });
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    expect(screen.getByText('No matches')).toBeInTheDocument();
+  });
+});
