@@ -38,7 +38,7 @@ struct GrowingTextView: UIViewRepresentable {
     func updateUIView(_ v: ComposerTextView, context: Context) {
         context.coordinator.text = $text
         v.onPasteItems = onPasteItems
-        if v.text != text { v.set(text) }
+        context.coordinator.apply(text, to: v)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView v: ComposerTextView, context: Context) -> CGSize? {
@@ -56,8 +56,27 @@ struct GrowingTextView: UIViewRepresentable {
         var text: Binding<String>
         init(text: Binding<String>) { self.text = text }
 
+        /// The model's texts of before the view's own changes that the model's updates have not yet caught up with
+        /// (several fast keys can give several). Empty once an update shows the view's text.
+        private var passed: [String] = []
+
+        /// The text of the model, in `updateUIView`. A text that the view already shows, or the model's text of
+        /// before the view's own last change (an update that SwiftUI runs with the old value, seen 2026-12-09), is
+        /// not written back: a write puts the caret at the end. Any other text is a new text of the model (a picked
+        /// slash command, a cleared field after a send, a restored draft): it is set and the caret goes to the end.
+        /// While an input method composes (marked text), nothing is set.
+        func apply(_ value: String, to v: ComposerTextView) {
+            if v.text == value { passed.removeAll(); return }
+            if passed.contains(value) { return }
+            guard v.markedTextRange == nil else { return }
+            passed.removeAll()
+            v.set(value)
+        }
+
         func textViewDidChange(_ v: UITextView) {
             (v as? ComposerTextView)?.updatePlaceholder()
+            if passed.count == 64 { passed.removeFirst() }
+            passed.append(text.wrappedValue)
             text.wrappedValue = v.text
             v.invalidateIntrinsicContentSize()
         }
@@ -99,8 +118,10 @@ final class ComposerTextView: UITextView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Sets the text with the attributes of the composer (a programmatic set loses the typing attributes).
+    /// The caret goes to the end.
     func set(_ value: String) {
         attributedText = NSAttributedString(string: value, attributes: Self.attributes)
+        selectedRange = NSRange(location: (value as NSString).length, length: 0)
         typingAttributes = Self.attributes
         updatePlaceholder()
         invalidateIntrinsicContentSize()
