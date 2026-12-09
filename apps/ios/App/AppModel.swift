@@ -29,11 +29,18 @@ import DispatchKit
     let side = SideStores()
     // MARK: Voice
     /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
-    let voice = VoiceModel()
+    let voice: VoiceModel
     // MARK: Notifications
     /// Notifications (Task 31; `Push/`): the permission, the token, presence, the badge, a tap and a Reply.
     let push: PushModel
     private(set) var client: DaemonClient?
+    // MARK: Send
+    /// The sends of Chat, from the tap to their row (Task 26). The store's user rows confirm them.
+    let outbox: Outbox
+    /// The composer and the transcript (two layers of ChatScreen) through the model.
+    let chatBridge = ChatBridge()
+    /// Whether the Mac takes a `clientId` (nil until the first facts: the app sends it; a daemon before 4.22.0 ignores it).
+    @ObservationIgnored private let clientIdSupport = ClientIdSupport()
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
 
@@ -66,12 +73,18 @@ import DispatchKit
     /// The last start found the Keychain locked: it did not connect, and it waits for the unlock.
     @ObservationIgnored private var credentialLocked = false
 
-    init(environment: AppEnvironment) {
+    init(environment: AppEnvironment, voice: VoiceModel = VoiceModel()) {
         self.environment = environment
+        self.voice = voice
         cache = AppModel.openCache(at: environment.cacheURL)
         let api = CurrentChatAPI()
         chatAPI = api
         chat = ChatStore(api: api, cache: cache)
+        // MARK: Send
+        let support = clientIdSupport
+        outbox = Outbox(api: api, folder: environment.outboxURL, hasClientId: { support.has })
+        outbox.onFailure = { _ in Haptics.shared.play(.error) }
+        chat.onUserRows = { [weak outbox] rows in outbox?.confirm(rows) }
         let address = environment.defaults.string(forKey: Self.addressKey)
         // A credential that cannot be read now (a locked Keychain) is kept: no pairing screen for it.
         phase = Self.mayHaveCredential(environment.credentials) && address != nil ? .ready : .pairing(address: address)
@@ -104,6 +117,7 @@ import DispatchKit
     func start() async {
         guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
         chat.openFromCache()
+        outbox.confirm(chat.rows)                   // MARK: Send (a send whose row is in the cache is not "Not sent")
         phase = .ready
         // MARK: Tailscale
         setUpTailscale()                            // the node starts beside the first draw of the cache, not before it
@@ -162,6 +176,7 @@ import DispatchKit
 
     /// Forgets the pairing on this phone: the credential and the cache go, the address stays.
     func disconnect() async {
+        voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         await stopSocket()
         environment.credentials.clear()
         wipeLocal()
@@ -175,6 +190,7 @@ import DispatchKit
     /// from the Mac the phone forgets it all the same, stops the pushes of its token, and says how to remove it on
     /// the Mac (`disconnectNotice`).
     func disconnectThisIPhone() async {
+        voice.hangUp()                              // MARK: Voice (first: the call does not wait for the Mac's answer)
         var reached: DaemonClient? = client
         if reached == nil, let address, let transport = try? await makeTransport() {
             reached = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
@@ -298,6 +314,7 @@ import DispatchKit
             factsTask = nil
             guard self.client === client, phase == .ready else { return }
             facts = f
+            clientIdSupport.has = f.has(.chatClientId)       // MARK: Send
             environment.defaults.set(f.macName, forKey: Self.macNameKey)
             await push.factsArrived(f)              // MARK: Notifications (the facts come after the connect)
         }
@@ -342,6 +359,7 @@ import DispatchKit
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
     /// the cache and the credential go at once; then the socket stops.
     private func revoked() async {
+        voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         socketTasks.forEach { $0.cancel() }
         socketTasks = []
         environment.credentials.clear()
@@ -353,10 +371,13 @@ import DispatchKit
     }
 
     private func wipeLocal() {
+        voice.hangUp()                              // MARK: Voice
         factsTask?.cancel(); factsTask = nil
         deviceId = nil
         chat.clear()
         cache.wipe()
+        outbox.wipe()                               // MARK: Send
+        clientIdSupport.has = true
         facts = nil
         lastUnreachable = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
@@ -390,7 +411,10 @@ import DispatchKit
 
     private func take(_ signal: SocketSignal) {
         // The store drops the live text and resyncs on a reconnect (frames were lost; deltas are not replayed).
+        // MARK: Send (the haptic of a turn that ended or failed, from the turn events only)
+        let turnBefore = chat.turn.status
         chat.take(signal)
+        if let h = haptic(from: turnBefore, to: chat.turn.status), case .event(.turn) = signal { Haptics.shared.play(h) }
         // MARK: Inbox (the side stores take each frame from the one consumer of the socket)
         if case .event(let event) = signal { side.apply(event) }
         if case .link(let state) = signal { linkChanged(state) }
@@ -699,13 +723,13 @@ import DispatchKit
 
     static func pairingMessage(for error: Error, address: DaemonAddress) -> String {
         switch error {
-        case PairingInput.Problem.badCode, DaemonError.http(status: 401, _), DaemonError.http(status: 400, _):
+        case PairingInput.Problem.badCode, DaemonError.http(status: 401, _, _), DaemonError.http(status: 400, _, _):
             return wrongCodeText
         case PairingInput.Problem.noAddress:
             return AddressProblem.noAddress.text
         case PairingInput.Problem.address(let problem):
             return problem.text
-        case DaemonError.http(status: 429, _):
+        case DaemonError.http(status: 429, _, _):
             return "Too many tries. Wait one minute."
         case DaemonError.redirected:
             return DaemonError.redirectedText
@@ -713,7 +737,7 @@ import DispatchKit
             return updateText
         case PairingProblem.plainHTTPNotConfirmed:
             return plainHTTPQuestion
-        case DaemonError.http(status: 404, _), DaemonError.badAnswer:
+        case DaemonError.http(status: 404, _, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:
             return "Cannot reach \(address.url.host(percentEncoded: false) ?? address.firstLabel)."
@@ -723,6 +747,12 @@ import DispatchKit
     static func plainHTTPWarning(_ address: DaemonAddress) -> String? {
         address.needsPlainHTTPWarning ? "This address uses plain HTTP on a public network. Other people can read the traffic." : nil
     }
+}
+
+// MARK: Send
+/// Whether the Mac takes a `clientId`; true until its facts say no.
+@MainActor final class ClientIdSupport {
+    var has = true
 }
 
 /// The Chat API of the client of the moment. With no client, each call fails as if there were no network.

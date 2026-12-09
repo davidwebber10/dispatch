@@ -17,25 +17,36 @@ public struct UsageWindow: Decodable, Sendable, Equatable {
     }
 }
 
+/// The credit balance of a Codex Business account.
+public struct CreditBalance: Decodable, Sendable, Equatable {
+    public var balance: Double
+    public var unlimited: Bool
+    public init(balance: Double, unlimited: Bool) { self.balance = balance; self.unlimited = unlimited }
+}
+
 public struct UsageProvider: Decodable, Sendable, Equatable {
     public var provider: String
-    public var accountId: String
+    /// Absent from an older daemon: the entry is the CLI login's (`cli`).
+    public var accountId: String?
     public var label: String
     /// Milliseconds since 1970.
     public var asOf: Int64?
     public var windows: [String: UsageWindow]
-    public init(provider: String, accountId: String, label: String, asOf: Int64?, windows: [String: UsageWindow]) {
+    public var creditBalance: CreditBalance?
+    public init(provider: String, accountId: String?, label: String, asOf: Int64?, windows: [String: UsageWindow], creditBalance: CreditBalance? = nil) {
         self.provider = provider; self.accountId = accountId; self.label = label; self.asOf = asOf; self.windows = windows
+        self.creditBalance = creditBalance
     }
 
-    private enum CodingKeys: String, CodingKey { case provider, accountId, label, asOf, windows }
+    private enum CodingKeys: String, CodingKey { case provider, accountId, label, asOf, windows, creditBalance }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         provider = try c.decode(String.self, forKey: .provider)
-        accountId = try c.decode(String.self, forKey: .accountId)
-        label = try c.decode(String.self, forKey: .label)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? provider
         asOf = try c.decodeMillisIfPresent(forKey: .asOf)
         windows = try c.decode([String: UsageWindow].self, forKey: .windows)
+        creditBalance = try? c.decodeIfPresent(CreditBalance.self, forKey: .creditBalance)
     }
 }
 
@@ -43,6 +54,14 @@ public struct UsageSummary: Decodable, Sendable, Equatable {
     public var warnPercent: Double
     public var providers: [UsageProvider]
     public init(warnPercent: Double, providers: [UsageProvider]) { self.warnPercent = warnPercent; self.providers = providers }
+
+    /// An entry that does not decode (a new shape) is left out; the others keep their usage text.
+    private enum CodingKeys: String, CodingKey { case warnPercent, providers }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        warnPercent = try c.decode(Double.self, forKey: .warnPercent)
+        providers = try c.decode(Lossy<UsageProvider>.self, forKey: .providers).values
+    }
 }
 
 public struct PublicAccount: Decodable, Sendable, Equatable, Identifiable {

@@ -58,18 +58,38 @@ final class ThreadWebTests: XCTestCase {
     }
 
     func testAnotherHostIsRefused() {
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://example.com/x")!, address: A), .openInSafari)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3456/p/s1/t1")!, address: A), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://example.com/x")!, address: A, navigation: .linkActivated), .openInSafari)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3456/p/s1/t1")!, address: A, navigation: .linkActivated), .allow)
     }
 
     func testTheOriginMustMatch() {
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3457/x")!, address: A), .openInSafari)        // another port
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net:3456/x")!, address: A), .openInSafari)       // another scheme
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net.evil.com:3456/x")!, address: A), .openInSafari)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://MINI.tail1a2b.ts.net:3456/p/s1/t/t1")!, address: A), .allow)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net/x")!, address: DaemonAddress("https://mini.tail1a2b.ts.net:443")!), .allow)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "file:///etc/hosts")!, address: A), .refuse)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "javascript:alert(1)")!, address: A), .refuse)
-        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "about:blank")!, address: A), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3457/x")!, address: A, navigation: .linkActivated), .openInSafari)        // another port
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net:3456/x")!, address: A, navigation: .linkActivated), .openInSafari)       // another scheme
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net.evil.com:3456/x")!, address: A, navigation: .linkActivated), .openInSafari)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://MINI.tail1a2b.ts.net:3456/p/s1/t/t1")!, address: A, navigation: .linkActivated), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "https://mini.tail1a2b.ts.net/x")!, address: DaemonAddress("https://mini.tail1a2b.ts.net:443")!, navigation: .linkActivated), .allow)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "file:///etc/hosts")!, address: A, navigation: .linkActivated), .refuse)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "javascript:alert(1)")!, address: A, navigation: .linkActivated), .refuse)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "about:blank")!, address: A, navigation: .linkActivated), .allow)
+    }
+
+    // MARK: - Review E3: only a tap of the owner leaves the app
+
+    func testOnlyATapOpensAnotherOriginInSafari() {
+        let other = URL(string: "https://example.com/x")!
+        XCTAssertEqual(ThreadWebScreen.policy(for: other, address: A, navigation: .linkActivated), .openInSafari)
+        for type: WKNavigationType in [.other, .formSubmitted, .formResubmitted, .backForward, .reload] {
+            XCTAssertEqual(ThreadWebScreen.policy(for: other, address: A, navigation: type), .refuse, "a script or a redirect (\(type.rawValue)) opens Safari")
+        }
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "mailto:a@example.com")!, address: A, navigation: .other), .refuse)
+        XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "tel:123")!, address: A, navigation: .linkActivated), .openInSafari)
+        // The Mac's own pages load whatever starts them (a redirect, a script, a reload).
+        for type: WKNavigationType in [.linkActivated, .other, .formSubmitted, .backForward, .reload] {
+            XCTAssertEqual(ThreadWebScreen.policy(for: URL(string: "http://mini.tail1a2b.ts.net:3456/p/s1/t1")!, address: A, navigation: type), .allow)
+        }
+    }
+
+    func testTheWebViewHasNoLinkPreview() {
+        XCTAssertFalse(ThreadWebScreen.makeWebView(address: A, credential: nil, proxy: nil).allowsLinkPreview)
     }
 }

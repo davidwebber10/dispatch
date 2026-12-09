@@ -9,7 +9,19 @@ import DispatchKit
 /// Each read is off the main thread; each item goes through `ComposerModel.add`, which checks it.
 @MainActor enum Pickers {
     static let noCameraText = "This iPhone has no camera that the app can use."
-    static let unreadableFileText = "This file cannot be read."
+    nonisolated static let unreadableFileText = "This file cannot be read."
+    nonisolated static let unknownSizeText = "The size of this file is not known. Download it to this iPhone in Files, then attach it again."
+
+    /// What the Files picker does with a file, from its name, type and size (read inside its security scope).
+    enum FileVerdict: Equatable { case read(mediaType: String), refuse(String) }
+
+    /// A file of a type that Chat does not take, of no known size, or too big is refused before any read.
+    nonisolated static func fileVerdict(name: String, type: UTType?, size: Int?) -> FileVerdict {
+        guard let media = mediaType(name: name, type: type) else { return .refuse(AttachmentRules.wrongTypeText) }
+        guard let size else { return .refuse(unknownSizeText) }
+        if case .refused(let why) = AttachmentRules.check(mediaType: media, bytes: size) { return .refuse(why) }
+        return .read(mediaType: media)
+    }
 
     /// The types of the document picker: the images and the files of `AttachmentRules`, and the images to convert.
     static var fileTypes: [UTType] {
@@ -21,7 +33,7 @@ import DispatchKit
     }
 
     /// The media type of a file: its extension, else its type.
-    static func mediaType(name: String, type: UTType?) -> String? {
+    nonisolated static func mediaType(name: String, type: UTType?) -> String? {
         AttachmentRules.mediaType(forExtension: (name as NSString).pathExtension) ?? type?.preferredMIMEType
     }
 
@@ -36,22 +48,38 @@ import DispatchKit
         }
     }
 
-    /// Files: the size is checked before the read, so a big file is refused without a read.
+    /// Files: inside the file's security scope, the type and the size are read first, and a file that `fileVerdict`
+    /// refuses is never read. The read is coordinated (a file provider brings the file to the iPhone first).
     static func load(_ urls: [URL], into composer: ComposerModel) async {
         for url in urls {
             let name = url.lastPathComponent
-            let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-            guard let media = mediaType(name: name, type: type) else { composer.refuse(AttachmentRules.wrongTypeText); continue }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            if case .refused(let why) = AttachmentRules.check(mediaType: media, bytes: max(size, 1)) { composer.refuse(why); continue }
-            let data: Data? = await Task.detached {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return try? Data(contentsOf: url)
-            }.value
-            guard let data else { composer.refuse(unreadableFileText); continue }
-            composer.add(data: data, name: name, mediaType: media)
+            let outcome = await Task.detached { readFile(url) }.value
+            switch outcome {
+            case .success(let file): composer.add(data: file.data, name: name, mediaType: file.mediaType)
+            case .failure(let refusal): composer.refuse(refusal.text)
+            }
         }
+    }
+
+    struct PickedFile: Sendable { var data: Data; var mediaType: String }
+    struct Refusal: Error { var text: String }
+
+    /// Off the main thread: the scope, the coordinated read of the type and the size, the verdict, then the data.
+    nonisolated static func readFile(_ url: URL) -> Result<PickedFile, Refusal> {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var outcome: Result<PickedFile, Refusal> = .failure(Refusal(text: unreadableFileText))
+        var coordination: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordination) { at in
+            let values = try? at.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
+            switch fileVerdict(name: url.lastPathComponent, type: values?.contentType, size: values?.fileSize) {
+            case .refuse(let why):
+                outcome = .failure(Refusal(text: why))
+            case .read(let media):
+                if let data = try? Data(contentsOf: at, options: .mappedIfSafe) { outcome = .success(PickedFile(data: data, mediaType: media)) }
+            }
+        }
+        return outcome
     }
 
     /// A paste of images or files: the first type of each item that Chat takes, else its image.

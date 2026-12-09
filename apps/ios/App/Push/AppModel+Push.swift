@@ -30,7 +30,7 @@ extension AppModel: PushPlaces {
                 let t: Terminal = try await client.get("/api/terminals/\(terminalId)")
                 session = t.sessionId ?? session
                 label = t.label ?? label
-            } catch DaemonError.http(status: 404, _) {
+            } catch DaemonError.http(status: 404, _, _) {
                 return nil                                       // the thread is not there any more
             } catch {}
         }
@@ -42,7 +42,7 @@ extension AppModel: PushPlaces {
     func dropExists(_ id: String) async -> Bool {
         guard let client else { return true }
         do { _ = try await client.drop(id); return true }
-        catch DaemonError.http(status: 404, _) { return false }
+        catch DaemonError.http(status: 404, _, _) { return false }
         catch { return true }                                    // no answer: the Inbox opens and says why
     }
 

@@ -124,7 +124,7 @@ import DispatchKit
             let names: [String: String] = ((try? await client.get("/api/access/devices") as DeviceList)?.devices ?? [])
                 .reduce(into: [:]) { $0[$1.id] = $1.name }
             testResult = Self.testLines(answer, names: names, thisDevice: app.deviceId ?? app.facts?.deviceId)
-        } catch DaemonError.http(status: 409, let e) where e == "apns_not_configured" {
+        } catch DaemonError.http(status: 409, let e, _) where e == "apns_not_configured" {
             apnsConfigured = false
             testResult = [Self.testNoKeyText]
         } catch {
@@ -205,7 +205,7 @@ import DispatchKit
     static func reason(_ error: Error) -> String {
         switch error {
         case DaemonError.unreachable: noAnswerText
-        case DaemonError.http(_, let e): e
+        case DaemonError.http(_, let e, _): e
         case DaemonError.redirected: DaemonError.redirectedText
         default: "the answer of the Mac was not understood."
         }

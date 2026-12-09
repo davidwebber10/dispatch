@@ -12,6 +12,8 @@ import Observation
 /// sees a half reply that misses its start, and the row brings the whole reply one time.
 @MainActor @Observable public final class ChatStore {
     public static let page = 60
+    /// A page of older rows: larger than the tail, so a fast scroll up applies fewer pages (each costs one snapshot).
+    public static let olderPage = 200
     public static let unavailableText = "Chat is unavailable"
 
     public private(set) var rows: [ChatRow] = []
@@ -113,7 +115,7 @@ import Observation
         let g = gen
         loadingOlder = true
         defer { if g == gen { loadingOlder = false } }
-        guard let page = await guarded({ try await self.api.messages(limit: Self.page, before: first.i, around: nil) }), g == gen else { return }
+        guard let page = await guarded({ try await self.api.messages(limit: Self.olderPage, before: first.i, around: nil) }), g == gen else { return }
         rows = Reconcile.older(current: rows, fetched: page.messages)
         hasMore = page.hasMore
         if atTail { cache.prepend(page.messages) }
@@ -324,7 +326,7 @@ import Observation
             let v = try await body()
             unavailable = nil
             return v
-        } catch DaemonError.http(status: 503, _) {
+        } catch DaemonError.http(status: 503, _, _) {
             unavailable = Self.unavailableText
             return nil
         } catch {

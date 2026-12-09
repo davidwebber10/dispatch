@@ -87,20 +87,40 @@ final class AppLockedCredentialStore: CredentialStore {
     func clear() { state.withLock { $0.value = nil } }
 }
 
+/// The media of a call with no WebRTC: it counts its closes.
+@MainActor final class StandInVoiceMedia: VoiceMedia {
+    var onConnection: ((Bool) -> Void)?
+    private(set) var closed = 0
+    func makeOffer() async throws -> String { "v=0 offer" }
+    func setAnswer(_ sdp: String) async throws {}
+    func setMuted(_ muted: Bool) {}
+    func setVoiceSilenced(_ on: Bool) {}
+    func close() { closed += 1 }
+}
+
+/// The audio session of a call: on or off. `onDeactivate` runs at the moment it goes off.
+@MainActor final class StandInVoiceAudio: VoiceAudio {
+    private(set) var active = false
+    var onDeactivate: (() -> Void)?
+    func microphoneAllowed() async -> Bool { true }
+    func activate() throws { active = true }
+    func deactivate() { active = false; onDeactivate?() }
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
     private let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("app-model-\(UUID().uuidString).sqlite")
 
     /// A model on a scene of the app bundle, with its own cache (seeded with `cached`).
     private func model(scene: String, cached: [ChatRow] = [], transport: HTTPTransport? = nil, connector: SocketConnector? = nil,
-                       credentials: CredentialStore? = nil) throws -> AppModel {
+                       credentials: CredentialStore? = nil, voice: VoiceModel? = nil) throws -> AppModel {
         var env = try XCTUnwrap(AppEnvironment.scene(named: scene))
         env.cacheURL = cacheURL
         if let credentials { env.credentials = credentials }
         if let transport { env.transport = transport }
         if let connector { env.connector = connector }
         try ChatCache(url: cacheURL).upsert(cached)
-        return AppModel(environment: env)
+        return voice.map { AppModel(environment: env, voice: $0) } ?? AppModel(environment: env)
     }
 
     private var cache: ChatCache { try! ChatCache(url: cacheURL) }
@@ -348,6 +368,43 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
         XCTAssertTrue(m.chat.rows.isEmpty);  XCTAssertTrue(cache.tail(limit: 60).isEmpty)
         XCTAssertNil(try m.environment.credentials.read());  XCTAssertNil(m.client)
+    }
+
+    // MARK: - Review E2: a disconnect or a revoke ends the call first
+
+    /// A model on the scene `voice` with a call that runs, on stand-in media and audio.
+    private func modelInACall(transport: HTTPTransport? = nil, connector: SocketConnector? = nil) async throws
+        -> (AppModel, StandInVoiceMedia, StandInVoiceAudio) {
+        let media = StandInVoiceMedia(), audio = StandInVoiceAudio()
+        let m = try model(scene: "voice", transport: transport, connector: connector, voice: VoiceModel(media: media, audio: audio))
+        await m.start()
+        m.voice.api.set(m.client)
+        await m.voice.session.start(project: nil)
+        XCTAssertTrue(m.voice.session.isLive);  XCTAssertTrue(audio.active)
+        return (m, media, audio)
+    }
+
+    func testDisconnectThisIPhoneEndsTheCallFirst() async throws {
+        let (m, media, audio) = try await modelInACall()
+        var credentialAtTheEnd: String??
+        audio.onDeactivate = { credentialAtTheEnd = try? m.environment.credentials.read() }
+        await m.disconnectThisIPhone()
+        XCTAssertEqual(media.closed, 1);  XCTAssertFalse(audio.active);  XCTAssertFalse(m.voice.session.isLive)
+        XCTAssertNotNil(credentialAtTheEnd ?? nil)                                // the call ended before the pairing went
+        XCTAssertFalse(m.voice.showScreen)
+    }
+
+    func testARevokeEndsTheCall() async throws {
+        let gate = GateTransport(scene: "voice")
+        let (m, media, audio) = try await modelInACall(transport: gate, connector: SilentConnector())
+        gate.never("/api/state/tailscale");  gate.never("/api/host-context");  gate.never("/api/state/update")
+        gate.answer("/api/whoami", #"{"kind":"owner"}"#)
+        let active = Task { await m.sceneBecameActive() }
+        await waitFor { m.phase != .ready }
+        XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
+        XCTAssertEqual(media.closed, 1, "the microphone and the WebRTC stream stay on after the revoke")
+        XCTAssertFalse(audio.active);  XCTAssertFalse(m.voice.session.isLive)
+        active.cancel()
     }
 }
 

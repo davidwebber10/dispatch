@@ -131,7 +131,8 @@ struct ModelSheet: View {
         return SheetList {
             ForEach(Array(accounts.enumerated()), id: \.element.id) { n, a in
                 let out = a.signedIn == false || chat.signedOut.contains { $0.provider == "claude" && $0.accountId == a.id && $0.signedOut }
-                let usage = accountUsage(UsageText.entry(in: data.usage, accountId: a.id), signedOut: out, warnPercent: data.usage?.warnPercent ?? 80, now: now)
+                let usage = accountUsage(UsageText.entry(in: data.usage, accountId: a.id), signedOut: out, warnPercent: data.usage?.warnPercent ?? 80,
+                                         now: now, model: s.model)
                 SheetRow(first: n == 0, checked: a.id == current, id: "account-\(a.id)") {
                     save(SettingsPatch(accountId: .some(a.id)))
                 } label: {

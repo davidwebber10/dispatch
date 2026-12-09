@@ -49,6 +49,22 @@ final class InboxUITests: XCTestCase {
         XCTAssertFalse(row.waitForExistence(timeout: 1))
     }
 
+    /// Review E12: a full swipe across the row does not delete it; only a tap on Delete does.
+    @MainActor
+    func testAFullSwipeDoesNotDelete() {
+        let app = launch()
+        app.buttons["inbox-button"].tap()
+        let row = app.staticTexts["Release 4.21.0"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        let window = app.windows.firstMatch
+        let y = row.frame.midY / window.frame.height
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: y))
+        start.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: y)),
+                    withVelocity: .fast, thenHoldForDuration: 0.1)
+        XCTAssertTrue(row.waitForExistence(timeout: 2), "a full swipe deleted the drop")
+        XCTAssertTrue(app.buttons["Delete"].exists, "the swipe did not show Delete")
+    }
+
     @MainActor
     func testMarkAllRead() {
         let app = launch()

@@ -14,6 +14,11 @@ public enum RowNode: Sendable, Equatable, Identifiable {
     /// The open body of a step. `railThrough`: the rail goes on past it to the next step.
     case shelf(callID: String, foldID: String, railThrough: Bool)
     case live
+    // MARK: Send
+    /// A send with no `user` row yet (Task 26), after the rows and before the live row. Id "pending:<clientId>".
+    case send(SendRow)
+    /// The line after the last row of a turn that failed, with Retry (Task 26). Id "turn-error".
+    case turnError(String)
 
     /// "day:<label>", "e<i>", "fold:<call id>", "step:<call id>", "shelf:<call id>", "live".
     public var id: String {
@@ -24,6 +29,9 @@ public enum RowNode: Sendable, Equatable, Identifiable {
         case .step(let c, _, _): "step:\(c.id)"
         case .shelf(let id, _, _): "shelf:\(id)"
         case .live: "live"
+        // MARK: Send
+        case .send(let s): "pending:\(s.clientId)"
+        case .turnError: "turn-error"
         }
     }
 }

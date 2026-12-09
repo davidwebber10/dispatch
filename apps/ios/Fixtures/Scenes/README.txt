@@ -26,6 +26,10 @@ scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
 - fold-running: screen 12, a fold of 6 steps whose last run has no result, turn running.
   With the DEBUG launch argument `-marqueeOffset -330`: screen 13 (the line held, both edges fade).
 - fold-done: screen 14, the fold of 7 steps (1 failed, +16 −4) and the reply, turn idle.
+- fold-open: screens 15 to 17, the fold of fold-done (closed at launch; a tap opens it). The steps are in the order of
+  screen 15; the first test run fails (its output is the one of screen 16); the first edit is the diff of screen 17.
+- fold-grow: the fold of fold-running with a thinking text under it; 4 s after the start the run ends and 3 more calls come.
+- fold-200: one fold of 200 calls, then the reply (Task 35).
 - settings: a paired Mac ("Mac mini", Dispatch 4.22.0) with no rows, for Settings (Task 33): the text switch of
   /api/settings/usage-limits (a PUT answers with the value it got), an APNs key, a test notification that fails for
   one device ("iPad"), and the device list. `-open settings` opens Settings; `-sheet connection` the Connection sheet (its last row opens

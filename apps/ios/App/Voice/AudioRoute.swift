@@ -56,15 +56,17 @@ import DispatchKit
         applyRoute()
     }
 
-    func deactivate() {
+    /// After the media is closed (the session calls it then). The session goes off with `.notifyOthersOnDeactivation`
+    /// first, so other apps' audio comes back; a failure (audio still running) throws, and the session tries again.
+    func deactivate() throws {
         let rtc = RTCAudioSession.sharedInstance()
         rtc.isAudioEnabled = false
-        rtc.lockForConfiguration()
-        try? rtc.setActive(false)
-        rtc.unlockForConfiguration()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         active = false
         preferSpeaker = true
+        rtc.lockForConfiguration()
+        defer { rtc.unlockForConfiguration() }
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? rtc.setActive(false)                       // WebRTC's own count of activations (the session is off already)
     }
 
     /// The speaker button: the speaker, or the system route.

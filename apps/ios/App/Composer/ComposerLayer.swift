@@ -69,12 +69,21 @@ struct ComposerLayer: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .preference(key: ComposerInsetKey.self, value: height + gap)
+            // MARK: Composer inset (the transcript's bottom inset: the same value, to the transcript through the model)
+            .onChange(of: height + gap, initial: true) { _, inset in model.chatBridge.setComposerInset(inset) }
         }
         .ignoresSafeArea(edges: .bottom)
         .ignoresSafeArea(.keyboard)
         .animation(.snappy(duration: 0.25), value: menu)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { keyboardMoved($0, hide: true) }
+        // MARK: Composer inset (a drag down on the transcript moves the keyboard: the composer follows the finger)
+        .onChange(of: model.chatBridge.interactiveKeyboard) { _, height in
+            guard let height, height != keyboard else { return }
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { keyboard = height }
+        }
         .onChange(of: scenePhase) { _, phase in if phase != .active { composer.saveDraft() } }
         // MARK: Notifications
         .onReceive(NotificationCenter.default.publisher(for: ReplyHandler.draftChanged)) { _ in composer.reloadDraft() }

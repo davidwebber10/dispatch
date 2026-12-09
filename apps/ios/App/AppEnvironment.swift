@@ -16,6 +16,10 @@ struct AppEnvironment {
     /// True for a scene: no network monitor, no Keychain.
     var isScene: Bool
 
+    // MARK: Send
+    /// The folder of the Outbox's files, beside the cache (Application Support, not in a backup).
+    var outboxURL: URL { URL(fileURLWithPath: cacheURL.deletingPathExtension().path + "-outbox", isDirectory: true) }
+
     static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
 
     static var live: AppEnvironment {
@@ -45,7 +49,7 @@ struct AppEnvironment {
         let paired = !name.hasPrefix("pairing")
         if paired { defaults.set(sceneAddress, forKey: AppModel.addressKey) }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")
-        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: cacheURL.path + suffix) }
+        for suffix in ["", "-wal", "-shm", "-outbox"] { try? FileManager.default.removeItem(atPath: (suffix == "-outbox" ? cacheURL.deletingPathExtension().path : cacheURL.path) + suffix) }
         return AppEnvironment(credentials: MemoryCredentialStore(paired ? "v2.dev-scene.sig" : nil), defaults: defaults, cacheURL: cacheURL,
                               appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)), connector: FixtureSocket(directory: dir), isScene: true)
     }

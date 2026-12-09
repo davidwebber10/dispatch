@@ -37,8 +37,11 @@ import DispatchKit
 
     /// The attachments of the next message (Task 24), in the order they were added.
     private(set) var attachments: [Attachment] = []
-    /// Images that are being converted to JPEG; a send waits for none.
+    /// Images that wait for their conversion or are in it; a send waits for none.
     private(set) var converting = 0
+    /// The last image conversion: the next one waits for it (one decode at a time).
+    @ObservationIgnored private var conversions: Task<Void, Never>?
+    @ObservationIgnored private let convert: @Sendable (Data, String) -> ImageConverter.Prepared
 
     /// The voice button's action (Task 29 sets it).
     @ObservationIgnored var onTalk: (() -> Void)?
@@ -48,19 +51,34 @@ import DispatchKit
     @ObservationIgnored private let cache: ChatCache
     @ObservationIgnored private let draftDelay: Duration
     @ObservationIgnored private var draftTask: Task<Void, Never>?
+    /// True from the tap on Send until the send's Outbox file is on the disk: the saved draft keeps the text until then.
+    @ObservationIgnored private var draftHeld = false
     @ObservationIgnored private var sending = false
+    /// The sends (Task 26): a message goes here, never to `api.send` directly.
+    @ObservationIgnored let outbox: Outbox
+    /// The tap on Send (the send budget's clock starts) and the send in the Outbox (the transcript draws it now).
+    @ObservationIgnored var onSubmit: (() -> Void)?
+    @ObservationIgnored var onEnqueued: (() -> Void)?
 
     convenience init(model: AppModel) {
-        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache)
+        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache, outbox: model.outbox)
+        onSubmit = { [weak model] in model?.chatBridge.submitted() }
+        onEnqueued = { [weak model] in model?.chatBridge.sent() }
         // MARK: Voice
         onTalk = { [weak self, weak model] in model?.voice.talk(project: self?.project?.id) }
     }
 
-    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, draftDelay: Duration = .milliseconds(300)) {
+    /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).
+    /// `convert`: what each image goes through before it is attached (tests give their own).
+    init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, draftDelay: Duration = .milliseconds(300),
+         convert: @escaping @Sendable (Data, String) -> ImageConverter.Prepared = { ImageConverter.prepare($0, mediaType: $1, maxBytes: AttachmentRules.maxImageBytes) }) {
         self.chat = chat
         self.api = api
+        self.outbox = outbox ?? Outbox(api: api, folder: FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true),
+                                       hasClientId: { true })
         self.cache = cache
         self.draftDelay = draftDelay
+        self.convert = convert
         text = cache.value(Self.draftKey) ?? ""
     }
 
@@ -70,6 +88,7 @@ import DispatchKit
     func saveDraft() {
         draftTask?.cancel()
         draftTask = nil
+        guard !draftHeld else { return }
         cache.set(Self.draftKey, text.isEmpty ? nil : text)
     }
 
@@ -103,31 +122,44 @@ import DispatchKit
 
     // MARK: - Attachments
 
-    static let unreadableImageText = "This image cannot be read."
+    static let unreadableImageText = ImageConverter.unreadableText
 
     /// Adds an item from Photos, the camera, Files or a paste. The check runs here, before any upload: a refused
-    /// item is not added and the notice says why. An image of another type becomes a JPEG off the main thread.
+    /// item is not added and the notice says why. Each image goes through `convert` off the main thread, one after
+    /// the other in the order of the adds: no location data, at most 4096 pixels on its long side, and a type that
+    /// Chat takes (`ImageConverter.prepare`).
     func add(data: Data, name: String, mediaType: String) {
         switch AttachmentRules.check(mediaType: mediaType, bytes: data.count) {
         case .refused(let why):
             say(why, error: true)
-        case .image:
-            append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: true))
         case .file:
             append(Attachment(id: UUID(), name: name, mediaType: mediaType.lowercased(), data: data, isImage: false))
-        case .convertToJPEG:
+        case .image, .convertToJPEG:
             converting += 1
-            Task {
-                let jpeg = await Task.detached(priority: .userInitiated) { ImageConverter.jpeg(from: data, maxBytes: AttachmentRules.maxImageBytes) }.value
+            let previous = conversions, convert = convert, type = mediaType.lowercased()
+            conversions = Task { [weak self] in
+                await previous?.value
+                let out = await Task.detached(priority: .userInitiated) { convert(data, type) }.value
+                guard let self else { return }
                 converting -= 1
-                guard let jpeg else {
-                    say(ImageConverter.canRead(data) ? AttachmentRules.imageTooBigText : Self.unreadableImageText, error: true)
-                    return
+                switch out {
+                case .refused(let why):
+                    say(why, error: true)
+                case .image(let image, let media):
+                    append(Attachment(id: UUID(), name: Self.name(name, for: media, was: type), mediaType: media, data: image, isImage: true))
                 }
-                let base = (name as NSString).deletingPathExtension
-                append(Attachment(id: UUID(), name: "\(base.isEmpty ? "image" : base).jpg", mediaType: "image/jpeg", data: jpeg, isImage: true))
             }
         }
+    }
+
+    /// The image conversions of the adds so far are done (tests).
+    func conversionsDone() async { await conversions?.value }
+
+    /// The name of a converted image: the extension of its new type when the type changed.
+    nonisolated static func name(_ name: String, for media: String, was type: String) -> String {
+        guard media != type else { return name }
+        let base = (name as NSString).deletingPathExtension
+        return "\(base.isEmpty ? "image" : base).\(media == "image/png" ? "png" : "jpg")"
     }
 
     func remove(_ id: UUID) {
@@ -148,8 +180,9 @@ import DispatchKit
 
     // MARK: - Submit
 
-    /// A slash command runs here; a message is sent (Task 26 moves the send to the Outbox).
+    /// A slash command runs here; a message goes to the Outbox (Task 26).
     func submit() async {
+        onSubmit?()
         let raw = text
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!t.isEmpty || !attachments.isEmpty), !sending, converting == 0 else { return }
@@ -188,7 +221,7 @@ import DispatchKit
 
     /// The stop button and `/stop`: `POST /api/endless/stop`. A 409 (no turn runs) is not an error.
     func stop() async {
-        do { try await api.stop() } catch DaemonError.http(status: 409, _) {} catch { say("Stop failed: \(Self.errorText(error))", error: true) }
+        do { try await api.stop() } catch DaemonError.http(status: 409, _, _) {} catch { say("Stop failed: \(Self.errorText(error))", error: true) }
     }
 
     /// The right button.
@@ -215,26 +248,33 @@ import DispatchKit
         }
     }
 
-    /// Until Task 26: the send itself. The box is cleared at once; a failure puts the text back and says why.
+    /// The send (Task 26): the box clears and the bubble shows in the same run of the main actor (text only: no await
+    /// before `enqueue`), with the light haptic; then the request. A failure stays on the bubble ("Not sent", Retry,
+    /// Discard): the text does not come back to the box, and the app does not send it again by itself.
+    /// The saved draft keeps the text until the send's file is on the disk: an app killed after the tap loses nothing.
     private func send(text t: String, raw: String) async {
         let proj = project
         let items = attachments
-        sending = true
+        draftHeld = true
         setText("")
         project = nil
         attachments = []
-        defer { sending = false }
-        // Base64 of up to 36 MB is not work for the main thread.
-        let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
-        do {
-            _ = try await api.send(SendBody(text: t, project: proj?.id, images: images, files: files, clientId: nil))
-        } catch {
-            let now = text
-            setText(now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? raw : "\(raw) \(now)")
-            project = project ?? proj
-            attachments = items + attachments
-            say("Send failed: \(Self.errorText(error))", error: true)
+        Haptics.shared.play(.send)
+        var body = SendBody(text: t, project: proj?.id, images: [], files: [], clientId: nil)
+        if !items.isEmpty {
+            // Base64 of up to 36 MB is not work for the main thread. A second tap waits for it.
+            sending = true
+            let (images, files) = await Task.detached(priority: .userInitiated) { Self.encode(items) }.value
+            sending = false
+            body.images = images
+            body.files = files
         }
+        let p = outbox.enqueue(body, projectName: proj?.name)
+        onEnqueued?()
+        await outbox.written()
+        draftHeld = false
+        saveDraft()                                         // the box as it is now (empty, or what the owner typed since)
+        await outbox.deliver(p.clientId)
     }
 
     nonisolated static func encode(_ items: [Attachment]) -> ([SendImage], [SendFile]) {
@@ -255,7 +295,7 @@ import DispatchKit
 
     static func errorText(_ error: Error) -> String {
         switch error {
-        case DaemonError.http(_, let e): return e
+        case DaemonError.http(_, let e, _): return e
         case DaemonError.unreachable: return "the Mac does not answer"
         case DaemonError.badAnswer: return "the answer of the Mac cannot be read"
         default: return error.localizedDescription

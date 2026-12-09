@@ -104,10 +104,10 @@ public actor PushRegistrar {
             store.set(Self.deviceIdKey, id)
             sent = (hex, environment)
             state = .registered
-        } catch DaemonError.http(status: 403, _) {
+        } catch DaemonError.http(status: 403, _, _) {
             Self.log.error("APNs device registration refused: 403 device_required")
             state = .deviceRequired
-        } catch DaemonError.http(status: 400, let e) {
+        } catch DaemonError.http(status: 400, let e, _) {
             Self.log.error("APNs device registration refused: 400 \(e, privacy: .public)")
             refused = hex
             state = .badToken
@@ -146,7 +146,7 @@ public actor PushRegistrar {
     /// The reason of an error for a log line: a status or a URL error code, never a body or a token.
     private static func reason(_ error: Error) -> String {
         switch error {
-        case DaemonError.http(let status, _): return "status \(status)"
+        case DaemonError.http(let status, _, _): return "status \(status)"
         case DaemonError.unreachable(let code): return "unreachable \(code.rawValue)"
         case DaemonError.badAnswer: return "bad answer"
         default: return "other"

@@ -3,7 +3,7 @@ import DispatchKit
 
 /// The owner's message: a bubble at the right whose small corner is at the bottom trailing side, the
 /// project name over it, the voice icon, and image tiles and file chips.
-final class UserBubbleCell: TranscriptCell {
+class UserBubbleCell: TranscriptCell {
     private let project = UILabel()
     private let media = MediaStripView()
     private let bubble = BubbleView()

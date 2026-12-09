@@ -32,6 +32,13 @@ import DispatchKit
         Self.current = self
     }
 
+    /// Tests: a call on stand-in media and audio.
+    init(media: VoiceMedia, audio: VoiceAudio) {
+        route = nil
+        session = VoiceSession(api: api, media: media, audio: audio, sleep: { try? await Task.sleep(for: $0) })
+        Self.current = self
+    }
+
     /// The voice button of the composer: the screen opens and the call starts (one at a time).
     func talk(project: String?) {
         showScreen = true
@@ -49,6 +56,12 @@ import DispatchKit
         showScreen = false
         let session = session
         Task { await session.end() }
+    }
+
+    /// A disconnect or a revoke: the call ends at once (microphone, WebRTC and audio session), before the pairing goes.
+    func hangUp() {
+        showScreen = false
+        session.hangUp()
     }
 
     /// The socket's voice events (`SideStores.onVoice`).

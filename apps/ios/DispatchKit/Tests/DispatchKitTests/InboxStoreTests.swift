@@ -135,3 +135,97 @@ final class FakeInboxAPI: InboxAPI {
         #expect(s.unread == 4)
     }
 }
+
+// MARK: - Review E7: a late page or a failed write does not take away a drop that an event brought
+
+/// An Inbox API whose list answers are made when the call starts and given back at `release()` (the answer is on its
+/// way while an event arrives).
+final class GatedInboxAPI: InboxAPI {
+    let inner: FakeInboxAPI
+    let gate = Mutex<(held: Bool, waiting: [CheckedContinuation<Void, Never>])>((true, []))
+    init(_ inner: FakeInboxAPI) { self.inner = inner }
+    var waiting: Int { gate.withLock { $0.waiting.count } }
+    func release() { let w = gate.withLock { g in defer { g.waiting = []; g.held = false }; return g.waiting }; w.forEach { $0.resume() } }
+    func inbox(unreadOnly: Bool, limit: Int, before: String?) async throws -> InboxPage {
+        let page = try await inner.inbox(unreadOnly: unreadOnly, limit: limit, before: before)
+        if gate.withLock({ $0.held }) { await withCheckedContinuation { c in gate.withLock { $0.waiting.append(c) } } }
+        return page
+    }
+    func unread() async throws -> InboxUnread { try await inner.unread() }
+    func drop(_ id: String) async throws -> InboxDrop { try await inner.drop(id) }
+    func markRead(_ id: String) async throws -> InboxDrop { try await inner.markRead(id) }
+    func markAllRead() async throws { try await inner.markAllRead() }
+    func delete(_ id: String) async throws { try await inner.delete(id) }
+    func secret(_ id: String) async throws -> String { "" }
+}
+
+/// An Inbox API whose "mark all read" waits for `fail()` and then throws (no answer).
+final class FailingMarkAllAPI: InboxAPI {
+    let inner: FakeInboxAPI
+    private let hold = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    init(_ inner: FakeInboxAPI) { self.inner = inner }
+    var held: Bool { hold.withLock { $0 != nil } }
+    func fail() { hold.withLock { c in defer { c = nil }; return c }?.resume() }
+    func inbox(unreadOnly: Bool, limit: Int, before: String?) async throws -> InboxPage { try await inner.inbox(unreadOnly: unreadOnly, limit: limit, before: before) }
+    func unread() async throws -> InboxUnread { try await inner.unread() }
+    func drop(_ id: String) async throws -> InboxDrop { try await inner.drop(id) }
+    func markRead(_ id: String) async throws -> InboxDrop { try await inner.markRead(id) }
+    func markAllRead() async throws {
+        await withCheckedContinuation { c in hold.withLock { $0 = c } }
+        throw DaemonError.unreachable(.timedOut)
+    }
+    func delete(_ id: String) async throws {}
+    func secret(_ id: String) async throws -> String { "" }
+}
+
+extension InboxStoreTests {
+    /// I1 of review E. A drop arrives while the page is on its way: the page (made before the drop) does not remove it.
+    @Test func aDropThatArrivesWhileThePageLoadsIsKept() async {
+        let fake = FakeInboxAPI(drops: [drop(.text, id: "old", createdAt: "2026-12-09T08:00:00.000Z")], unread: 1)
+        let api = GatedInboxAPI(fake);  let s = InboxStore(api: api)
+        let load = Task { await s.load() }
+        await until { api.waiting == 1 }
+        fake.set { $0.drops.insert(drop(.text, id: "new", createdAt: "2026-12-09T09:00:00.000Z"), at: 0); $0.unread = 2 }
+        await s.apply(.pluginData(id: "previews", key: "preview:new", deleted: false))
+        #expect(s.drops.map(\.id) == ["new"]);  #expect(s.unread == 2)
+        api.release();  await load.value
+        #expect(s.drops.map(\.id) == ["new", "old"], "the late page removed the new drop: \(s.drops.map(\.id))")
+        #expect(s.unread == 2, "the badge went back to \(s.unread)")
+    }
+
+    /// A drop deleted while the page is on its way stays deleted, even when the page still has it.
+    @Test func aDropDeletedWhileThePageLoadsStaysDeleted() async {
+        let fake = FakeInboxAPI(drops: [drop(.text, id: "a", createdAt: "2026-12-09T09:00:00.000Z"), drop(.text, id: "b", createdAt: "2026-12-09T08:00:00.000Z")], unread: 2)
+        let api = GatedInboxAPI(fake);  let s = InboxStore(api: api)
+        let load = Task { await s.load() }
+        await until { api.waiting == 1 }
+        await s.apply(.pluginData(id: "previews", key: "preview:a", deleted: true))
+        fake.set { $0.drops.removeAll { $0.id == "a" }; $0.unread = 1 }
+        api.release();  await load.value
+        #expect(s.drops.map(\.id) == ["b"])
+    }
+
+    /// I2 of review E. "Mark all read" that fails puts back only what it changed: a drop that arrived meanwhile stays.
+    @Test func aFailedMarkAllReadKeepsADropThatArrivedMeanwhile() async {
+        let fake = FakeInboxAPI(drops: [drop(.text, id: "old", createdAt: "2026-12-09T08:00:00.000Z")], unread: 1)
+        let api = FailingMarkAllAPI(fake);  let s = InboxStore(api: api);  await s.load()
+        let mark = Task { await s.markAllRead() }
+        await until { api.held }
+        #expect(s.unread == 0)
+        fake.set { $0.drops.insert(drop(.text, id: "new", createdAt: "2026-12-09T09:00:00.000Z"), at: 0); $0.unread = 2 }
+        await s.apply(.pluginData(id: "previews", key: "preview:new", deleted: false))
+        api.fail();  await mark.value
+        #expect(s.drops.map(\.id) == ["new", "old"], "the failed call put the old list back: \(s.drops.map(\.id))")
+        #expect(s.drops.map(\.read) == [false, false]);  #expect(s.unread == 2)
+    }
+
+    /// A failed "mark all read" with nothing in between gives back the old state.
+    @Test func aFailedMarkAllReadGivesBackTheReadMarksAndTheCount() async {
+        let fake = FakeInboxAPI(drops: [drop(.text, id: "a", createdAt: "2026-12-09T09:00:00.000Z"), drop(.text, id: "b", read: true, createdAt: "2026-12-09T08:00:00.000Z")], unread: 1)
+        let api = FailingMarkAllAPI(fake);  let s = InboxStore(api: api);  await s.load()
+        let mark = Task { await s.markAllRead() }
+        await until { api.held }
+        api.fail();  await mark.value
+        #expect(s.drops.map(\.read) == [false, true]);  #expect(s.unread == 1)
+    }
+}

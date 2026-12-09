@@ -11,6 +11,10 @@ final class SceneTransport: HTTPTransport {
     /// The settings after the last PUT, as JSON.
     private let settings = Mutex<Data?>(nil)
     private let lock = Mutex(())
+    // MARK: Send
+    /// `-sendFails offline`: each send gets no answer (no network). `-sendFails <status>`: each send answers that status
+    /// with an error text. Else the scene's route.
+    private let sendFails: String?
 
     init(_ inner: HTTPTransport, arguments: [String] = ProcessInfo.processInfo.arguments) {
         self.inner = inner
@@ -19,6 +23,7 @@ final class SceneTransport: HTTPTransport {
         } else {
             logURL = nil
         }
+        sendFails = arguments.firstIndex(of: "-sendFails").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -26,6 +31,13 @@ final class SceneTransport: HTTPTransport {
         let path = request.url?.path ?? ""
         let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) }
         log(body.map { "\(method) \(path) \($0)" } ?? "\(method) \(path)")
+        // MARK: Send
+        if method == "POST", path == "/api/endless/send", let fails = sendFails, let url = request.url {
+            if fails == "offline" { throw URLError(.notConnectedToInternet) }
+            let status = Int(fails) ?? 400
+            let body = Data(#"{"error":"unsupported image type: image/tiff"}"#.utf8)
+            return (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
+        }
         guard path == "/api/endless/settings", let url = request.url else { return try await inner.send(request) }
         if method == "PUT" {
             var current = try await held()

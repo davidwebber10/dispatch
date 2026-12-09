@@ -41,13 +41,37 @@ import Synchronization
     private(set) var active = false
     private(set) var asked = 0
     private(set) var activations = 0
+    /// The tries to deactivate, and how many of the first ones throw.
+    private(set) var deactivations = 0
+    var deactivateFailures = 0
+    /// Runs at each try to deactivate, before it throws or succeeds.
+    var onDeactivate: (() -> Void)?
     func microphoneAllowed() async -> Bool { asked += 1; return allowed }
     func activate() throws {
         if let activateError { throw activateError }
         activations += 1
         active = true
     }
-    func deactivate() { active = false }
+    func deactivate() throws {
+        deactivations += 1
+        onDeactivate?()
+        if deactivateFailures > 0 { deactivateFailures -= 1; throw URLError(.unknown) }
+        active = false
+    }
+}
+
+/// Media whose `setAnswer` waits for `release()`.
+@MainActor final class SlowAnswerMedia: VoiceMedia {
+    var onConnection: ((Bool) -> Void)?
+    private var hold: CheckedContinuation<Void, Never>?
+    private(set) var waiting = false
+    private(set) var closed = 0
+    func makeOffer() async throws -> String { "v=0 offer" }
+    func setAnswer(_ sdp: String) async throws { waiting = true; await withCheckedContinuation { hold = $0 }; waiting = false }
+    func release() { hold?.resume(); hold = nil }
+    func setMuted(_ muted: Bool) {}
+    func setVoiceSilenced(_ on: Bool) {}
+    func close() { closed += 1; hold?.resume(); hold = nil }
 }
 
 /// The voice routes of the daemon, from fields. Each ping takes the next entry of `pings` (nil: ok with no state).
@@ -406,7 +430,7 @@ private let answerV1 = VoiceAnswer(id: "v1", sdp: "v=0 answer", provider: "realt
 
     @Test @MainActor func aKeyThatTheProviderRefused() async {
         let media = FakeMedia(offer: "v=0 offer"), api = FakeVoiceAPI(answer: answerV1), audio = FakeAudio()
-        api.set { $0.startError = .http(status: 502, error: "The voice key was refused by the provider.") }
+        api.set { $0.startError = .http(status: 502, error: "The voice key was refused by the provider.", code: "key_refused") }
         let s = session(api, media: media, audio: audio);  await s.start(project: nil)
         #expect(s.problem == .keyRefused)
         expectReleased(s, media, audio)
@@ -597,4 +621,99 @@ private let answerV1 = VoiceAnswer(id: "v1", sdp: "v=0 answer", provider: "realt
         let state = try JSONDecoder().decode(VoiceState.self, from: Data(#""pondering""#.utf8))
         #expect(state == .unknown)
     }
+
+    // MARK: - Review E10
+
+    /// V1 of review E. The early events play only when nothing newer came: a `listening` during `setAnswer` stays.
+    @Test @MainActor func earlyEventsDoNotUndoANewerState() async {
+        let api = FakeVoiceAPI(answer: answerV1);  api.set { $0.gated = true }
+        let media = SlowAnswerMedia()
+        let s = VoiceSession(api: api, media: media, audio: FakeAudio(), sleep: voiceSleep())
+        let start = Task { await s.start(project: nil) }
+        await until { api.started.count == 1 }
+        s.apply(.voiceState(id: "v1", state: .thinking, reason: nil, error: nil))           // no id yet: kept
+        s.apply(.voiceState(id: "v1", state: .connecting, reason: nil, error: nil))
+        api.release()
+        await until { media.waiting }
+        s.apply(.voiceState(id: "v1", state: .listening, reason: nil, error: nil))          // the id is known: at once
+        #expect(s.state == .listening)
+        media.release();  await start.value
+        #expect(s.state == .listening, "the old 'connecting' was played after the newer 'listening': \(String(describing: s.state))")
+        await s.end()
+    }
+
+    /// With no newer event, only the newest early state plays.
+    @Test @MainActor func onlyTheNewestEarlyStatePlays() async {
+        let api = FakeVoiceAPI(answer: answerV1);  api.set { $0.gated = true }
+        let s = session(api)
+        let start = Task { await s.start(project: nil) }
+        await until { api.started.count == 1 }
+        s.apply(.voiceState(id: "v1", state: .listening, reason: nil, error: nil))
+        s.apply(.voiceState(id: "v1", state: .thinking, reason: nil, error: nil))
+        s.apply(.voiceState(id: "other", state: .speaking, reason: nil, error: nil))
+        api.release();  await start.value
+        #expect(s.state == .thinking)
+        await s.end()
+    }
+
+    /// V2 of review E. A card that comes before the id is known shows only when it is this session's.
+    @Test @MainActor func aCardOfAnotherSessionDuringTheStartIsNotShown() async {
+        let api = FakeVoiceAPI(answer: answerV1);  api.set { $0.gated = true }
+        let s = session(api)
+        let start = Task { await s.start(project: nil) }
+        await until { api.started.count == 1 }
+        s.apply(.voiceSend(sessionId: "other", item: VoiceCard(id: "c1", kind: "link", title: "From the other call", url: nil, body: nil, at: 0)))
+        s.apply(.voiceSend(sessionId: "v1", item: VoiceCard(id: "c2", kind: "link", title: "Of this call", url: nil, body: nil, at: 0)))
+        api.release();  await start.value
+        #expect(s.cards.map(\.title) == ["Of this call"], "the card of session 'other' shows under the orb")
+        await s.end()
+    }
+
+    /// V3 of review E. The end of an interruption does not always come: the next foreground ends the hold.
+    @Test @MainActor func anInterruptionWithNoEndIsHealedAtTheNextForeground() async {
+        let audio = FakeAudio(), media = FakeMedia(offer: "v=0 offer")
+        let s = session(media: media, audio: audio)
+        await s.start(project: nil)
+        s.audioInterruptionBegan();  #expect(s.held)
+        await s.appBecameActive()
+        #expect(!s.held, "no end notification: the call stays on hold (microphone off)")
+        #expect(audio.activations == 2);  #expect(media.mutes.last == false)
+        await s.end()
+    }
+
+    /// The foreground cannot take the audio back (another app holds it): the call ends with a clear line.
+    @Test @MainActor func aHoldThatCannotEndEndsTheCall() async {
+        let api = FakeVoiceAPI(answer: answerV1), audio = FakeAudio()
+        let s = session(api, audio: audio)
+        await s.start(project: nil)
+        s.audioInterruptionBegan()
+        audio.activateError = URLError(.unknown)
+        await s.appBecameActive()
+        #expect(!s.isLive);  #expect(s.ended == "Voice ended. The audio did not come back after the interruption.")
+    }
+
+    /// The key refusal is found by the daemon's `code`, not by its text.
+    @Test @MainActor func aRefusedKeyIsFoundByItsCode() async {
+        let api = FakeVoiceAPI(answer: answerV1)
+        api.set { $0.startError = .http(status: 502, error: "Der Schlüssel wurde abgelehnt.", code: "key_refused") }
+        let s = session(api)
+        await s.start(project: nil)
+        #expect(s.problem == .keyRefused)
+    }
+
+    /// After a call, other apps' audio comes back: the audio session goes off after the media is closed, and a
+    /// failure is tried again once after a short wait.
+    @Test @MainActor func theAudioGoesOffAfterTheMediaAndIsTriedAgainOnce() async {
+        let media = FakeMedia(offer: "v=0 offer"), audio = FakeAudio()
+        var mediaOpen: [Bool] = []
+        audio.onDeactivate = { mediaOpen.append(media.open) }
+        audio.deactivateFailures = 1
+        let s = session(media: media, audio: audio, sleep: voiceSleep(instant: [VoiceSession.deactivateRetry]))
+        await s.start(project: nil)
+        await s.end()
+        await until { audio.deactivations == 2 }
+        #expect(mediaOpen == [false, false], "the audio session went off while the media was open")
+        #expect(audio.deactivations == 2);  #expect(!audio.active)
+    }
 }
+

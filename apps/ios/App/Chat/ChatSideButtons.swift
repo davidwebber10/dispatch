@@ -2,12 +2,13 @@ import SwiftUI
 import DispatchKit
 
 /// The round buttons at the right of the top bar of Chat (screen 1) and what they open:
-/// the Threads sheet (`treeStructure`, the count that needs you; Task 30) and the Inbox (`tray`, the unread count; Task 27). ChatScreen draws this layer over the conversation.
+/// the Chat menu (`dotsThree`: Search and Tool calls; Task 22), the Threads sheet (`treeStructure`, the count that needs you; Task 30) and the Inbox (`tray`, the unread count; Task 27). ChatScreen draws this layer over the conversation.
 struct ChatSideButtons: View {
     let model: AppModel
     @State private var showInbox = false
     @State private var showUpdate = false
     @State private var showThreads = false
+    @State private var showSearch = false
     @State private var openThread: PaneThread?
 
     private var inbox: InboxStore { model.side.inbox }
@@ -20,6 +21,7 @@ struct ChatSideButtons: View {
             VStack(spacing: 0) {
                 HStack(spacing: Theme.Metric.roundButtonGap) {
                     Spacer(minLength: 0)
+                    ChatMenu(defaults: model.environment.defaults) { showSearch = true }
                     threadsButton
                     inboxButton
                 }
@@ -27,8 +29,7 @@ struct ChatSideButtons: View {
                 .frame(height: Theme.Metric.topBarHeight)
                 Spacer(minLength: 0)
             }
-            .padding(.top, Theme.Metric.statusBarHeight)
-            .ignoresSafeArea(edges: .top)
+            // The buttons sit at the real safe area, level with the status line of ChatScreen.
 
             if showInbox {
                 InboxScreen(store: inbox, onBack: { showInbox = false })
@@ -44,6 +45,9 @@ struct ChatSideButtons: View {
             .zIndex(2)
         }
         .animation(.snappy(duration: 0.3), value: showInbox)
+        .sheet(isPresented: $showSearch) {
+            SearchSheet(chat: model.client) { hit in Task { await model.chat.open(at: hit.i) } }
+        }
         .fullScreenCover(item: $openThread) { t in
             ThreadWebScreen(model: model, thread: t) { openThread = nil }
                 .preferredColorScheme(.dark)

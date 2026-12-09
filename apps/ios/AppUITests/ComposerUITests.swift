@@ -43,4 +43,21 @@ final class ComposerUITests: XCTestCase {
         chip.tap()
         XCTAssertFalse(app.buttons["project-chip"].waitForExistence(timeout: 1))
     }
+
+    /// Review E11 (d): Send is 36 pt to the eye; a touch 4 pt outside its circle still sends (44 x 44 pt). The system's
+    /// touch tolerance gives this with no change (measured on 2026-12-09: 5 pt outside sends, 12 pt does not).
+    @MainActor
+    func testSendTakesATouchJustOutsideItsCircle() {
+        let app = launch()
+        let text = app.textViews["composer-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        text.tap()
+        text.typeText("hello")
+        let send = app.buttons["Send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 2))
+        XCTAssertLessThan(send.frame.height, 44)
+        let left = send.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -4, dy: 0))
+        left.tap()
+        XCTAssertTrue(app.staticTexts["hello"].waitForExistence(timeout: 2), "a touch 4 pt left of Send did not send")
+    }
 }

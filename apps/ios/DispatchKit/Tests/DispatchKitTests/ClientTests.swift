@@ -90,6 +90,15 @@ func client(_ store: CredentialStore, answers: [String: String] = [:]) -> Daemon
         await #expect(throws: DaemonError.http(status: 502, error: "502")) { _ = try await c.call("GET", "/api/whoami") }
     }
 
+    /// Review E10: the `code` of an error body is kept (the voice start's `key_refused`).
+    @Test func anErrorKeepsTheCodeOfItsBody() async {
+        let t = RecordingTransport([.json(502, #"{"error":"The voice key was refused by the provider.","code":"key_refused","provider":"realtime"}"#)])
+        let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: t, appVersion: "1.0")
+        await #expect(throws: DaemonError.http(status: 502, error: "The voice key was refused by the provider.", code: "key_refused")) {
+            _ = try await c.call("POST", "/api/voice/session")
+        }
+    }
+
     @Test func aBodyThatDoesNotDecodeIsABadAnswerAndNoRouteIsUnreachable() async {
         let c = DaemonClient(address: A, credentials: MemoryCredentialStore("v"), transport: RecordingTransport([.json(200, "[]"), .fail(.cannotConnectToHost)]), appVersion: "1.0")
         await #expect { let _: WhoAmI = try await c.get("/api/whoami") } throws: { e in if case DaemonError.badAnswer = e { return true } else { return false } }
