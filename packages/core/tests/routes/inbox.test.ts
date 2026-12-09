@@ -214,13 +214,16 @@ describe('the Inbox routes (developer profile)', () => {
     expect(r.headers['cache-control']).toBe('no-store');
     // Not a secret drop: 404. Past its 24 hours: 410, and the list says expired.
     expect((await s.get(`/api/inbox/drops/${ids.table}/secret`).set('Sec-Fetch-Site', 'same-origin').set('User-Agent', 'Mozilla/5.0')).status).toBe(404);
+    // The plugin's own data route is unchanged for a developer.
+    expect(JSON.stringify((await s.get('/api/plugins/previews/data?values=1')).body)).toContain(SECRET);
     const key = `preview:${ids.secret}`;
     const doc = pluginData.getDoc(b.k.db, 'previews', key)!;
     pluginData.setDoc(b.k.db, 'previews', key, { ...(doc.value as object), createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString() }, doc.writer);
     expect((await s.get(`/api/inbox/drops/${ids.secret}/secret`).set('Sec-Fetch-Site', 'same-origin').set('User-Agent', 'Mozilla/5.0')).status).toBe(410);
     expect((await s.get(`/api/inbox/drops/${ids.secret}`)).body.drop.secret).toEqual({ present: false, expired: true });
-    // The plugin's own data route is unchanged for a developer.
-    expect(JSON.stringify((await s.get('/api/plugins/previews/data?values=1')).body)).toContain(SECRET);
+    // Past its 24 hours the value is gone from the store too (security review 2, C1): the read removed it.
+    expect(JSON.stringify((await s.get('/api/plugins/previews/data?values=1')).body)).not.toContain(SECRET);
+    expect(pluginData.getDoc(b.k.db, 'previews', key)!.value).toMatchObject({ text: null, expired: true });
   });
 });
 

@@ -501,6 +501,18 @@ through the plugin's own data routes (`GET /api/plugins/previews/data…` answer
 redacted: true` for a secret under the business profile). The developer gets it on an explicit
 request for that one drop (`…/secret`, `Cache-Control: no-store`).
 
+**The value goes after 24 hours, on the daemon.** No timer: each read, list or write of the Inbox (these
+routes and the plugin's data routes) first removes the value of every secret drop older than 24 hours
+from the store (`text: null, expired: true`; the drop stays) and sends a `plugin:data` frame for it.
+
+**A thread key and the plugin's data routes.** `/api/plugins/previews/data…` with a thread's key (a role
+run's too) reaches the drops that thread wrote and nothing else: the list leaves out every other drop, a
+read of another drop answers `404`, and a write or delete of a drop that another thread, the owner or the
+plugin wrote answers `403 {"error":"not_your_item","message":"A thread changes its own Inbox items only."}`.
+The daemon stamps the writer, `terminalId` and `sessionId` of a drop from the key, on create and on update.
+The owner, the plugin's own key and the web client reach every drop. Past 1800 drops, a new drop removes
+the oldest read drops (with their files) down to 1500; an unread drop stays.
+
 **Events.** On the events socket (section 6) each new drop, each read mark and each delete is one frame,
 captured: `{"type":"plugin:data","id":"previews","key":"preview:c1ebff7f-affc-4fc9-81a5-5f29536e973c"}`
 (a new or changed drop: read `GET /api/inbox/drops/<id>`) and
