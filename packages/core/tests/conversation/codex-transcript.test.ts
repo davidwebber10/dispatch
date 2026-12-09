@@ -116,6 +116,27 @@ describe('parseCodexRollout', () => {
     expect(parseCodexRollout(text).map((i) => i.kind)).toEqual(['user', 'assistant', 'tool']);
   });
 
+  // A Codex subagent's hand-back: the daemon writes a <task-notification> into the parent as a
+  // user-role item. It is not the person speaking, so it reads as the muted notice the Claude path
+  // shows (its <summary> line), never as a bubble of raw XML.
+  test('a subagent hand-back (<task-notification>) is a notice with its summary, not a user bubble', () => {
+    const handBack = [
+      '<task-notification>',
+      '<task-id>019b-agent</task-id>',
+      '<status>completed</status>',
+      '<summary>Agent "Count files" completed</summary>',
+      '<note>Subagent hand-back from Dispatch.</note>',
+      '<result>There are 12 files.</result>',
+      '</task-notification>',
+    ].join('\n');
+    const item = line({
+      timestamp: '2026-12-09T06:00:00.000Z',
+      type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: handBack }] },
+    });
+    expect(parseCodexRollout(item)).toEqual([{ kind: 'notice', text: 'Agent "Count files" completed', ts: '2026-12-09T06:00:00.000Z' }]);
+  });
+
   test('ignores a blank line and an empty payload without throwing', () => {
     expect(parseCodexRollout('\n\n')).toEqual([]);
     expect(parseCodexRollout(line({ timestamp: 'x', type: 'response_item' }))).toEqual([]);
