@@ -10,28 +10,38 @@ struct PairingView: View {
     @State private var busy = false
     /// A scanned link to a plain HTTP address that is not private: it waits for the owner's answer.
     @State private var unconfirmed: PairingLink?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // At the large text sizes the column does not fit: then it scrolls (the link stays at the bottom).
-            ViewThatFits(in: .vertical) {
-                column
-                ScrollView { column.padding(.bottom, Theme.Metric.pairLinkBottom * 2) }.scrollIndicators(.hidden)
+        Group {
+            if typeSize.isAccessibilitySize {
+                // At the large text sizes the column scrolls, and the link is at its end (not over the scan box).
+                ScrollView {
+                    column
+                    typeAddress.padding(.vertical, Theme.Metric.pairLinkBottom)
+                }
+                .scrollIndicators(.hidden)
+            } else {
+                ZStack(alignment: .bottom) {
+                    column
+                    typeAddress.padding(.bottom, Theme.Metric.pairLinkBottom)
+                }
+                .ignoresSafeArea(edges: .bottom)
             }
-
-            Button { showForm = true } label: {
-                Text("Type the address")
-                    .themeText(Theme.Text.link)
-                    .foregroundStyle(Theme.Color.accent.swiftUI)
-            }
-            .buttonStyle(.plain)
-            .padding(.bottom, Theme.Metric.pairLinkBottom)
         }
-        .ignoresSafeArea(edges: .bottom)
         .sheet(isPresented: $showForm) {
             TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
         }
         .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
+    }
+
+    private var typeAddress: some View {
+        Button { showForm = true } label: {
+            Text("Type the address")
+                .themeText(Theme.Text.link)
+                .foregroundStyle(Theme.Color.accent.swiftUI)
+        }
+        .buttonStyle(.plain)
     }
 
     /// The mark, the words, the scan box and the hint.

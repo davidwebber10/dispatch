@@ -287,11 +287,14 @@ struct SettingsValueRow: View {
     let label: String
     let value: String?
     let id: String
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .top) {
+        // At the accessibility sizes the value goes under its label, at the full width.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
+        layout {
             Text(label).themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
-            Spacer(minLength: Theme.Metric.listRowH)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Metric.listRowH) }
             if let value {
                 Text(value).themeText(Theme.Text.kvValue).foregroundStyle(Theme.Color.sec.swiftUI)
                     .themeLineLimit(1)
@@ -301,6 +304,7 @@ struct SettingsValueRow: View {
                     .accessibilityIdentifier(id)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Metric.listRowV)
         .padding(.horizontal, Theme.Metric.listRowH)
     }
