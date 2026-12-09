@@ -105,6 +105,15 @@ final class PushModelTests: XCTestCase {
         XCTAssertFalse(m.canSwitch)
     }
 
+    /// The Info key `DispatchPushEnabled` comes from `DISPATCH_PUSH`; only NO turns notifications off.
+    func testTheInfoKeyOfThePushSwitch() {
+        XCTAssertFalse(PushModel.buildHasPush(info: ["DispatchPushEnabled": "NO"]))
+        XCTAssertTrue(PushModel.buildHasPush(info: ["DispatchPushEnabled": "YES"]))
+        XCTAssertTrue(PushModel.buildHasPush(info: [:]))
+        // This test host is a default build.
+        XCTAssertTrue(PushModel.buildHasPush(info: Bundle.main.infoDictionary ?? [:]))
+    }
+
     func testDeviceRequiredShowsItsTextAndDoesNotLoop() async {
         let system = FakePushSystem(), api = AppFakePushAPI()
         system.status = .authorized

@@ -22,6 +22,8 @@
 	<string>1</string>
 	<key>DispatchAPSEnvironment</key>
 	<string>$(APS_ENVIRONMENT)</string>
+	<key>DispatchPushEnabled</key>
+	<string>$(DISPATCH_PUSH)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
