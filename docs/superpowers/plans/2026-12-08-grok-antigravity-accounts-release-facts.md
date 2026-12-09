@@ -58,4 +58,7 @@ a second Grok login", "Test with a second Google login", and "Checks before a re
    Antigravity threads (`supported: true`).
 10. Downgrade: a daemon of 4.21 or older drops the Grok and Antigravity rows from `accounts.json` at
     its next save (its `load` keeps only `claude`, `codex`, `defaults` and `cliLabels`). The account
-    folders (`grok-accounts`, `agy-accounts`) stay on disk.
+    folders (`grok-accounts`, `agy-accounts`) stay on disk. After a downgrade and then an upgrade
+    again, the rows are gone: a thread that was pinned to a dropped account keeps its `accountId`, but
+    that account no longer exists, so the thread runs on the default login of its harness (the CLI
+    login, unless another default is set). Add the account again and pin the thread to it.
