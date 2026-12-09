@@ -238,7 +238,9 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertNil(p.load.problem)
     }
 
-    func testARenewalThatFailsDropsThePageAtMinute10() async throws {
+    /// Security check 3, T5: a renewal that another machine answers with junk discards the page at once (before the
+    /// proof's 10 minutes end); no request with the cookie reaches that machine after its answer.
+    func testAWrongRenewalDropsThePageAtOnce() async throws {
         let s = try await server(.good)
         let clock = ManualClock()
         let c = try await client(s, manual: clock)
@@ -247,13 +249,19 @@ final class ThreadPageTests: XCTestCase {
         await loaded(p, s)
         let web = try XCTUnwrap(p.web)
         s.setProve(.junk)
-        await run(clock, to: 9)
-        XCTAssertTrue(p.web === web, "a drop before minute 10")
-        await run(clock, from: 9, to: 10)
+        await run(clock, to: 8)
+        XCTAssertTrue(p.web === web, "a drop before the renewal")
+        let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+        await run(clock, from: 8, to: 9)
+        clock.advance(.seconds(30))                                  // 9:30, before the proof's own end
+        await wait { s.requests.filter { $0.path == AddressProof.path }.count > proofs }
+        let answered = s.requests.count
         await wait { p.web !== web }
-        XCTAssertFalse(p.web === web, "no drop at minute 10 after a failed renewal")
+        XCTAssertFalse(p.web === web, "no drop after a renewal that another machine answered")
         await wait { p.load.problem != nil }
         XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(s.requests.dropFirst(answered).contains { $0.cookie != nil }, "a request with the cookie after the junk answer")
     }
 
     func testAClosedPageMakesNoRenewal() async throws {

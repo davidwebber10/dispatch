@@ -74,23 +74,52 @@ final class ManualClock: Sendable {
         await c.releaseProof(hold)
     }
 
-    @Test func aRenewalThatFailsDropsAtMinute10() async throws {
-        let clock = ManualClock()
-        let store = MemoryCredentialStore(Self.cookie)
-        let mac = MemoryCredentialStore(Self.cookie)
-        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: mac)
-        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0", proofOptions: clock.options)
-        let drops = Collector(await c.proofDrops())
-        try await Self.whoami(c)
-        let hold = await c.holdProof()
-        try mac.write("v2.iphone-0001.another-mac")                    // the machine at the address cannot prove any more
-        for _ in 0..<19 { clock.advance(.seconds(30)); try? await Task.sleep(for: .milliseconds(15)) }   // 9:30
-        #expect(drops.all.isEmpty)
-        #expect(t.proves.count == 2, "no renewal at minute 9")
-        clock.advance(.seconds(30)); try? await Task.sleep(for: .milliseconds(30))                     // 10:00
-        await drops.wait { $0.count == 1 }
-        #expect(drops.all.count == 1, "no drop at minute 10 after a failed renewal")
-        await c.releaseProof(hold)
+    /// A renewal with no answer (or a 429): the proof stays good until its 10 minutes end, then drops.
+    @Test func aRenewalWithNoAnswerDropsAtMinute10() async throws {
+        for mode in [ProveSwitch.Mode.unreachable, .tooManyTries] {
+            let clock = ManualClock()
+            let t = ProveSwitch(cookie: Self.cookie)
+            let c = DaemonClient(address: A, credentials: MemoryCredentialStore(Self.cookie), transport: t, appVersion: "1.0", proofOptions: clock.options)
+            let drops = Collector(await c.proofDrops())
+            try await Self.whoami(c)
+            let hold = await c.holdProof()
+            try? await Task.sleep(for: .milliseconds(50))       // the waits of the end and the renewal are on the clock
+            t.mode = mode
+            for _ in 0..<19 { clock.advance(.seconds(30)); try? await Task.sleep(for: .milliseconds(15)) }   // 9:30
+            #expect(drops.all.isEmpty, "\(mode): a drop before minute 10")
+            #expect(t.proves == 2, "\(mode): no renewal at minute 9")
+            #expect(await c.proofIsGood, "\(mode): the proof ended before minute 10")
+            clock.advance(.seconds(30)); try? await Task.sleep(for: .milliseconds(30))                     // 10:00
+            await drops.wait { $0.count == 1 }
+            #expect(drops.all.count == 1, "\(mode): no drop at minute 10 after a renewal with no answer")
+            await c.releaseProof(hold)
+        }
+    }
+
+    /// Security check 3, T5: a renewal that another machine answers (a wrong proof, junk, a 404) drops the proof at
+    /// once, with the drop event: no request with the cookie goes to that machine after its answer.
+    @Test func aWrongRenewalDropsAtOnce() async throws {
+        for mode in [ProveSwitch.Mode.wrong, .junk, .notFound] {
+            let clock = ManualClock()
+            let t = ProveSwitch(cookie: Self.cookie)
+            let c = DaemonClient(address: A, credentials: MemoryCredentialStore(Self.cookie), transport: t, appVersion: "1.0", proofOptions: clock.options)
+            let drops = Collector(await c.proofDrops())
+            try await Self.whoami(c)
+            let hold = await c.holdProof()
+            try? await Task.sleep(for: .milliseconds(50))       // the waits of the end and the renewal are on the clock
+            t.mode = mode                                       // another machine has the address now (no path change seen)
+            // 9:30: the renewal (due at 9:00 after the hold) has run; the proof's own end is at 10:00.
+            for _ in 0..<19 { clock.advance(.seconds(30)); try? await Task.sleep(for: .milliseconds(15)) }
+            await drops.wait { $0.count == 1 }
+            #expect(t.proves == 2, "\(mode): no renewal at minute 9")
+            #expect(drops.all.count == 1, "\(mode): no drop right after the renewal's answer")
+            #expect(await c.proofIsGood == false, "\(mode): the proof is still good after the renewal's answer")
+            let before = t.withCookie
+            for _ in 0..<5 { _ = try? await c.call("GET", "/api/endless/state") }
+            #expect(t.withCookie == before, "\(mode): \(t.withCookie - before) of 5 requests sent the cookie after the answer")
+            #expect(t.proves <= 3, "\(mode): \(t.proves) proofs (the limiter of the daemon)")
+            await c.releaseProof(hold)
+        }
     }
 
     @Test func noHoldMakesNoRenewal() async throws {
@@ -133,5 +162,42 @@ final class ManualClock: Sendable {
         for _ in 0..<50 { clock.advance(.seconds(30)); try await Self.whoami(c); try? await Task.sleep(for: .milliseconds(15)) }
         #expect(t.proves.count <= 4, "\(t.proves.count) proofs in 25 minutes with requests each 30 s")
         await c.releaseProof(a); await c.releaseProof(b)
+    }
+}
+
+/// The Mac at first; then (`mode`) a machine whose answer to the proof is wrong, junk, a 404, a 429, or no answer.
+/// Every other request answers a whoami. It counts the proofs and the requests with the cookie.
+final class ProveSwitch: HTTPTransport {
+    enum Mode: Sendable { case good, wrong, junk, notFound, tooManyTries, unreachable }
+    private let state = Mutex<(mode: Mode, proves: Int, withCookie: Int)>((.good, 0, 0))
+    let cookie: String
+    init(cookie: String) { self.cookie = cookie }
+
+    var mode: Mode {
+        get { state.withLock { $0.mode } }
+        set { state.withLock { $0.mode = newValue } }
+    }
+    var proves: Int { state.withLock { $0.proves } }
+    var withCookie: Int { state.withLock { $0.withCookie } }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        func answer(_ status: Int, _ body: String) -> (Data, HTTPURLResponse) {
+            (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
+        }
+        if request.url?.path == AddressProof.path {
+            let mode = state.withLock { $0.proves += 1; return $0.mode }
+            struct Body: Decodable { var nonce: String }
+            let nonce = (try? JSONDecoder().decode(Body.self, from: request.httpBody ?? Data()))?.nonce ?? ""
+            switch mode {
+            case .good: return answer(200, #"{"proof":"\#(AddressProof.proofHex(cookieValue: cookie, nonce: nonce) ?? "")"}"#)
+            case .wrong: return answer(200, #"{"proof":"\#(String(repeating: "00", count: 32))"}"#)
+            case .junk: return answer(200, "<html>junk</html>")
+            case .notFound: return answer(404, "{}")
+            case .tooManyTries: return answer(429, #"{"error":"too_many_tries"}"#)
+            case .unreachable: throw URLError(.timedOut)
+            }
+        }
+        if request.value(forHTTPHeaderField: "Cookie") != nil { state.withLock { $0.withCookie += 1 } }
+        return answer(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)
     }
 }
