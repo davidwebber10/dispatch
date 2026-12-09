@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import fs from 'fs';
@@ -159,6 +159,21 @@ describe('POST /api/usage-limits/refresh', () => {
     expect(done).toBe(true);
     expect(res.status).toBe(200);
     expect(res.body.warnPercent).toBe(80);
+  });
+
+  it('passes the harness of the body', async () => {
+    const refresh = vi.fn(async (_h?: string) => {});
+    const res = await request(withRefresh(refresh)).post('/api/usage-limits/refresh').set('Sec-Fetch-Site', 'same-origin').send({ harness: 'codex' });
+    expect(res.status).toBe(200);
+    expect(refresh).toHaveBeenCalledWith('codex');
+  });
+
+  it('refuses a harness it does not know', async () => {
+    const refresh = vi.fn(async (_h?: string) => {});
+    const res = await request(withRefresh(refresh)).post('/api/usage-limits/refresh').set('Sec-Fetch-Site', 'same-origin').send({ harness: 'nope' });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'unknown harness' });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('answers 503 without a gauge', async () => {

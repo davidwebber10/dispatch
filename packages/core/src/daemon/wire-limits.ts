@@ -183,7 +183,7 @@ export function wireLimits(i: LimitInputs): LimitServices {
     usageLimits, limitSnapshots, usageGauge, limitAccount, refreshCodex, pollCodex,
     routeDeps: {
       snapshots: limitSnapshots, accountFor: limitAccount, refreshCodex,
-      summary: () => usageGauge.summary(), refresh: () => usageGauge.refreshNow(), onSettingsChange: () => usageGauge.settingsChanged(),
+      summary: () => usageGauge.summary(), refresh: (harness?: string) => usageGauge.refreshNow(harness), onSettingsChange: () => usageGauge.settingsChanged(),
       useResetCredit: (p: string, creditId?: string, accountId?: string) => (p === 'codex' && i.network ? pollCodex.useCredit(creditId, accountId) : Promise.resolve(null)),
     },
   };

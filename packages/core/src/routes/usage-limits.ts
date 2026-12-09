@@ -7,6 +7,7 @@ import { accountIdFor } from '../limits/account.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import { createCodexRefresh, type CodexRefresh, type CodexRefreshOpts } from '../limits/codex-refresh.js';
 import { accountIdOf, type UsageSummary } from '../limits/gauge.js';
+import { isAgentType } from '../providers/agent-types.js';
 
 const REPORTING = new Set(['claude-code', 'codex']);
 
@@ -19,8 +20,8 @@ export function createUsageLimitsRouter(db: Database.Database, snapshots: LimitS
   refreshCodex?: CodexRefresh;
   /** The usage gauge's summary (#127). Without it `/usage-limits/summary` answers 503. */
   summary?: () => UsageSummary;
-  /** The Refresh button (2026-11-09): read every account now; resolves when the reads end (gauge.refreshNow). */
-  refresh?: () => Promise<void>;
+  /** The Refresh button (2026-11-09): read every account now, or only those of `harness` (a terminal type); resolves when the reads end (gauge.refreshNow). */
+  refresh?: (harness?: string) => Promise<void>;
   /** Spend one of the account's banked limit resets (Codex only). The backend's outcome, or null. */
   useResetCredit?: (provider: string, creditId?: string, accountId?: string) => Promise<string | null>;
 } = {}): Router {
@@ -40,14 +41,18 @@ export function createUsageLimitsRouter(db: Database.Database, snapshots: LimitS
    * account now and answers the new summary. A read that takes longer than the limit (15 s, or
    * `?timeoutMs` for tests) does not hold the request: the answer is the summary so far, `partial: true`,
    * and the late figures arrive by the `usage-limits` broadcast. Owner only (strict): it spends requests.
+   * The body `{ harness? }` (2026-12-08) reads only the accounts of that terminal type; an unknown one is 400.
    */
   router.post('/usage-limits/refresh', ownerOnlyStrict, async (req, res) => {
     if (!opts.refresh || !opts.summary) { res.status(503).json({ error: 'usage gauge unavailable' }); return; }
+    const raw = (req.body as { harness?: unknown } | undefined)?.harness;
+    if (raw !== undefined && (typeof raw !== 'string' || !isAgentType(raw))) { res.status(400).json({ error: 'unknown harness' }); return; }
+    const harness = raw as string | undefined;
     const asked = Number(req.query.timeoutMs);
     const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 15_000) : 15_000;
     let timer: NodeJS.Timeout | undefined;
     const timedOut = await Promise.race([
-      opts.refresh().then(() => false, () => false),
+      opts.refresh(harness).then(() => false, () => false),
       new Promise<boolean>((r) => { timer = setTimeout(() => r(true), limit); }),
     ]);
     if (timer) clearTimeout(timer);

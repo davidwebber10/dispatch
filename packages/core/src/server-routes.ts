@@ -156,7 +156,7 @@ export interface ApiRouteDeps {
   share?: ShareService;
   usageLimits?: {
     /** The Refresh button of the usage window (2026-11-09): read every account now. */
-    refresh?: () => Promise<void>;
+    refresh?: (harness?: string) => Promise<void>;
     snapshots: LimitSnapshots;
     accountFor: (provider: string) => string;
     /** The gauge's summary and the shared Codex refresher (#127). */

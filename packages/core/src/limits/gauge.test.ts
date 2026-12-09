@@ -1205,6 +1205,20 @@ describe('Claude read back-off and usage access (W1-H)', () => {
     g2.stop();
   });
 
+  it('refreshNow with a harness reads only the accounts of that harness', async () => {
+    gauge.stop();
+    const polls: string[] = [];
+    const claudeReads: string[] = [];
+    const g2 = new UsageGauge({ db, snapshots: snaps, accountFor: () => account, now: () => clock, broadcast: () => {},
+      accounts: () => [{ provider: 'claude-code', accountId: 'cli', label: 'CLI' }, { provider: 'codex', accountId: 'cli', label: 'CLI' }],
+      readClaudeUsage: async (id = 'cli') => { claudeReads.push(id); return true; },
+      pollCodex: async (id = 'cli') => { polls.push(id); return true; } });
+    await g2.refreshNow('codex');
+    expect(claudeReads).toEqual([]);
+    expect(polls).toEqual(['cli']);
+    g2.stop();
+  });
+
   it('a reader that still answers true or false works as before (false: a failure with no reason)', async () => {
     build(() => [refs()[0]]);
     (answer as Record<string, unknown>).cli = false;

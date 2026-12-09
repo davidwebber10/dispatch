@@ -544,11 +544,13 @@ export class UsageGauge {
    * account now, whatever their normal clocks, then broadcast. It resolves when the reads end. A Claude
    * account that Anthropic asked to wait (429 with its wait still running) is not read: the wait holds,
    * whatever the access state says. An account that was read less than 30 seconds ago is not read again.
+   * `only` (a terminal type, 2026-12-08): read only the accounts of that harness (the New Thread window).
    */
-  async refreshNow(): Promise<void> {
+  async refreshNow(only?: string): Promise<void> {
     const now = this.now();
     const reads: Promise<unknown>[] = [];
     for (const a of this.accountRefs()) {
+      if (only && a.provider !== only) continue;
       const id = a.accountId;
       if (a.provider === 'claude-code' && this.d.readClaudeUsage) {
         if (this.claudeReading.has(id)) continue;
