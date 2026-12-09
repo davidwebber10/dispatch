@@ -614,6 +614,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
     openRouterKey: resolveOpenRouterKey,
     finalOutput: (id) => sessionService.finalOutput(id),
+    activeModel: (id) => sessionService.activeModel(id),
     conversation: (id, o) => sessionService.getConversation(id, o),
     pendingPermission: (id) => sessionService.getPendingPermission(id),
     // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.

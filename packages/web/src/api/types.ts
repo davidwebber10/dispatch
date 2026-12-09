@@ -612,7 +612,7 @@ export interface EndlessViewLine { name: string; l: number; i: number; text: str
 export interface EndlessView { lines: EndlessViewLine[]; bytes: number; rendered: string }
 export interface EndlessProject { id: string; name: string; folder: string; live: number; needsYou: number; openItems: number; lastReport: string | null; messages: number }
 export type EndlessPaneState = 'working' | 'needs_you' | 'queued' | 'error' | 'done' | 'idle';
-export interface EndlessPaneThread { id: string; project: string; label: string; harness: string; state: EndlessPaneState; startedBy: 'chat' | 'overseer' | 'thread' | 'role' | 'user'; via: string | null; startedAt: string; lastActivityAt: string | null; question: string | null; /** A chat thread, not a terminal one. Absent on an older daemon. */ structured?: boolean }
+export interface EndlessPaneThread { id: string; project: string; label: string; harness: string; state: EndlessPaneState; startedBy: 'chat' | 'overseer' | 'thread' | 'role' | 'user'; via: string | null; startedAt: string; lastActivityAt: string | null; question: string | null; /** A chat thread, not a terminal one. Absent on an older daemon. */ structured?: boolean; /** The model the thread runs (live, else the saved choice); null = the CLI's default. Absent on an older daemon. */ model?: string | null }
 export interface EndlessProjectsResponse { projects: EndlessProject[]; threads: EndlessPaneThread[]; truncated: boolean }
 export interface EndlessImage { media_type: string; data: string }
 /** A document attached to a Chat message (PDF, TXT, MD, CSV, JSON): saved by the daemon, named by path for the model. */
