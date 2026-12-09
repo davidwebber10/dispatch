@@ -262,8 +262,8 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   };
   // The harness in use (Claude or Codex) decides the models and efforts of the "/" menu, as it does the card's.
   const chatHarness = slashHarnessOf(chat.settings);
-  const chatCodexModels = useDaemonModels(chatHarness === 'codex' ? 'codex' : undefined);
-  const chatModels = chatModelOptions(chat.settings, chatCodexModels);
+  const chatDaemonModels = useDaemonModels(chatHarness);
+  const chatModels = chatModelOptions(chat.settings, chatDaemonModels);
   const slash = useSlashMenu({
     surface: 'chat', harness: chatHarness, value: text, setValue: setText, mobile,
     model: chat.settings ? chatActiveModel(chat.settings) : null, effort: chat.settings?.effort ?? null,

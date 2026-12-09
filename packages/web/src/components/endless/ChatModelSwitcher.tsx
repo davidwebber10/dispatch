@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Check, Info } from '@phosphor-icons/react';
 import type { ChatSettings } from '../../api/types';
-import { EFFORT_LEVELS } from '../../lib/slash';
 import { ModelChip } from '../tabs/chat/ModelSwitcher';
 import { Spinner } from '../common/Spinner';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar } from '../../lib/fontSize';
-import { CODEX_NOTE, HARNESS_LABEL, chatActiveModel, chatModelName, chatModelOptions, harnessOf, harnessesOf, modelChange, type ChatHarness } from './chatHarness';
+import { CHAT_DEFAULT_HARNESS, CHAT_HARNESS_NOTE, HARNESS_LABEL, chatActiveModel, chatModelName, chatModelOptions, harnessOf, harnessesOf, modelChange, slashHarnessOf, type ChatHarness } from './chatHarness';
 import { useDaemonModels, useEffortInfo } from '../tabs/chat/modelControls';
 
 const NOTE = 'Saved for all of Chat. Applies from the next message.';
@@ -28,12 +27,11 @@ export function ChatModelSwitcher({ settings, apply, reload }: {
   /** Ask the daemon again; called when the card opens. */
   reload?: () => void;
 }) {
-  const harness = harnessOf(settings);
   const active = chatActiveModel(settings);
-  const codexModels = useDaemonModels(harness === 'codex' ? 'codex' : undefined);
-  const options = useMemo(() => chatModelOptions(settings, codexModels), [settings, codexModels]);
-  const codexEffort = useEffortInfo(harness === 'codex' ? 'codex' : null, null, settings.model ?? undefined);
-  const levels = codexEffort?.levels ?? EFFORT_LEVELS['claude-code'];
+  // The harness's own model list and efforts (its `features`), as a Pretty thread's switcher reads them.
+  const daemonModels = useDaemonModels(slashHarnessOf(settings));
+  const options = useMemo(() => chatModelOptions(settings, daemonModels), [settings, daemonModels]);
+  const levels = useEffortInfo(slashHarnessOf(settings), null, settings.model ?? undefined)?.levels ?? [];
   const choice = harnessesOf(settings).length > 1;
   return (
     <ModelChip
@@ -80,15 +78,15 @@ export function HarnessChoice({ settings, apply }: { settings: ChatSettings; app
               }}>
               {saving === h ? <Spinner size={12} /> : on && <Check size={13} weight="bold" color="var(--color-accent)" />}
               {HARNESS_LABEL[h]}
-              {h === 'claude' && <span style={{ font: `400 ${fontVar(11)} var(--font-sans)`, color: 'var(--color-text-tertiary)' }}>default</span>}
+              {h === CHAT_DEFAULT_HARNESS && <span style={{ font: `400 ${fontVar(11)} var(--font-sans)`, color: 'var(--color-text-tertiary)' }}>default</span>}
             </button>
           );
         })}
       </div>
-      {current === 'codex' && (
+      {CHAT_HARNESS_NOTE[current] && (
         <div role="note" data-testid="chat-codex-note" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 10px', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', fontSize: fontVar(12.5), lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
           <Info size={15} weight="bold" style={{ flexShrink: 0, marginTop: 1, color: 'var(--color-accent)' }} />
-          <span>{CODEX_NOTE}</span>
+          <span>{CHAT_HARNESS_NOTE[current]}</span>
         </div>
       )}
       {error && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</div>}

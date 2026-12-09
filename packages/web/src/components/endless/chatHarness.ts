@@ -45,7 +45,23 @@ export const modelChange = (s: ChatSettings, value: string): string | null =>
 
 export const HARNESS_LABEL: Record<ChatHarness, string> = { claude: 'Claude', codex: 'Codex' };
 
+/** The harness Chat runs on when nothing else is set (and on a daemon from before the setting). */
+export const CHAT_DEFAULT_HARNESS: ChatHarness = 'claude';
+
+/**
+ * The harness's name for the Chat header and menu line, or null on the default harness: on another one the line names
+ * it too (the account ring and the connectors are the default's). This file is Chat's harness adapter: the views ask
+ * it, never a harness name.
+ */
+export const chatHarnessTag = (s: ChatSettings | null | undefined): string | null => {
+  const h = harnessOf(s);
+  return h === CHAT_DEFAULT_HARNESS ? null : HARNESS_LABEL[h];
+};
+
 /** What changes on Codex, said once on the card (and kept short for a phone). */
 export const CODEX_NOTE =
   'Codex has no claude.ai connectors: Gmail, Google Drive and Google Calendar from Claude are not available. ' +
   'Codex uses its own apps and MCP servers. Memory stays on Claude.';
+
+/** The note the card shows under the harness choice for the harness in use, if it has one. */
+export const CHAT_HARNESS_NOTE: Partial<Record<ChatHarness, string>> = { codex: CODEX_NOTE };
