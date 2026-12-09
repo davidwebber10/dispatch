@@ -8,6 +8,7 @@ struct TypedAddressForm: View {
     @State private var code = ""
     @State private var message: String?
     @State private var busy = false
+    @State private var unconfirmed: PairingLink?
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
 
@@ -68,6 +69,7 @@ struct TypedAddressForm: View {
         .presentationBackground(Theme.Color.sheet.swiftUI)
         .presentationDragIndicator(.hidden)
         .onAppear { focus = address.isEmpty ? .address : .code }
+        .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
     }
 
     private var parsedAddress: DaemonAddress? {
@@ -108,19 +110,26 @@ struct TypedAddressForm: View {
         switch PairingInput.resolve(address: address, code: code) {
         case .failure(let problem):
             message = AppModel.pairingMessage(for: problem, address: DaemonAddress(address) ?? DaemonAddress("mac")!)
-        case .success(let link):
-            busy = true
-            message = nil
+        case .success(let link) where link.address.needsPlainHTTPWarning:
             focus = nil
-            Task {
-                do {
-                    try await model.pair(address: link.address, code: link.code)
-                    dismiss()
-                } catch {
-                    message = AppModel.pairingMessage(for: error, address: link.address)
-                }
-                busy = false
+            unconfirmed = link
+        case .success(let link):
+            pair(link, confirmed: false)
+        }
+    }
+
+    private func pair(_ link: PairingLink, confirmed: Bool) {
+        busy = true
+        message = nil
+        focus = nil
+        Task {
+            do {
+                try await model.pair(address: link.address, code: link.code, plainHTTPConfirmed: confirmed)
+                dismiss()
+            } catch {
+                message = AppModel.pairingMessage(for: error, address: link.address)
             }
+            busy = false
         }
     }
 }

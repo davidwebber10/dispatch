@@ -63,6 +63,33 @@ public struct InboxDrop: Decodable, Sendable, Equatable, Identifiable {
         self.title = title; self.note = note; self.kind = kind; self.createdAt = createdAt; self.read = read; self.files = files
         self.text = text; self.url = url; self.commands = commands; self.cwd = cwd; self.language = language; self.steps = steps; self.secret = secret
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, threadId, threadTitle, projectId, projectName, title, note, kind, createdAt, read, files, text, url, commands, cwd, language, steps, secret
+    }
+
+    /// `kind` is `string | null` on the daemon (null: the old tool, "infer it"): null or a missing kind is `.unknown`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        threadTitle = try c.decodeIfPresent(String.self, forKey: .threadTitle)
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+        title = try c.decode(String.self, forKey: .title)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        kind = try c.decodeIfPresent(InboxKind.self, forKey: .kind) ?? .unknown
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        read = try c.decode(Bool.self, forKey: .read)
+        files = try c.decode([InboxFile].self, forKey: .files)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        commands = try c.decodeIfPresent([String].self, forKey: .commands)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        steps = try c.decodeIfPresent([InboxStep].self, forKey: .steps)
+        secret = try c.decodeIfPresent(SecretFacts.self, forKey: .secret)
+    }
 }
 
 /// `GET /api/inbox`.

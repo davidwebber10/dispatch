@@ -7,6 +7,8 @@ func rows(_ r: ClosedRange<Int>) -> [ChatRow] { r.map { row($0, .unii, "m\($0)")
 func row(_ i: Int, _ kind: RowKind, _ text: String, ref: String? = nil, clientId: String? = nil) -> ChatRow {
     ChatRow(i: i, kind: kind, text: text, size: text.count, project: nil, ref: ref, media: [], createdAt: 1_796_794_787_329 + Int64(i), isError: nil, projectName: nil, clientId: clientId)
 }
+/// Each place where the row numbers skip, as "a->b".
+func holes(_ r: [ChatRow]) -> [String] { zip(r, r.dropFirst()).filter { $1.i != $0.i + 1 }.map { "\($0.i)->\($1.i)" } }
 func tmp() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("chat-cache-\(UUID().uuidString).sqlite") }
 
 /// A Chat API that answers from its fields. `gate` holds the messages answer until `release()`.

@@ -8,6 +8,8 @@ final class RecordingTransport: HTTPTransport {
     enum Answer: Sendable {
         case json(Int, String, headers: [String: String] = [:])
         case fail(URLError.Code)
+        /// Never answers (until the task is cancelled).
+        case hang
     }
     private let state: Mutex<(queue: [Answer], byPath: [String: Answer], requests: [URLRequest])>
 
@@ -26,6 +28,7 @@ final class RecordingTransport: HTTPTransport {
             let r = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"].merging(headers) { $1 })!
             return (Data(body.utf8), r)
         case .fail(let code)?: throw URLError(code)
+        case .hang?: try await Task.sleep(for: .seconds(3600)); throw CancellationError()
         case nil: throw URLError(.cannotConnectToHost)
         }
     }
@@ -158,6 +161,36 @@ func client(_ store: CredentialStore, answers: [String: String] = [:]) -> Daemon
         #expect(updateText == "Update Dispatch on the Mac to 4.22.0 or later")
     }
 
+    /// Review C7: whoami is asked alone and first. A Mac whose tailscale route never answers still gives the
+    /// pairing decision at once, and a failure of one of the three facts never changes it.
+    @Test func whoamiDecidesAloneAndFirst() async throws {
+        let store = MemoryCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner"}"#), "/api/state/tailscale": .hang, "/api/host-context": .hang, "/api/state/update": .hang])
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0")
+        let decided = Task { await c.check() }
+        let timer = Task { try? await Task.sleep(for: .seconds(1)); decided.cancel() }
+        #expect(await decided.value == .mustPair);  timer.cancel()
+        #expect(store.read() == nil)
+        #expect(t.requests.compactMap { $0.url?.path } == ["/api/whoami"])
+
+        let paired = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"dev-1"}"#), "/api/state/tailscale": .hang])
+        let p = DaemonClient(address: A, credentials: MemoryCredentialStore("v2.dev-1.sig"), transport: paired, appVersion: "1.0")
+        let who = Task { await p.checkWhoami() }
+        let timer2 = Task { try? await Task.sleep(for: .seconds(1)); who.cancel() }
+        guard case .paired(let id, _) = await who.value else { Issue.record("not paired"); return }
+        timer2.cancel()
+        #expect(id == "dev-1")
+        #expect(paired.requests.compactMap { $0.url?.path } == ["/api/whoami"])
+    }
+
+    @Test func aFactThatFailsDoesNotChangeThePairing() async {
+        let store = MemoryCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"dev-1"}"#), "/api/host-context": .json(401, #"{"error":"auth_required"}"#),
+                                            "/api/state/update": .fail(.timedOut), "/api/state/tailscale": .json(500, "{}")])
+        guard case .paired(let f) = await DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0").check() else { Issue.record("not paired"); return }
+        #expect(f.deviceId == "dev-1");  #expect(f.capabilities.isEmpty);  #expect(store.read() != nil)
+    }
+
     @Test func theFixtureTransportAnswersItsRoutesAnd404() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-transport-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -175,8 +208,35 @@ func client(_ store: CredentialStore, answers: [String: String] = [:]) -> Daemon
         await #expect(throws: DaemonError.http(status: 404, error: "not_found")) { _ = try await c.call("GET", "/api/nope") }
     }
 
+    /// Review C18: a Keychain that cannot be read (locked) is not "no credential": nothing is sent, nothing is cleared.
+    @Test func aLockedCredentialIsNotPairAgain() async throws {
+        let store = LockedCredentialStore("v2.dev-1.sig")
+        let t = RecordingTransport(byPath: [:])
+        let c = DaemonClient(address: A, credentials: store, transport: t, appVersion: "1.0")
+        #expect(await c.checkWhoami() == .credentialLocked)
+        #expect(await c.check() == .credentialLocked)
+        #expect(t.requests.isEmpty)
+        store.unlock()
+        #expect(try store.read() == "v2.dev-1.sig")
+    }
+
     @Test func theMemoryStoreKeepsAndClears() throws {
         let s = MemoryCredentialStore()
         #expect(s.read() == nil);  try s.write("x");  #expect(s.read() == "x");  s.clear();  #expect(s.read() == nil)
     }
+}
+
+/// A credential store whose read throws (a locked Keychain) until `unlock()`.
+final class LockedCredentialStore: CredentialStore {
+    private let state: Mutex<(value: String?, locked: Bool)>
+    init(_ value: String?) { state = Mutex((value, true)) }
+    func unlock() { state.withLock { $0.locked = false } }
+    func read() throws -> String? {
+        try state.withLock { s in
+            if s.locked { throw KeychainError(status: -25308) }            // errSecInteractionNotAllowed
+            return s.value
+        }
+    }
+    func write(_ value: String) throws { state.withLock { $0.value = value } }
+    func clear() { state.withLock { $0.value = nil } }
 }

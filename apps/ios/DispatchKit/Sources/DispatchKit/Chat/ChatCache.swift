@@ -3,8 +3,11 @@ import SQLite3
 import Synchronization
 
 /// The rows of Chat and a few values (the draft), in SQLite in the app's container. It holds no credential
-/// and no secret of the Inbox. A revoke wipes it. `secure_delete` overwrites what a delete frees, so a
-/// wipe leaves no old text in the file.
+/// and no secret of the Inbox. A revoke wipes it: the files go.
+///
+/// Each write goes to one serial queue, in order, and the caller does not wait for the disk. A read waits for
+/// the writes before it (so it sees them); with no write pending (the first paint) it is fast. A wipe waits for
+/// the writes before it, then removes the files: no write of before the wipe lands after it.
 public final class ChatCache: Sendable {
     /// The newest rows that the cache keeps.
     public static let keep = 2000
@@ -12,10 +15,39 @@ public final class ChatCache: Sendable {
     public struct OpenError: Error, Equatable { public let code: Int32; public let message: String }
 
     private let db: Mutex<OpaquePointer?>
+    private let url: URL
+    /// The queue of the file: two cache objects on one file share it, so each sees the other's writes in order.
+    private let queue: DispatchQueue
+    private static let queues = Mutex<[String: DispatchQueue]>([:])
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    /// The form of the tables. A file with another `user_version` (another build) is deleted and started again.
+    public static let schemaVersion: Int32 = 1
+
+    /// Opens the file. A file that does not open, has another `user_version`, or fails to set up is deleted (with its
+    /// WAL and SHM files) and started again: it is only a cache.
     public init(url: URL) throws {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let path = url.standardizedFileURL.path
+        let queue = Self.queues.withLock { q in
+            if let existing = q[path] { return existing }
+            let made = DispatchQueue(label: "dispatch.chat-cache")
+            q[path] = made
+            return made
+        }
+        // On the file's queue: the writes of another cache object on this file are done first.
+        let handle: OpaquePointer = try queue.sync {
+            do { return try Self.open(url) } catch {
+                Self.removeFiles(url)
+                return try Self.open(url)
+            }
+        }
+        db = Mutex(handle)
+        self.url = url
+        self.queue = queue
+    }
+
+    private static func open(_ url: URL) throws -> OpaquePointer {
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let rc = sqlite3_open_v2(url.path, &handle, flags, nil)
@@ -24,26 +56,42 @@ public final class ChatCache: Sendable {
             sqlite3_close(handle)
             throw OpenError(code: rc, message: message)
         }
-        let setup = """
-            PRAGMA secure_delete = ON;
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            CREATE TABLE IF NOT EXISTS rows (i INTEGER PRIMARY KEY, json BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """
-        guard sqlite3_exec(handle, setup, nil, nil, nil) == SQLITE_OK else {
-            let message = String(cString: sqlite3_errmsg(handle))
+        func fail(_ message: String) -> OpenError {
+            let e = OpenError(code: SQLITE_ERROR, message: message)
             sqlite3_close(handle)
-            throw OpenError(code: SQLITE_ERROR, message: message)
+            return e
         }
-        db = Mutex(handle)
+        sqlite3_busy_timeout(handle, 5000)
+        guard sqlite3_exec(handle, "PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;", nil, nil, nil) == SQLITE_OK else {
+            throw fail(String(cString: sqlite3_errmsg(handle)))
+        }
+        var version: Int32 = -1, tables: Int32 = -1
+        query(handle, "PRAGMA user_version", bind: { _ in }) { version = sqlite3_column_int($0, 0) }
+        query(handle, "SELECT COUNT(*) FROM sqlite_master", bind: { _ in }) { tables = sqlite3_column_int($0, 0) }
+        if version == schemaVersion { return handle }
+        // Only an empty new file gets the tables; any other version is another build's file.
+        guard version == 0, tables == 0 else { throw fail("schema version \(version), this build has \(schemaVersion)") }
+        let setup = """
+            BEGIN;
+            CREATE TABLE rows (i INTEGER PRIMARY KEY, json BLOB NOT NULL);
+            CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            PRAGMA user_version = \(schemaVersion);
+            COMMIT;
+            """
+        guard sqlite3_exec(handle, setup, nil, nil, nil) == SQLITE_OK else { throw fail(String(cString: sqlite3_errmsg(handle))) }
+        return handle
+    }
+
+    /// Deletes the file and its WAL and SHM files.
+    static func removeFiles(_ url: URL) {
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
     }
 
     deinit { db.withLock { sqlite3_close($0); $0 = nil } }
 
     /// The newest `limit` rows, oldest first.
     public func tail(limit: Int) -> [ChatRow] {
-        db.withLock { db in
+        queue.sync { db.withLock { db in
             var out: [ChatRow] = []
             Self.query(db, "SELECT json FROM rows ORDER BY i DESC LIMIT ?", bind: { sqlite3_bind_int64($0, 1, Int64(limit)) }) { stmt in
                 if let blob = sqlite3_column_blob(stmt, 0) {
@@ -52,39 +100,57 @@ public final class ChatCache: Sendable {
                 }
             }
             return out.reversed()
-        }
+        } }
     }
 
     /// Adds or replaces rows by `i`, then keeps the newest `keep`.
     public func upsert(_ rows: [ChatRow]) {
         guard !rows.isEmpty else { return }
-        db.withLock { db in Self.transaction(db) { Self.insert(db, rows); Self.trim(db) } }
+        write { db in Self.transaction(db) { Self.insert(db, rows); Self.trim(db) } }
     }
 
     /// The rows become exactly these (a gap: the old rows do not join the new ones).
     public func replaceAll(with rows: [ChatRow]) {
-        db.withLock { db in
+        write { db in Self.transaction(db) { Self.replace(db, rows) } }
+    }
+
+    /// A run of rows of the tail (one run, in the order of `i`), so the cache stays one run with no gap: the run
+    /// joins the cached rows when it overlaps them or follows them with no gap and reaches the newest cached row,
+    /// or when it lies inside them. Else (a gap, or a log that started again) it replaces them.
+    public func extend(with rows: [ChatRow]) {
+        guard let first = rows.first?.i, let last = rows.last?.i else { return }
+        write { db in
             Self.transaction(db) {
-                sqlite3_exec(db, "DELETE FROM rows", nil, nil, nil)
-                Self.insert(db, rows)
-                Self.trim(db)
+                let joins = Self.bounds(db).map { low, high in (first <= high + 1 && last >= high) || (first >= low && last <= high) } ?? true
+                if joins { Self.insert(db, rows); Self.trim(db) } else { Self.replace(db, rows) }
+            }
+        }
+    }
+
+    /// A page of older rows: kept when it reaches the oldest cached row with no gap, else left out.
+    public func prepend(_ rows: [ChatRow]) {
+        guard let first = rows.first?.i, let last = rows.last?.i else { return }
+        write { db in
+            Self.transaction(db) {
+                guard let (low, _) = Self.bounds(db) else { return }
+                if last >= low - 1 && first <= low { Self.insert(db, rows); Self.trim(db) }
             }
         }
     }
 
     public func value(_ key: String) -> String? {
-        db.withLock { db in
+        queue.sync { db.withLock { db in
             var out: String?
             Self.query(db, "SELECT value FROM kv WHERE key = ?", bind: { sqlite3_bind_text($0, 1, key, -1, Self.transient) }) { stmt in
                 if let c = sqlite3_column_text(stmt, 0) { out = String(cString: c) }
             }
             return out
-        }
+        } }
     }
 
     /// nil deletes the key.
     public func set(_ key: String, _ value: String?) {
-        db.withLock { db in
+        write { db in
             if let value {
                 Self.run(db, "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)") {
                     sqlite3_bind_text($0, 1, key, -1, Self.transient); sqlite3_bind_text($0, 2, value, -1, Self.transient)
@@ -95,14 +161,21 @@ public final class ChatCache: Sendable {
         }
     }
 
-    /// Deletes each row and each value, and moves the journal into the file, so no old text stays on the disk.
+    /// Waits for the writes before it, then removes the file and its WAL and SHM files and starts an empty one:
+    /// no row and no value stays on the disk.
     public func wipe() {
-        db.withLock { db in
-            sqlite3_exec(db, "DELETE FROM rows; DELETE FROM kv;", nil, nil, nil)
-            sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-            sqlite3_exec(db, "VACUUM", nil, nil, nil)
-            sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        queue.sync {
+            db.withLock { db in
+                sqlite3_close(db)
+                Self.removeFiles(url)
+                db = try? Self.open(url)
+            }
         }
+    }
+
+    /// A write, in order on the queue; the caller does not wait.
+    private func write(_ body: @escaping @Sendable (OpaquePointer?) -> Void) {
+        queue.async { [self] in db.withLock { body($0) } }
     }
 
     // MARK: - SQLite
@@ -125,6 +198,21 @@ public final class ChatCache: Sendable {
             _ = data.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32($0.count), transient) }
             sqlite3_step(stmt)
         }
+    }
+
+    private static func replace(_ db: OpaquePointer?, _ rows: [ChatRow]) {
+        sqlite3_exec(db, "DELETE FROM rows", nil, nil, nil)
+        insert(db, rows)
+        trim(db)
+    }
+
+    /// The oldest and the newest cached `i`; nil when there is no row.
+    private static func bounds(_ db: OpaquePointer?) -> (Int, Int)? {
+        var out: (Int, Int)?
+        query(db, "SELECT MIN(i), MAX(i) FROM rows", bind: { _ in }) { stmt in
+            if sqlite3_column_type(stmt, 0) != SQLITE_NULL { out = (Int(sqlite3_column_int64(stmt, 0)), Int(sqlite3_column_int64(stmt, 1))) }
+        }
+        return out
     }
 
     private static func trim(_ db: OpaquePointer?) {

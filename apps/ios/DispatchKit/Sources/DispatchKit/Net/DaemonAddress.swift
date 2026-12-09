@@ -1,23 +1,51 @@
 import Foundation
 
+/// Why a typed address is refused. `text` is the line that the pairing screen shows.
+public enum AddressProblem: Error, Sendable, Equatable {
+    case noAddress, badPort, hasPath
+
+    public var text: String {
+        switch self {
+        case .noAddress: "Type the address of the Mac, for example mini.tail1a2b.ts.net:3456."
+        case .badPort: "The port must be a number from 1 to 65535."
+        case .hasPath: "Use the address only, with no path."
+        }
+    }
+}
+
 /// The address of the Mac's daemon: a scheme (http or https), a host and a port. No path.
 public struct DaemonAddress: Sendable, Equatable, Codable {
     public let url: URL
 
-    /// Adds "http://" when there is no scheme. Nil for no host, or a scheme that is not http or https.
+    /// `parse`, with no reason: nil for each text that `parse` refuses.
     public init?(_ text: String) {
+        guard case .success(let a) = Self.parse(text) else { return nil }
+        self = a
+    }
+
+    private init(checked url: URL) { self.url = url }
+
+    /// Adds "http://" when there is no scheme. A bare IPv6 address (no brackets, so no port) is the host. A trailing
+    /// dot on a name is dropped (`mini.tail1a2b.ts.net.` is the same name). A fragment is dropped (a pairing link's
+    /// `#code=`). Refused: no host or a scheme that is not http or https; a port that is not 1 to 65535; a path
+    /// (but `/`) or a query.
+    public static func parse(_ text: String) -> Result<DaemonAddress, AddressProblem> {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return nil }
+        guard !t.isEmpty else { return .failure(.noAddress) }
+        if !t.contains("://"), !t.contains("["), IPv6(t) != nil { t = "[\(t)]" }
         if !t.contains("://") { t = "http://" + t }
         guard let c = URLComponents(string: t), let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let bracketed = c.host, !bracketed.isEmpty else { return nil }
+              let bracketed = c.host, !bracketed.isEmpty else { return .failure(.noAddress) }
+        if let port = c.port, !(1...65535).contains(port) { return .failure(.badPort) }
+        guard c.path.isEmpty || c.path == "/", c.query == nil else { return .failure(.hasPath) }
         // URLComponents keeps the brackets of an IPv6 host.
-        let host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        guard !host.isEmpty else { return nil }
+        var host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host.hasSuffix("."), !host.contains(":") { host.removeLast() }
+        guard !host.isEmpty, !host.hasSuffix(".") else { return .failure(.noAddress) }
         let shownHost = host.contains(":") ? "[\(host)]" : host
         let port = c.port.map { ":\($0)" } ?? ""
-        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return nil }
-        self.url = url
+        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return .failure(.noAddress) }
+        return .success(DaemonAddress(checked: url))
     }
 
     public init(from decoder: Decoder) throws {
@@ -37,14 +65,22 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
 
     public var isPlainHTTP: Bool { url.scheme == "http" }
 
-    /// 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10, *.ts.net, *.local, localhost, a host with no dot.
+    /// 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10, *.ts.net, *.local, localhost, and a
+    /// name with no dot that has a letter and is not a number (`134744072` and `0x8080808` are IPv4 addresses to the system).
     public var isPrivateOrTailnet: Bool {
         if let v4 = IPv4(host) {
             return v4.in(10, 8) || v4.in(172 << 24 | 16 << 16, 12, raw: true) || v4.in(192 << 24 | 168 << 16, 16, raw: true)
                 || v4.in(127, 8) || v4.in(169 << 24 | 254 << 16, 16, raw: true) || v4.isCGNAT
         }
         if let v6 = IPv6(host) { return v6.isLoopback || v6.isUniqueLocal || v6.isLinkLocal }
-        return host == "localhost" || isTailnetName || host.hasSuffix(".local") || !host.contains(".")
+        return host == "localhost" || isTailnetName || host.hasSuffix(".local") || isSingleLabelName
+    }
+
+    /// A name with no dot (a LAN host name), not a number in a form that the system reads as an IPv4 address.
+    private var isSingleLabelName: Bool {
+        guard !host.contains("."), !host.contains(":"), host.contains(where: \.isLetter) else { return false }
+        let hex = host.hasPrefix("0x") && host.dropFirst(2).allSatisfy(\.isHexDigit)
+        return !hex
     }
 
     /// 100.64/10 or *.ts.net.
@@ -77,7 +113,8 @@ private struct IPv4 {
         guard parts.count == 4 else { return nil }
         var v: UInt32 = 0
         for p in parts {
-            guard !p.isEmpty, p.count <= 3, p.allSatisfy(\.isASCII), let n = UInt32(p), n <= 255 else { return nil }
+            // A leading zero is octal to the system ("010" is 8): such a text is not read as this address.
+            guard !p.isEmpty, p.count <= 3, p.allSatisfy(\.isASCII), !(p.count > 1 && p.hasPrefix("0")), let n = UInt32(p), n <= 255 else { return nil }
             v = v << 8 | n
         }
         value = v
@@ -123,9 +160,10 @@ public struct PairingLink: Sendable, Equatable {
 
     static let alphabet = Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 
-    /// 8 characters of ABCDEFGHJKLMNPQRSTUVWXYZ23456789 in upper case; case, dashes and spaces are ignored. Else nil.
+    /// 8 characters of ABCDEFGHJKLMNPQRSTUVWXYZ23456789 in upper case. As the daemon reads a code (pair-code.ts), case
+    /// is ignored and each sign that is not an ASCII letter or digit is left out (a dash of any length, a dot, spaces). Else nil.
     public static func normalize(code: String) -> String? {
-        let c = code.uppercased().filter { $0 != "-" && !$0.isWhitespace }
+        let c = code.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         guard c.count == 8, c.allSatisfy({ alphabet.contains($0) }) else { return nil }
         return c
     }

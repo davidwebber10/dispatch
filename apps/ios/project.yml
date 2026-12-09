@@ -48,6 +48,10 @@ targets:
         PRODUCT_MODULE_NAME: DispatchApp
         # No app icon yet; without this line the asset catalog asks for an "AppIcon" set.
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      configs:
+        # The scenes are for DEBUG builds only: a Release bundle has no Scenes folder.
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: Scenes
     entitlements:
       path: App/Dispatch.entitlements
       properties:

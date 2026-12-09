@@ -11,8 +11,6 @@ struct ChatScreen: View {
         ZStack {
             Theme.Color.bg.swiftUI.ignoresSafeArea()
             content
-                .padding(.top, Theme.Metric.statusBarHeight)
-                .ignoresSafeArea(edges: .top)
                 // A container with the same frame as the root merges into it: this one has the safe-area frame and a label.
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Chat")

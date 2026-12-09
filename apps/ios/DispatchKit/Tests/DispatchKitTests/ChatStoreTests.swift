@@ -68,6 +68,85 @@ import Testing
         s.apply(.message(row(61, .unii, "dup")));  #expect(s.rows.filter { $0.i == 61 }.count == 1)
     }
 
+    /// Review C3: delta, closed, open, delta. The store learns of the open in order with the frames: the first
+    /// delta's text is gone before the second delta is applied, and the open starts the resync by itself.
+    @Test func aReopenInTheSignalsDropsTheLiveTextBeforeTheNextDelta() async {
+        let api = FakeAPI(tail: rows(1...61), turn: .init(status: .idle, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        s.take(.link(.connecting));  s.take(.link(.open))
+        s.take(.event(.turn(.init(status: .running, error: nil))));  s.take(.event(.delta(.text, "half a rep")))
+        #expect(s.liveText == "half a rep")
+        #expect(api.messageCalls.isEmpty)                                 // the first open is not a reconnect
+        s.take(.link(.closed));  s.take(.link(.connecting));  s.take(.link(.open))
+        #expect(s.liveText == "")
+        s.take(.event(.delta(.text, "ly that lost its start")))
+        #expect(s.liveText == "")
+        await waitUntil { api.messageCalls.count == 1 }
+        #expect(api.messageCalls.count == 1)
+        api.release()
+        await waitUntil { s.rows.last?.i == 61 }
+        #expect(s.rows.map(\.i) == Array(1...61));  #expect(s.turn.status == .idle)
+    }
+
+    /// Review C4: after a reconnect in a running turn, a tool call and its result arrive over the socket. The reply
+    /// that follows starts after them: its deltas are whole and must show.
+    @Test func aReplyThatStartsAfterAToolRowStreams() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)));  s.apply(.delta(.text, "Let me ch"))
+        await s.resyncAfterReconnect()
+        s.apply(.message(row(61, .tool, #"Read {"file_path":"/etc/hosts"}"#, ref: "t1")))
+        s.apply(.message(row(62, .echo, "127.0.0.1 localhost", ref: "t1")))
+        s.apply(.delta(.thinking, "The file is short."))
+        s.apply(.delta(.text, "The file has "));  s.apply(.delta(.text, "three names."))
+        #expect(s.liveText == "The file has three names.", "liveText is \"\(s.liveText)\"")
+        #expect(s.liveThinking == "The file is short.")
+    }
+
+    /// Review C4: a user row from the socket (a message from another device) also starts a new reply.
+    @Test func aReplyAfterAUserRowStreams() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)))
+        await s.resyncAfterReconnect()
+        s.apply(.delta(.text, "end of an old reply"));  #expect(s.liveText == "")
+        s.apply(.message(row(61, .user, "And the other file?")))
+        s.apply(.delta(.text, "The other file"))
+        #expect(s.liveText == "The other file")
+    }
+
+    /// Review C5: the state answer says running; the turn ends over the socket before the page arrives.
+    @Test func aTurnEventNewerThanTheStateAnswerWins() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)))
+        api.set { $0.gated = true }
+        let t = Task { await s.resyncAfterReconnect() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(50))                   // the state answer (running) is in
+        s.apply(.message(row(61, .unii, "done")))
+        s.apply(.turn(.init(status: .idle, error: nil)))                 // the turn ended on the Mac
+        api.set { $0.turn = .init(status: .idle, error: nil) }
+        api.release()
+        await t.value
+        #expect(s.turn.status == .idle, "turn is \(s.turn.status.rawValue)")
+    }
+
+    /// Review C5: the same race in loadTail (each launch).
+    @Test func loadTailDoesNotPutAnOldTurnBack() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        let t = Task { await s.loadTail() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(50))
+        s.apply(.turn(.init(status: .idle, error: nil)))
+        api.release()
+        await t.value
+        #expect(s.turn.status == .idle, "turn is \(s.turn.status.rawValue)")
+    }
+
     @Test func aReplyThatEndedDuringTheSleepComesFromTheTail() async {
         let api = FakeAPI(tail: rows(1...60) + [row(61, .unii, "The whole reply.")], turn: .init(status: .idle, error: nil))
         let s = store(api: api, rows: rows(1...60))
@@ -90,6 +169,84 @@ import Testing
         api.release()
         await done
         #expect(s.rows.map(\.i) == Array(1...64))
+    }
+
+    /// Review C1: the phone slept through more than one page. A row of the socket lands before the reload answers.
+    @Test func aSocketRowBeforeTheReloadLeavesNoHole() async throws {
+        let api = FakeAPI(tail: rows(1...259), turn: .init(status: .running, error: nil))
+        let cache = try ChatCache(url: tmp());  cache.upsert(rows(1...60))
+        let s = ChatStore(api: api, cache: cache);  s.openFromCache()
+        api.set { $0.gated = true }
+        let t = Task { await s.resyncAfterReconnect() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        s.apply(.message(row(260, .tool, "Read {}", ref: "t9")))
+        api.release()
+        await t.value
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))");  #expect(s.rows.last?.i == 260)
+        let cached = cache.tail(limit: ChatCache.keep)
+        #expect(holes(cached).isEmpty, "cache holes: \(holes(cached))");  #expect(cached.last?.i == 260)
+    }
+
+    /// Review C1: the same, but the reload fails. A later reload must still heal the hole.
+    @Test func aHoleHealsAtTheNextResync() async {
+        let api = FakeAPI(tail: rows(1...259), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.fail = .unreachable(.timedOut) }
+        s.apply(.message(row(260, .tool, "Read {}", ref: "t9")))
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))")
+        await s.resyncAfterReconnect()
+        api.set { $0.fail = nil; $0.tail = rows(1...261) }
+        await s.resyncAfterReconnect()
+        #expect(holes(s.rows).isEmpty, "holes: \(holes(s.rows))");  #expect(s.rows.last?.i == 261)
+    }
+
+    /// Review C1: rows that skip numbers start one resync (not one for each row), and the resync fills the hole.
+    @Test func socketRowsAfterAHoleStartOneResync() async {
+        let api = FakeAPI(tail: rows(1...65))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        for i in 63...65 { s.apply(.message(row(i, .unii, "m\(i)"))) }
+        #expect(s.rows.map(\.i) == Array(1...60))
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(api.messageCalls.count == 1)
+        api.release()
+        await waitUntil { s.rows.last?.i == 65 }
+        #expect(s.rows.map(\.i) == Array(1...65))
+    }
+
+    /// Review C1: a row number at or below a shown one replaces that row and never makes a second one.
+    /// Review C17 (probe P9): the daemon's log started again (newest `i` below the cache's). No old row is shown, and
+    /// the cache keeps no old row and no old draft.
+    @Test func aLogThatStartedAgainShowsNoOldRow() async {
+        let api = FakeAPI(tail: (0...4).map { row($0, .unii, "new\($0)") })
+        let cache = try! ChatCache(url: tmp())
+        cache.upsert(rows(1941...2000));  cache.set("draft", "old draft")
+        let s = ChatStore(api: api, cache: cache)
+        s.openFromCache()
+        await s.loadTail()
+        #expect(s.rows.map(\.text) == (0...4).map { "new\($0)" }, "rows: \(s.rows.map(\.i))")
+        #expect(cache.tail(limit: 100).map(\.i) == Array(0...4))
+        #expect(cache.value("draft") == nil)
+    }
+
+    /// Review C17: a fetched tail that overlaps the cache (no reset) keeps the draft.
+    @Test func aTailThatGoesOnKeepsTheDraft() async {
+        let cache = try! ChatCache(url: tmp())
+        cache.upsert(rows(1941...2000));  cache.set("draft", "mine")
+        let s = ChatStore(api: FakeAPI(tail: rows(1941...2003)), cache: cache)
+        s.openFromCache()
+        await s.loadTail()
+        #expect(cache.value("draft") == "mine")
+    }
+
+    @Test func aKnownRowNumberReplacesThatRow() {
+        let s = store(rows: rows(1...60))
+        s.apply(.message(row(30, .unii, "m30 again")));  s.apply(.message(row(60, .unii, "m60 again")))
+        #expect(s.rows.map(\.i) == Array(1...60))
+        #expect(s.rows[29].text == "m30 again");  #expect(s.rows[59].text == "m60 again")
+        s.apply(.message(row(0, .unii, "m0")))                          // below the first shown row: not added
+        #expect(s.rows.map(\.i) == Array(1...60))
     }
 
     @Test func resyncAfterAGapReplacesTheRows() async {

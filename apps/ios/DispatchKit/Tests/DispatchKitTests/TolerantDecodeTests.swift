@@ -73,6 +73,45 @@ import Testing
         #expect(decoded.drops.count == count);  #expect(decoded.drops[1].kind == .unknown)
     }
 
+    /// Review C9: a drop of the old tool has `kind: null` (routes/inbox.ts: `kind: string | null`), or no kind.
+    /// It decodes to the unknown kind and stays in the list. The other null fields of the daemon's type decode too.
+    @Test func aDropWithNoKindStaysInTheList() throws {
+        let json = #"""
+        {"drops":[{"id":"d1","threadId":null,"threadTitle":null,"projectId":null,"projectName":null,"title":"Notes","note":null,"kind":null,
+        "createdAt":"2026-12-08T10:00:00.000Z","read":false,"readAt":null,"files":[],"text":null},
+        {"id":"d2","threadId":null,"threadTitle":null,"projectId":null,"projectName":null,"title":"Old","note":null,
+        "createdAt":"2026-12-08T10:00:00.000Z","read":true,"readAt":"2026-12-08T11:00:00.000Z","files":[],"text":"hello","steps":[{"text":"a"}]}],"hasMore":false,"unread":1}
+        """#
+        let page = try JSONDecoder().decode(InboxPage.self, from: Data(json.utf8))
+        #expect(page.drops.map(\.id) == ["d1", "d2"], "drops: \(page.drops.count), unread: \(page.unread)")
+        #expect(page.drops.map(\.kind) == [.unknown, .unknown])
+        #expect(page.drops.last?.steps == [InboxStep(text: "a", command: nil)])
+    }
+
+    /// Review C13: a time in ms that is not a whole number (limits/claude-get-usage.ts resetMs: seconds * 1000), or a
+    /// string of digits, decodes (a fraction is rounded down); it does not fail the whole answer.
+    @Test func aTimeWithAFractionDecodes() throws {
+        let json = #"{"warnPercent":80,"providers":[{"provider":"claude","accountId":"cli","label":"Claude","asOf":"1796794787329","windows":{"five_hour":{"usedPercent":12,"resetsAt":1796794787329.5}}}]}"#
+        let usage = try JSONDecoder().decode(UsageSummary.self, from: Data(json.utf8))
+        #expect(usage.providers.first?.windows["five_hour"]?.resetsAt == 1_796_794_787_329)
+        #expect(usage.providers.first?.asOf == 1_796_794_787_329)
+        let row = #"{"i":1,"kind":"user","text":"x","size":1,"project":null,"ref":null,"media":[],"createdAt":1796794787329.5,"projectName":null}"#
+        #expect(try JSONDecoder().decode(ChatRow.self, from: Data(row.utf8)).createdAt == 1_796_794_787_329)
+        let hit = #"{"results":[{"i":1,"kind":"unii","project":null,"createdAt":"5","snippet":"a","projectName":null}]}"#
+        #expect(try JSONDecoder().decode(SearchPage.self, from: Data(hit.utf8)).results.first?.createdAt == 5)
+        let out = ServerEvent.decode(Data(#"{"type":"endless:signed-out","entries":[{"provider":"claude","accountId":"cli","signedOut":true,"at":7.9}]}"#.utf8))
+        #expect(out == .signedOut([SignedOutEntry(provider: "claude", accountId: "cli", signedOut: true, at: 7)]))
+        let card = ServerEvent.decode(Data(#"{"type":"voice:send","sessionId":"s","item":{"id":"c","kind":"link","title":"T","at":12.2}}"#.utf8))
+        #expect(card == .voiceSend(sessionId: "s", item: VoiceCard(id: "c", kind: "link", title: "T", url: nil, body: nil, at: 12)))
+        #expect((try? JSONDecoder().decode(ChatRow.self, from: Data(row.replacingOccurrences(of: "1796794787329.5", with: "\"soon\"").utf8))) == nil)
+    }
+
+    /// Review C13: a voice state of a newer daemon is an unknown state, not a lost frame.
+    @Test func aNewVoiceStateIsKept() {
+        let v = ServerEvent.decode(Data(#"{"type":"voice:state","id":"v1","state":"paused"}"#.utf8))
+        #expect(v == .voiceState(id: "v1", state: .unknown, reason: nil, error: nil))
+    }
+
     @Test func aDropThatDoesNotDecodeIsLeftOutAndItsNeighboursStay() throws {
         var page = try JSONSerialization.jsonObject(with: Fixture.data("inbox.json")) as! [String: Any]
         var drops = page["drops"] as! [[String: Any]]

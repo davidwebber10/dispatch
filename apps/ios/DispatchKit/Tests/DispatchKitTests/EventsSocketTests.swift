@@ -179,6 +179,29 @@ func socketRequest() -> URLRequest {
         await s.stop()
     }
 
+    /// Review C6: the phone wakes; one old frame waits in the buffer; the socket is dead and never answers the ping.
+    /// Only the pong ends the wait (as in the web client): the old frame does not, and the 4 s wait ends it.
+    @Test func anOldFrameIsNotAPong() async {
+        let conn = FakeConnection(answersPing: false)
+        let aliveWait = Mutex<[CheckedContinuation<Void, Never>]>([])
+        let sleep: @Sendable (Duration) async -> Void = { d in
+            if d == ReconnectPolicy.aliveTimeout { await withCheckedContinuation { c in aliveWait.withLock { $0.append(c) } } }
+            else if d == ReconnectPolicy.connectTimeout { try? await Task.sleep(for: .seconds(3600)) }
+        }
+        let socket = EventsSocket(request: socketRequest, connector: FakeConnector([.open(conn), .hang]), sleep: sleep)
+        let states = Collector(socket.states)
+        await socket.start()
+        await states.wait { $0.contains(.open) }
+        async let alive = socket.checkAlive()
+        await waitUntil { conn.sent == ["ping"] }
+        await conn.push(#"{"type":"endless:delta","kind":"text","text":"old"}"#)   // a frame from before the sleep
+        try? await Task.sleep(for: .milliseconds(50))
+        aliveWait.withLock { w in w.forEach { $0.resume() }; w = [] }                 // the 4 s are over
+        let result = await alive
+        #expect(result == false, "checkAlive said alive with no pong")
+        await socket.stop()
+    }
+
     @Test func checkAliveOnASocketThatIsNotOpenReconnectsAtOnce() async {
         let sleeper = Sleeper(hang: [ReconnectPolicy.connectTimeout, .milliseconds(500)])
         let connector = FakeConnector([.fail, .hang])
@@ -226,6 +249,25 @@ func socketRequest() -> URLRequest {
         // The old connection's late end starts no third connect.
         try? await Task.sleep(for: .milliseconds(50))
         #expect(connector.connects == 2)
+        await s.stop()
+    }
+
+    /// Review C3: the frames and the link changes come in one stream, in the order in which they happened.
+    @Test func signalsKeepTheOrderOfFramesAndLinkChanges() async {
+        let first = FakeConnection(), second = FakeConnection()
+        let connector = FakeConnector([.open(first), .open(second)])
+        let s = EventsSocket(request: socketRequest, connector: connector, sleep: Sleeper(hang: [ReconnectPolicy.connectTimeout]).function)
+        let signals = Collector(s.signals)
+        await s.start()
+        await signals.wait { $0.contains(.link(.open)) }
+        await first.push(#"{"type":"endless:delta","kind":"text","text":"old"}"#)
+        await signals.wait { $0.count >= 3 }
+        first.close()
+        await signals.wait { $0.filter { $0 == .link(.open) }.count >= 2 }
+        await second.push(#"{"type":"endless:delta","kind":"text","text":"new"}"#)
+        let got = await signals.wait { $0.count >= 7 }
+        #expect(got == [.link(.connecting), .link(.open), .event(.delta(.text, "old")), .link(.closed), .link(.connecting), .link(.open),
+                        .event(.delta(.text, "new"))])
         await s.stop()
     }
 
