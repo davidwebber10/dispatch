@@ -1,0 +1,59 @@
+import Foundation
+import DispatchKit
+
+/// The places that a tap on a notification reaches, and the client of a Reply.
+extension AppModel: PushPlaces {
+    var pushPaired: Bool {
+        let read: () throws -> String? = environment.credentials.read
+        return (try? read()).flatMap { $0 } != nil && address != nil
+    }
+
+    func showChat(at i: Int?) async {
+        if let i {
+            await chat.open(at: i)
+            if chat.rows.contains(where: { $0.i == i }) { return }
+        }
+        // No row (it is gone, or no answer): the tail.
+        if !chat.atTail || chat.focus != nil { await chat.backToLatest() }
+    }
+
+    func threadPage(terminalId: String, sessionId: String?) async -> PaneThread? {
+        struct Terminal: Decodable, Sendable { var sessionId: String?; var label: String? }
+        let known = side.threads.groups.flatMap(\.threads).first { $0.id == terminalId }
+        var session = sessionId ?? known?.project
+        var label = known?.label
+        if let client {
+            do {
+                // The id passed PushPayload's check ([A-Za-z0-9_.:-], not "." or ".."): it cannot change the route.
+                let t: Terminal = try await client.get("/api/terminals/\(terminalId)")
+                session = t.sessionId ?? session
+                label = t.label ?? label
+            } catch DaemonError.http(status: 404, _) {
+                return nil                                       // the thread is not there any more
+            } catch {}
+        }
+        guard let session else { return nil }
+        return PaneThread(id: terminalId, project: session, label: (label?.isEmpty ?? true) ? "Thread" : label!, harness: "",
+                          state: .idle, startedBy: "", startedAt: "", lastActivityAt: nil, question: nil, structured: false)
+    }
+
+    func dropExists(_ id: String) async -> Bool {
+        guard let client else { return true }
+        do { _ = try await client.drop(id); return true }
+        catch DaemonError.http(status: 404, _) { return false }
+        catch { return true }                                    // no answer: the Inbox opens and says why
+    }
+
+    func present(_ target: PushTarget) { push.present(target) }
+
+    /// A Reply with the client of the moment, or (a launch in the background, before the app connected) a client
+    /// made from the address and the Keychain. Not paired: no client, and the text goes to the draft.
+    func replyHandler() async -> ReplyHandler? {
+        var api: ChatAPI? = client
+        if api == nil, pushPaired, let address {
+            let transport: HTTPTransport? = if let t = environment.transport { t } else { try? URLSessionTransport(configuration: await route.configuration()) }
+            if let transport { api = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion) }
+        }
+        return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read)
+    }
+}

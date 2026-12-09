@@ -1,0 +1,16 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Coach",
+      "body": "Your review of the week is ready."
+    },
+    "sound": "default",
+    "thread-id": "plugin:coach",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "plugin",
+    "url": "/"
+  }
+}

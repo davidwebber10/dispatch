@@ -26,6 +26,9 @@ import DispatchKit
     // MARK: Voice
     /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
     let voice = VoiceModel()
+    // MARK: Notifications
+    /// Notifications (Task 31; `Push/`): the permission, the token, presence, the badge, a tap and a Reply.
+    let push: PushModel
     private(set) var client: DaemonClient?
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
@@ -61,6 +64,10 @@ import DispatchKit
         chat = ChatStore(api: api, cache: cache)
         let address = environment.defaults.string(forKey: Self.addressKey)
         phase = environment.credentials.read() != nil && address != nil ? .ready : .pairing(address: address)
+        // MARK: Notifications
+        push = PushModel.make(isScene: environment.isScene)
+        push.navigator.places = self
+        PushRelay.shared.attach(push)
     }
 
     /// The Chat routes go to the client of the moment (the store is made before there is one).
@@ -113,6 +120,8 @@ import DispatchKit
     /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`), then the phone
     /// forgets the pairing. With no answer from the Mac the phone forgets it all the same; the Mac's Settings › Devices can remove it later.
     func disconnectThisIPhone() async {
+        // MARK: Notifications
+        await push.disconnecting()                  // the daemon deletes this iPhone's APNs token while the cookie still works
         if let client, let id = facts?.deviceId {
             _ = try? await client.call("DELETE", "/api/access/devices/\(id)")
         }
@@ -160,6 +169,8 @@ import DispatchKit
         guard phase == .ready, self.client === client else { return }
         await startSocket(client)
         await chat.loadTail()
+        // MARK: Notifications
+        await push.connected(client: client, facts: facts)   // register the token; a tap of a cold start opens now
     }
 
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk.
@@ -178,6 +189,8 @@ import DispatchKit
         facts = nil
         lastUnreachable = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
+        // MARK: Notifications
+        push.forget()
     }
 
     private func makeTransport() async throws -> HTTPTransport {

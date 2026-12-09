@@ -1,0 +1,18 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Chat",
+      "body": "The menu is done. Two things are left: a test of Grok usage with a second account, and the screens of the menu for a check."
+    },
+    "sound": "default",
+    "thread-id": "chat",
+    "badge": 3,
+    "category": "CHAT_REPLY"
+  },
+  "dispatch": {
+    "kind": "chat",
+    "i": 12,
+    "url": "/chat"
+  }
+}

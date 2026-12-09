@@ -61,6 +61,18 @@ struct ChatSideButtons: View {
             if link == .open { Task { await inbox.refreshUnread(); await threads.load() } }
         }
         .alert(updateText, isPresented: $showUpdate) { Button("OK", role: .cancel) {} }
+        // MARK: Notifications
+        // A tap on a notification opens its place (Task 31); the covers tell presence; the badge is the unread count.
+        .onChange(of: model.push.open) { _, open in
+            guard let target = open?.target else { return }
+            showThreads = false
+            showInbox = { if case .inbox = target { true } else { false } }()
+            openThread = { if case .thread(let t) = target { t } else { nil } }()
+            if case .inbox(let item?) = target { Task { await inbox.load(); await inbox.open(item) } }
+        }
+        .onChange(of: showInbox, initial: true) { _, shown in model.push.inboxShown = shown }
+        .onChange(of: openThread?.id, initial: true) { _, id in model.push.threadShown = id }
+        .onChange(of: inbox.unread) { _, unread in Task { await model.push.badge(unread) } }
         #if DEBUG
         // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`.
         .onAppear {

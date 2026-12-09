@@ -1,0 +1,116 @@
+import UIKit
+import UserNotifications
+import Synchronization
+import DispatchKit
+
+/// A local notification of the app (no `dispatch` object: a tap on it opens the Chat tail).
+struct LocalNote: Equatable, Sendable {
+    var title: String
+    var body: String
+}
+
+@MainActor protocol LocalNotifier: AnyObject {
+    func show(_ note: LocalNote) async
+}
+
+/// The parts of `UNUserNotificationCenter` and `UIApplication` that notifications use. Tests use a stand-in.
+@MainActor protocol PushSystem: LocalNotifier {
+    func authorization() async -> UNAuthorizationStatus
+    /// Asks for alert, sound and badge. True when the owner allows it.
+    func requestAuthorization() async -> Bool
+    func registerForRemote()
+    func setBadge(_ n: Int) async
+    /// Removes the delivered notifications of one `thread-id` group (`chat`, `thread:<id>`, `inbox`).
+    func removeDelivered(group: String) async
+}
+
+/// The system of the real app.
+@MainActor final class LivePushSystem: PushSystem {
+    private var center: UNUserNotificationCenter { .current() }
+    func authorization() async -> UNAuthorizationStatus { await center.notificationSettings().authorizationStatus }
+    func requestAuthorization() async -> Bool { (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false }
+    func registerForRemote() { UIApplication.shared.registerForRemoteNotifications() }
+    func setBadge(_ n: Int) async { try? await center.setBadgeCount(max(0, n)) }
+    func show(_ note: LocalNote) async {
+        let content = UNMutableNotificationContent()
+        content.title = note.title
+        content.body = note.body
+        content.sound = .default
+        try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+    func removeDelivered(group: String) async {
+        let ids = await center.deliveredNotifications().filter { $0.request.content.threadIdentifier == group }.map(\.request.identifier)
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+}
+
+/// The notification category of a Chat reply: one text input, "Reply". The owner must unlock the iPhone to send
+/// (a person who holds a locked iPhone cannot give Chat an order); the send then runs in the background.
+enum PushCategories {
+    static let chatReply = "CHAT_REPLY"
+    static let replyAction = "REPLY"
+
+    static var all: Set<UNNotificationCategory> {
+        let reply = UNTextInputNotificationAction(identifier: replyAction, title: "Reply", options: [.authenticationRequired],
+                                                  textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        return [UNNotificationCategory(identifier: chatReply, actions: [reply], intentIdentifiers: [], options: [])]
+    }
+}
+
+/// `UserDefaults` as a `KeyValueStore`: the standard defaults, or a suite (a scene). It keeps the suite's name,
+/// not the `UserDefaults` object (which is not Sendable).
+struct DefaultsStore: KeyValueStore {
+    let suite: String?
+    private var defaults: UserDefaults { suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
+    func string(_ key: String) -> String? { defaults.string(forKey: key) }
+    func set(_ key: String, _ value: String?) {
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
+}
+
+/// The push routes on the client of the moment. With no client each call fails as if there were no network.
+final class PushClientBox: PushAPI {
+    private let current = Mutex<DaemonClient?>(nil)
+    func set(_ client: DaemonClient?) { current.withLock { $0 = client } }
+    private func client() throws -> DaemonClient {
+        guard let c = current.withLock({ $0 }) else { throw DaemonError.unreachable(.notConnectedToInternet) }
+        return c
+    }
+    func registerDevice(token: String, environment: APSEnvironment) async throws -> String { try await client().registerDevice(token: token, environment: environment) }
+    func unregisterDevice() async throws { try await client().unregisterDevice() }
+    func presence(deviceId: String, foreground: Bool, chat: Bool) async throws { try await client().presence(deviceId: deviceId, foreground: foreground, chat: chat) }
+}
+
+/// The background tasks of `UIApplication`. Tests use a stand-in.
+@MainActor protocol BackgroundTasks: AnyObject, Sendable {
+    func begin(_ name: String, expired: @escaping @MainActor @Sendable () -> Void) -> Int
+    func end(_ id: Int)
+}
+
+@MainActor final class LiveBackgroundTasks: BackgroundTasks {
+    func begin(_ name: String, expired: @escaping @MainActor @Sendable () -> Void) -> Int {
+        UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expired).rawValue
+    }
+    func end(_ id: Int) { UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: id)) }
+}
+
+/// Work that must finish when the app goes to the background (the Reply of a notification). It runs inside a
+/// background task; the task ends one time, when the work ends or when the system's time is up (then the
+/// work's text is already safe in the draft, see `ReplyHandler`).
+enum BackgroundWork {
+    @MainActor static func run(_ tasks: BackgroundTasks, name: String, _ work: @MainActor () async -> Void) async {
+        @MainActor final class Once {
+            var id: Int?
+            var ended = false
+        }
+        let once = Once()
+        let end: @MainActor @Sendable () -> Void = {
+            guard !once.ended, let id = once.id else { return }
+            once.ended = true
+            tasks.end(id)
+        }
+        once.id = tasks.begin(name) { end() }
+        await work()
+        end()
+    }
+}

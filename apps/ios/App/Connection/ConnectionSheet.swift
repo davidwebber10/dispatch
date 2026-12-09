@@ -28,7 +28,8 @@ struct ConnectionSheet: View {
                 row("Route", model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address")
                 row("Response", model.facts?.responseTime.map(Self.milliseconds) ?? "No answer")
                 row("Tailscale app", model.route.kind == .tailscale ? "Not needed" : (model.vpnUp ? "On" : "Off"))
-                row("Notifications", model.notificationsOn ? "On" : "Off")
+                // MARK: Notifications
+                NotificationsRow(push: model.push)     // the state, the switch, a build with no push (Task 31)
             }
             section("This iPhone")
             list {

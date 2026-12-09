@@ -1,0 +1,220 @@
+import XCTest
+import Synchronization
+import UserNotifications
+import DispatchKit
+@testable import DispatchApp
+
+/// The system parts of notifications, as a test sees them.
+@MainActor final class FakePushSystem: PushSystem {
+    var status: UNAuthorizationStatus = .notDetermined
+    var grant = true
+    var asked = 0
+    var registeredForRemote = 0
+    var badges: [Int] = []
+    var shown: [LocalNote] = []
+    var removedGroups: [String] = []
+    func authorization() async -> UNAuthorizationStatus { status }
+    func requestAuthorization() async -> Bool { asked += 1; status = grant ? .authorized : .denied; return grant }
+    func registerForRemote() { registeredForRemote += 1 }
+    func setBadge(_ n: Int) async { badges.append(n) }
+    func show(_ note: LocalNote) async { shown.append(note) }
+    func removeDelivered(group: String) async { removedGroups.append(group) }
+}
+
+/// The push routes, as a test sees them.
+final class AppFakePushAPI: PushAPI {
+    struct Call: Equatable { var what: String; var token: String?; var env: String?; var deviceId: String?; var foreground: Bool?; var chat: Bool? }
+    let calls = Mutex<[Call]>([])
+    let registerError = Mutex<DaemonError?>(nil)
+    var all: [Call] { calls.withLock { $0 } }
+    func registerDevice(token: String, environment: APSEnvironment) async throws -> String {
+        calls.withLock { $0.append(Call(what: "register", token: token, env: environment.rawValue)) }
+        if let e = registerError.withLock({ $0 }) { throw e }
+        return "dev-1"
+    }
+    func unregisterDevice() async throws { calls.withLock { $0.append(Call(what: "unregister")) } }
+    func presence(deviceId: String, foreground: Bool, chat: Bool) async throws {
+        calls.withLock { $0.append(Call(what: "presence", deviceId: deviceId, foreground: foreground, chat: chat)) }
+    }
+}
+
+func facts(apns: Bool) -> DaemonFacts {
+    DaemonFacts(version: "4.22.0", capabilities: apns ? ["inbox-v1", "apns-v1", "notify-v1", "chat-client-id"] : ["inbox-v1"], deviceId: "dev-1", macName: "Mac mini")
+}
+
+@MainActor
+final class PushModelTests: XCTestCase {
+    private func model(system: FakePushSystem = FakePushSystem(), api: AppFakePushAPI = AppFakePushAPI(), store: KeyValueStore = MemoryKeyValueStore(),
+                       buildHasPush: Bool = true) -> PushModel {
+        PushModel(store: store, system: system, api: api, buildHasPush: buildHasPush, environment: .sandbox, registersForRemote: true, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
+    }
+
+    /// The permission is asked after the pairing (not at a first start before the owner sees any value), one time.
+    func testThePermissionSheetAfterThePairing() async {
+        let system = FakePushSystem()
+        let store = MemoryKeyValueStore()
+        let m = model(system: system, store: store)
+        XCTAssertFalse(m.showPermission)
+        await m.connected(facts: facts(apns: true))
+        XCTAssertTrue(m.showPermission)
+        XCTAssertEqual(system.asked, 0)                       // the system dialog waits for "Turn on notifications"
+        m.notNow()
+        XCTAssertFalse(m.showPermission)
+        let again = model(system: system, store: store)
+        await again.connected(facts: facts(apns: true))
+        XCTAssertFalse(again.showPermission)                  // asked one time only
+    }
+
+    func testNoSheetWithNoAPNSOrNoPushInTheBuild() async {
+        let a = model()
+        await a.connected(facts: facts(apns: false))
+        XCTAssertFalse(a.showPermission)
+        XCTAssertEqual(a.rowText, updateText)
+        let b = model(buildHasPush: false)
+        await b.connected(facts: facts(apns: true))
+        XCTAssertFalse(b.showPermission)
+    }
+
+    func testTurnOnRegistersTheTokenWithTheEnvironmentOfTheBuild() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.turnOn()
+        XCTAssertEqual(system.asked, 1)
+        XCTAssertEqual(system.registeredForRemote, 1)
+        await m.tokenArrived(Data([0xAB, 0x01]))
+        XCTAssertEqual(api.all.first, .init(what: "register", token: "ab01", env: "sandbox"))
+        XCTAssertEqual(m.rowText, "On")
+        // The next launch registers for remote notifications at once (the permission is there).
+        let next = model(system: system, api: api)
+        await next.connected(facts: facts(apns: true))
+        XCTAssertEqual(system.registeredForRemote, 2)
+    }
+
+    /// A build with no push capability (a free Apple team) never registers.
+    func testABuildWithNoPushNeverRegisters() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api, buildHasPush: false)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.setEnabled(true)
+        XCTAssertEqual(system.registeredForRemote, 0)
+        XCTAssertEqual(api.all.filter { $0.what == "register" }, [])
+        XCTAssertEqual(m.rowText, PushModel.noPushBuildText)
+        XCTAssertFalse(m.canSwitch)
+    }
+
+    func testDeviceRequiredShowsItsTextAndDoesNotLoop() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        api.registerError.withLock { $0 = .http(status: 403, error: "device_required") }
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.tokenArrived(Data([0xAB]))
+        await m.connected(facts: facts(apns: true))
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 1)
+        XCTAssertEqual(m.rowText, PushModel.deviceRequiredText)
+    }
+
+    func testTurningOffInTheAppDeletesTheToken() async {
+        let system = FakePushSystem(), api = AppFakePushAPI(), store = MemoryKeyValueStore()
+        system.status = .authorized
+        let m = model(system: system, api: api, store: store)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.setEnabled(false)
+        XCTAssertEqual(api.all.last?.what, "unregister")
+        XCTAssertEqual(m.rowText, "Off")
+        // Off stays off at the next launch: no register.
+        let next = model(system: system, api: api, store: store)
+        await next.connected(facts: facts(apns: true))
+        await next.tokenArrived(Data([0xAB]))
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 1)
+        // On again: the token goes again.
+        await next.setEnabled(true)
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 2)
+    }
+
+    func testDisconnectDeletesTheToken() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.disconnecting()
+        XCTAssertEqual(api.all.last?.what, "unregister")
+    }
+
+    /// A new pairing: the token goes again for the new device.
+    func testANewPairingSendsTheTokenAgain() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        m.forget()
+        await m.connected(facts: facts(apns: true))
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 2)
+    }
+
+    func testPresenceFollowsTheScreen() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(api.all.last, .init(what: "presence", deviceId: "dev-1", foreground: true, chat: true))
+        XCTAssertEqual(m.place, .chat)
+        XCTAssertEqual(system.removedGroups.last, "chat")    // the owner opened Chat: its notifications go
+        m.inboxShown = true
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(api.all.last, .init(what: "presence", deviceId: "dev-1", foreground: true, chat: false))
+        XCTAssertEqual(m.place, .inbox)
+        m.inboxShown = false
+        m.threadShown = "t1"
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(m.place, .thread("t1"))
+        XCTAssertEqual(system.removedGroups.last, "thread:t1")
+        m.threadShown = nil
+        await m.update(active: true, voice: true)
+        XCTAssertEqual(m.place, .other)
+        await m.update(active: false, voice: false)
+        XCTAssertEqual(api.all.last, .init(what: "presence", deviceId: "dev-1", foreground: false, chat: false))
+    }
+
+    func testTheForegroundBanner() async {
+        let m = model()
+        await m.update(active: true, voice: false)
+        XCTAssertFalse(m.showsBanner(PushPayload(kind: .chat, i: 1)))
+        XCTAssertTrue(m.showsBanner(PushPayload(kind: .inbox, dropId: "d1")))
+        m.inboxShown = true
+        await m.update(active: true, voice: false)
+        XCTAssertTrue(m.showsBanner(PushPayload(kind: .chat, i: 1)))
+        XCTAssertFalse(m.showsBanner(PushPayload(kind: .inbox, dropId: "d1")))
+    }
+
+    /// The badge is the Inbox unread count; the pairing's end clears it.
+    func testTheBadge() async {
+        let system = FakePushSystem()
+        let m = model(system: system)
+        await m.badge(3)
+        await m.badge(2)
+        XCTAssertEqual(system.badges, [3, 2])
+        m.forget()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(system.badges.last, 0)
+    }
+
+    func testTheRowText() async {
+        let system = FakePushSystem()
+        let m = model(system: system)
+        await m.connected(facts: facts(apns: true))
+        XCTAssertEqual(m.rowText, "Off")
+        system.status = .denied
+        await m.connected(facts: facts(apns: true))
+        XCTAssertEqual(m.rowText, PushModel.deniedText)
+    }
+}

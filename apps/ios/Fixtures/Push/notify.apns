@@ -1,0 +1,18 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Dispatch · Release note 4.22.0",
+      "body": "The release note is written. It is in your Inbox for a check."
+    },
+    "sound": "default",
+    "thread-id": "thread:t-note",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "notify",
+    "i": 13,
+    "terminalId": "t-note",
+    "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+  }
+}

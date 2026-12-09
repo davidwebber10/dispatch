@@ -5,6 +5,9 @@ struct DispatchApp: App {
     @State private var model = AppModel(environment: .fromLaunchArguments())
     @State private var started = false
     @Environment(\.scenePhase) private var scenePhase
+    // MARK: Notifications
+    /// The notification center's delegate and the Reply category, set before launch ends (Task 31; `Push/AppDelegate.swift`).
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {

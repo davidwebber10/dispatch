@@ -10,6 +10,8 @@ starts paired at http://mini.tail1a2b.ts.net:3456, but `pairing` (no credential,
   for the next GET, and `-requestLog <path>` writes each request line to that file (SceneTransport).
 - inbox: screen 5, the six rows of the mockup (3 unread). Add `-now 2026-12-09T14:41:00Z` for the mockup's times, `-open inbox` to open it.
 - threads: screen 8, five threads of Chat (bells on for two) and one thread of the owner with no bell (not listed). `-open threads` opens the sheet.
+- push: the inbox scene and the threads of the threads scene (GET /api/terminals/<id>). `-openPush <kind>` gives
+  Fixtures/Push/<kind>.apns to the handler of a tap, as from a cold start (Task 31). `-askPush` shows the permission sheet.
 - voice: screen 7. The voice button starts a call with a stand-in media (no WebRTC, no microphone); after the
   start the app plays voice-events.jsonl (listening, one card). `-open voice` starts it at launch, `-voiceElapsed 42` sets the clock.
 

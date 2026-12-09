@@ -37,6 +37,10 @@ targets:
       - path: Fixtures/Scenes
         type: folder
         buildPhase: resources
+      # Notifications: the payload files of `-openPush <kind>` (DEBUG) and of `xcrun simctl push`.
+      - path: Fixtures/Push
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: DispatchKit
       - package: WebRTC
@@ -51,7 +55,8 @@ targets:
     entitlements:
       path: App/Dispatch.entitlements
       properties:
-        aps-environment: development
+        # Notifications: APS_ENVIRONMENT is in Config/Base.xcconfig (development is the APNs sandbox).
+        aps-environment: $(APS_ENVIRONMENT)
     info:
       path: App/Info.plist
       properties:
@@ -67,6 +72,8 @@ targets:
         NSMicrophoneUsageDescription: Talk to Chat.
         NSFaceIDUsageDescription: Show a secret from the Inbox.
         NSLocalNetworkUsageDescription: Reach Dispatch on your Mac.
+        # Notifications: the app reads the APNs environment of its build (G25).
+        DispatchAPSEnvironment: $(APS_ENVIRONMENT)
   DispatchTests:
     type: bundle.unit-test
     platform: iOS

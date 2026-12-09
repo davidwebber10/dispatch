@@ -76,6 +76,8 @@ struct ComposerLayer: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { keyboardMoved($0, hide: true) }
         .onChange(of: scenePhase) { _, phase in if phase != .active { composer.saveDraft() } }
+        // MARK: Notifications
+        .onReceive(NotificationCenter.default.publisher(for: ReplyHandler.draftChanged)) { _ in composer.reloadDraft() }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images, preferredItemEncoding: .current)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }

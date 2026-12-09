@@ -73,6 +73,14 @@ import DispatchKit
         cache.set(Self.draftKey, text.isEmpty ? nil : text)
     }
 
+    // MARK: Notifications
+    /// A Reply from a notification changed the draft in the cache (Task 31, `ReplyHandler`): the box takes it.
+    func reloadDraft() {
+        draftTask?.cancel()
+        draftTask = nil
+        text = cache.value(Self.draftKey) ?? ""
+    }
+
     private func textChanged() {
         if notice != nil { notice = nil }
         draftTask?.cancel()

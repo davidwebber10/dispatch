@@ -1,0 +1,242 @@
+import Foundation
+import Observation
+import UserNotifications
+import os
+import DispatchKit
+
+/// Notifications in the app (Task 31, screen 11): the permission, the token at the daemon, presence, the badge,
+/// the banner in the foreground, a tap, and the Reply. `AppModel.push` holds it; `PushRelay` brings it the events
+/// of the system. No token and nothing of a payload goes to a log or to the cache.
+@MainActor @Observable final class PushModel {
+    enum Permission: Equatable { case unknown, notDetermined, on, denied }
+
+    static let permissionLine = "Dispatch can tell you when Chat replies, when a thread is done, and when the Inbox has a new item."
+    static let noPushBuildText = "This build has no notifications. They need a paid Apple Developer team."
+    static let deviceRequiredText = "Pair this iPhone again to get notifications."
+    static let deniedText = "Off in iOS Settings"
+    static let askedKey = "push.asked", offKey = "push.off"
+
+    private(set) var permission: Permission = .unknown
+    private(set) var registration: PushRegistrar.State = .idle
+    /// The permission sheet (after the first pairing).
+    var showPermission = false
+    /// The last place that a tap asked for.
+    private(set) var open: PushOpen?
+    /// Set by ChatSideButtons: the Inbox is over Chat; the page of this thread is over Chat.
+    var inboxShown = false
+    var threadShown: String?
+    /// What is on screen now (for presence and the foreground banner).
+    private(set) var place: ScreenPlace = .other
+    /// The facts said: no `apns-v1`.
+    private(set) var missingAPNS = false
+
+    @ObservationIgnored let buildHasPush: Bool
+    @ObservationIgnored let navigator = PushNavigator()
+    @ObservationIgnored let system: PushSystem
+    @ObservationIgnored private let box = PushClientBox()
+    @ObservationIgnored private let store: KeyValueStore
+    @ObservationIgnored private let environment: APSEnvironment
+    @ObservationIgnored private let registersForRemote: Bool
+    @ObservationIgnored private let registrar: PushRegistrar
+    @ObservationIgnored private let reporter: PresenceReporter
+    @ObservationIgnored private var token: Data?
+    @ObservationIgnored private var hasAPNS = false
+    @ObservationIgnored private var active = false
+    @ObservationIgnored private var resetting: Task<Void, Never>?
+    @ObservationIgnored private static let log = Logger(subsystem: "dispatch.ios", category: "push")
+
+    /// `api`: the push routes (nil: the client of the moment). `registersForRemote`: false in a scene (no APNs).
+    init(store: KeyValueStore, system: PushSystem, api: PushAPI? = nil, buildHasPush: Bool, environment: APSEnvironment,
+         registersForRemote: Bool, sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.store = store
+        self.system = system
+        self.buildHasPush = buildHasPush
+        self.environment = environment
+        self.registersForRemote = registersForRemote
+        let api: PushAPI = api ?? box
+        let registrar = PushRegistrar(api: api, store: store)
+        self.registrar = registrar
+        reporter = PresenceReporter(api: api, deviceId: { await registrar.deviceId }, sleep: sleep)
+    }
+
+    /// The model of the real app, or of a scene (no remote registration; the sheet only with `-askPush`).
+    /// A scene keeps its values in the suite of `AppEnvironment.scene(named:)`.
+    static func make(isScene: Bool, arguments: [String] = ProcessInfo.processInfo.arguments, info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> PushModel {
+        let scene = arguments.firstIndex(of: "-scene").flatMap { arguments.dropFirst($0 + 1).first }
+        let store = DefaultsStore(suite: isScene ? "dispatch.scene.\(scene ?? "test")" : nil)
+        if isScene && !arguments.contains("-askPush") { store.set(askedKey, "1") }
+        return PushModel(store: store, system: LivePushSystem(), buildHasPush: buildHasPush(info: info),
+                         environment: APSEnvironment(entitlement: info["DispatchAPSEnvironment"] as? String ?? "production"),
+                         registersForRemote: !isScene)
+    }
+
+    /// The Info key `DispatchPushEnabled` (from `DISPATCH_PUSH` of the build). Only `NO` turns it off.
+    nonisolated static func buildHasPush(info: [String: Any]) -> Bool {
+        (info["DispatchPushEnabled"] as? String)?.uppercased() != "NO"
+    }
+
+    var offInApp: Bool { store.string(Self.offKey) == "1" }
+
+    /// The text of the "Notifications" row.
+    var rowText: String {
+        if !buildHasPush { return Self.noPushBuildText }
+        if missingAPNS { return updateText }
+        if registration == .deviceRequired { return Self.deviceRequiredText }
+        if permission == .denied { return Self.deniedText }
+        if offInApp || permission != .on { return "Off" }
+        return "On"
+    }
+
+    /// The row has a switch: the build and the Mac can send, and iOS did not refuse.
+    var canSwitch: Bool { buildHasPush && !missingAPNS && permission != .denied && registration != .deviceRequired }
+    var switchOn: Bool { permission == .on && !offInApp }
+
+    // MARK: - The life of the app
+
+    /// The app checked the pairing (each launch, each new pairing) and loaded the tail.
+    func connected(client: DaemonClient? = nil, facts: DaemonFacts?) async {
+        if let client { box.set(client) }
+        await resetting?.value
+        if let facts {
+            hasAPNS = facts.has(.apns)
+            missingAPNS = !hasAPNS
+        }
+        await refreshPermission()
+        if buildHasPush, hasAPNS, permission == .notDetermined, store.string(Self.askedKey) == nil { showPermission = true }
+        if buildHasPush, permission == .on, !offInApp, registersForRemote { system.registerForRemote() }
+        await registerIfReady()
+        await navigator.becameReady()
+    }
+
+    func refreshPermission() async {
+        permission = switch await system.authorization() {
+        case .notDetermined: .notDetermined
+        case .denied: .denied
+        default: .on
+        }
+    }
+
+    /// The token of `didRegisterForRemoteNotificationsWithDeviceToken` (kept in memory only).
+    func tokenArrived(_ data: Data) async {
+        token = data
+        await registerIfReady()
+    }
+
+    /// "Turn on notifications" (the sheet, or the switch when iOS has not asked yet).
+    func turnOn() async {
+        store.set(Self.askedKey, "1")
+        showPermission = false
+        guard buildHasPush else { return }
+        let granted = await system.requestAuthorization()
+        permission = granted ? .on : .denied
+        guard granted else { return }
+        store.set(Self.offKey, nil)
+        if registersForRemote { system.registerForRemote() }
+        await registerIfReady()
+    }
+
+    func notNow() {
+        store.set(Self.askedKey, "1")
+        showPermission = false
+    }
+
+    /// The switch of the "Notifications" row. Off deletes the token at the daemon.
+    func setEnabled(_ on: Bool) async {
+        guard buildHasPush else { return }
+        if on {
+            store.set(Self.offKey, nil)
+            if permission == .notDetermined || permission == .unknown { await refreshPermission() }
+            if permission == .notDetermined { await turnOn(); return }
+            guard permission == .on else { return }
+            if registersForRemote { system.registerForRemote() }
+            await registerIfReady()
+        } else {
+            store.set(Self.offKey, "1")
+            await reporter.stop()
+            await registrar.unregister()
+            registration = await registrar.state
+        }
+    }
+
+    /// "Disconnect this iPhone", before the Mac forgets the device: the daemon deletes the token.
+    func disconnecting() async {
+        guard buildHasPush, hasAPNS else { return }
+        await reporter.stop()
+        await registrar.unregister()
+    }
+
+    /// The pairing ended (a revoke, a disconnect, a new pairing): nothing of it stays.
+    func forget() {
+        navigator.forget()
+        open = nil
+        hasAPNS = false
+        missingAPNS = false
+        registration = .idle
+        box.set(nil)
+        let registrar = registrar, reporter = reporter, system = system
+        resetting = Task {
+            await reporter.stop()
+            await registrar.reset()
+            await system.setBadge(0)
+        }
+    }
+
+    private func registerIfReady() async {
+        guard buildHasPush, let token, permission == .on, !offInApp else { return }
+        await registrar.register(token: token, environment: environment, hasCapability: hasAPNS)
+        let before = registration
+        registration = await registrar.state
+        if registration == .registered, before != .registered {
+            // The device id is new: the presence of the moment goes now.
+            await reporter.stop()
+            await reporter.set(foreground: active, chatOnScreen: place == .chat)
+        }
+    }
+
+    // MARK: - The screen
+
+    /// The scene's phase or a cover changed: presence, and the notifications of the place that opened go.
+    func update(active: Bool, voice: Bool) async {
+        self.active = active
+        let now: ScreenPlace = !active || voice ? .other : threadShown.map(ScreenPlace.thread) ?? (inboxShown ? .inbox : .chat)
+        let changed = now != place
+        place = now
+        if changed {
+            switch now {
+            case .chat: await system.removeDelivered(group: "chat")
+            case .thread(let id): await system.removeDelivered(group: "thread:\(id)")
+            default: break
+            }
+        }
+        await reporter.set(foreground: active, chatOnScreen: now == .chat)
+    }
+
+    /// A notification while the app is in the foreground: no banner for the place on screen.
+    func showsBanner(_ p: PushPayload) -> Bool { bannerRule(p, place) }
+
+    /// The badge of the app icon is the Inbox unread count.
+    func badge(_ unread: Int) async {
+        await system.setBadge(unread)
+    }
+
+    // MARK: - A tap and a Reply
+
+    func tapped(_ payload: PushPayload) async { await navigator.tapped(payload) }
+
+    func present(_ target: PushTarget) { open = PushOpen(target: target) }
+
+    /// The Reply of a Chat notification, inside a background task.
+    func reply(_ text: String, tasks: BackgroundTasks) async {
+        await BackgroundWork.run(tasks, name: "dispatch.reply") {
+            guard let handler = await navigator.places?.replyHandler() else {
+                Self.log.error("a Reply arrived while the app is not paired")
+                await system.show(ReplyHandler.notSent)
+                return
+            }
+            await handler.reply(text)
+        }
+    }
+}
+
+/// DispatchKit's `showsBanner(_:on:)` (the enum `DispatchKit` hides the module's name inside the class).
+private func bannerRule(_ p: PushPayload, _ place: ScreenPlace) -> Bool { showsBanner(p, on: place) }

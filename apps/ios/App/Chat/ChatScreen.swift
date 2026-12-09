@@ -23,6 +23,8 @@ struct ChatScreen: View {
             // MARK: Voice
             VoiceLayer(model: model)            // the voice screen over Chat, its events and the app's life (Task 29)
             BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }
+            // MARK: Notifications
+            PushLayer(model: model)             // the permission sheet, presence and the DEBUG -openPush (Task 31)
         }
     }
 
