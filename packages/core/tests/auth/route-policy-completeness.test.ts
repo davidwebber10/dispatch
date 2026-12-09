@@ -244,7 +244,7 @@ describe('default deny in the full app', () => {
     expect((await request(app).get('/api/servers')).status).toBe(200);
   });
 
-  test('the APNs key routes are owner only: a thread key gets 403 owner_only on GET, PUT and DELETE, and a call with no credential gets 401 auth_required on PUT and DELETE', async () => {
+  test('the APNs key routes are owner only: a thread key gets 403 owner_only on GET, PUT and DELETE, and a call with no credential gets 401 auth_required on GET, PUT and DELETE', async () => {
     const request = (await import('supertest')).default;
     const db = new Database(':memory:');
     initSchema(db);
@@ -256,18 +256,19 @@ describe('default deny in the full app', () => {
       expect(res.status).toBe(403);
       expect(res.body.error).toBe('owner_only');
     }
-    // The real gate: a local caller with no credential is admitted, but these two routes are strict.
+    // The real gate: a local caller with no credential is admitted, but these three routes are strict (security review S8).
     const k = kit({ auth: 'gate' });
     try {
       const server = await k.server();
+      const get = await request(server).get('/api/push/apns').set('Host', 'localhost:3456');
       const put = await request(server).put('/api/push/apns').set('Host', 'localhost:3456').send({});
       const del = await request(server).delete('/api/push/apns').set('Host', 'localhost:3456');
-      for (const res of [put, del]) {
+      for (const res of [get, put, del]) {
         expect(res.status).toBe(401);
         expect(res.body.error).toBe('auth_required');
       }
-      // A read is not strict: the local page reads the status with no credential.
-      expect((await request(server).get('/api/push/apns').set('Host', 'localhost:3456')).body).toEqual({ configured: false });
+      // The local page's read (a same-origin fetch) passes.
+      expect((await request(server).get('/api/push/apns').set('Host', 'localhost:3456').set('Sec-Fetch-Site', 'same-origin')).body).toEqual({ configured: false });
     } finally { closeKits(); }
   });
 
