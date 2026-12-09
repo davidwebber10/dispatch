@@ -23,6 +23,22 @@ func thread(_ id: String, _ state: PaneState, by: String, question: String? = ni
         #expect(ThreadGroups.build([], bells: []).isEmpty)
     }
 
+    /// The daemon of 4.22.0 names the model a thread runs (`model`); the row shows it, as screen 8 does. An older
+    /// answer has no `model`, and the row shows the harness.
+    @Test func aRunningRowShowsTheModelWhenTheMacNamesIt() throws {
+        let now = try #require(InboxPreview.parse("2026-12-09T14:41:30Z"))
+        var t = thread("w", .working, by: "chat", startedAt: "2026-12-09T14:39:00.000Z")
+        t.model = "claude-opus-5-5";  #expect(ThreadGroups.subline(t, now: now) == "Opus 5.5 · 2 min")
+        t.model = "opus";             #expect(ThreadGroups.subline(t, now: now) == "Opus · 2 min")
+        t.model = "gpt-6.1-sol";      #expect(ThreadGroups.subline(t, now: now) == "GPT-6.1 Sol · 2 min")
+        t.model = "  ";               #expect(ThreadGroups.subline(t, now: now) == "Claude Code · 2 min")
+        t.model = nil;                #expect(ThreadGroups.subline(t, now: now) == "Claude Code · 2 min")
+        let json = #"{"id":"a","project":"s1","label":"L","harness":"codex","state":"working","startedBy":"chat","startedAt":"2026-12-09T14:39:00.000Z","lastActivityAt":null,"question":null,"structured":true"#
+        #expect(try JSONDecoder().decode(PaneThread.self, from: Data((json + "}").utf8)).model == nil)
+        #expect(try JSONDecoder().decode(PaneThread.self, from: Data((json + #","model":null}"#).utf8)).model == nil)
+        #expect(try JSONDecoder().decode(PaneThread.self, from: Data((json + #","model":"gpt-6.1"}"#).utf8)).model == "gpt-6.1")
+    }
+
     @Test func sublines() throws {
         let now = try #require(InboxPreview.parse("2026-12-09T14:41:30Z"))
         #expect(ThreadGroups.subline(thread("w", .working, by: "chat", startedAt: "2026-12-09T14:39:00.000Z"), now: now) == "Claude Code · 2 min")

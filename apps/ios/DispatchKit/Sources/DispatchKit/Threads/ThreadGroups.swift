@@ -32,8 +32,8 @@ public enum ThreadGroups {
             let q = t.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return q.isEmpty ? "Needs you" : q
         case .working:
-            guard let start = InboxPreview.parse(t.startedAt) else { return harnessName(t.harness) }
-            return "\(harnessName(t.harness)) · \(age(now.timeIntervalSince(start)))"
+            guard let start = InboxPreview.parse(t.startedAt) else { return runsOn(t) }
+            return "\(runsOn(t)) · \(age(now.timeIntervalSince(start)))"
         case .queued:
             return "Queued"
         case .error:
@@ -52,6 +52,15 @@ public enum ThreadGroups {
         c.query = nil
         c.fragment = nil
         return c.url!
+    }
+
+    /// What a thread runs on, for its row (screen 8): the model when the Mac names it ("Opus 5.5"; an alias such as
+    /// "opus" gets a capital), else the harness.
+    public static func runsOn(_ t: PaneThread) -> String {
+        let model = t.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty else { return harnessName(t.harness) }
+        let label = ChatModelCatalog.label(for: model)
+        return label == model ? String(model.prefix(1)).uppercased() + String(model.dropFirst()) : label
     }
 
     /// The name of a harness for a person.

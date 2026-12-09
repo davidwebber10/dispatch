@@ -23,10 +23,14 @@ public struct PaneThread: Decodable, Sendable, Equatable, Identifiable {
     public var lastActivityAt: String?
     public var question: String?
     public var structured: Bool
+    /// The model the thread runs (the live one, else the saved choice, often an alias such as "opus"). Nil when the
+    /// thread uses its CLI's default, and from a daemon that does not send the field.
+    public var model: String?
     public init(id: String, project: String, label: String, harness: String, state: PaneState, startedBy: String, startedAt: String,
-                lastActivityAt: String?, question: String?, structured: Bool) {
+                lastActivityAt: String?, question: String?, structured: Bool, model: String? = nil) {
         self.id = id; self.project = project; self.label = label; self.harness = harness; self.state = state; self.startedBy = startedBy
         self.startedAt = startedAt; self.lastActivityAt = lastActivityAt; self.question = question; self.structured = structured
+        self.model = model
     }
 }
 
