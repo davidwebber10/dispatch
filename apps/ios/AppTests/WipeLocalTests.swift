@@ -59,6 +59,9 @@ final class WipeLocalTests: XCTestCase {
         let node = WipeTestNode()
         let m = try model(scene: "revoked", node: node)
         await m.start()
+        // The node comes up during the first connect: that connect stops, and the connect on the node's route gets the
+        // revoke (security check 3, T1).
+        await waitFor { m.phase != .ready }
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
         await waitFor { m.tailscale?.signedIn == false }
         let count = await node.signOuts
@@ -112,6 +115,7 @@ final class WipeLocalTests: XCTestCase {
         try Data("x".utf8).write(to: media)
         let m = try model(scene: "revoked", node: WipeTestNode())
         await m.start()
+        await waitFor { m.phase != .ready }                 // the revoke can come in the connect on the node's route
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: media.path))
     }

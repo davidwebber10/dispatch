@@ -35,14 +35,16 @@ public func classify(_ code: URLError.Code, address: DaemonAddress, route: Route
     if silent.contains(code) {
         return route == .direct && address.isTailnet && !vpnUp ? .vpnOff : .noAnswer
     }
-    if code == .badServerResponse { return .other("The Mac gave an answer that the app cannot read") }
+    if code == .badServerResponse { return .other("Unreadable answer") }
     if code == .secureConnectionFailed || code == .serverCertificateUntrusted || code == .serverCertificateHasBadDate {
-        return .other("The Mac's certificate is not trusted")
+        return .other("Certificate not trusted")
     }
     return .other("")
 }
 
 /// The state of the link to the Mac, as the status line says it. The line always has text (never a spinner alone).
+/// The texts are short (security check 3, T7c): the status line is one line that ends before the round buttons; the
+/// Connection sheet says more.
 public enum ConnectionStatus: Sendable, Equatable {
     case connected(mac: String), connecting(mac: String), reconnecting(mac: String), unreachable(mac: String, UnreachableReason)
 
@@ -52,13 +54,13 @@ public enum ConnectionStatus: Sendable, Equatable {
         case .connecting(let mac): "Connecting to \(mac)"
         case .reconnecting(let mac): "Reconnecting to \(mac)"
         case .unreachable(_, .noNetwork): "No network"
-        case .unreachable(_, .vpnOff): "Tailscale is off"
+        case .unreachable(_, .vpnOff): "Tailscale off"
         case .unreachable(let mac, .noAnswer): "\(mac) does not answer"
-        case .unreachable(let mac, .notRunning): "Dispatch is not running on \(mac)"
+        case .unreachable(_, .notRunning): "Dispatch is not running"
         case .unreachable(let mac, .other(let text)): text.isEmpty ? "\(mac) does not answer" : text
-        case .unreachable(_, .notMyMac): "Another machine answers at this address"
-        case .unreachable(let mac, .oldDaemon): "Update Dispatch on \(mac)"
-        case .unreachable(_, .oldPairing): "Pair this iPhone again"
+        case .unreachable(_, .notMyMac): "Not your Mac"
+        case .unreachable(_, .oldDaemon): "Update Dispatch"
+        case .unreachable(_, .oldPairing): "Pair again"
         }
     }
 

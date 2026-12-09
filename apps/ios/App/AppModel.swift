@@ -33,19 +33,29 @@ import DispatchKit
     // MARK: Notifications
     /// Notifications (Task 31; `Push/`): the permission, the token, presence, the badge, a tap and a Reply.
     let push: PushModel
-    private(set) var client: DaemonClient?
+    /// The client of now and the plan of its network (security check 3, T1). Nil while there is none: a route change
+    /// retires the client at once, before the next one connects.
+    private(set) var connection: PlannedClient?
+    var client: DaemonClient? { connection?.client }
     // MARK: Send
     /// The sends of Chat, from the tap to their row (Task 26). The store's user rows confirm them.
     let outbox: Outbox
     /// The composer and the transcript (two layers of ChatScreen) through the model.
     let chatBridge = ChatBridge()
+    /// The open thread pages (security check 3, T2: the background discards them; `AppModel+Suspension.swift`).
+    let threadPages = ThreadPageList()
+    /// "Try again" of the Connection sheet (security check 3, T7a).
+    let proofRetry = RetryPacer()
     /// Whether the Mac takes a `clientId` (nil until the first facts: the app sends it; a daemon before 4.22.0 ignores it).
     @ObservationIgnored private let clientIdSupport = ClientIdSupport()
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
 
-    /// The route of all traffic. The built-in Tailscale route is Task 32.
+    /// The route of the next client. A client takes its network from its own plan (`RoutePlan`, read one time at its
+    /// connect), never from this value later. The built-in Tailscale route is Task 32.
     @ObservationIgnored var route: DaemonRoute = DirectRoute()
+    /// Bumped by each route change: a connect that read an older route stops (security check 3, T1).
+    @ObservationIgnored private var routeGeneration = 0
     /// Whether a VPN is up (the Tailscale app). A test can replace it.
     @ObservationIgnored var vpnProbe: () -> Bool = VPNProbe.isUp
 
@@ -170,8 +180,9 @@ import DispatchKit
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
         disconnectNotice = nil
         tailscaleRemoveNotice = nil
-        let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: try await makeTransport(),
-                                     appVersion: environment.appVersion, route: route.kind)
+        let plan = try await makePlan(route)
+        let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
+                                     appVersion: environment.appVersion, route: plan.kind)
         try await candidate.login(code: normalized)
         try await refuseADaemonWithNoDeviceId(candidate)
         // A new pairing (maybe with another Mac): the old rows go.
@@ -183,19 +194,22 @@ import DispatchKit
         setUpTailscale()
         applyRoute()
         // The client that signed in counts as proven (security A1): the first connect uses it when the route is the same.
-        signedIn = candidate
+        signedIn = PlannedClient(client: candidate, plan: plan)
         await connect(to: address)
     }
 
-    /// The client of the last sign-in, for the first connect after it (`connectNow`).
-    @ObservationIgnored private var signedIn: DaemonClient?
+    /// The body of the whoami right after a sign-in stops at 64 KB (security check 3, T7b).
+    static let signInWhoamiLimit = 64 * 1024
+
+    /// The client of the last sign-in and its plan, for the first connect after it (`connectNow`).
+    @ObservationIgnored private var signedIn: PlannedClient?
 
     /// Right after a sign-in: a whoami with no device id is a daemon older than 4.22.0 (G2). Each later check would
     /// send the phone back to pairing with no word, and each try would add a device on the Mac. So the phone asks
     /// the Mac to remove the device that the sign-in just made (`GET /api/access/devices` names it as
     /// `currentDeviceId`, 4.21 has it), forgets the credential, and throws the update text (G1).
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
-        guard let who: WhoAmI = try? await candidate.get("/api/whoami"), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
+        guard let who: WhoAmI = try? await candidate.get("/api/whoami", limit: Self.signInWhoamiLimit), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
         struct Devices: Decodable, Sendable { var currentDeviceId: String? }
         if let devices: Devices = try? await candidate.get("/api/access/devices"), let id = devices.currentDeviceId, !id.isEmpty {
             _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)")
@@ -211,7 +225,7 @@ import DispatchKit
         await stopSocket()
         environment.credentials.clear()
         wipeLocal()
-        client = nil
+        connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
         await signOutTailscaleNode()
@@ -248,8 +262,9 @@ import DispatchKit
     func disconnectThisIPhone() async {
         voice.hangUp()                              // MARK: Voice (first: the call does not wait for the Mac's answer)
         var reached: DaemonClient? = client
-        if reached == nil, let address, let transport = try? await makeTransport() {
-            reached = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion, route: route.kind)
+        // No client now: a new one, with a plan of its own from one read of the route.
+        if reached == nil, let address, let plan = try? await makePlan(route) {
+            reached = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind)
         }
         // MARK: Notifications
         var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
@@ -279,6 +294,7 @@ import DispatchKit
     func sceneBecameActive() async {
         // Security A1: the phone may be on another network now; the next request with the cookie proves the address again.
         await client?.forgetProof()
+        resumeThreadPages()                         // security check 3, T2: the pages that the background discarded
         if credentialLocked, phase == .ready { await start(); return }
         // MARK: Tailscale
         guard phase == .ready else { return }
@@ -313,7 +329,7 @@ import DispatchKit
     @discardableResult
     private func startCheck(for client: DaemonClient) -> Task<Void, Never> {
         let previous = checkTask?.task
-        let kind = clientRouteKind ?? route.kind
+        let kind = client.route                     // the route of the client's own plan
         let task = Task { [weak self] in
             await previous?.value
             await self?.runCheck(client, kind: kind)
@@ -369,6 +385,9 @@ import DispatchKit
         }
     }
 
+    /// The Connection sheet's "Try again": one proof at a time, with the spacing of `RetryPacer` (security check 3, T7a).
+    func tryProofAgain() async { await proofRetry.press { [weak self] in await self?.retryProof() } }
+
     /// "Try again" of the Connection sheet (a failed proof): a new proof and a new check now.
     func retryProof() async {
         await client?.forgetProof()
@@ -410,8 +429,8 @@ import DispatchKit
 
     // MARK: - Inside
 
-    /// A new client, the pairing check, a new socket and the tail, on the route of now. Connects run one after the
-    /// other: a route change in the middle of the first connect (the built-in Tailscale node came up) waits for it,
+    /// A new client with its plan (one read of the route), the pairing check, a new socket and the tail. Connects run
+    /// one after the other: a route change in the middle of the first connect (the built-in Tailscale node came up) waits for it,
     /// so no connect leaves the app with a socket and no rows, or with no facts of the Mac.
     private func connect(to address: DaemonAddress) async {
         let previous = connecting
@@ -430,25 +449,81 @@ import DispatchKit
         // Every path that ends connected (a start, a first pairing, a route or address change) has the one path
         // monitor (security review 2, B2): a network change drops the proof from the first connect on.
         watchPath()
-        let kind = route.kind
-        let transport: HTTPTransport
-        do { transport = try await makeTransport() } catch { lastUnreachable = .cannotConnectToHost; return }
+        // The one read of the route for this client (security check 3, T1): its plan gives the transport, the socket's
+        // connector, the downloads and the web view's proxy. A route change after this read retires the client.
+        let route = self.route, generation = routeGeneration
         // The client of the sign-in, when it is for this address and route (security A1: it counts as proven).
-        let reuse = signedIn.flatMap { $0.address == address && $0.route == kind ? $0 : nil }
+        let reuse = signedIn.flatMap { $0.client.address == address && $0.plan.kind == route.kind ? $0 : nil }
         signedIn = nil
-        let client = reuse ?? DaemonClient(address: address, credentials: environment.credentials, transport: transport,
-                                           appVersion: environment.appVersion, route: kind)
-        self.client = client
-        clientRouteKind = kind
+        let planned: PlannedClient
+        if let reuse {
+            planned = reuse
+        } else {
+            await connectStep(.reading, route.kind)
+            let plan: RoutePlan
+            do { plan = try await makePlan(route) } catch {
+                if generation == routeGeneration { lastUnreachable = .cannotConnectToHost }
+                return
+            }
+            planned = PlannedClient(client: DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
+                                                         appVersion: environment.appVersion, route: plan.kind), plan: plan)
+        }
+        guard phase == .ready, generation == routeGeneration else { return }
+        let client = planned.client
+        connection = planned
         usingFallback = address != self.address     // MARK: Settings
         chatAPI.set(client)
+        await connectStep(.planned, planned.plan.kind)
+        guard isCurrent(client) else { return }
         await check()
-        guard phase == .ready, self.client === client else { return }
-        await startSocket(client)
+        guard isCurrent(client) else { return }
+        await connectStep(.checked, planned.plan.kind)
+        guard isCurrent(client) else { return }
+        await startSocket(planned)
+        guard isCurrent(client) else { return }
         // After the first load the store resyncs by itself when the new socket opens (the reconnect path).
         if !chat.loaded { await chat.loadTail() }
+        guard isCurrent(client) else { return }
         // MARK: Notifications
         await push.connected(client: client, facts: facts)   // register the token; a tap of a cold start opens now
+    }
+
+    /// One plan from one read of `route` (a scene's transport and connector replace the real ones).
+    func makePlan(_ route: DaemonRoute) async throws -> RoutePlan {
+        try await RoutePlan.make(route, transport: environment.transport, connector: environment.connector)
+    }
+
+    /// The client is still the one of now (no route change, revoke or disconnect retired it).
+    private func isCurrent(_ client: DaemonClient) -> Bool { phase == .ready && self.client === client }
+
+    /// A route change: the client of now goes as a whole (security check 3, T1). Its socket closes, the Chat routes
+    /// and the side stores lose it, a thread page discards its document (it watches the client), and a connect that
+    /// runs for it stops at its next step. The next connect makes a new client with a new plan.
+    private func retireClient() {
+        routeGeneration += 1
+        guard connection != nil else { return }
+        connection = nil
+        chatAPI.set(nil)
+        side.attach(nil)
+        socketTasks.forEach { $0.cancel() }
+        socketTasks = []
+        let old = socket
+        socket = nil
+        link = .closed
+        Task { await old?.stop() }
+    }
+
+    /// The steps of a connect where a DEBUG test can change the route (security check 3, T1).
+    enum ConnectStep: Sendable { case reading, planned, checked, socket }
+    #if DEBUG
+    @ObservationIgnored var onConnectStep: (@MainActor (ConnectStep, RouteKind) async -> Void)?
+    #endif
+
+    /// A DEBUG test's stop (no stop in a Release build).
+    private func connectStep(_ step: ConnectStep, _ kind: RouteKind) async {
+        #if DEBUG
+        await onConnectStep?(step, kind)
+        #endif
     }
 
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
@@ -459,7 +534,7 @@ import DispatchKit
         socketTasks = []
         environment.credentials.clear()
         wipeLocal()
-        client = nil
+        connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
         await stopSocket()
@@ -496,21 +571,13 @@ import DispatchKit
         for url in (try? fm.contentsOfDirectory(at: environment.outboxURL, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: url) }
     }
 
-    private func makeTransport() async throws -> HTTPTransport {
-        if let t = environment.transport { return t }
-        return URLSessionTransport(configuration: try await route.configuration())
-    }
-
-    private func makeConnector() async throws -> SocketConnector {
-        if let c = environment.connector { return c }
-        return URLSessionConnector(configuration: try await route.configuration())
-    }
-
-    private func startSocket(_ client: DaemonClient) async {
+    /// The events socket of the client of now, on the connector of its own plan (never the route of now).
+    private func startSocket(_ planned: PlannedClient) async {
         await stopSocket()
-        guard let connector = try? await makeConnector() else { return }
+        let client = planned.client
+        guard isCurrent(client) else { return }
         // The upgrade waits for the client's gate (security A1); a socket's transport error drops the client's proof.
-        let socket = EventsSocket(request: { try await client.eventsRequest() }, connector: connector,
+        let socket = EventsSocket(request: { try await client.eventsRequest() }, connector: planned.plan.connector,
                                   transportFailed: { await client.forgetProof() })
         self.socket = socket
         hasOpened = false
@@ -518,6 +585,9 @@ import DispatchKit
         socketTasks = [
             Task { [weak self] in for await signal in socket.signals { self?.take(signal) } },
         ]
+        await connectStep(.socket, planned.plan.kind)
+        // A route change during the step retired the client and stopped this socket: it does not start.
+        guard isCurrent(client), self.socket === socket else { return }
         await socket.start()
     }
 
@@ -606,8 +676,8 @@ import DispatchKit
     @ObservationIgnored private var routeSwitch: Task<Void, Never>?
     /// The connect that runs or ran last (connects run one after the other), and the route of the client it made.
     @ObservationIgnored private var connecting: Task<Void, Never>?
-    /// The route of the client of now (a check counts for the built-in route only when its client is on it).
-    @ObservationIgnored private(set) var clientRouteKind: RouteKind?
+    /// The route of the plan of the client of now (a check counts for the built-in route only when its client is on it).
+    var clientRouteKind: RouteKind? { connection?.plan.kind }
     /// Makes the node and its route (a test gives a stand-in).
     @ObservationIgnored lazy var makeTailscale: @MainActor () -> (TailscaleController, DaemonRoute)? = { [environment] in TailscaleSetup.make(environment: environment) }
     /// The wait of the retries (a test gives a stand-in).
@@ -631,6 +701,7 @@ import DispatchKit
             : chooseRoute(wanted: tailscale.wanted, frameworkInBuild: true, signedIn: tailscale.isConnected, address: address)
         guard kind != route.kind else { return }
         route = kind == .tailscale ? tailscaleRoute : DirectRoute()
+        retireClient()                              // security check 3, T1: the old client goes as a whole, now
         let previous = routeSwitch
         routeSwitch = Task { [weak self] in
             await previous?.value
@@ -638,7 +709,7 @@ import DispatchKit
         }
     }
 
-    /// A new client and a new socket on the route of now, with the same address and credential (no new pairing).
+    /// A new client with a new plan and a new socket, with the same address and credential (no new pairing).
     /// The store resyncs when the new socket opens (the reconnect path), so no row is lost or shown two times.
     private func reconnectOnTheRoute() async {
         // No client yet: the first connect is not started, and it takes the route of now by itself.

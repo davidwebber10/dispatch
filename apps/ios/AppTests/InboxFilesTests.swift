@@ -43,7 +43,7 @@ final class InboxFilesTests: XCTestCase {
         init(_ bytes: Data, gated: Bool = false) { self.bytes = bytes; self.gated = gated }
         var calls: Int { s.withLock { $0.calls } }
         func open() { let w = s.withLock { s in s.open = true; defer { s.waiting = [] }; return s.waiting }; w.forEach { $0.resume() } }
-        func download(_ request: URLRequest, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        func download(_ request: URLRequest, plan: RoutePlan?, to destination: URL, declared: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
             let wait = s.withLock { s -> Bool in s.calls += 1; return gated && !s.open }
             if wait { await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 let now = s.withLock { s -> Bool in if s.open { return true }; s.waiting.append(c); return false }

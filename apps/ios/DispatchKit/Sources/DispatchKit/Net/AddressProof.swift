@@ -107,8 +107,8 @@ public enum AddressProof {
 /// Tailscale route (Tailscale authenticates the transport), the cookie goes with no question. Over plain http on the
 /// direct route (every host: a Wi-Fi address, `.local`, 100.x, `.ts.net`, loopback), the address must hold a good
 /// proof first (`AddressProof`). Requests that wait at the same time share one attempt. A proof is dropped at a
-/// transport error, at `forget()` (the app calls it at each foreground and each change of the network path), and
-/// after `AddressProof.maxAge`. Each drop is announced (`drops()`), the end of the `maxAge` too. A route change makes
+/// transport error, at `forget()` (the app calls it at each foreground and each change of the network path), at a
+/// renewal that another machine answers, and after `AddressProof.maxAge`. Each drop is announced (`drops()`), the end of the `maxAge` too. A route change makes
 /// a new client, so a new gate.
 public actor ProofGate {
     public struct Options: Sendable {
@@ -247,8 +247,9 @@ public actor ProofGate {
         }
     }
 
-    /// The renewal: a good proof sets the time again and sends no drop. A failure (a 429 too) lets the proof end at
-    /// its `maxAge`, with the drop.
+    /// The renewal: a good proof sets the time again and sends no drop. No answer (a 429 too) lets the proof end at
+    /// its `maxAge`, with the drop. An answer that is not a proof of the Mac (a wrong proof, junk, a 404) drops the
+    /// proof at once, with the drop event (security check 3, T5): another machine holds the address now.
     private func renew(_ gen: Int, _ value: String) async {
         guard gen == generation, !holders.isEmpty else { return }
         let result = await Self.prove(url: url, cookieValue: value, transport: transport, userAgent: userAgent, options: options)
@@ -259,7 +260,15 @@ public actor ProofGate {
             proven(value)
         case .failure(let f):
             let busy = f == .unreachable(AddressProof.tooManyTriesCode)
-            lastFailure = (f, options.now(), busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
+            let failed = (failure: f, at: options.now(), wait: busy ? AddressProof.tooManyTriesWait : AddressProof.retryAfter)
+            switch f {
+            case .notMyMac, .oldDaemon, .oldPairing:
+                forget()
+                // The answer of this machine counts for the next requests (no second proof at once: the limiter).
+                lastFailure = failed
+            case .unreachable:
+                lastFailure = failed
+            }
         }
     }
 

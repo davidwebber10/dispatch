@@ -45,8 +45,9 @@ final class ThreadPageTests: XCTestCase {
     }
 
     /// A page in a visible window (a page out of a window may run its timers slowly).
-    private func page(_ client: @escaping @MainActor () -> DaemonClient?, route: DaemonRoute = DirectRoute()) -> ThreadPage {
-        let p = ThreadPage(source: .init(client: client, route: { route },
+    /// `webProxy`: the proxy of the client's plan (a client on the built-in route).
+    private func page(_ client: @escaping @MainActor () -> DaemonClient?, webProxy: ProxyConfiguration? = nil) -> ThreadPage {
+        let p = ThreadPage(source: .init(connection: { client().map { RoutePlan.standIn(for: $0, webProxy: webProxy) } },
                                          url: { ThreadGroups.pageURL(address: $0, sessionId: "s1", terminalId: "t1") }))
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         let w = window ?? UIWindow(windowScene: scene)
@@ -59,9 +60,9 @@ final class ThreadPageTests: XCTestCase {
         return p
     }
 
-    private func wait(_ limit: Duration = .seconds(5), _ condition: () async -> Bool) async {
+    private func wait(_ limit: Duration = .seconds(5), step: Duration = .milliseconds(20), _ condition: () async -> Bool) async {
         let end = ContinuousClock.now + limit
-        while ContinuousClock.now < end { if await condition() { return }; try? await Task.sleep(for: .milliseconds(20)) }
+        while ContinuousClock.now < end { if await condition() { return }; try? await Task.sleep(for: step) }
     }
 
     private func title(_ web: WKWebView?) async -> String? {
@@ -238,7 +239,9 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertNil(p.load.problem)
     }
 
-    func testARenewalThatFailsDropsThePageAtMinute10() async throws {
+    /// Security check 3, T5: a renewal that another machine answers with junk discards the page at once (before the
+    /// proof's 10 minutes end); no request with the cookie reaches that machine after its answer.
+    func testAWrongRenewalDropsThePageAtOnce() async throws {
         let s = try await server(.good)
         let clock = ManualClock()
         let c = try await client(s, manual: clock)
@@ -247,13 +250,19 @@ final class ThreadPageTests: XCTestCase {
         await loaded(p, s)
         let web = try XCTUnwrap(p.web)
         s.setProve(.junk)
-        await run(clock, to: 9)
-        XCTAssertTrue(p.web === web, "a drop before minute 10")
-        await run(clock, from: 9, to: 10)
+        await run(clock, to: 8)
+        XCTAssertTrue(p.web === web, "a drop before the renewal")
+        let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+        await run(clock, from: 8, to: 9)
+        clock.advance(.seconds(30))                                  // 9:30, before the proof's own end
+        await wait { s.requests.filter { $0.path == AddressProof.path }.count > proofs }
+        let answered = s.requests.count
         await wait { p.web !== web }
-        XCTAssertFalse(p.web === web, "no drop at minute 10 after a failed renewal")
+        XCTAssertFalse(p.web === web, "no drop after a renewal that another machine answered")
         await wait { p.load.problem != nil }
         XCTAssertEqual(p.load.problem, .proof(.notMyMac))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(s.requests.dropFirst(answered).contains { $0.cookie != nil }, "a request with the cookie after the junk answer")
     }
 
     func testAClosedPageMakesNoRenewal() async throws {
@@ -267,6 +276,40 @@ final class ThreadPageTests: XCTestCase {
         let proofs = s.requests.filter { $0.path == AddressProof.path }.count
         await run(clock, to: 25)
         XCTAssertEqual(s.requests.filter { $0.path == AddressProof.path }.count, proofs, "a renewal with no page open")
+    }
+
+    // MARK: - Security check 3, T3: a close while the page opens
+
+    /// The screen closes at 12 timings after the proof left (the reviewer's probe T1): each ends with no web view,
+    /// no cookie in any store that the page made, no document, and no hold of the proof (no renewal in 20 minutes).
+    func testACloseWhileThePageOpensEndsClean() async throws {
+        for delay in [0, 0, 1, 2, 3, 5, 8, 12, 20, 40, 80, 150] {
+            let s = try await server(.good)
+            let clock = ManualClock()
+            let c = try await client(s, manual: clock)
+            let p = page({ c })
+            var made: [WKWebView] = []
+            p.onWebView = { made.append($0) }
+            let t = Task { await p.start() }
+            await wait(step: .milliseconds(1)) { !s.requests.isEmpty }          // the proof left
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            await p.close()
+            await t.value
+            try? await Task.sleep(for: .milliseconds(1000))
+            XCTAssertNil(p.web, "close \(delay) ms after the proof left: a web view stays")
+            for w in made {
+                let left = await accessCookies(w)
+                XCTAssertTrue(left.isEmpty, "close \(delay) ms after the proof left: a store keeps the cookie")
+                let url = w.url?.absoluteString
+                XCTAssertTrue(url == nil || url == "about:blank", "close \(delay) ms after the proof left: a web view holds \(url ?? "")")
+            }
+            let proofs = s.requests.filter { $0.path == AddressProof.path }.count
+            await run(clock, to: 20)
+            try? await Task.sleep(for: .milliseconds(100))
+            let renewals = s.requests.filter { $0.path == AddressProof.path }.count - proofs
+            XCTAssertEqual(renewals, 0, "close \(delay) ms after the proof left: \(renewals) renewals in the 20 minutes after the close")
+            XCTAssertNil(p.web, "close \(delay) ms after the proof left: a web view after 20 minutes")
+        }
     }
 
     // MARK: - Point 5
@@ -290,7 +333,7 @@ final class ThreadPageTests: XCTestCase {
     func testTheBuiltInRouteWithNoProxyLoadsNothing() async throws {
         let s = try await server(.good)
         let c = try await client(s, route: .tailscale)
-        let p = page({ c }, route: StubRoute(proxy: nil))
+        let p = page({ c }, webProxy: nil)
         await p.start()
         await wait { p.load.problem != nil }
         try await Task.sleep(for: .milliseconds(500))
@@ -298,25 +341,22 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
     }
 
-    /// The built-in route's proxy is down: the load fails, it never falls back to a direct connection. The Mac's
-    /// address is not loopback here (a proxy is never used for loopback): a LAN address of this machine.
+    /// The built-in route's proxy is dead, and the Mac's address is off-link (TEST-NET-3: nothing answers there; this
+    /// machine's own LAN address would skip a proxy, probe P2 of security check 3). The web view's own proof gets no
+    /// answer: the error state, and no cookie ever went into a store. Where WebKit uses the store's proxy (an iPhone),
+    /// the proof's fetch fails at the dead proxy at once; on the simulator WebKit ignores that proxy (WebKit bug 268888),
+    /// the fetch goes direct to an address where nothing answers, and the 3 s limit ends it. That WebKit sends the page
+    /// through the proxy and never direct is the device check of docs/ios-app.md, section 9.
     func testTheBuiltInRouteWithADeadProxyNeverGoesDirect() async throws {
-        #if targetEnvironment(simulator)
-        // Measured on the iOS 27 simulator (2026-12-09): the web view ignores its store's proxyConfigurations; even a
-        // live SOCKS listener got 0 connections and every load went direct (WebKit bug 268888 keeps these tests off
-        // the simulator). This check needs an iPhone.
-        throw XCTSkip("WKWebsiteDataStore.proxyConfigurations has no effect on the simulator")
-        #endif
-        let lan = try XCTUnwrap(HostileServer.lanAddress(), "this machine has no LAN address")
-        let s = try await server(.good, host: lan)
-        let c = try await client(s, route: .tailscale)
+        let c = DaemonClient(address: DaemonAddress("http://203.0.113.1:3456")!, credentials: MemoryCredentialStore(Self.cookie),
+                             transport: URLSessionTransport(configuration: try await DirectRoute().configuration()), appVersion: "1.0", route: .tailscale)
         let dead = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))   // nothing listens on port 9
-        let p = page({ c }, route: StubRoute(proxy: dead))
+        let p = page({ c }, webProxy: dead)
         await p.start()
         await wait(.seconds(10)) { p.load.problem != nil }
-        try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(p.load.problem, .unreachable)
-        XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
+        XCTAssertTrue(p.cookieWrites.isEmpty, "the cookie went into a store")
+        XCTAssertNil(p.web)
     }
 
     /// No new window, no back-forward gesture, a store of its own that is not kept.
@@ -356,13 +396,14 @@ final class ThreadPageTests: XCTestCase {
     }
 }
 
-/// A route of a test: the kind of the built-in node, with a given proxy.
-struct StubRoute: DaemonRoute {
-    let given: ProxyConfiguration?
-    init(proxy: ProxyConfiguration?) { given = proxy }
-    var kind: RouteKind { .tailscale }
-    func configuration() async throws -> URLSessionConfiguration { try await DirectRoute().configuration() }
-    func proxy() async -> ProxyConfiguration? { given }
+extension RoutePlan {
+    /// The plan of a test's client: its route kind, a direct configuration, and `webProxy` for the web view. One plan
+    /// object for each client (a new call makes the same values).
+    @MainActor static func standIn(for client: DaemonClient, webProxy: ProxyConfiguration? = nil) -> PlannedClient {
+        let c = URLSessionConfiguration.ephemeral
+        return PlannedClient(client: client, plan: RoutePlan(kind: client.route, configuration: c, transport: URLSessionTransport(configuration: c),
+                                                             connector: URLSessionConnector(configuration: c), webProxy: webProxy))
+    }
 }
 
 /// A clock that a test moves, with the gate's long waits on it (a wait under 30 s, the 3 s limit of a proof, is real).

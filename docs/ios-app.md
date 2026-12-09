@@ -96,9 +96,14 @@ screen shows "Not encrypted. Pair only on a network that you trust." under a pla
 On plain `http`, the app sends its sign-in only after the address proved that it is your Mac. The
 Mac proves it with a secret that only your Mac and this iPhone know. So on another network, a
 machine with the same address gets no sign-in, and the app opens no thread page from it. The app
-asks for a new proof at each return to the foreground, at each change of the network, after a
-connection error, and at the latest after 10 minutes. At each of these times, an open thread page
-closes its page and loads it again after a new proof.
+asks for a new proof at each return to the foreground, at each change of the network, and after a
+connection error. "Each change of the network" means a change of interface, gateway or status that
+iOS reports. After a good proof, the app sends the sign-in with no new check for up to 10 minutes.
+
+An open thread page does not reload after 10 minutes. The app proves again at minute 9. The page
+reloads at a return from the background, at a change of the network, and when a proof fails. In the
+background, the app closes the thread page and forgets the proof. Before the page gets the sign-in,
+its own web view asks the address for a proof.
 
 The proof does not encrypt the traffic. On plain `http`, a machine can relay the proof to your Mac
 and then get the conversation and the sign-in. This machine can be any machine that can see the
@@ -243,6 +248,17 @@ The simulator cannot do these. Do each list one time on the iPhone.
 8. Open a thread from the Threads sheet. The thread page loads.
 9. Close the app, wait one minute, and open it again. Chat connects with no new sign-in, and the
    **Route** row says "Built-in Tailscale".
+
+**Thread page and built-in Tailscale (4 steps).**
+
+1. Turn the Tailscale app's VPN off and turn Wi-Fi off. Use built-in Tailscale with the Mac's
+   Tailscale address. Open a thread. It must load and show live output.
+2. During step 1, run `sudo tcpdump -ni any tcp port 3456` on the Mac. Each packet from the phone
+   must come from the node's 100.x address.
+3. Turn the Built-in Tailscale switch off while the thread is open. The page must show "Cannot reach
+   your Mac".
+4. On plain http at home, open a thread and turn Wi-Fi off. The page must show the error state. Turn
+   Wi-Fi on. The page must load again.
 
 **The scroll budget.** With the iPhone connected and unlocked, from `apps/ios`:
 

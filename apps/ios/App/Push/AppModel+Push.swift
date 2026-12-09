@@ -55,7 +55,7 @@ extension AppModel: PushPlaces {
     /// foreground, also when the count did not change (an older badge would stay on the icon).
     func refreshUnread() async {
         guard let client else { return }
-        side.attach(client)
+        side.attach(connection)
         await side.inbox.refreshUnread()
         await push.badge(side.inbox.unread)
     }
@@ -65,9 +65,11 @@ extension AppModel: PushPlaces {
     func replyHandler() async -> ReplyHandler? {
         var api: ChatAPI? = client
         if api == nil, pushPaired, let address {
-            let transport: HTTPTransport? = if let t = environment.transport { t } else { try? URLSessionTransport(configuration: await route.configuration()) }
-            // Its own client, behind its own gate (security A1): on plain http the Reply proves the address first.
-            if let transport { api = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion, route: route.kind) }
+            // Its own client with a plan of its own (one read of the route), behind its own gate (security A1): on plain
+            // http on the direct route the Reply proves the address first.
+            if let plan = try? await makePlan(route) {
+                api = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind)
+            }
         }
         return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read)
     }

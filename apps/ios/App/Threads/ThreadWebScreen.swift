@@ -24,8 +24,7 @@ struct ThreadWebScreen: View {
         self.thread = thread
         self.onClose = onClose
         _page = State(initialValue: ThreadPage(source: .init(
-            client: { [weak model] in model?.client },
-            route: { [weak model] in model?.route ?? DirectRoute() },
+            connection: { [weak model] in model?.connection },
             url: { address in ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id) })))
     }
 
@@ -50,11 +49,12 @@ struct ThreadWebScreen: View {
                         .accessibilityIdentifier("thread-web")
                         .overlay {
                             if let problem = page.load.problem {
-                                ThreadPageError(text: Self.text(problem, mac: model.macName)) { page.load.tryAgain() }
+                                ThreadPageError(text: Self.text(problem, mac: model.macName), waiting: page.load.pacer.running) { page.load.tryAgain() }
                             }
                         }
                         // A route or an address change makes a new client: a fresh page with it.
                         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await page.clientChanged() } }
+                        .onAppear { model.register(page) }   // security check 3, T2: the background discards it
                         .onDisappear { Task { await page.close() } }
                 } else {
                     Spacer()
@@ -66,7 +66,7 @@ struct ThreadWebScreen: View {
     }
 
     /// A web view with a store of its own that is not kept on the disk, with no cookie yet (`ThreadPage` writes the
-    /// one cookie after the gate allowed it). The proxy is the route's (the built-in Tailscale route), for the Mac's
+    /// one cookie after the web view's own proof, security check 3 T4). The proxy is the route's (the built-in Tailscale route), for the Mac's
     /// host only (`matchDomains`): another host that a page loads does not go through the tailnet. Nil for a direct
     /// route. No back-forward gesture, no window that a script opens, no link preview.
     @MainActor static func makeWebView(address: DaemonAddress, proxy: ProxyConfiguration?) -> WKWebView {
@@ -160,11 +160,20 @@ enum ThreadPageProblem: Equatable {
     /// Nil: the page shows (or waits for its proof).
     var problem: ThreadPageProblem?
     var failed: Bool { problem != nil }
-    @ObservationIgnored var retry: (() -> Void)?
+    @ObservationIgnored var retry: (@MainActor () async -> Void)?
+    @ObservationIgnored let pacer: RetryPacer
+    init(pacer: RetryPacer = RetryPacer()) { self.pacer = pacer }
 
+    /// One attempt at a time, with the spacing of `RetryPacer` (security check 3, T7a). The error state stays until
+    /// the attempt starts.
     func tryAgain() {
-        problem = nil
-        retry?()
+        Task {
+            await pacer.press { [weak self] in
+                guard let self else { return }
+                problem = nil
+                await retry?()
+            }
+        }
     }
 
     /// A cancel (a navigation that the policy refused, or a new load over an old one) is not a failure of the page.
@@ -179,6 +188,8 @@ enum ThreadPageProblem: Equatable {
 /// The app's empty-state style over the thread page: an icon, the line, and "Try again".
 private struct ThreadPageError: View {
     let text: String
+    /// An attempt runs or waits for its spacing: the button is off (its label keeps its look).
+    let waiting: Bool
     let onTryAgain: () -> Void
 
     var body: some View {
@@ -202,6 +213,7 @@ private struct ThreadPageError: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(waiting)
                 .accessibilityIdentifier("thread-try-again")
             }
         }

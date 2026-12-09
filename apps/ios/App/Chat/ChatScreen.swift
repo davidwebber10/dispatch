@@ -66,7 +66,8 @@ struct ChatScreen: View {
                 Spacer(minLength: 0)
             }
             .padding(.leading, Theme.Metric.topBarLeading)
-            .padding(.trailing, Theme.Metric.topBarTrailing)
+            // The round buttons are in another layer (ChatSideButtons): the line ends before them (security check 3, T7c).
+            .padding(.trailing, StatusLine.buttonsWidth)
             .frame(height: Theme.Metric.topBarHeight)
             Spacer(minLength: 0)
         }

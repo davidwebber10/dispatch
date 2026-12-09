@@ -18,9 +18,11 @@ struct DispatchApp: App {
                     await model.start()
                     started = true
                 }
+                // `.background` discards the thread pages and drops the proof; `.active` proves again (security
+                // check 3, T2); `.inactive` changes nothing.
                 .onChange(of: scenePhase) { _, phase in
-                    guard phase == .active, started else { return }
-                    Task { await model.sceneBecameActive() }
+                    guard started || phase == .background else { return }
+                    model.scenePhaseChanged(phase)
                 }
                 // A start that found the Keychain locked goes on at the unlock.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in

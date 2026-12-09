@@ -61,7 +61,7 @@ struct ChatSideButtons: View {
                 .preferredColorScheme(.dark)
         }
         .task(id: model.client.map(ObjectIdentifier.init)) {
-            model.side.attach(model.client)
+            model.side.attach(model.connection)
             #if DEBUG
             // The item page loads through the Inbox's client: it opens only after the attach (final review R8e).
             if model.client != nil, let id = launchItem {

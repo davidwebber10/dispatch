@@ -54,7 +54,9 @@ struct ConnectionSheet: View {
                 Spacer().frame(height: Theme.Metric.paragraphGap)
                 list {
                     if problem != .oldPairing {
-                        actionRow("Try again", icon: .arrowClockwise, tint: Theme.Color.accent, id: "proof-try-again") { Task { await model.retryProof() } }
+                        actionRow("Try again", icon: .arrowClockwise, tint: Theme.Color.accent, id: "proof-try-again", off: model.proofRetry.running) {
+                            Task { await model.tryProofAgain() }
+                        }
                     }
                     if problem != .oldDaemon {
                         actionRow("Pair again", icon: .qrCode, tint: problem == .oldPairing ? Theme.Color.accent : Theme.Color.sec, id: "proof-pair-again") {
@@ -66,7 +68,7 @@ struct ConnectionSheet: View {
             section("Connection")
             list {
                 row("Route", model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address")
-                row("Response", model.facts?.responseTime.map(Self.milliseconds) ?? "No answer")
+                row("Response", Self.response(model), valueId: "response-value")
                 row("Tailscale app", model.route.kind == .tailscale ? "Not needed" : (model.vpnUp ? "On" : "Off"))
                 // MARK: Notifications
                 NotificationsRow(push: model.push)     // the state, the switch, a build with no push (Task 31)
@@ -126,10 +128,17 @@ struct ConnectionSheet: View {
         }
     }
 
+    /// The Response row: the time of the last answer; "Not your Mac" when a machine answered but did not prove
+    /// (security check 3, T7c).
+    static func response(_ model: AppModel) -> String {
+        if model.proofProblem == .notMyMac { return "Not your Mac" }
+        return model.facts?.responseTime.map(Self.milliseconds) ?? "No answer"
+    }
+
     static let notMyMacText = "A machine answered at this address, but it is not your Mac. Dispatch sent no sign-in to it."
 
     /// A row that is a button: an icon and a text in one tint.
-    private func actionRow(_ title: String, icon: IconName, tint: UIColor, id: String, action: @escaping () -> Void) -> some View {
+    private func actionRow(_ title: String, icon: IconName, tint: UIColor, id: String, off: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: Theme.Metric.statusDotGap) {
                 IconView(icon, size: Theme.Metric.foldCaret).foregroundStyle(tint.swiftUI)
@@ -141,6 +150,7 @@ struct ConnectionSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(off)
         .accessibilityLabel(title)
         .accessibilityIdentifier(id)
     }
@@ -202,7 +212,7 @@ struct ConnectionSheet: View {
         .overlay(shape.strokeBorder(Theme.Color.hair.swiftUI, lineWidth: 1))
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
+    private func row(_ label: String, _ value: String, valueId: String? = nil) -> some View {
         // The mockup puts the value at the top of the row (not on the baseline of the label).
         // At the accessibility sizes the value goes under its label (side by side, both are cut).
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
@@ -212,6 +222,7 @@ struct ConnectionSheet: View {
             if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Metric.listRowH) }
             Text(value).themeText(Theme.Text.kvValue).foregroundStyle(Theme.Color.sec.swiftUI)
                 .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                .accessibilityIdentifier(valueId ?? "")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Metric.listRowV)

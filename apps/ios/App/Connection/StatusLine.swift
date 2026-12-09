@@ -7,6 +7,16 @@ struct StatusLine: View {
     let onTap: () -> Void
     @Environment(\.openURL) private var openURL
 
+    /// The width at the right of Chat's top bar that the round buttons take (ChatSideButtons: the menu, Threads and
+    /// the Inbox), with a gap before them (security check 3, T7c).
+    static let buttonsWidth = Theme.Metric.topBarTrailing + 3 * Theme.Metric.roundButton + 2 * Theme.Metric.roundButtonGap
+        + Theme.Metric.statusDotGap
+
+    /// The width for the text of the line in Chat on a screen of `screenWidth`.
+    static func room(screenWidth: CGFloat) -> CGFloat {
+        screenWidth - Theme.Metric.topBarLeading - buttonsWidth - Theme.Metric.statusDot - Theme.Metric.statusDotGap
+    }
+
     var body: some View {
         HStack(spacing: Theme.Metric.statusDotGap) {
             Button(action: onTap) {
@@ -16,6 +26,7 @@ struct StatusLine: View {
                         .themeText(Theme.Text.status)
                         .foregroundStyle(Theme.Color.body.swiftUI)
                         .lineLimit(1)
+                        .truncationMode(.tail)          // one line, cut before the buttons (security check 3, T7c)
                 }
                 .contentShape(Rectangle())
             }

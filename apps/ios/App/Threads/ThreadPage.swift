@@ -15,11 +15,18 @@ import DispatchKit
 ///   or an address change) discards the document: the store's data goes, the web view loads `about:blank`, and it is
 ///   released. A fresh web view, with a fresh store, loads the page after a good proof (else the error state).
 /// - The cookie goes into a store only for that first load of a new web view, never at a navigation.
+/// - Plain http, both routes (security check 3, T4): before the cookie goes into its store, the new web view proves
+///   the address itself on its own network path (`WebViewProof`); on the direct route after the client's proof, on the
+///   built-in route as the only proof. On the built-in route each new document of the main frame proves again first.
+/// - A close at any time (security check 3, T3): `open` and `restart` check `closed` after each wait, so a closed page
+///   ends with no web view, no cookie in a store and no hold of the proof.
+/// - The app in the background (security check 3, T2): `suspend` discards the document the same way; `resume` at the
+///   foreground opens it again by the normal path (a proof first).
 @MainActor final class ThreadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
-    /// Where the page comes from: the client and the route of the moment, and the page's URL at an address.
+    /// Where the page comes from: the client of the moment with the plan of its network (security check 3, T1: the
+    /// web view's proxy comes from that plan, never from the route of now), and the page's URL at an address.
     struct Source {
-        var client: @MainActor () -> DaemonClient?
-        var route: @MainActor () -> DaemonRoute
+        var connection: @MainActor () -> PlannedClient?
         var url: @MainActor (DaemonAddress) -> URL
     }
 
@@ -41,27 +48,47 @@ import DispatchKit
     private var busy = false
     private var again = false
     private var closed = false
+    /// The app is in the background (security check 3, T2): no document, and no page opens until `resume()`.
+    private var suspended = false
+    /// Closed or suspended: `open` and `restart` stop at their next step.
+    private var stopped: Bool { closed || suspended }
+    /// The web view proves the address (security check 3, T4): only its empty document of the Mac's origin loads.
+    private var proving = false
+    /// The next main-frame load is the page's own (`open`); any other new document of the main frame on the built-in
+    /// route proves again first.
+    private var ownLoad = false
+    /// The Mac's page that the next `open` loads (a new document that proved again), instead of the thread's page.
+    private var target: URL?
+    #if DEBUG
+    /// Each web view that the page makes (a test looks into each store).
+    var onWebView: ((WKWebView) -> Void)?
+    /// Each web view that the page releases, before its store's data goes (a test reads the store).
+    var onRelease: ((WKWebView) async -> Void)?
+    #endif
 
     init(source: Source, load: ThreadPageLoad = ThreadPageLoad()) {
         self.source = source
         self.load = load
         super.init()
         holder.backgroundColor = Theme.Color.bg
-        load.retry = { [weak self] in Task { await self?.tryAgain() } }
+        load.retry = { [weak self] in await self?.tryAgain() }
     }
 
     /// The first load (after a proof, when one is needed).
     func start() async { await restart() }
 
-    /// "Try again": a new proof now (the gate's wait after a failure ends), then a fresh page.
+    /// "Try again": a fresh page, which proves again in its new web view. The client's proof is dropped only when it
+    /// is not good (its wait after a failure ends): a good one is not asked again (the daemon allows 10 proofs a
+    /// minute from one address).
     func tryAgain() async {
-        await source.client()?.forgetProof()
+        if let client = source.connection()?.client, await !client.proofIsGood { await client.forgetProof() }
+        guard !stopped else { return }
         await restart()
     }
 
     /// The model's client changed (a route or an address change): a fresh page with the new client.
     func clientChanged() async {
-        guard source.client() !== client || web == nil else { return }
+        guard source.connection()?.client !== client || web == nil else { return }
         await restart()
     }
 
@@ -71,72 +98,157 @@ import DispatchKit
         await discard()
     }
 
-    /// Discards the document, then opens a fresh one. One round at a time; a drop in the middle makes one more round.
-    private func restart() async {
+    /// The app goes to the background (security check 3, T2): from now no page opens (a drop of the proof does not
+    /// open one again).
+    func willSuspend() { suspended = true }
+
+    /// The app goes to the background: the document, its store and the hold go, so nothing with the cookie is alive
+    /// while the app is suspended.
+    func suspend() async {
+        suspended = true
+        await discard()
+    }
+
+    /// The background task's time ended before `suspend` did: the web view leaves at once (its store, which is not
+    /// kept on disk, goes with it).
+    func dropNow() {
+        suspended = true
+        drops?.cancel(); drops = nil
+        guard let web else { return }
+        self.web = nil
+        client = nil
+        web.stopLoading()
+        web.load(URLRequest(url: URL(string: "about:blank")!))
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.removeFromSuperview()
+    }
+
+    /// The app is in the foreground again: the page opens by the normal path (a proof first).
+    func resume() async {
+        guard suspended else { return }
+        suspended = false
+        guard !closed else { return }
+        await restart()
+    }
+
+    /// Discards the document, then opens a fresh one (`target`: the Mac's page to load instead of the thread's). One
+    /// round at a time; a drop in the middle makes one more round.
+    private func restart(target: URL? = nil) async {
+        if let target { self.target = target }
         if busy { again = true; return }
         busy = true
         defer { busy = false }
         repeat {
             again = false
             await discard()
-            if closed { return }
-            await open()
+            if !stopped { await open() }
+            if stopped { await discard() }
         } while again && !closed
     }
 
     private func open() async {
-        guard let client = source.client() else { load.problem = .unreachable; return }
+        guard !stopped else { return }
+        guard let planned = source.connection() else { load.problem = .unreachable; return }
+        let client = planned.client
         let value: String?
         do { value = try await client.cookieValue() }
-        catch DaemonError.notProven(let f) { load.problem = Self.problem(f); return }
-        catch { load.problem = .unreachable; return }
+        catch DaemonError.notProven(let f) { if !stopped { load.problem = Self.problem(f) }; return }
+        catch { if !stopped { load.problem = .unreachable }; return }
+        guard !stopped else { return }
         guard let value, let cookie = ThreadWebScreen.accessCookie(address: client.address, value: value) else {
             load.problem = .unreachable; return
         }
-        // The built-in Tailscale route: through the node's proxy only. No proxy (the node is down): no load, never a
-        // direct connection.
+        // The built-in Tailscale route: through the proxy of the client's plan only. No proxy (the node was down at the
+        // plan's read): no load, never a direct connection.
         var proxy: ProxyConfiguration?
-        if client.route == .tailscale {
-            let route = source.route()
-            guard route.kind == .tailscale, let p = await route.proxy() else { load.problem = .unreachable; return }
+        if planned.plan.kind == .tailscale {
+            guard let p = planned.plan.webProxy else { load.problem = .unreachable; return }
             proxy = p
         }
-        guard !closed, !again else { return }
+        guard !stopped, !again else { return }
+        // A new web view with an empty store, the proxy of the plan, and no cookie (security check 3, T4).
         let web = ThreadWebScreen.makeWebView(address: client.address, proxy: proxy)
-        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-        cookieWrites.append(ObjectIdentifier(web))
-        let stream = await client.proofDrops()
-        hold = (client, await client.holdProof())
+        #if DEBUG
+        onWebView?(web)
+        #endif
+        // The page owns the web view from now (security check 3, T3): a close at any later wait discards it, its store
+        // and its hold, whatever the timing.
+        self.web = web
         self.client = client
         address = client.address
-        self.web = web
         web.navigationDelegate = self
         web.uiDelegate = self
         web.frame = holder.bounds
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         holder.addSubview(web)
+        // Plain http: this web view proves the address itself, on its own network path, before its store gets the
+        // cookie (security check 3, T4). On the direct route the client's proof above came first; on the built-in
+        // route this is the only proof. A failure: the error state, and the web view goes with no cookie in its store.
+        if client.address.isPlainHTTP {
+            proving = true
+            let failure = await WebViewProof.prove(in: web, address: client.address, cookieValue: value)
+            proving = false
+            guard await stillOpen(web) else { return }
+            if let failure {
+                await discard()
+                if !stopped { load.problem = Self.problem(failure) }
+                return
+            }
+        }
+        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        cookieWrites.append(ObjectIdentifier(web))
+        guard await stillOpen(web) else { return }
+        let stream = await client.proofDrops()
+        guard await stillOpen(web) else { return }
+        hold = (client, await client.holdProof())
+        guard await stillOpen(web) else { return }
         drops = Task { [weak self] in
             for await _ in stream { await self?.dropped() }
         }
         // A drop since the gate allowed the cookie: no load; the next round proves again.
-        if client.proofNeeded, await !client.proofIsGood { again = true; return }
+        let good = await client.proofIsGood
+        guard await stillOpen(web) else { return }
+        if client.proofNeeded, !good { again = true; return }
         load.problem = nil
-        web.load(URLRequest(url: source.url(client.address)))
+        let page = target.flatMap { ThreadWebScreen.policy(for: $0, address: client.address, navigation: .other) == .allow ? $0 : nil }
+            ?? source.url(client.address)
+        target = nil
+        ownLoad = true
+        web.load(URLRequest(url: page))
+    }
+
+    /// False after a close or a suspension (the page and `web` are discarded): `open` stops at once.
+    private func stillOpen(_ web: WKWebView) async -> Bool {
+        guard stopped else { return true }
+        await discard()
+        await scrub(web)                // a cookie write that ended after the close's own discard goes too
+        return false
     }
 
     /// A drop of the proof of the page's client. Over https or the built-in route a drop changes nothing here.
     private func dropped() async {
-        guard let client, client.proofNeeded, !closed else { return }
+        guard let client, client.proofNeeded, !stopped else { return }
         await restart()
     }
 
     /// The document goes: no script of it stays alive and its store keeps nothing.
     private func discard() async {
         drops?.cancel(); drops = nil
+        proving = false
+        ownLoad = false
         if let h = hold { hold = nil; await h.client.releaseProof(h.id) }
         guard let web else { return }
         self.web = nil
         client = nil
+        await scrub(web)
+    }
+
+    /// The store of `web` keeps nothing, it shows `about:blank`, and it leaves the screen.
+    private func scrub(_ web: WKWebView) async {
+        #if DEBUG
+        await onRelease?(web)
+        #endif
         let store = web.configuration.websiteDataStore
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         web.stopLoading()
@@ -157,6 +269,17 @@ import DispatchKit
 
     private static func isBlank(_ url: URL?) -> Bool { url?.absoluteString == "about:blank" }
 
+    /// A change of the fragment only (the same document): the same URL without its fragment, and a fragment.
+    static func sameDocument(_ url: URL, _ current: URL?) -> Bool {
+        guard let current, url.fragment != nil else { return false }
+        func bare(_ u: URL) -> String {
+            var c = URLComponents(url: u, resolvingAgainstBaseURL: false)
+            c?.fragment = nil
+            return c?.string ?? u.absoluteString
+        }
+        return bare(url) == bare(current)
+    }
+
     // MARK: WKNavigationDelegate
 
     // The page did not load: the app's error state (a navigation that the policy cancelled is not a failure).
@@ -174,9 +297,25 @@ import DispatchKit
         guard let url = action.request.url else { return .cancel }
         // A web view that is being discarded loads `about:blank` only.
         guard webView === web, let client, let address else { return Self.isBlank(url) ? .allow : .cancel }
+        // The web view's own proof (security check 3, T4): only its empty document of the Mac's origin loads.
+        if proving {
+            return action.targetFrame?.isMainFrame == true && WebViewProof.isEmptyDocument(url, address: address) ? .allow : .cancel
+        }
         if client.proofNeeded, !Self.isBlank(url), await !client.proofIsGood {
             Task { [weak self] in await self?.restart() }
             return .cancel
+        }
+        // The built-in route has no proof of the client: each new document of the main frame (a reload, a navigation,
+        // a redirect) proves again in a new web view first (security check 3, T4). The page's own load and a change
+        // of the fragment keep the document.
+        if !client.proofNeeded, address.isPlainHTTP, action.targetFrame?.isMainFrame == true, !Self.isBlank(url),
+           ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) == .allow {
+            if ownLoad {
+                ownLoad = false
+            } else if action.navigationType == .reload || !Self.sameDocument(url, webView.url) {
+                Task { [weak self] in await self?.restart(target: url) }
+                return .cancel
+            }
         }
         switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
         case .allow:
@@ -191,7 +330,8 @@ import DispatchKit
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        guard webView === web, let client else { return Self.isBlank(response.response.url) ? .allow : .cancel }
+        guard webView === web, let client, let address else { return Self.isBlank(response.response.url) ? .allow : .cancel }
+        if proving { return WebViewProof.isEmptyDocument(response.response.url, address: address) ? .allow : .cancel }
         if client.proofNeeded, !Self.isBlank(response.response.url), await !client.proofIsGood {
             Task { [weak self] in await self?.restart() }
             return .cancel

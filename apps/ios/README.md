@@ -135,8 +135,14 @@ The app sends its sign-in (a cookie) with its requests. On plain `http`, the app
 address to prove that it is your Mac. The Mac proves it with a secret that only your Mac and this
 iPhone know, and the app checks the proof. Before a good proof, the app sends no sign-in to the
 address and opens no thread page from it. The app asks again at each return to the foreground, at
-each change of the network, after each connection error, and at the latest after 10 minutes. At each
-of these times, an open thread page closes its page and loads it again after a new proof.
+each change of the network, and after each connection error. "Each change of the network" means a
+change of interface, gateway or status that iOS reports. After a good proof, the app sends the
+sign-in with no new check for up to 10 minutes.
+
+An open thread page does not reload after 10 minutes. The app proves again at minute 9. The page
+reloads at a return from the background, at a change of the network, and when a proof fails. In the
+background, the app closes the thread page and forgets the proof. Before the page gets the sign-in,
+its own web view asks the address for a proof.
 
 | Address | Example | What protects the sign-in | What the app does |
 |---|---|---|---|
@@ -256,7 +262,7 @@ admin console." Then remove it there.
 2. In the Tailscale app, open **Settings › VPN On Demand** and turn it on. The iPhone then starts
    the tailnet when an app needs it.
 3. Pair Dispatch with the Tailscale address of the Mac (`http://<mac>.<tailnet>.ts.net:3456`).
-4. When the Tailscale app is off, the status line says "Tailscale is off" and shows
+4. When the Tailscale app is off, the status line says "Tailscale off" and shows
    **Open Tailscale**.
 
 ## Limits
@@ -335,20 +341,20 @@ The pairing screen:
 | `Update Dispatch on the Mac to 4.22.0 or later` | Dispatch on the Mac is older than 4.22.0: it does not name the device. | In the root folder of your Dispatch checkout on the Mac, run `./bin/dispatch update`. |
 | `The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices & access.` | "Disconnect this iPhone" got no answer from the Mac. | Remove the iPhone in that list on the Mac. |
 
-The status line and the Connection sheet (tap the status line):
+The status line and the Connection sheet (tap the status line). The status line is one short line; the sheet says more:
 
 | Text | Cause | What to do |
 |---|---|---|
 | `Connecting to <Mac>` / `Reconnecting to <Mac>` | The app opens the link. | Wait a few seconds. |
 | `No network` | The iPhone has no network. | Turn on Wi-Fi or mobile data. |
-| `Tailscale is off` | The address is a Tailscale address, and no VPN is up. | Tap **Open Tailscale** and turn it on, or use built-in Tailscale. |
+| `Tailscale off` | The address is a Tailscale address, and no VPN is up. | Tap **Open Tailscale** and turn it on, or use built-in Tailscale. |
 | `<Mac> does not answer` | The Mac is asleep, off, or not on this network. | Wake the Mac. Check the network. |
-| `Dispatch is not running on <Mac>` | The Mac answers, but nothing listens on the port. | On the Mac: `./bin/dispatch status`, then `./bin/dispatch restart`. |
-| `The Mac gave an answer that the app cannot read` | A proxy or another program answers. | Check the address. |
-| `The Mac's certificate is not trusted` | The `https` certificate is not valid for the iPhone. | Fix the certificate, or use a Tailscale address. |
-| `Another machine answers at this address` | A machine answered on plain `http`, but it could not prove that it is your Mac. The app sent no sign-in to it. The Mac gives the same answer after a revoke of this iPhone or a reset of the access. | Go to a network that you trust, and tap **Try again**. If you revoked this iPhone or reset the access, tap **Pair again**. |
-| `Update Dispatch on <Mac>` | The address has no proof route: Dispatch on the Mac is older than 4.22.0 (or another program answers). The sheet says "If this is your Mac, update Dispatch on the Mac to 4.22.0 or later." | Run `./bin/dispatch update` on the Mac. |
-| `Pair this iPhone again` | The iPhone was paired with a Dispatch older than 4.22.0. Its sign-in cannot be proven. | Tap **Pair again**, and pair with a new code. |
+| `Dispatch is not running` | The Mac answers, but nothing listens on the port. | On the Mac: `./bin/dispatch status`, then `./bin/dispatch restart`. |
+| `Unreadable answer` | A proxy or another program answers. | Check the address. |
+| `Certificate not trusted` | The `https` certificate is not valid for the iPhone. | Fix the certificate, or use a Tailscale address. |
+| `Not your Mac` | A machine answered on plain `http`, but it could not prove that it is your Mac. The app sent no sign-in to it. The Mac gives the same answer after a revoke of this iPhone or a reset of the access. | Go to a network that you trust, and tap **Try again**. If you revoked this iPhone or reset the access, tap **Pair again**. |
+| `Update Dispatch` | The address has no proof route: Dispatch on the Mac is older than 4.22.0 (or another program answers). The sheet says "If this is your Mac, update Dispatch on the Mac to 4.22.0 or later." | Run `./bin/dispatch update` on the Mac. |
+| `Pair again` | The iPhone was paired with a Dispatch older than 4.22.0. Its sign-in cannot be proven. | Tap **Pair again**, and pair with a new code. |
 
 Built-in Tailscale (the state line in the Connection sheet):
 
