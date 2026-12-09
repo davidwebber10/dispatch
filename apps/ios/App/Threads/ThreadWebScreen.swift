@@ -61,6 +61,7 @@ struct ThreadWebScreen: View {
         web.backgroundColor = Theme.Color.bg
         web.scrollView.backgroundColor = Theme.Color.bg
         web.customUserAgent = nil
+        web.allowsLinkPreview = false                   // a long press opens no preview of another site
         return web
     }
 
@@ -81,16 +82,18 @@ struct ThreadWebScreen: View {
         return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": line], for: address.url).first
     }
 
-    /// The Mac's own pages load here; any other web address opens in Safari; other schemes are refused
-    /// (but the empty and blob pages that a page makes for itself).
-    static func policy(for url: URL, address: DaemonAddress) -> Policy {
+    /// The Mac's own pages load here; any other web address opens in Safari, but only at a tap of the owner
+    /// (`.linkActivated`): a script, a redirect or a form that goes to another origin is refused. Other schemes are
+    /// refused (but the empty and blob pages that a page makes for itself).
+    static func policy(for url: URL, address: DaemonAddress, navigation: WKNavigationType) -> Policy {
+        let outside: Policy = navigation == .linkActivated ? .openInSafari : .refuse
         switch url.scheme?.lowercased() {
         case "http", "https":
-            return sameOrigin(url, address.url) ? .allow : .openInSafari
+            return sameOrigin(url, address.url) ? .allow : outside
         case "about", "blob":
             return .allow
         case "mailto", "tel", "sms":
-            return .openInSafari
+            return outside
         default:
             return .refuse
         }
@@ -138,11 +141,11 @@ private struct ThreadWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
-            switch ThreadWebScreen.policy(for: url, address: address) {
+            switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
             case .allow:
                 return .allow
             case .openInSafari:
-                // Only a tap of the owner (a main-frame navigation) leaves the app; a frame inside the page is refused.
+                // A tap of the owner (the policy) in the main frame leaves the app; a frame inside the page is refused.
                 if action.targetFrame?.isMainFrame ?? true { await UIApplication.shared.open(url) }
                 return .cancel
             case .refuse:
@@ -150,11 +153,12 @@ private struct ThreadWebView: UIViewRepresentable {
             }
         }
 
-        /// A link with target "_blank": the Mac's own page loads here, another opens in Safari.
+        /// A link with target "_blank" or `window.open`: the Mac's own page loads here; another origin opens in Safari
+        /// only at a tap (the same policy). No new web view is made.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             if let url = action.request.url {
-                switch ThreadWebScreen.policy(for: url, address: address) {
+                switch ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) {
                 case .allow: webView.load(action.request)
                 case .openInSafari: UIApplication.shared.open(url)
                 case .refuse: break
