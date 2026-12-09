@@ -1,0 +1,66 @@
+import SwiftUI
+import DispatchKit
+
+/// The line at the top of Chat: a dot and the state in words (never a spinner alone). A tap opens the Connection sheet.
+struct StatusLine: View {
+    let status: ConnectionStatus
+    let onTap: () -> Void
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack(spacing: Theme.Metric.statusDotGap) {
+            Button(action: onTap) {
+                HStack(spacing: Theme.Metric.statusDotGap) {
+                    StatusDot(status: status)
+                    Text(status.line)
+                        .themeText(Theme.Text.status)
+                        .foregroundStyle(Theme.Color.body.swiftUI)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("status-line")
+            .accessibilityHint("Shows the connection to the Mac.")
+            if status.showsOpenTailscale {
+                OpenTailscaleButton()
+            }
+        }
+    }
+}
+
+/// The dot of the status line: green when connected, amber while it connects, red when the Mac gives no answer.
+struct StatusDot: View {
+    let status: ConnectionStatus
+
+    var body: some View {
+        let (fill, halo): (UIColor, UIColor) = switch status {
+        case .connected: (Theme.Color.green, Theme.Color.greenHalo)
+        case .connecting, .reconnecting: (Theme.Color.amber, Theme.Color.amberHalo)
+        case .unreachable: (Theme.Color.red, Theme.Color.redHalo)
+        }
+        // The halo is drawn outside the dot's frame (a box-shadow in the mockup): it takes no room.
+        Circle().fill(fill.swiftUI)
+            .frame(width: Theme.Metric.statusDot, height: Theme.Metric.statusDot)
+            .background(Circle().fill(halo.swiftUI).padding(-Theme.Metric.statusDotHalo))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Opens the Tailscale app (`tailscale://`); when that fails, its App Store page.
+struct OpenTailscaleButton: View {
+    @Environment(\.openURL) private var openURL
+    static let appStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
+
+    var body: some View {
+        Button {
+            openURL(URL(string: "tailscale://")!) { accepted in if !accepted { openURL(Self.appStore) } }
+        } label: {
+            Text("Open Tailscale")
+                .themeText(Theme.Text.status)
+                .foregroundStyle(Theme.Color.accent.swiftUI)
+        }
+        .buttonStyle(.plain)
+    }
+}

@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import UserNotifications
 import Synchronization
 import DispatchKit
 
@@ -20,6 +21,23 @@ import DispatchKit
     private(set) var hasOpened = false
     let chat: ChatStore
     private(set) var client: DaemonClient?
+    /// Whether the owner allows notifications (the "Notifications" row).
+    private(set) var notificationsOn = false
+
+    /// The route of all traffic. The built-in Tailscale route is Task 32.
+    @ObservationIgnored var route: DaemonRoute = DirectRoute()
+    /// Whether a VPN is up (the Tailscale app). A test can replace it.
+    @ObservationIgnored var vpnProbe: () -> Bool = VPNProbe.isUp
+
+    var vpnUp: Bool { vpnProbe() }
+
+    /// The status line: from the link, the last check and the VPN.
+    var status: ConnectionStatus {
+        let reason = lastUnreachable.map { code in
+            address.map { classify(code, address: $0, route: route.kind, vpnUp: vpnUp) } ?? .noAnswer
+        }
+        return ConnectionStatus.from(link: link, hasOpened: hasOpened, unreachable: reason, mac: macName)
+    }
 
     @ObservationIgnored let environment: AppEnvironment
     @ObservationIgnored private let cache: ChatCache
@@ -81,6 +99,20 @@ import DispatchKit
         phase = .pairing(address: address?.url.absoluteString)
     }
 
+    /// "Disconnect this iPhone": the Mac forgets this device (`DELETE /api/access/devices/<id>`), then the phone
+    /// forgets the pairing. With no answer from the Mac the phone forgets it all the same; the Mac's Settings › Devices can remove it later.
+    func disconnectThisIPhone() async {
+        if let client, let id = facts?.deviceId {
+            _ = try? await client.call("DELETE", "/api/access/devices/\(id)")
+        }
+        await disconnect()
+    }
+
+    func refreshNotificationState() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationsOn = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+    }
+
     /// The app came back to the foreground: is the socket alive (a new one if not), and is this iPhone still paired?
     func sceneBecameActive() async {
         guard phase == .ready, let socket else { return }
@@ -139,12 +171,12 @@ import DispatchKit
 
     private func makeTransport() async throws -> HTTPTransport {
         if let t = environment.transport { return t }
-        return URLSessionTransport(configuration: .default)
+        return URLSessionTransport(configuration: try await route.configuration())
     }
 
     private func makeConnector() async throws -> SocketConnector {
         if let c = environment.connector { return c }
-        return URLSessionConnector(configuration: .default)
+        return URLSessionConnector(configuration: try await route.configuration())
     }
 
     private func startSocket(_ client: DaemonClient) async {

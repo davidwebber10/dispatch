@@ -49,6 +49,8 @@ enum Theme {
         static let markGlow = UIColor(hex: 0x6FB4C0, alpha: 0.30)
         /// The grabber of a sheet (white 20%).
         static let grabber = UIColor(white: 1, alpha: 0.20)
+        /// The shadow over a sheet (black 60%).
+        static let sheetShadow = UIColor(white: 0, alpha: 0.60)
         /// The state tile of the Connection sheet and the halo of the status dot.
         static let greenSoft = UIColor(hex: 0x3ECF6A, alpha: 0.12)
         static let greenHalo = UIColor(hex: 0x3ECF6A, alpha: 0.14)
@@ -374,6 +376,11 @@ enum Theme {
         static let statusBarHeight: CGFloat = 58
         static let sheetGrabberBottom: CGFloat = 18
         static let stateSubTop: CGFloat = 2
+        /// `.sheet` box-shadow 0 -20px 60px.
+        static let sheetShadowRadius: CGFloat = 30
+        static let sheetShadowY: CGFloat = 20
+        /// A drag down of this many points closes a sheet.
+        static let sheetCloseDrag: CGFloat = 100
 
         // Pairing (the rest of `.pair`)
         static let pairTop: CGFloat = 34
