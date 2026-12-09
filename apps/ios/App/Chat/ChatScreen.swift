@@ -24,6 +24,8 @@ struct ChatScreen: View {
             BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }
             // MARK: Notifications
             PushLayer(model: model)             // the permission sheet, presence and the DEBUG -openPush (Task 31)
+            // MARK: Settings
+            SettingsLayer(model: model)         // the Settings page over Chat and its sheets (Task 33)
         }
     }
 

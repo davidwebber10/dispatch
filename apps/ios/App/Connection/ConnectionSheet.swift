@@ -55,6 +55,23 @@ struct ConnectionSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(EdgeInsets(top: Theme.Metric.sectionLabelBottom, leading: Theme.Metric.sectionLabelH, bottom: 0, trailing: Theme.Metric.sectionLabelH))
             }
+            // MARK: Settings
+            Spacer().frame(height: Theme.Metric.sectionLabelTop)
+            list {
+                Button { model.showSettings = true } label: {
+                    HStack {
+                        Text("Settings").themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
+                        Spacer(minLength: Theme.Metric.listRowH)
+                        IconView(.caretRight, size: Theme.Metric.foldCaret).foregroundStyle(Theme.Color.dim.swiftUI)
+                    }
+                    .padding(.vertical, Theme.Metric.listRowV)
+                    .padding(.horizontal, Theme.Metric.listRowH)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
+                .accessibilityIdentifier("connection-settings")
+            }
         }
         .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,
                             bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))

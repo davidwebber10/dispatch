@@ -1,0 +1,18 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "GET /api/settings/usage-limits": { "status": 200, "body": { "warnPercent": 80, "pushOnWarn": true, "notificationText": true } },
+  "PUT /api/settings/usage-limits {\"notificationText\":false}": { "status": 200, "body": { "warnPercent": 80, "pushOnWarn": true, "notificationText": false } },
+  "PUT /api/settings/usage-limits {\"notificationText\":true}": { "status": 200, "body": { "warnPercent": 80, "pushOnWarn": true, "notificationText": true } },
+  "GET /api/push/apns": { "status": 200, "body": { "configured": true } },
+  "POST /api/push/apns/test": { "status": 200, "body": { "sent": 1, "failed": [ { "deviceId": "dev-ipad", "reason": "BadDeviceToken" } ] } },
+  "GET /api/access/devices": { "status": 200, "body": { "devices": [ { "id": "dev-scene", "name": "iPhone app", "current": true }, { "id": "dev-ipad", "name": "iPad", "current": false } ], "currentDeviceId": "dev-scene" } },
+  "DELETE /api/access/devices/dev-scene": { "status": 200, "body": { "ok": true } },
+  "DELETE /api/push/apns/devices": { "status": 204, "body": null }
+}

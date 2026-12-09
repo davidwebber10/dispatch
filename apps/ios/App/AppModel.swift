@@ -78,6 +78,8 @@ import DispatchKit
         push = PushModel.make(isScene: environment.isScene)
         push.navigator.places = self
         PushRelay.shared.attach(push)
+        // MARK: Settings
+        loadSettings()
     }
 
     /// The Chat routes go to the client of the moment (the store is made before there is one).
@@ -87,7 +89,7 @@ import DispatchKit
 
     /// The name of the Mac: the last check's, else the one kept from before, else the first label of the address.
     var macName: String {
-        facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey) ?? address?.firstLabel ?? "the Mac"
+        macNameOverride ?? facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey) ?? address?.firstLabel ?? "the Mac"
     }
 
     // MARK: Composer
@@ -214,6 +216,7 @@ import DispatchKit
         case .paired(let deviceId, let took):
             lastUnreachable = nil
             tailscaleCheck(answered: true)          // MARK: Tailscale
+            fallbackCheck(answered: true)           // MARK: Settings
             self.deviceId = deviceId
             tieTheCache(to: deviceId)
             if var f = facts, f.deviceId == deviceId { f.responseTime = took; facts = f }
@@ -223,6 +226,7 @@ import DispatchKit
         case .unreachable(let code):
             lastUnreachable = code
             tailscaleCheck(answered: false)         // MARK: Tailscale
+            fallbackCheck(answered: false)          // MARK: Settings
         case .credentialLocked:
             break                                   // not a revoke: the next foreground asks again
         }
@@ -279,6 +283,7 @@ import DispatchKit
         let client = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
         self.client = client
         clientRouteKind = kind
+        usingFallback = address != self.address     // MARK: Settings
         chatAPI.set(client)
         await check()
         guard phase == .ready, self.client === client else { return }
@@ -453,6 +458,62 @@ import DispatchKit
         guard route.kind == .tailscale else { return }
         tailscaleFailures = answered ? 0 : tailscaleFailures + 1
         if tailscaleFailures >= 2 { applyRoute() }
+    }
+
+    // MARK: Settings
+
+    nonisolated static let macNameOverrideKey = "settings.macName"
+    nonisolated static let fallbackKey = "daemon.fallbackAddress"
+    /// The Chat menu's key (Task 22): Hidden or Shown.
+    nonisolated static let toolCallsKey = "chat.toolCalls"
+
+    /// The owner's name for the Mac (Settings › Name); nil: the daemon's name.
+    private(set) var macNameOverride: String?
+    /// The second address (Settings › Fallback address), tried when the first gives no answer two times in a row.
+    private(set) var fallbackAddress: DaemonAddress?
+    /// The client talks to the fallback address now.
+    private(set) var usingFallback = false
+    /// Tool calls Hidden or Shown (the Chat menu and Settings show the same value).
+    var toolCalls: ToolCallsMode = .hidden {
+        didSet { environment.defaults.set(toolCalls.rawValue, forKey: Self.toolCallsKey) }
+    }
+    /// The Settings page is open (from the Connection sheet, or the Chat menu).
+    var showSettings = false
+    /// The address of the client of now (the fallback or the first), else the first.
+    var reachedAddress: DaemonAddress? { client?.address ?? address }
+    @ObservationIgnored private var fallbackMisses = 0
+
+    private func loadSettings() {
+        let d = environment.defaults
+        macNameOverride = d.string(forKey: Self.macNameOverrideKey).flatMap { $0.isEmpty ? nil : $0 }
+        fallbackAddress = d.string(forKey: Self.fallbackKey).flatMap(DaemonAddress.init)
+        toolCalls = d.string(forKey: Self.toolCallsKey).flatMap(ToolCallsMode.init(rawValue:)) ?? .hidden
+    }
+
+    func setMacNameOverride(_ name: String) {
+        let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        macNameOverride = t.isEmpty ? nil : t
+        environment.defaults.set(macNameOverride, forKey: Self.macNameOverrideKey)
+    }
+
+    /// Keeps the fallback address (nil: none). The caller checked it: `DaemonAddress` rules, and the plain-HTTP
+    /// question for an address that is not private. With no fallback the client goes back to the first address.
+    func setFallbackAddress(_ a: DaemonAddress?) {
+        fallbackAddress = a
+        fallbackMisses = 0
+        environment.defaults.set(a?.url.absoluteString, forKey: Self.fallbackKey)
+        if a == nil, usingFallback, let address { Task { await connect(to: address) } }
+    }
+
+    /// Two checks in a row with no answer on the direct route: the other address (the fallback, or back to the
+    /// first). The built-in Tailscale route goes to the direct route first (`tailscaleCheck`).
+    private func fallbackCheck(answered: Bool) {
+        guard let fallbackAddress, let address, route.kind == .direct, phase == .ready else { fallbackMisses = 0; return }
+        fallbackMisses = answered ? 0 : fallbackMisses + 1
+        guard fallbackMisses >= 2 else { return }
+        fallbackMisses = 0
+        let other = usingFallback ? address : fallbackAddress
+        Task { [weak self] in await self?.connect(to: other) }
     }
 
     // MARK: - Texts of the pairing screen

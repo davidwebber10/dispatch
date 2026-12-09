@@ -30,7 +30,7 @@ struct ThreadWebScreen: View {
                 .padding(.leading, Theme.Metric.topBarLeading)
                 .padding(.trailing, Theme.Metric.topBarTrailing)
                 .frame(height: Theme.Metric.topBarHeight)
-                if let address = model.address {
+                if let address = model.reachedAddress {          // MARK: Settings (the fallback address when it is in use)
                     ThreadWebView(address: address, credential: try? model.environment.credentials.read(), route: model.route,
                                   url: ThreadGroups.pageURL(address: address, sessionId: thread.project, terminalId: thread.id))
                         .accessibilityLabel(thread.label)

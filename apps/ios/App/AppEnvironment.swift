@@ -40,7 +40,8 @@ struct AppEnvironment {
               FileManager.default.fileExists(atPath: dir.path) else { return nil }
         let suite = "dispatch.scene.\(name)"
         let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        // MARK: Settings (a UI test of a restart keeps the defaults with -keepDefaults)
+        if !ProcessInfo.processInfo.arguments.contains("-keepDefaults") { defaults.removePersistentDomain(forName: suite) }
         let paired = !name.hasPrefix("pairing")
         if paired { defaults.set(sceneAddress, forKey: AppModel.addressKey) }
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")

@@ -84,6 +84,18 @@ import DispatchKit
         ticker.onFrame = { [weak self] in self?.frameTick() }
         updateInsets()
         observeStore()
+        followToolCalls()                       // MARK: Settings
+    }
+
+    // MARK: Settings
+
+    /// Tool calls Hidden or Shown (`AppModel.toolCalls`, set by Settings or the Chat menu): a new open epoch and a
+    /// new render at each change, and the mode of the last run at the first draw.
+    private func followToolCalls() {
+        if open.mode != model.toolCalls { open.setMode(model.toolCalls); render() }
+        withObservationTracking { _ = model.toolCalls } onChange: { [weak self] in
+            Task { @MainActor in self?.followToolCalls() }
+        }
     }
 
     override func viewDidLayoutSubviews() {

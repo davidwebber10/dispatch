@@ -26,3 +26,7 @@ scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
 - fold-running: screen 12, a fold of 6 steps whose last run has no result, turn running.
   With the DEBUG launch argument `-marqueeOffset -330`: screen 13 (the line held, both edges fade).
 - fold-done: screen 14, the fold of 7 steps (1 failed, +16 −4) and the reply, turn idle.
+- settings: a paired Mac ("Mac mini", Dispatch 4.22.0) with no rows, for Settings (Task 33): the text switch of
+  /api/settings/usage-limits (a PUT answers with the value it got), an APNs key, a test notification that fails for
+  one device ("iPad"), and the device list. `-open settings` opens Settings; `-sheet connection` the Connection sheet (its last row opens
+  Settings); `-keepDefaults 1` keeps the defaults of the last launch (a test of a restart).
