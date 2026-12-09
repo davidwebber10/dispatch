@@ -27,9 +27,12 @@ final class SendTranscriptTests: XCTestCase {
         return c
     }
 
+    /// A user row 1 s after the last row of the scene: the same day as the rows before it, whatever the date of the run
+    /// (a row with the real time gets a day row before it from the next day on: final review R6).
     private func userRow(_ i: Int, _ text: String, clientId: String?) -> ChatRow {
-        ChatRow(i: i, kind: .user, text: text, size: text.count, project: nil, ref: nil, media: [],
-                createdAt: Int64(Date().timeIntervalSince1970 * 1000), isError: nil, projectName: nil, clientId: clientId)
+        let last = chat?.model.chat.rows.last?.createdAt ?? 1_796_827_200_000
+        return ChatRow(i: i, kind: .user, text: text, size: text.count, project: nil, ref: nil, media: [],
+                       createdAt: last + 1000, isError: nil, projectName: nil, clientId: clientId)
     }
 
     private func cell<T: UICollectionViewCell>(_ id: String, in c: TranscriptController) -> T? {
