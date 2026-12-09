@@ -204,3 +204,20 @@ describe('EndlessStore', () => {
     expect(new EndlessStore(db).pendingReports()).toEqual(['t1']);
   });
 });
+
+// 4.22.0 plan, task 7: the clientId of a Chat send rides its first user row.
+describe('EndlessStore clientId', () => {
+  it('append keeps clientId, and a row with none has no clientId key', () => {
+    expect(store.append({ kind: 'user', text: 'x', clientId: 'c-1' }).clientId).toBe('c-1');
+    expect(store.get(0)!.clientId).toBe('c-1');
+    expect('clientId' in store.append({ kind: 'user', text: 'y' })).toBe(false);
+    expect('clientId' in store.get(1)!).toBe(false);
+  });
+
+  it('hasClientId finds a row with this id made at or after the time', () => {
+    store.append({ kind: 'user', text: 'x', clientId: 'c-1', createdAt: 1_000 });
+    expect(store.hasClientId('c-1', 1_000)).toBe(true);
+    expect(store.hasClientId('c-1', 1_001)).toBe(false);
+    expect(store.hasClientId('c-2', 0)).toBe(false);
+  });
+});

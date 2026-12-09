@@ -31,6 +31,8 @@ export interface UserInput {
   text: string; project: string | null; media: string[];
   /** The owner said this in voice mode (2026-11-28): its row carries the voice mark (`ref: 'voice'`). */
   voice?: boolean;
+  /** The client's id for this send (4.22.0): its first user row carries it. */
+  clientId?: string;
 }
 /** The `ref` of a user row that came from voice mode. A user row has no other use for `ref`. */
 export const VOICE_REF = 'voice';
@@ -324,7 +326,7 @@ export class TurnRunner {
 
   /** Log a user message; returns the index of every row it takes. */
   private logUserRows(input: UserInput): number[] {
-    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media, ...(input.voice ? { ref: VOICE_REF } : {}) }).map((m) => m.i);
+    const rows = this.d.log({ kind: 'user', text: input.text, project: input.project, media: input.media, ...(input.voice ? { ref: VOICE_REF } : {}), ...(input.clientId ? { clientId: input.clientId } : {}) }).map((m) => m.i);
     return rows.length ? rows : [this.d.store.count()];
   }
 

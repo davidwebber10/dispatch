@@ -669,6 +669,12 @@ function initializeSchema(db: Database.Database): void {
   // draws a failed call as failed. A tool server (MCP) error has no text sign, only the flag. NULL: worked.
   migrate(db, 'endless-message-error', () => db.exec(`
     ALTER TABLE endless_messages ADD COLUMN is_error INTEGER;
+  `));
+  // 4.22.0: the clientId of a Chat send (the iPhone app), on the first user row of the message. Written at
+  // insert (the table is append-only). A Retry with the same id inside 10 minutes starts no second turn.
+  migrate(db, 'endless-message-client-id', () => db.exec(`
+    ALTER TABLE endless_messages ADD COLUMN client_id TEXT;
+    CREATE INDEX IF NOT EXISTS idx_endless_messages_client_id ON endless_messages(client_id) WHERE client_id IS NOT NULL;
   `));  // A Claude terminal thread also has one transcript per subagent (<session>/subagents/*.jsonl).
   // The capture keeps a byte offset for each of them, as JSON { "<file name>": <bytes> }.
   // NULL (a row made before this column) means "not seeded": the capture then records the

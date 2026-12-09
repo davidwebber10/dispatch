@@ -3,7 +3,7 @@ import type { Router } from 'express';
 import { keyRoute, policyRouter, ownerOnlyStrict } from '../auth/route-policy.js';
 import { allowRule, chatArmRule } from '../auth/key-rules.js';
 import { LedgerError } from '../overseer/ledger-service.js';
-import { EndlessService, UserError } from '../endless/service.js';
+import { EndlessService, UserError, CLIENT_ID_RE } from '../endless/service.js';
 import { DocTimeoutError } from '../docs/service.js';
 import { setFileHeaders } from '../http/active-content.js';
 import { isSignedOutProvider } from '../endless/signed-out.js';
@@ -42,10 +42,19 @@ export function createEndlessRouter(svc: EndlessService): Router {
   });
 
   router.post('/send', ownerOnlyStrict, (req, res) => {
-    const { text, project, images, files } = req.body ?? {};
+    const { text, project, images, files, clientId } = req.body ?? {};
+    // 4.22.0: an optional clientId (the iPhone app). A Retry with the same id inside 10 minutes starts no turn.
+    if (clientId !== undefined && (typeof clientId !== 'string' || !CLIENT_ID_RE.test(clientId))) {
+      res.status(400).json({ error: 'clientId must be 1 to 64 characters: letters, digits, _ or -' });
+      return;
+    }
     try {
-      svc.send({ text: typeof text === 'string' ? text : '', project: str(project), images: Array.isArray(images) ? images : [], files: Array.isArray(files) ? files : [] });
-      res.status(202).json({ ok: true });
+      const r = svc.send({
+        text: typeof text === 'string' ? text : '', project: str(project), images: Array.isArray(images) ? images : [], files: Array.isArray(files) ? files : [],
+        ...(typeof clientId === 'string' ? { clientId } : {}),
+      });
+      if (r === 'duplicate') res.status(200).json({ ok: true, duplicate: true });
+      else res.status(202).json({ ok: true });   // D4: the first send stays 202
     } catch (err) { fail(res, err); }
   });
 

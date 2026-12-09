@@ -161,6 +161,13 @@ export interface EndlessServiceOptions {
   onTurnDone?: (t: TurnDone) => void;
 }
 
+/** The clientId of a Chat send (4.22.0, the iPhone app): 1 to 64 letters, digits, `_` or `-`. */
+export const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** A second send with the same clientId inside this window starts no turn (design 6.3). */
+export const CLIENT_ID_WINDOW_MS = 600_000;
+/** The most clientIds that the in-memory map keeps (the store answers for the rest). */
+const CLIENT_ID_MAX = 500;
+
 export class EndlessService {
   readonly store: EndlessStore;
   readonly views: ViewKeeper;
@@ -178,6 +185,8 @@ export class EndlessService {
   readonly docs: DocsService;
   private readonly timeZone: string;
   private readonly now: () => number;
+  /** The clientIds of the sends inside the window, with the time of each (CLIENT_ID_WINDOW_MS). */
+  private readonly clientIds = new Map<string, number>();
   /** 'new' until start(); 'failed' if start() threw (the chat routes then answer 503). */
   private phase: 'new' | 'ready' | 'failed' = 'new';
   private readonly usage: { turns: Usage[]; compactions: Usage[] } = { turns: [], compactions: [] };
@@ -826,7 +835,8 @@ export class EndlessService {
 
   log(input: LogInput, opts: LogOptions = {}): EndlessMessage[] {
     if (this.closed) return [];
-    const written = appendLogged({ store: this.store, views: this.views, compactor: this.compactor }, input, opts);
+    // Rows carry the service clock (the clientId window of `send` reads it). The default clock is Date.now, as before.
+    const written = appendLogged({ store: this.store, views: this.views, compactor: this.compactor }, { createdAt: this.now(), ...input }, opts);
     // The messages are committed: a failed broadcast must not hide them from the caller
     // (a report that is logged must also be delivered).
     for (const m of written) {
@@ -866,7 +876,7 @@ export class EndlessService {
   }
 
   /** `voice`: the owner said the text in voice mode. Its row carries the voice mark; nothing else differs. */
-  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean }): SendDisposition {
+  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean; clientId?: string }): SendDisposition | 'duplicate' {
     const files = body.files ?? [];
     if (!body.text.trim() && body.images.length === 0 && files.length === 0) throw new UserError('a message needs text or an attachment');
     if (body.project && !sessionsDb.getById(this.o.db, body.project)) throw new UserError(`unknown project: ${body.project}`);
@@ -880,12 +890,43 @@ export class EndlessService {
       if (!ok) throw new UserError('each file needs a media_type and base64 data');
       if (!FILE_EXT[(f as any).media_type]) throw new UserError(`unsupported file type: ${(f as any).media_type} (Chat takes PDF, TXT, MD, CSV and JSON)`);
     }
-    const media = [
-      ...body.images.map((img, k) => this.saveImage(img, k)),
-      ...files.map((f, k) => this.saveFile(f, body.images.length + k)),
-    ];
-    this.onOwnerAction?.();
-    return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}) });
+    // The checks above come first: a refused send uses up no clientId. Then a send that the daemon already took
+    // (a Retry, also one that comes while the first still waits for its row, or after a restart) starts nothing.
+    const clientId = typeof body.clientId === 'string' && body.clientId ? body.clientId : null;
+    if (clientId && !CLIENT_ID_RE.test(clientId)) throw new UserError('clientId must be 1 to 64 characters: letters, digits, _ or -');
+    if (clientId) {
+      const now = this.now();
+      this.pruneClientIds(now);
+      const seen = this.clientIds.get(clientId);
+      if (seen !== undefined && now - seen <= CLIENT_ID_WINDOW_MS) return 'duplicate';
+      if (this.store.hasClientId(clientId, now - CLIENT_ID_WINDOW_MS)) return 'duplicate';
+      this.clientIds.delete(clientId);   // a set after a delete goes to the end: the Map stays in send order
+      this.clientIds.set(clientId, now);
+      while (this.clientIds.size > CLIENT_ID_MAX) {
+        const oldest = this.clientIds.keys().next().value;
+        if (oldest === undefined) break;
+        this.clientIds.delete(oldest);
+      }
+    }
+    try {
+      const media = [
+        ...body.images.map((img, k) => this.saveImage(img, k)),
+        ...files.map((f, k) => this.saveFile(f, body.images.length + k)),
+      ];
+      this.onOwnerAction?.();
+      return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}), ...(clientId ? { clientId } : {}) });
+    } catch (err) {
+      if (clientId) this.clientIds.delete(clientId);
+      throw err;
+    }
+  }
+
+  /** Drop the clientIds older than the window (the Map keeps them in the order of their send). */
+  private pruneClientIds(now: number): void {
+    for (const [id, at] of this.clientIds) {
+      if (now - at <= CLIENT_ID_WINDOW_MS) break;
+      this.clientIds.delete(id);
+    }
   }
 
   private saveFile(f: SendFile, k: number): string {

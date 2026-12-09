@@ -9,9 +9,12 @@ import type { Line, NodeRef } from './tree.js';
 import type { ChatView } from './view.js';
 
 export type EndlessKind = 'user' | 'unii' | 'tool' | 'echo' | 'work' | 'note';
-/** `isError`: a tool result (`echo`) that failed (the tool_result's is_error). Absent: it worked, or it is no result. */
-export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string[]; createdAt: number; isError?: true }
-export interface AppendInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[]; createdAt?: number; isError?: boolean }
+/**
+ * `isError`: a tool result (`echo`) that failed (the tool_result's is_error). Absent: it worked, or it is no result.
+ * `clientId`: the id that the client gave its send (4.22.0), on the first user row of that message. Absent: none.
+ */
+export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string[]; createdAt: number; isError?: true; clientId?: string }
+export interface AppendInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[]; createdAt?: number; isError?: boolean; clientId?: string }
 export interface SearchHit { i: number; kind: EndlessKind; project: string | null; createdAt: number; snippet: string }
 export interface Page { messages: EndlessMessage[]; hasMore: boolean; hasMoreAfter: boolean }
 
@@ -19,11 +22,12 @@ export interface Page { messages: EndlessMessage[]; hasMore: boolean; hasMoreAft
 export const SNIPPET_OPEN = '\u0002';
 export const SNIPPET_CLOSE = '\u0003';
 
-interface Row { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string | null; created_at: number; is_error?: number | null }
+interface Row { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string | null; created_at: number; is_error?: number | null; client_id?: string | null }
 const toMessage = (r: Row): EndlessMessage => ({
   i: r.i, kind: r.kind, text: r.text, size: r.size, project: r.project, ref: r.ref,
   media: r.media ? (JSON.parse(r.media) as string[]) : [], createdAt: r.created_at,
   ...(r.is_error ? { isError: true as const } : {}),
+  ...(r.client_id ? { clientId: r.client_id } : {}),
 });
 
 /** Each typed word becomes a quoted prefix term, so FTS5 syntax in the query is plain text. */
@@ -65,10 +69,19 @@ export class EndlessStore {
     const createdAt = input.createdAt ?? Date.now();
     const media = input.media ?? [];
     const size = byteLength(input.text);
-    this.db.prepare('INSERT INTO endless_messages (i, kind, text, size, project, ref, media, created_at, is_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(i, input.kind, input.text, size, input.project ?? null, input.ref ?? null, media.length ? JSON.stringify(media) : null, createdAt, input.isError ? 1 : null);
+    const clientId = input.clientId ? input.clientId : null;
+    this.db.prepare('INSERT INTO endless_messages (i, kind, text, size, project, ref, media, created_at, is_error, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(i, input.kind, input.text, size, input.project ?? null, input.ref ?? null, media.length ? JSON.stringify(media) : null, createdAt, input.isError ? 1 : null, clientId);
     this.total = i + 1;
-    return { i, kind: input.kind, text: input.text, size, project: input.project ?? null, ref: input.ref ?? null, media, createdAt, ...(input.isError ? { isError: true as const } : {}) };
+    return {
+      i, kind: input.kind, text: input.text, size, project: input.project ?? null, ref: input.ref ?? null, media, createdAt,
+      ...(input.isError ? { isError: true as const } : {}), ...(clientId ? { clientId } : {}),
+    };
+  }
+
+  /** A row with this clientId made at or after `sinceMs` (a Chat send's duplicate check across a restart). */
+  hasClientId(clientId: string, sinceMs: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM endless_messages WHERE client_id = ? AND created_at >= ? LIMIT 1').get(clientId, sinceMs);
   }
 
   get(i: number): EndlessMessage | null {

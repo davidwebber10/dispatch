@@ -8,6 +8,7 @@
  * typed are not reported, so they are never spoken.
  */
 import type { EndlessService } from '../../endless/service.js';
+import type { SendDisposition } from '../../endless/turn-runner.js';
 import type { VoiceContextRaw } from '../context.js';
 import { buildVoiceContext } from '../context.js';
 import { speakable } from '../speakable.js';
@@ -64,7 +65,8 @@ export function statusForVoice(raw: ChatStatusRaw, awaiting: boolean): Record<st
 /** Chat as a voice session sees it. The voice mark is set here: only this path makes a voice row. */
 export function chatPort(svc: EndlessService): ChatPort {
   return {
-    send: (text, project) => svc.send({ text, project, images: [], voice: true }),
+    // A send with no clientId is never 'duplicate' (EndlessService.send), so the voice port keeps its three answers.
+    send: (text, project) => svc.send({ text, project, images: [], voice: true }) as SendDisposition,
     stop: () => svc.stopTurn(),
     status: () => svc.voiceStatus(),
     search: (query) => svc.voiceSearch(query),
