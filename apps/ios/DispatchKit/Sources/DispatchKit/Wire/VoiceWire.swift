@@ -37,7 +37,11 @@ public struct VoiceStatus: Decodable, Sendable, Equatable {
     public var keySet: Bool
     public var settings: JSONValue
     public var providers: [VoiceProvider]
-    public init(keySet: Bool, settings: JSONValue, providers: [VoiceProvider]) { self.keySet = keySet; self.settings = settings; self.providers = providers }
+    /// The daemon ends a silent session after this many seconds (the line of an idle end).
+    public var idleEndSeconds: Int?
+    public init(keySet: Bool, settings: JSONValue, providers: [VoiceProvider], idleEndSeconds: Int? = nil) {
+        self.keySet = keySet; self.settings = settings; self.providers = providers; self.idleEndSeconds = idleEndSeconds
+    }
 }
 
 /// `POST /api/voice/session` (201). A WebRTC provider answers `sdp`; a pipeline provider answers `transport: "ws"` and no `sdp`.
