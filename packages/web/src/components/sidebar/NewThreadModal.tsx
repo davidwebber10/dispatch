@@ -3,6 +3,7 @@ import { SignIn, WarningCircle } from '@phosphor-icons/react';
 import { Modal } from '../common/Modal';
 import { Spinner } from '../common/Spinner';
 import { SearchSelect } from '../common/SearchSelect';
+import { Button } from '../ui';
 import { HarnessStrip } from '../common/HarnessStrip';
 import { ClaudeLogin } from '../endless/ClaudeLogin';
 import { CodexLogin } from '../settings/CodexLogin';
@@ -739,10 +740,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
             return (
               <div data-testid="account-signin" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
                 <span style={rowHint}>"{picked.label}" is not signed in. Dispatch opens a “Sign in — {spec.label}” thread for it.</span>
-                <button type="button" disabled={signingIn} onClick={() => void signIn(spec.provider!, { id: picked.id, label: picked.label })}
-                  style={{ ...control, alignSelf: 'flex-start', height: m ? 36 : 30, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, cursor: signingIn ? 'default' : 'pointer' }}>
-                  <SignIn size={14} />Sign in to {picked.label}
-                </button>
+                <Button variant="secondary" size={m ? 'md' : 'sm'} icon={<SignIn size={14} />} loading={signingIn}
+                  style={{ alignSelf: 'flex-start' }} onClick={() => void signIn(spec.provider!, { id: picked.id, label: picked.label })}>
+                  Sign in to {picked.label}
+                </Button>
               </div>
             );
           })()}
