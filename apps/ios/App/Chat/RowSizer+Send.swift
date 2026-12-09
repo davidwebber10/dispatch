@@ -11,6 +11,17 @@ extension Theme.Metric {
     static let outboxButtonHeight: CGFloat = 30
     static let outboxButtonGap: CGFloat = 18
     static let outboxButtonPaddingH: CGFloat = 12
+    /// The smallest area that a button under a bubble takes a touch in (Apple's 44 pt), whatever its look.
+    static let outboxButtonHitSide: CGFloat = 44
+}
+
+/// A button under a bubble: 30 pt to the eye, and a touch area of at least 44 x 44 pt around its centre.
+final class OutboxButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let side = Theme.Metric.outboxButtonHitSide
+        let dx = min(0, (bounds.width - side) / 2), dy = min(0, (bounds.height - side) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+    }
 }
 
 extension Theme.Text {

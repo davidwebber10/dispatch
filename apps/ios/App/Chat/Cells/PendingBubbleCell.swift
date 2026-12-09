@@ -7,8 +7,8 @@ import DispatchKit
 /// again and Discard. The app never sends it again by itself.
 final class PendingBubbleCell: UserBubbleCell {
     private let status = UILabel()
-    private let retry = UIButton(type: .system)
-    private let discard = UIButton(type: .system)
+    private let retry = OutboxButton(type: .system)
+    private let discard = OutboxButton(type: .system)
     private var statusLayout: SendStatusLayout?
 
     private(set) var send: SendRow?

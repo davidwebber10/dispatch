@@ -51,6 +51,8 @@ import DispatchKit
     @ObservationIgnored private let cache: ChatCache
     @ObservationIgnored private let draftDelay: Duration
     @ObservationIgnored private var draftTask: Task<Void, Never>?
+    /// True from the tap on Send until the send's Outbox file is on the disk: the saved draft keeps the text until then.
+    @ObservationIgnored private var draftHeld = false
     @ObservationIgnored private var sending = false
     /// The sends (Task 26): a message goes here, never to `api.send` directly.
     @ObservationIgnored let outbox: Outbox
@@ -86,6 +88,7 @@ import DispatchKit
     func saveDraft() {
         draftTask?.cancel()
         draftTask = nil
+        guard !draftHeld else { return }
         cache.set(Self.draftKey, text.isEmpty ? nil : text)
     }
 
@@ -240,9 +243,11 @@ import DispatchKit
     /// The send (Task 26): the box clears and the bubble shows in the same run of the main actor (text only: no await
     /// before `enqueue`), with the light haptic; then the request. A failure stays on the bubble ("Not sent", Retry,
     /// Discard): the text does not come back to the box, and the app does not send it again by itself.
+    /// The saved draft keeps the text until the send's file is on the disk: an app killed after the tap loses nothing.
     private func send(text t: String, raw: String) async {
         let proj = project
         let items = attachments
+        draftHeld = true
         setText("")
         project = nil
         attachments = []
@@ -258,6 +263,9 @@ import DispatchKit
         }
         let p = outbox.enqueue(body, projectName: proj?.name)
         onEnqueued?()
+        await outbox.written()
+        draftHeld = false
+        saveDraft()                                         // the box as it is now (empty, or what the owner typed since)
         await outbox.deliver(p.clientId)
     }
 

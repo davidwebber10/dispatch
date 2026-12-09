@@ -179,6 +179,21 @@ final class SendTranscriptTests: XCTestCase {
         XCTAssertEqual(model.outbox.pending.first?.state, .unknownResult)                // an earlier launch: not confirmed
         XCTAssertTrue(transport.bodies.isEmpty)                                    // only the owner's tap sends it
     }
+
+    // MARK: - Review E11 (d): Retry and Discard take a touch of at least 44 x 44 pt
+
+    func testRetryAndDiscardHaveAHitAreaOf44Points() throws {
+        let chatCell = PendingBubbleCell(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
+        chatCell.show(SendRow(PendingSend(clientId: "c1", body: SendBody(text: "hi", project: nil, images: [], files: [], clientId: "c1"),
+                                          state: .unknownResult, createdAt: Date())))
+        chatCell.layoutIfNeeded()
+        for id in ["send-retry", "send-discard"] {
+            let b = try XCTUnwrap(chatCell.contentView.subviews.first { $0.accessibilityIdentifier == id })
+            XCTAssertLessThan(b.frame.height, 44)                                           // the look stays: 30 pt
+            let above = CGPoint(x: b.frame.midX, y: b.frame.minY - 6)                       // 6 pt above it, inside the cell
+            XCTAssertTrue(chatCell.contentView.hitTest(above, with: nil) === b, "\(id) takes no touch 6 pt above it")
+        }
+    }
 }
 
 /// An API with no network.

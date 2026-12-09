@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// The text of the composer: a `UITextView` that grows from 1 line to `Theme.Metric.composerMaxLines`
 /// lines and then scrolls, with the placeholder "Message". A key press does no more than the text view's
@@ -66,6 +67,8 @@ struct GrowingTextView: UIViewRepresentable {
 /// The text view of the composer, with its placeholder and the paste of images and files.
 final class ComposerTextView: UITextView {
     var onPasteItems: (@MainActor ([NSItemProvider]) -> Void)?
+    /// The general pasteboard (a test gives its own).
+    var pasteboard = UIPasteboard.general
     private let placeholder = UILabel()
 
     static var font: UIFont { Theme.Text.composerText.font() }
@@ -112,8 +115,7 @@ final class ComposerTextView: UITextView {
     static let pasteTypes = ["public.image", "com.adobe.pdf", "public.json", "public.comma-separated-values-text", "net.daringfireball.markdown", "public.file-url"]
 
     private var pasteHasItems: Bool {
-        let p = UIPasteboard.general
-        return p.hasImages || p.contains(pasteboardTypes: Self.pasteTypes)
+        pasteboard.hasImages || pasteboard.contains(pasteboardTypes: Self.pasteTypes)
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -121,9 +123,13 @@ final class ComposerTextView: UITextView {
         return super.canPerformAction(action, withSender: sender)
     }
 
+    /// Images and files become attachments; a text of the same paste goes into the box (both are kept).
     override func paste(_ sender: Any?) {
         if let onPasteItems, pasteHasItems {
-            onPasteItems(UIPasteboard.general.itemProviders)
+            onPasteItems(pasteboard.itemProviders)
+            // Plain text items only: the path of a pasted file or the address of a pasted image is not the owner's text.
+            let text = pasteboard.items.compactMap { $0[UTType.utf8PlainText.identifier] as? String }.joined(separator: "\n")
+            if !text.isEmpty { insertText(text) }
             return
         }
         super.paste(sender)

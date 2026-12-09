@@ -390,4 +390,25 @@ final class TestClock: Sendable {
         let again = outbox(api: SendFakeAPI())
         #expect(again.retryNeedsConfirmation(p.clientId))
     }
+
+    // MARK: - Review E11
+
+    /// P4 of review E. Two taps on Retry in one run of the loop (two Tasks): one more request, not two.
+    @Test func retryTappedTwiceSendsOneRequest() async {
+        let api = SendFakeAPI(send: [.failure(URLError(.timedOut))]);  let o = outbox(api: api)
+        let p = o.enqueue(body("hi"));  await o.deliver(p.clientId)
+        #expect(api.sent.count == 1)
+        async let a: Void = o.retry(p.clientId)
+        async let b: Void = o.retry(p.clientId)
+        _ = await (a, b)
+        #expect(api.sent.count == 2, "first send + one retry; got \(api.sent.count) requests")
+    }
+
+    /// The file of a send is on the disk when `written()` returns.
+    @Test func theFileIsOnTheDiskWhenWrittenReturns() async {
+        let o = outbox(api: NeverAPI())
+        let p = o.enqueue(body("hi"))
+        await o.written()
+        #expect(files == ["\(p.clientId).json"])
+    }
 }

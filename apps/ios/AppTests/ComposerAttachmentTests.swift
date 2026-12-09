@@ -85,4 +85,19 @@ final class ComposerAttachmentTests: XCTestCase {
         XCTAssertEqual(Pickers.fileVerdict(name: "a.zip", type: .zip, size: 10), .refuse(AttachmentRules.wrongTypeText))
         XCTAssertEqual(Pickers.fileVerdict(name: "e.txt", type: .plainText, size: 0), .refuse(AttachmentRules.emptyText))
     }
+
+    // MARK: - Review E11 (c): a paste of an image and a text keeps both
+
+    func testAPasteOfAnImageAndATextKeepsBoth() {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.items = [["public.png": png], ["public.utf8-plain-text": "look at this"]]
+        let v = ComposerTextView()
+        v.pasteboard = board
+        var pasted: [NSItemProvider] = []
+        v.onPasteItems = { pasted = $0 }
+        v.paste(nil)
+        XCTAssertFalse(pasted.isEmpty, "the image was not attached")
+        XCTAssertEqual(v.text, "look at this", "the text of the paste was dropped")
+    }
 }

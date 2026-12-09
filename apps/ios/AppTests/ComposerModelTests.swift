@@ -115,4 +115,27 @@ final class ComposerModelTests: XCTestCase {
         m.text = "no project";  await m.submit()
         XCTAssertNil(api.sent.last?.project)
     }
+
+    // MARK: - Review E11 (b): the Outbox file exists before the draft is cleared
+
+    /// A kill after the tap loses no text: while the saved draft has no text, the send's file is on the disk.
+    func testTheOutboxFileExistsBeforeTheDraftIsCleared() async throws {
+        let cache = try ChatCache(url: cacheURL)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true)
+        let outbox = Outbox(api: NeverAPI(), folder: folder, hasClientId: { true })
+        let chat = ChatStore(api: api, cache: cache)
+        let m = ComposerModel(chat: chat, api: api, cache: cache, outbox: outbox)
+        m.text = "deploy the build";  m.saveDraft()
+        m.add(data: Data("a,b".utf8), name: "t.csv", mediaType: "text/csv")      // an attachment: the body is made off the main thread
+        let send = Task { await m.submit() }
+        var seen: (draft: String?, files: [String])?
+        for _ in 0..<2000 {
+            let draft = cache.value(ComposerModel.draftKey)
+            if draft == nil { seen = (draft, (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []); break }
+            await Task.yield()
+        }
+        await send.value
+        XCTAssertNotNil(seen, "the draft was never cleared")
+        XCTAssertEqual(seen?.files.count, 1, "the draft was cleared before the send's file was on the disk")
+    }
 }

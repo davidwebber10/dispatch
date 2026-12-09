@@ -122,9 +122,10 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         await task.value
     }
 
-    /// The same body with the same `clientId`. The row shows "sending" at once.
+    /// The same body with the same `clientId`. The row shows "sending" at once. A Retry of a send that is sending
+    /// (a second tap while the first request runs) does nothing.
     public func retry(_ clientId: String) async {
-        guard let k = index(clientId) else { return }
+        guard let k = index(clientId), pending[k].state != .sending else { return }
         pending[k].state = .sending
         await deliver(clientId)
     }
@@ -195,6 +196,11 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     public nonisolated static func continuousSeconds() -> TimeInterval {
         let c = (ContinuousClock.now - origin).components
         return TimeInterval(c.seconds) + TimeInterval(c.attoseconds) * 1e-18
+    }
+
+    /// Returns when the files of the sends so far are on the disk (the composer clears the saved draft then).
+    public func written() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in OutboxDisk.queue.async { c.resume() } }
     }
 
     /// A revoke or a new pairing: no send stays.

@@ -6,7 +6,7 @@ import DispatchKit
 final class TurnErrorCell: TranscriptCell {
     private let box = UIView()
     private let label = UILabel()
-    private let retry = UIButton(type: .system)
+    private let retry = OutboxButton(type: .system)
     private var errorLayout: TurnErrorLayout?
     var onRetry: (() -> Void)?
 
