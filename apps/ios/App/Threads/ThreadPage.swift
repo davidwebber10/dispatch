@@ -78,8 +78,8 @@ import DispatchKit
     func start() async { await restart() }
 
     /// "Try again": a fresh page, which proves again in its new web view. The client's proof is dropped only when it
-    /// is not good (its wait after a failure ends): a good one is not asked again (the daemon allows 10 proofs a
-    /// minute from one address).
+    /// is not good (its wait after a failure ends): a good one is not asked again (the daemon allows 30 proofs a
+    /// minute from one caller).
     func tryAgain() async {
         if let client = source.connection()?.client, await !client.proofIsGood { await client.forgetProof() }
         guard !stopped else { return }
@@ -89,6 +89,13 @@ import DispatchKit
     /// The model's client changed (a route or an address change): a fresh page with the new client.
     func clientChanged() async {
         guard source.connection()?.client !== client || web == nil else { return }
+        await restart()
+    }
+
+    /// A change of the network path (security check 4, F3). Plain http on the built-in route has no proof of the client
+    /// (so no drop event): the page starts again (its web view proves first). The direct route has the drop event.
+    func networkChanged() async {
+        guard let client, !client.proofNeeded, client.address.isPlainHTTP, !stopped else { return }
         await restart()
     }
 
@@ -218,10 +225,11 @@ import DispatchKit
         web.load(URLRequest(url: page))
     }
 
-    /// False after a close or a suspension (the page and `web` are discarded): `open` stops at once.
+    /// False after a close or a suspension, and when `web` is not the page's web view any more (a suspend and a resume
+    /// during a wait discarded it; security check 4, F5): `open` stops at once and goes on only with its own web view.
     private func stillOpen(_ web: WKWebView) async -> Bool {
-        guard stopped else { return true }
-        await discard()
+        if !stopped, self.web === web { return true }
+        if self.web === web { await discard() }
         await scrub(web)                // a cookie write that ended after the close's own discard goes too
         return false
     }

@@ -312,6 +312,44 @@ final class ThreadPageTests: XCTestCase {
         }
     }
 
+    /// Security check 4, F5: a suspension and a resume while the web view proves the address. The old `open` ends with
+    /// nothing; exactly one web view lives, and it holds the cookie only after its own proof.
+    func testASuspendAndAResumeDuringTheWebViewsProof() async throws {
+        for delay in [0, 790, 798, 802, 806, 810, 815, 820, 830, 850] {
+            try await suspendAndResume(after: delay)
+        }
+    }
+
+    private func suspendAndResume(after delay: Int) async throws {
+        let s = try await server(.good)
+        let c = try await client(s)
+        _ = try await c.cookieValue()                                       // the client's proof is good
+        s.setProve(.slow)
+        let p = page({ c })
+        var made: [WKWebView] = []
+        p.onWebView = { made.append($0) }
+        let proofs = s.proofs.count
+        let t = Task { await p.start() }
+        await wait(step: .milliseconds(1)) { s.proofs.count > proofs }      // the web view's proof left
+        if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }   // around its answer (800 ms)
+        await p.suspend()
+        await p.resume()
+        await t.value
+        await loaded(p, s)
+        try? await Task.sleep(for: .milliseconds(1000))
+        let live = try XCTUnwrap(p.web)
+        XCTAssertEqual(made.count, 2, "\(delay) ms: web views made: \(made.count)")
+        for w in made where w !== live {
+            let left = await accessCookies(w)
+            XCTAssertTrue(left.isEmpty, "\(delay) ms: the discarded web view holds the cookie")
+            XCTAssertNil(w.superview, "\(delay) ms: the discarded web view is still on screen")
+            let url = w.url?.absoluteString
+            XCTAssertTrue(url == nil || url == "about:blank", "\(delay) ms: the discarded web view holds \(url ?? "")")
+        }
+        XCTAssertEqual(p.cookieWrites.filter { $0 == ObjectIdentifier(live) }.count, 1)
+        XCTAssertGreaterThanOrEqual(s.proofs.count - proofs, 2, "\(delay) ms: the new web view did not make its own proof")
+    }
+
     // MARK: - Point 5
 
     /// An http redirect of the page to another host is cancelled: the other host gets no request.

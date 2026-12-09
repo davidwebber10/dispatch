@@ -6,11 +6,12 @@ import DispatchKit
 /// A small HTTP server on 127.0.0.1 for the thread page's tests: the machine at the Mac's address. It answers
 /// `POST /api/access/prove` with a correct proof of `cookie` (`.good`), a wrong proof (`.junk`), or another bad answer
 /// (security check 3, T4: text that is not JSON, a 404, a redirect, no answer, 2 MB, or a correct proof only for a
-/// request with no `Origin` header, which is `URLSession`'s and not the web view's), serves an HTML page
+/// request with no `Origin` header, which is `URLSession`'s and not the web view's; or a correct proof after 800 ms,
+/// `.slow`), serves an HTML page
 /// whose script sets `document.title`, changes `location.hash` each 50 ms and calls `fetch('/api/whoami')`, and
 /// records each request with its `Cookie` header. Each answer closes its connection.
 final class HostileServer: Sendable {
-    enum Prove: Sendable { case good, junk, garbage, notFound, redirect, silent, huge, goodWithoutOrigin }
+    enum Prove: Sendable { case good, junk, garbage, notFound, redirect, silent, huge, goodWithoutOrigin, slow }
     struct Request: Sendable { let method: String; let path: String; let cookie: String?; var origin: String? = nil }
 
     static let page = """
@@ -101,7 +102,10 @@ final class HostileServer: Sendable {
             }
             let (status, type, text, extra) = answer(method, path, Data(body), origin: headers["origin"], state: state, cookie: cookie)
             let reply = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(text.utf8.count)\r\n\(extra)Connection: close\r\n\r\n\(text)"
-            conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            let slow = method == "POST" && path == AddressProof.path && state.prove.withLock({ $0 }) == .slow
+            DispatchQueue.global().asyncAfter(deadline: .now() + (slow ? 0.8 : 0)) {
+                conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            }
         }
     }
 
@@ -117,7 +121,7 @@ final class HostileServer: Sendable {
             case .huge:
                 return ("200 OK", "application/json", #"{"proof":""# + String(repeating: "a", count: 2 * 1024 * 1024) + #""}"#, "")
             case .goodWithoutOrigin where origin != nil: return wrong
-            case .silent, .good, .goodWithoutOrigin: break
+            case .silent, .good, .goodWithoutOrigin, .slow: break
             }
             guard let b = try? JSONDecoder().decode(B.self, from: body), let proof = AddressProof.proofHex(cookieValue: cookie, nonce: b.nonce) else {
                 return wrong

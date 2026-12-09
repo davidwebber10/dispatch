@@ -97,6 +97,31 @@ final class WebViewProofTests: XCTestCase {
         XCTAssertEqual(s.proofs.count, 1, "fragment changes proved again")
     }
 
+    /// Security check 4, F3: on the built-in route a change of the network path starts the open page again: the old
+    /// document goes, and a machine that does not prove gets no request with the cookie.
+    func testAPathChangeOnTheBuiltInRouteChecksTheDocumentAgain() async throws {
+        let s = try await server(.good)
+        let c = try await client(s, route: .tailscale)
+        let (p, watch) = page(c, webProxy: Self.deadProxy)
+        let m = AppModel(environment: try XCTUnwrap(AppEnvironment.scene(named: "chat")))
+        m.register(p)
+        await m.pathChanged(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en0:wifi"], gateways: ["192.168.1.1:0"]))
+        await p.start()
+        await wait { await self.title(p.web) == "hostile" }
+        let old = try XCTUnwrap(p.web, "the page did not load")
+        s.setProve(.junk)                                            // another network: another machine at the address
+        let mark = s.requests.count
+        await m.pathChanged(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en0:wifi"], gateways: ["10.0.0.1:0"]))
+        await wait { p.load.problem != nil }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(p.web === old, "the old document stays after a path change")
+        XCTAssertTrue(old.url == nil || old.url?.absoluteString == "about:blank", "the old web view holds \(old.url?.absoluteString ?? "")")
+        let late = Array(s.requests.dropFirst(mark))
+        XCTAssertFalse(late.contains { $0.cookie != nil }, "a request with the cookie after the path change: \(late.map(\.path))")
+        XCTAssertNotNil(p.load.problem, "no error state")
+        XCTAssertEqual(watch.made.count, 2)
+    }
+
     func testTheDirectRouteProvesTwoTimesBeforeTheCookie() async throws {
         let s = try await server(.good)
         let c = try await client(s, route: .direct)

@@ -13,6 +13,19 @@ public protocol DaemonRoute: Sendable {
     func proxy() async -> ProxyConfiguration?
 }
 
+/// The loopback SOCKS5 proxy of the built-in Tailscale node.
+public enum DaemonProxy {
+    /// The proxy at `ip`:`port` with the node's credential (user `tsnet`). No failover (security check 4, F7b): a
+    /// proxy that does not answer never turns into a direct connection. Nil for a loopback with no address or port.
+    public static func socks(ip: String?, port: Int?, credential: String) -> ProxyConfiguration? {
+        guard let ip, let port, let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return nil }
+        var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: NWEndpoint.Host(ip), port: p))
+        proxy.applyCredential(username: "tsnet", password: credential)
+        proxy.allowFailover = false
+        return proxy
+    }
+}
+
 /// Straight to the address (the LAN, the Tailscale app's VPN, or a public HTTPS name).
 public struct DirectRoute: DaemonRoute {
     public init() {}

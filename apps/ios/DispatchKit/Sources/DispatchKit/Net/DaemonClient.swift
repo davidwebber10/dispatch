@@ -33,13 +33,13 @@ public actor DaemonClient {
     private let proof: ProofGate
 
     public init(address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport, appVersion: String,
-                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init()) {
+                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init(), proofActive: Bool = true) {
         self.address = address
         self.credentials = credentials
         self.route = route
         self.transport = transport
         self.userAgent = DispatchKit.userAgent(version: appVersion)
-        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions)
+        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions, active: proofActive)
     }
 
     /// A request with the headers of the app but no cookie. The query items are sorted by name.
@@ -81,6 +81,9 @@ public actor DaemonClient {
     /// Drops the proof (a foreground, a change of the network path): the next request proves again.
     public func forgetProof() async { await proof.forget() }
 
+    /// The app's state for the gate (security check 4, F1): not active, each request that needs a proof proves first.
+    public func setProofActive(_ active: Bool) async { await proof.setActive(active) }
+
     /// Keeps the proof good while the handle is held (an open thread page): the gate renews it before its end.
     public func holdProof() async -> UUID { await proof.hold() }
 
@@ -101,14 +104,14 @@ public actor DaemonClient {
         return try decode(data, path)
     }
 
-    /// Throws `.http` for a status of 400 or more.
-    public func call(_ method: String, _ path: String, body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+    /// Throws `.http` for a status of 400 or more. `limit`: the most bytes of the body; nil: no limit.
+    public func call(_ method: String, _ path: String, body: Data? = nil, limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
         var r = try await request(method, path)
         if let body {
             r.httpBody = body
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        return try await perform(r)
+        return try await perform(r, limit: limit)
     }
 
     /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from

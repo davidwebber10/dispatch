@@ -45,10 +45,13 @@ public actor ScriptedTailscaleNode: TailscaleNodeDriver {
     }
 }
 
+#if DEBUG
 /// The route of a scene in the built-in Tailscale state: its kind only (a scene's transport answers from files).
+/// DEBUG only (security check 4, F7c): a Release build has no route of the kind `.tailscale` that goes direct.
 public struct StandInTailscaleRoute: DaemonRoute {
     public init() {}
     public var kind: RouteKind { .tailscale }
     public func configuration() async throws -> URLSessionConfiguration { try await DirectRoute().configuration() }
     public func proxy() async -> ProxyConfiguration? { nil }
 }
+#endif

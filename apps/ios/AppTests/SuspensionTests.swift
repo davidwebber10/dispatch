@@ -147,6 +147,57 @@ final class SuspensionTests: XCTestCase {
         provedFirst(s, after: mark, "the Reply")
     }
 
+    /// Security check 4, F1, the reviewer's sequence: a glance at the app (the ping gets no pong), the background, the
+    /// socket's reconnect time (fake: 1/100), then another network where another machine holds the address. The Reply
+    /// sends no cookie to it; against the Mac it makes exactly one proof, then the send.
+    func testAReplyAfterTheSocketsReconnectTimeInTheBackground() async throws {
+        for hostile in [true, false] {
+            let (m, s) = try await model()
+            m.socketSleep = { try? await Task.sleep(for: $0 / 100) }
+            await m.start()
+            await m.scenePhaseChanged(.active).value
+            await m.scenePhaseChanged(.inactive).value
+            await m.scenePhaseChanged(.background, tasks: FakeBackgroundTasks()).value
+            try await Task.sleep(for: .milliseconds(500))                 // 50 s of the socket's time: the glance's work ends
+            let quiet = s.requests.count
+            try await Task.sleep(for: .milliseconds(500))                 // 50 s more: nothing by itself in the background
+            XCTAssertEqual(s.requests.count, quiet, "requests in the background: \(s.requests.dropFirst(quiet).map(\.path))")
+            if hostile { s.setProve(.junk) }
+            let mark = s.requests.count
+            let made = await m.replyHandler()
+            _ = await try XCTUnwrap(made).reply("Ship it")
+            try await Task.sleep(for: .milliseconds(300))
+            let late = Array(s.requests.dropFirst(mark))
+            if hostile {
+                XCTAssertFalse(late.contains { $0.cookie != nil }, "a cookie went to another machine: \(late.map(\.path))")
+            } else {
+                XCTAssertEqual(late.map(\.path), [AddressProof.path, "/api/endless/send"], "the Reply against the Mac")
+                XCTAssertNil(late.first?.cookie)
+            }
+        }
+    }
+
+    /// A launch in the background (a Reply or a push wakes a process that never was active): the gate is not active.
+    func testALaunchInTheBackgroundStartsNotActive() async throws {
+        let s = try await HostileServer(prove: .good, cookie: FixtureTransport.sceneCookie)
+        servers.append(s)
+        var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
+        env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("suspend-\(UUID().uuidString).sqlite")
+        env.transport = nil
+        env.connector = SilentConnector()
+        env.defaults.set("http://\(s.host):\(s.port)", forKey: AppModel.addressKey)
+        let m = AppModel(environment: env, active: false)
+        m.makeTailscale = { nil }
+        await m.start()
+        try await Task.sleep(for: .milliseconds(300))
+        let mark = s.requests.count
+        for _ in 0..<2 {
+            let made = await m.replyHandler()
+            _ = await try XCTUnwrap(made).reply("Ship it")
+        }
+        XCTAssertEqual(s.requests.dropFirst(mark).map(\.path), [AddressProof.path, "/api/endless/send", AddressProof.path, "/api/endless/send"])
+    }
+
     /// A launch in the background for a Reply (no client yet): its own client proves the address first.
     func testAReplyOfALaunchInTheBackgroundProvesFirst() async throws {
         let (m, s) = try await model()

@@ -285,11 +285,9 @@ actor TailscaleRoute: DaemonRoute, TailscaleNodeDriver {
     }
 
     private nonisolated static func socks(_ loop: TailscaleNode.LoopbackConfig) throws -> ProxyConfiguration {
-        guard let ip = loop.ip, let port = loop.port, let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+        guard let proxy = DaemonProxy.socks(ip: loop.ip, port: loop.port.map { Int($0) }, credential: loop.proxyCredential) else {
             throw URLError(.cannotConnectToHost)
         }
-        let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: NWEndpoint.Host(ip), port: p))
-        proxy.applyCredential(username: "tsnet", password: loop.proxyCredential)
         return proxy
     }
 }

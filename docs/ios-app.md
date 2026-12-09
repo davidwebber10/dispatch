@@ -74,8 +74,8 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
 
 1. On the Mac, open Dispatch in the browser.
 2. Open **Settings › Devices & access**.
-3. Check the field **Address the phone will use**. Use built-in Tailscale (section 7) or an https
-   address. Plain http works on a home network that you trust, with the limits below. A plain
+3. Check the field **Address the phone will use**. Use built-in Tailscale (section 7, after the
+   first pairing) or an https address. Plain http works on a home network that you trust, with the limits below. A plain
    `http` address is your Tailscale address `http://<mac>.<tailnet>.ts.net:3456`, a Wi-Fi address
    `http://192.168…`, or a `.local` name.
 4. Click **Make a code**. A code `XXXX-XXXX` and a QR code show. The code works one time, for
@@ -85,7 +85,10 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
    tap **Connect**.
 7. Chat opens. The top line shows the name of the Mac with a green dot.
 
-Do the first pairing at home, or with built-in Tailscale or an `https` address. The first pairing
+The first pairing cannot use built-in Tailscale: the node starts only after a pairing. Do the first
+pairing at home, or with an `https` address. Away from home, turn on the Tailscale app's VPN for the
+first pairing (its traffic is encrypted). After the pairing, turn on **Built-in Tailscale** in the
+app (section 7). Then the Tailscale app's VPN is not necessary. The first pairing
 has no proof, because the iPhone has no secret yet. On plain `http`, the pairing code goes in clear
 to the machine that answers at the address. On a network that you do not trust, that machine can use
 the code on your Mac within 5 minutes. It then becomes a device of the owner on your Mac. It can
@@ -171,6 +174,7 @@ open on a screen (the iPhone or a browser).
 ## 7. Built-in Tailscale (optional)
 
 With built-in Tailscale the app joins your tailnet by itself. The Tailscale app is not necessary.
+Turn it on after the first pairing (section 5). The node starts only after a pairing.
 
 1. Run `scripts/build-tailscale.sh`. It takes about one minute. It ends with exit 0.
 2. Run `scripts/install.sh`. It prints `Generate the project (built-in Tailscale: true).`
@@ -249,7 +253,7 @@ The simulator cannot do these. Do each list one time on the iPhone.
 9. Close the app, wait one minute, and open it again. Chat connects with no new sign-in, and the
    **Route** row says "Built-in Tailscale".
 
-**Thread page and built-in Tailscale (4 steps).**
+**Thread page and built-in Tailscale (5 steps).**
 
 1. Turn the Tailscale app's VPN off and turn Wi-Fi off. Use built-in Tailscale with the Mac's
    Tailscale address. Open a thread. It must load and show live output.
@@ -259,6 +263,8 @@ The simulator cannot do these. Do each list one time on the iPhone.
    your Mac".
 4. On plain http at home, open a thread and turn Wi-Fi off. The page must show the error state. Turn
    Wi-Fi on. The page must load again.
+5. Leave the app for 1 minute, change the network (Wi-Fi off), and answer a notification with Reply.
+   The reply must arrive.
 
 **The scroll budget.** With the iPhone connected and unlocked, from `apps/ios`:
 
