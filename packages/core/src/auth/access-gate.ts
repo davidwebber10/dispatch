@@ -235,8 +235,10 @@ const LOGIN_MAX_BUCKETS = 1000;
  * POST /api/access/prove for the whole daemon (security review 2, C2): a loopback caller (a tunnel on this Mac)
  * gets one bucket per X-Forwarded-For value, so a caller on this Mac can name a new client per request. This
  * window bounds the total, whatever the headers say. The phone makes one proof per address check.
+ * The bound is high on purpose (100 a second): one proof costs about 0.15 ms, so this is a guard of the CPU,
+ * and a low bound would let any caller that reaches the port block the proofs of the owner's phone.
  */
-export const PROVE_GLOBAL_MAX = 120;
+export const PROVE_GLOBAL_MAX = 6000;
 
 /** The sign-in failure count for each caller (a bucket: the peer, or the peer and the proxy's view of the client). */
 export interface LoginLimiter {

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { createAccessGate } from './access-gate.js';
+import { createAccessGate, PROVE_GLOBAL_MAX } from './access-gate.js';
 import { createAccessConfig } from './known-hosts.js';
 import { createTokenSource, deviceCookieValue, rotateAccessToken } from './access-token.js';
 import { createDeviceStore, type DeviceStore } from './devices.js';
@@ -136,17 +136,17 @@ describe('POST /api/access/prove', () => {
     expect((await prove(b.app, { deviceId: id, nonce: NONCE })).status).toBe(200);
   });
 
-  test('security review 2, C2: a loopback caller that changes X-Forwarded-For meets one daemon-wide limit of 120 a minute', async () => {
+  test('security review 2, C2: a loopback caller that changes X-Forwarded-For meets one daemon-wide limit (PROVE_GLOBAL_MAX a minute)', async () => {
     let t = 5_000_000;
     const b = build(undefined, () => t);
     const id = device(b);
     peer = '127.0.0.1';
     const codes: number[] = [];
-    for (let i = 0; i < 130; i++) {
+    for (let i = 0; i < PROVE_GLOBAL_MAX + 10; i++) {
       codes.push((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', `10.0.${i >> 8}.${i & 255}`)).status);
     }
-    expect(codes.filter((c) => c === 200)).toHaveLength(120);
-    expect(codes.slice(120)).toEqual(Array(10).fill(429));
+    expect(codes.filter((c) => c === 200)).toHaveLength(PROVE_GLOBAL_MAX);
+    expect(codes.slice(PROVE_GLOBAL_MAX)).toEqual(Array(10).fill(429));
     // Another peer too: the limit is the daemon's, not the caller's.
     peer = '192.168.1.30';
     const other = await prove(b.app, { deviceId: id, nonce: NONCE });
