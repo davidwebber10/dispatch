@@ -67,8 +67,9 @@ struct PairingView: View {
     }
 
     private var hint: some View {
-        let last = Text("Add a device").foregroundStyle(Theme.Color.text.swiftUI)
-        return Text("Settings › Devices › \(last)")
+        let path = AppModel.pairingCodePath
+        let last = Text(path[path.count - 1]).foregroundStyle(Theme.Color.text.swiftUI)
+        return Text("\(path.dropLast().joined(separator: " › ")) › \(last)")
             .foregroundStyle(Theme.Color.sec.swiftUI)
             .themeText(Theme.Text.pairHint)
     }

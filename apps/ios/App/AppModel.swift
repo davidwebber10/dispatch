@@ -209,7 +209,9 @@ import DispatchKit
 
     /// The line of the pairing screen after a Disconnect that the Mac did not answer.
     private(set) var disconnectNotice: String?
-    static let disconnectNoAnswerText = "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices."
+    static let disconnectNoAnswerText = "The Mac did not answer. Remove this iPhone on the Mac: Dispatch › Settings › Devices & access."
+    /// Where Dispatch on the Mac makes a pairing code: the web client's Settings section and its button.
+    static let pairingCodePath = ["Settings", "Devices & access", "Make a code"]
 
     func refreshNotificationState() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()

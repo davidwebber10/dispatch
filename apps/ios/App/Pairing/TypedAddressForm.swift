@@ -44,7 +44,7 @@ struct TypedAddressForm: View {
                 .focused($focus, equals: .code)
                 .submitLabel(.go)
                 .onSubmit(connect)
-            Text("Settings › Devices › Add a device on the Mac shows the code.")
+            Text("On the Mac: \(AppModel.pairingCodePath.joined(separator: " › ")).")
                 .themeText(Theme.Text.meta)
                 .foregroundStyle(Theme.Color.dim.swiftUI)
                 .padding(.top, Theme.Metric.sectionLabelBottom)
