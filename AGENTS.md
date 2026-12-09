@@ -81,6 +81,19 @@ those to the user rather than guessing.
   write the output to a file, then read the file. If a run that you did not start is alive, wait.
   Never kill a process that you did not start.
 
+## Harness-neutral features
+
+Build every feature on a core abstraction, never against one harness (Claude Code, Codex, Grok,
+OpenCode, Antigravity, the next one).
+
+- Core defines one interface for the feature. Each harness supplies an adapter behind it, with a
+  capability flag for each thing it can or cannot do (example: `SubagentSupport` in
+  `packages/core/src/structured/shared/subagents.ts`, with `subagents`, `stop` and `message`).
+- A harness that does not support the feature says so through its flag. It does not fake it.
+- The web reads only the interface and the flags. Do not write `type === 'claude-code'` or a
+  similar harness test in a view. Show or hide each control from its flag alone.
+- A new harness gets the feature by adding its adapter. No view changes.
+
 ## Useful commands
 
 ```bash
