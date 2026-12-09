@@ -4,6 +4,7 @@ import { useVoiceSession, voiceEngine, voiceProblem, VOICE_PING_MS } from './use
 import { resetVoiceForTest, loadVoice } from './store';
 import { dispatchServerEvent } from '../../plugins/sdk';
 import type { VoiceTargetRef } from '../../api/voice';
+import { DUCK_GAIN } from './pipeline';
 
 // A pipeline provider (Cartesia, ElevenLabs, Deepgram): the audio goes through the daemon over a WebSocket.
 
@@ -35,6 +36,8 @@ let processors: { onaudioprocess: ((e: unknown) => void) | null; connect: Return
 let worklet: { addModule: ReturnType<typeof vi.fn> } | undefined;
 let workletNodes: { port: { onmessage: ((e: { data: Float32Array }) => void) | null }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[];
 let oscillators: number;
+/** Every gain the audio graph made, with the targets set on it (setTargetAtTime). */
+let gains: { gain: { value: number; targets: number[] } }[];
 
 function makeContext() {
   return class {
@@ -46,7 +49,11 @@ function makeContext() {
     resume = vi.fn().mockResolvedValue(undefined);
     createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
     createAnalyser() { return { fftSize: 0, frequencyBinCount: 32, getByteFrequencyData() {}, connect: vi.fn() }; }
-    createGain() { return { gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: vi.fn((n: unknown) => n), disconnect: vi.fn() }; }
+    createGain() {
+      const g = { gain: { value: 1, targets: [] as number[], setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, cancelScheduledValues() {}, setTargetAtTime(v: number) { g.gain.targets.push(v); } }, connect: vi.fn((n: unknown) => n), disconnect: vi.fn() };
+      gains.push(g);
+      return g;
+    }
     createOscillator() { oscillators += 1; return { type: '', frequency: { value: 0, setValueAtTime() {} }, connect: (n: unknown) => n, start() {}, stop() {} }; }
     createScriptProcessor() { const p = { onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() }; processors.push(p); return p; }
     createBuffer(_c: number, length: number, rate: number) { const data = new Float32Array(length); return { duration: length / rate, getChannelData: () => data }; }
@@ -84,7 +91,7 @@ const pipelineStatus = (over: { cartesia?: string; keyStates?: Record<string, st
 
 beforeEach(() => {
   FakeWS.made = [];
-  sources = []; processors = []; workletNodes = []; worklet = undefined; oscillators = 0;
+  sources = []; processors = []; workletNodes = []; worklet = undefined; oscillators = 0; gains = [];
   calls = [];
   answers = {
     'GET /api/voice/status': pipelineStatus(),
@@ -242,6 +249,21 @@ describe('pipeline voice: the voice', () => {
     act(() => { ws().message(pcm(2400)); ws().message(pcm(2400)); });
     act(() => { ws().message(JSON.stringify({ type: 'clear' })); });
     expect(sources.every((s) => s.stopped)).toBe(true);
+  });
+
+  it('"duck" plays the voice quietly while the owner may be speaking; "unduck" and "clear" bring it back', async () => {
+    await started();
+    act(() => { ws().open(); });
+    act(() => { ws().message(pcm(2400)); });
+    const ducked = () => gains.filter((g) => g.gain.targets.includes(DUCK_GAIN));
+    act(() => { ws().message(JSON.stringify({ type: 'duck' })); });
+    expect(ducked()).toHaveLength(1);
+    const voice = ducked()[0];
+    act(() => { ws().message(JSON.stringify({ type: 'unduck' })); });
+    expect(voice.gain.targets.slice(-1)).toEqual([1]);
+    expect(sources[0].stopped).toBe(false);
+    act(() => { ws().message(JSON.stringify({ type: 'duck' })); ws().message(JSON.stringify({ type: 'clear' })); });
+    expect(voice.gain.targets.slice(-1)).toEqual([1]);
   });
 
   it('interrupt posts interrupt and stops the voice here at once', async () => {

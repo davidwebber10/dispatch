@@ -37,7 +37,7 @@ const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 let stt: FakeStt; let mind: FakeMind; let c: PipelineControl; let got: VoiceEvent[]; let sent: (Buffer | string)[];
 beforeEach(() => {
   stt = new FakeStt(); mind = new FakeMind(); tts.said = []; tts.aborted = 0;
-  c = new PipelineControl({ stt, mind, tts, voice: 'aura-2-thalia-en', speakFallbackMs: 50 });
+  c = new PipelineControl({ stt, mind, tts, voice: 'aura-2-thalia-en', speakFallbackMs: 50, unduckMs: 50 });
   got = []; sent = [];
   c.on((e) => got.push(e));
   c.attach({ send: (d) => { sent.push(d); } });
@@ -64,7 +64,7 @@ describe('PipelineControl: speech-to-text, the mind and speech as one VoiceContr
     expect(sent.filter((d) => Buffer.isBuffer(d)).length).toBe(6);
     // The mind can end its text before the first audio plays: the order of these two groups is free.
     expect(types().slice(0, 4)).toEqual(['ready', 'user_speech:true', 'user_speech:false', 'user_transcript']);
-    expect(types().slice(4).sort()).toEqual(['assistant_speech:true', 'assistant_transcript', 'usage']);
+    expect(types().slice(4).sort()).toEqual(['assistant_speech:true', 'assistant_text', 'assistant_text', 'assistant_transcript', 'usage']);
     c.played();
     expect(types().slice(-1)).toEqual(['assistant_speech:false']);
   });
@@ -79,14 +79,80 @@ describe('PipelineControl: speech-to-text, the mind and speech as one VoiceContr
     expect(types().slice(-1)).toEqual(['assistant_speech:false']);
   });
 
-  it('barge-in: the owner speaking stops the speech, clears the browser queue and interrupts the mind', async () => {
+  it('barge-in while the mind thinks (no voice yet): the owner speaking interrupts the mind at once', async () => {
     stt.emit({ type: 'final', text: 'tell me a long story' });
-    mind.emit({ type: 'text', delta: 'Once upon a time. ' });
-    await tick(3);
     stt.emit({ type: 'speech', on: true });
-    expect(sent).toContainEqual(JSON.stringify({ type: 'clear' }));
     expect(mind.interrupts).toBe(1);
-    expect(types()).toContain('assistant_speech:false');
+    expect(sent).toContainEqual(JSON.stringify({ type: 'clear' }));
+  });
+
+  describe('barge-in over the voice: duck at once, then decide on the words (no self-interrupt)', () => {
+    const control = (d: Buffer | string) => typeof d === 'string' ? JSON.parse(d).type : 'pcm';
+    async function voiceSpeaks(text = 'Once upon a time there was a thread. ') {
+      stt.emit({ type: 'final', text: 'tell me a long story' });
+      mind.emit({ type: 'text', delta: text });
+      await tick(3);
+      expect(types()).toContain('assistant_speech:true');
+      sent.length = 0;
+    }
+
+    it('sound over the voice ducks it; nothing stops yet', async () => {
+      await voiceSpeaks();
+      stt.emit({ type: 'speech', on: true });
+      expect(sent.map(control)).toEqual(['duck']);
+      expect(mind.interrupts).toBe(0);
+    });
+
+    it("the owner's real words then stop the voice and go to the mind next", async () => {
+      await voiceSpeaks();
+      stt.emit({ type: 'speech', on: true });
+      stt.emit({ type: 'speech', on: false });
+      stt.emit({ type: 'final', text: 'actually check the build log instead' });
+      expect(sent.map(control)).toContain('clear');
+      expect(mind.interrupts).toBe(1);
+      expect(got.filter((e) => e.type === 'user_transcript')).toHaveLength(2);
+      mind.emit({ type: 'turn_end', text: '', usage: { input: 0, cachedInput: 0, output: 0 } });
+      await tick();
+      expect(mind.sent.slice(-1)).toEqual(['actually check the build log instead']);
+    });
+
+    it("the voice's own echo: the voice goes on at full volume, and the words reach nobody", async () => {
+      await voiceSpeaks();
+      stt.emit({ type: 'speech', on: true });
+      stt.emit({ type: 'speech', on: false });
+      stt.emit({ type: 'final', text: 'once upon a time there was a thread' });
+      expect(sent.filter((d) => typeof d === 'string').map(control)).toEqual(['duck', 'unduck']);
+      expect(mind.interrupts).toBe(0);
+      expect(got.filter((e) => e.type === 'user_transcript')).toHaveLength(1);
+      expect(mind.sent).toEqual(['tell me a long story']);
+    });
+
+    it('a filler ("uh-huh") over the voice: the voice goes on; the words are heard but start no reply', async () => {
+      await voiceSpeaks();
+      stt.emit({ type: 'speech', on: true });
+      stt.emit({ type: 'speech', on: false });
+      stt.emit({ type: 'final', text: 'Uh-huh.' });
+      expect(sent.filter((d) => typeof d === 'string').map(control)).toEqual(['duck', 'unduck']);
+      expect(mind.interrupts).toBe(0);
+      expect(got.filter((e) => e.type === 'user_transcript').map((e) => (e as { text: string }).text)).toEqual(['tell me a long story', 'Uh-huh.']);
+      mind.emit({ type: 'turn_end', text: '', usage: { input: 0, cachedInput: 0, output: 0 } });
+      await tick();
+      expect(mind.sent).toEqual(['tell me a long story']);
+    });
+
+    it('sound with no words (a cough, a door): the voice comes back after a moment', async () => {
+      await voiceSpeaks();
+      stt.emit({ type: 'speech', on: true });
+      stt.emit({ type: 'speech', on: false });
+      await tick(80);
+      expect(sent.filter((d) => typeof d === 'string').map(control)).toEqual(['duck', 'unduck']);
+      expect(mind.interrupts).toBe(0);
+    });
+
+    it('the words of each sentence are given to the engine as the voice speaks them', async () => {
+      await voiceSpeaks('Hello there. ');
+      expect(got).toContainEqual({ type: 'assistant_text', delta: 'Hello there.' });
+    });
   });
 
   it('interrupt() does the same, for a tap', async () => {

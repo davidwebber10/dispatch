@@ -9,7 +9,9 @@ import { MicEncoder, PcmPlayer, PCM_RATE } from './pcm';
  *   browser -> daemon  binary: PCM16LE mono 24 kHz, 40 ms frames. Nothing while muted.
  *                      text:   { type: 'played' } each time the voice queue becomes empty.
  *   daemon -> browser  binary: PCM16LE mono 24 kHz, the voice.
- *                      text:   { type: 'clear' } stop the voice now; { type: 'error', message }.
+ *                      text:   { type: 'clear' } stop the voice now; { type: 'error', message };
+ *                              { type: 'duck' } the owner may be speaking over the voice: play it quietly
+ *                              until the words decide; { type: 'unduck' } it was an echo or a filler.
  *
  * The AudioContext comes from the tap (the iOS rule). In the "voice" chunk.
  */
@@ -36,6 +38,8 @@ export interface PipelineOptions {
 }
 
 const WORKLET = 'dispatch-voice-mic';
+/** The voice's volume while the owner may be speaking over it (a duck), against 1 for full. */
+export const DUCK_GAIN = 0.2;
 
 export function openPipeline(o: PipelineOptions): Pipeline {
   const { ctx } = o;
@@ -48,8 +52,14 @@ export function openPipeline(o: PipelineOptions): Pipeline {
   // The voice: chunk after chunk into a gain, with an analyser beside it for the waveform.
   let analyser: AnalyserNode | null = null;
   let player: PcmPlayer | null = null;
+  let gain: GainNode | null = null;
+  // A short ramp, so the change of volume does not click.
+  const volume = (v: number) => {
+    if (!gain) return;
+    try { gain.gain.cancelScheduledValues(ctx.currentTime); gain.gain.setTargetAtTime(v, ctx.currentTime, 0.02); } catch { gain.gain.value = v; }
+  };
   try {
-    const gain = ctx.createGain();
+    gain = ctx.createGain();
     gain.connect(ctx.destination);
     try { analyser = ctx.createAnalyser(); analyser.fftSize = 1024; gain.connect(analyser); } catch { analyser = null; }
     player = new PcmPlayer(ctx, gain, o.rate ?? PCM_RATE, () => { if (!closed) sendText({ type: 'played' }); });
@@ -65,7 +75,9 @@ export function openPipeline(o: PipelineOptions): Pipeline {
     if (typeof d !== 'string') return;
     let msg: { type?: unknown; message?: unknown };
     try { msg = JSON.parse(d); } catch { return; }
-    if (msg?.type === 'clear') player?.clear();
+    if (msg?.type === 'clear') { player?.clear(); volume(1); }
+    else if (msg?.type === 'duck') volume(DUCK_GAIN);
+    else if (msg?.type === 'unduck') volume(1);
     else if (msg?.type === 'error') o.onError(typeof msg.message === 'string' ? msg.message : null);
   };
   ws.onclose = () => { if (!closed) { closed = true; teardownAudio(); o.onLost(); } };
@@ -122,7 +134,7 @@ export function openPipeline(o: PipelineOptions): Pipeline {
 
   return {
     analyser,
-    silence(ms) { quietUntil = Date.now() + ms; player?.clear(); },
+    silence(ms) { quietUntil = Date.now() + ms; player?.clear(); volume(1); },
     close() {
       if (closed) return;
       closed = true;

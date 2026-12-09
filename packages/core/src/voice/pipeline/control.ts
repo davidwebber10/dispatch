@@ -8,8 +8,11 @@
  * speech edges and words, the voice's speech edges and words, tool calls, usage, closed. So the one
  * engine (the policy table, echo then go, the spoken yes, the lookups, the Narrator) works unchanged.
  *
- *  - Barge-in: the owner starts to speak while the voice speaks or the mind answers: the speech
- *    stops, the browser drops its queue ({type:'clear'}), the mind stops its turn.
+ *  - Barge-in: the owner starts to speak while the mind answers and the voice is silent: the mind
+ *    stops its turn. Over the voice, sound alone does not stop it (it can be the voice's own echo, a
+ *    cough, an "uh-huh"): the browser ducks the voice at once ({type:'duck'}), and the words decide.
+ *    The owner's real words stop the speech, drop the browser's queue ({type:'clear'}) and stop the
+ *    mind. The voice's own echo or a filler brings the voice back ({type:'unduck'}) and starts nothing.
  *  - The end of the voice's speech is the browser's "played" note, or the length of the audio.
  *  - say(): a message of the engine (a lookup answer, a thread event) waits until the mind is free
  *    and the owner is quiet, and goes to the mind marked as a system message.
@@ -20,6 +23,7 @@ import type { SttStream } from './stt.js';
 import type { MindEvent } from './mind.js';
 import type { Tts } from './speech.js';
 import { SentenceSplitter, forSpeech } from './splitter.js';
+import { EchoGuard, isFiller } from '../echo.js';
 
 export interface MindLike {
   readonly busy: boolean;
@@ -46,7 +50,12 @@ export interface PipelineControlOptions {
   voice: string;
   /** Added to the audio length before the speech counts as over with no "played" note. */
   speakFallbackMs?: number;
+  /** Sound over the voice that brings no words in this long after it ends: the voice comes back. */
+  unduckMs?: number;
 }
+
+/** Owner sound over the voice with no words after it: the voice comes back after this long. */
+const UNDUCK_MS = 2500;
 
 export class PipelineControl implements VoiceControl {
   private readonly listeners: ((e: VoiceEvent) => void)[] = [];
@@ -63,6 +72,11 @@ export class PipelineControl implements VoiceControl {
   private settleWaiters: (() => void)[] = [];
   private speakTimer: NodeJS.Timeout | null = null;
   private closed = false;
+  /** The voice's own speech heard back through the microphone (echo.ts). */
+  private readonly guard = new EchoGuard();
+  /** Owner sound came over the voice: the browser plays it quietly until the words decide. */
+  private ducked = false;
+  private unduckTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly o: PipelineControlOptions) {
     o.stt.on((e) => {
@@ -110,23 +124,56 @@ export class PipelineControl implements VoiceControl {
     if (this.speakTimer) { clearTimeout(this.speakTimer); this.speakTimer = null; }
     if (this.speaking === on) return;
     this.speaking = on;
+    this.guard.voice(on, Date.now());
     this.emit({ type: 'assistant_speech', speaking: on });
     if (!on) this.flush();
   }
 
   private onSpeech(on: boolean): void {
+    this.guard.owner(on, Date.now());
     this.userSpeaking = on;
     this.emit({ type: 'user_speech', speaking: on });
-    // Barge-in: the owner's speech cuts the voice off, as the Realtime provider's interrupt_response does.
-    if (on && (this.speaking || this.o.mind.busy || this.speech)) this.interrupt();
-    if (!on) this.flush();
+    if (on) {
+      this.clearUnduck();
+      // Over the voice: duck, and let the words decide. The voice silent while the mind answers: stop it now.
+      if (this.speaking) this.duck();
+      else if (this.o.mind.busy || this.speech) this.interrupt();
+    } else {
+      if (this.ducked) this.unduckTimer = setTimeout(() => this.unduck(), this.o.unduckMs ?? UNDUCK_MS);
+      this.flush();
+    }
+  }
+
+  private duck(): void {
+    if (!this.ducked) { this.ducked = true; this.send(JSON.stringify({ type: 'duck' })); }
+  }
+
+  private clearUnduck(): void {
+    if (this.unduckTimer) { clearTimeout(this.unduckTimer); this.unduckTimer = null; }
+  }
+
+  private unduck(): void {
+    this.clearUnduck();
+    if (this.ducked) { this.ducked = false; this.send(JSON.stringify({ type: 'unduck' })); }
   }
 
   private onWords(text: string): void {
+    // The voice's own speech, heard back: it is nobody's words. The voice goes on.
+    if (this.guard.isEcho(text, Date.now())) { this.unduck(); for (const w of this.settleWaiters.splice(0)) w(); return; }
+    // "Uh-huh" over the voice: heard (the engine may read it), but it stops nothing and starts no reply.
+    if (this.guard.overVoice && isFiller(text)) {
+      this.unduck();
+      this.emit({ type: 'user_transcript', text });
+      for (const w of this.settleWaiters.splice(0)) w();
+      return;
+    }
+    // Real words over the voice: now it stops.
+    const cut = this.ducked;
+    if (cut) { this.ducked = false; this.clearUnduck(); this.interrupt(); }
     this.emit({ type: 'user_transcript', text });
     for (const w of this.settleWaiters.splice(0)) w();
     // New words while the mind still answers: that answer stops, the new words go next.
-    if (this.o.mind.busy) { this.o.mind.interrupt(); this.stopSpeech(); }
+    if (!cut && this.o.mind.busy) { this.o.mind.interrupt(); this.stopSpeech(); }
     this.waitingWords.push(text);
     this.flush();
   }
@@ -171,6 +218,8 @@ export class PipelineControl implements VoiceControl {
   private speak(sentence: string): void {
     const text = forSpeech(sentence);
     if (!text) return;
+    this.guard.heardVoice(`${text} `, Date.now());
+    this.emit({ type: 'assistant_text', delta: text });
     if (!this.speech) this.speech = { chain: Promise.resolve(), abort: new AbortController(), audioMs: 0, firstAt: null, done: false };
     const sp = this.speech;
     this.usage.ttsChars = (this.usage.ttsChars ?? 0) + text.length;
@@ -194,6 +243,9 @@ export class PipelineControl implements VoiceControl {
     this.speech = null;
     this.splitter = new SentenceSplitter();
     if (sp) sp.abort.abort();
+    // A clear also ends a duck in the browser: the next speech plays at full volume.
+    this.ducked = false;
+    this.clearUnduck();
     this.send(JSON.stringify({ type: 'clear' }));
     this.setSpeaking(false);
   }
@@ -242,6 +294,7 @@ export class PipelineControl implements VoiceControl {
 
   async close(): Promise<VoiceUsage> {
     if (this.speakTimer) clearTimeout(this.speakTimer);
+    this.clearUnduck();
     for (const w of this.settleWaiters.splice(0)) w();
     const usage = this.snapshot();
     if (this.closed) return usage;
