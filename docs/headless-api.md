@@ -776,6 +776,15 @@ value answers `400`. The app sends the `deviceId` of its register answer.
 - The same `clientId` again inside 10 minutes (a daemon restart included) starts no turn and answers
   `200 {"ok":true,"duplicate":true}`.
 
+### The newer page of Chat (capability `chat-after-page`)
+
+`GET /api/endless/messages?after=<i>[&limit=<n>][&project=<id>]`: the rows with an index above `i`,
+oldest first. `limit`: 1 to 200, default 50. `project`: only the rows of that project.
+Answer: `{"messages":[…],"hasMore":<a row at or below i exists>,"hasMoreAfter":<more rows after this page>}`.
+A view that opened a window with `around=<i>` reads the newer pages with `after=` (the index of the
+last row it has) until `hasMoreAfter` is `false`. Without `after`, `around` or `before` the answer is
+the newest page.
+
 ### The `notify` thread tool
 
 A thread tells the owner one short thing: the tool `notify`, input `{"text":"…"}`. Its route:
@@ -785,9 +794,16 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
   credential and no sign of the web page is refused.
 - The text: 1 to 500 characters after the daemon makes it one clean line (line breaks, control
   characters and direction marks become one space). Else `400 {"error":"bad_text","message":"text must be 1 to 500 characters."}`.
-- Limit: 6 notices for one thread in a rolling hour, the thread's Inbox notifications included. The seventh answers
-  `429 {"error":"rate_limited","message":"This thread sent 6 notices in the last hour. That is the limit. Try again later."}`.
-  An unknown thread answers `404 {"error":"not_found","message":"thread not found"}`.
+- Limit: 6 for one thread in a rolling hour, its notices and its Inbox notifications together (one
+  counter). The seventh notice answers
+  `429 {"error":"rate_limited","message":"This thread sent 6 notices in the last hour. That is the limit. Try again later."}`,
+  and a seventh Inbox item is saved but rings nothing. A refused notice counts nothing.
+- The daemon-wide limit: 60 notifications in a rolling hour, notices and Inbox notifications of every
+  thread and plugin together. Over it a notice answers
+  `429 {"error":"rate_limited","message":"Dispatch sent 60 notifications in the last hour. That is the limit. Try again later."}`
+  and does not use a place of the thread's own limit. The limits are kept in memory: a restart starts
+  them again.
+- An unknown thread answers `404 {"error":"not_found","message":"thread not found"}`.
 - `200 {"ok":true}`: one notification, title `<project> · <thread label>` (the daemon sets it; a thread
   cannot), body the text, kind `notify`, group `thread:<terminalId>`; and one line in Chat's log, which
   starts no Chat turn. The tool's result text is `Sent.` or the refusal's message.
@@ -799,11 +815,49 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
 `GET`/`PUT /api/settings/usage-limits` has `notificationText` (a boolean, default `true`). `PUT
 {"notificationText":false}` turns the text off: a Chat reply then says `Chat replied` and a notice
 says `Sent you a notice`, and a new Inbox item says `New item`. Each other notification keeps its text. Any value that is not a boolean
-answers `400 {"error":"notificationText must be a boolean"}`.
+answers `400 {"error":"notificationText must be a boolean"}`. With the text on, the text passes through
+Apple's push servers and the browser's push servers.
 
 The same route has two switches for browsers: `browserChatReplies` and `browserInboxItems` (booleans,
 default `true`). Off: Web Push subscriptions (a browser, the installed web app) get no Chat reply, or no
 new Inbox item. The iPhone app (APNs) still gets both, and thread bells and notices still reach every
 browser. Any value that is not a boolean answers `400 {"error":"browserChatReplies must be a boolean"}`
-(or `browserInboxItems`). The owner only: a key gets `403`. With the text on, the text passes through
-Apple's push servers and the browser's push servers.
+(or `browserInboxItems`). The owner only: a key gets `403`.
+
+## 15. Accounts of Grok and Antigravity (4.22.0)
+
+Owner only (a key gets `403`). An account id `cli` is the CLI's own login on the computer.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/accounts` | | Every account of `claude`, `codex`, `grok` and `agy`, with `defaults` and `addable` (the providers that take a new account). An added Grok account has `signedIn`. An added Antigravity account has `signedIn` once a check answered (the check runs after the answer, at most one time in 30 seconds for an account). `threadCount`: the threads pinned to the account. No token. |
+| `POST /api/accounts/:provider` | `{"label":"…"}` | `201 {"id","label"}`: a new account folder, not signed in yet. Only a provider in `addable` (`codex`, `grok`, and `agy` except under privilege separation or the business profile); else `404 {"error":"unknown provider"}`. |
+| `PATCH /api/accounts/:provider/:id` | `{"label":"…"}` | The new account list. `404` for an unknown account. |
+| `PUT /api/accounts/:provider/default` | `{"id":"…"}` | The defaults. |
+| `DELETE /api/accounts/:provider/:id` | | `{unpinned, kept?}`: the threads pinned to it use the default at their next start. For Antigravity, `kept: {dir, count}` names the folder that keeps what its threads wrote in the account's home. |
+
+Grok sign-in: there is no route of its own. The client makes a shell thread with
+`config: {"signIn":"grok","accountId":"<id>"}` (`POST /api/sessions/:id/terminals`); it runs `grok login`
+with that account's environment, so the login lands in the account's folder. A Grok thread of the
+account starts with `GROK_AUTH_PATH` set to that account's `auth.json` and `GROK_HOME` set to a
+folder of the account (the CLI's own config, plugins, memory and sessions, without its login).
+
+Antigravity sign-in of an added account (the Google link and a code; strictly the owner's, even the read):
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /api/accounts/agy/:id/login` | | The sign-in session: `{id, status, url, error, createdAt, accountId}`; `url` is the Google link once `status` is `awaiting_code`. |
+| `POST /api/accounts/agy/:id/login/code` | `{"code":"…","id":"<session id>"}` (`id` optional) | The session. A session that does not wait for a code: `400 {"error":"This sign-in ended. Start it again."}`. |
+| `GET /api/accounts/agy/:id/login` | | `{"session": …}`, or `{"session": null}`. |
+| `DELETE /api/accounts/agy/:id/login` | | `204`. |
+
+The four answer `cli` with `400` (the CLI login signs in under Settings → Setup), an unknown id `404`,
+and `501` when this daemon cannot sign Antigravity accounts in.
+
+Usage: `GET /api/usage-limits/summary` (and the `usage-limits` event) has one entry for each account of
+each tool: `{provider, accountId, label, plan?, asOf, windows, groups?}`. `groups`
+(`[{name, window, usedPercent, resetsAt}]`) is for an Antigravity account with more than one model
+group. Grok has no usage figure. `POST /api/usage-limits/refresh` takes `{"harness":"<terminal type>"}`
+to read only that tool's accounts (an unknown one: `400 {"error":"unknown harness"}`).
+`GET /api/usage-limits?terminalId=<id>` answers `{provider, accountId, supported, snapshot, paused}`
+for that thread's account.
