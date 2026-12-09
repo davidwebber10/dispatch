@@ -14,7 +14,7 @@ import * as terminalsDb from '../db/terminals.js';
 import { EndlessStore, type EndlessMessage, type Page } from './store.js';
 import { ViewKeeper } from './view-keeper.js';
 import { Compactor } from './compactor.js';
-import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition } from './turn-runner.js';
+import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition, type TurnDone } from './turn-runner.js';
 import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -157,6 +157,8 @@ export interface EndlessServiceOptions {
   pendingPermission?: (terminalId: string) => PendingPrompt | null;
   /** The daemon's ledger service: Chat acts as a project's overseer through it. */
   ledger?: LedgerService;
+  /** Each Chat turn has ended (TurnRunner `onTurnDone`): the "Chat replied" notification (design 6.2 rule 1). */
+  onTurnDone?: (t: TurnDone) => void;
 }
 
 export class EndlessService {
@@ -439,6 +441,7 @@ export class EndlessService {
       },
       harness: () => this.harness(),
       onTurnEnded: (t) => this.noteTurnEnded(t),
+      onTurnDone: o.onTurnDone,
       codex: o.codexManager ? {
         manager: o.codexManager,
         spawn: (t) => {

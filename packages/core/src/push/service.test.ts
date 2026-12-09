@@ -335,6 +335,59 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect([...map.keys()]).toEqual(['fresh']);
   });
 
+  // ── 4.22.0 plan, task 6: "Chat replied" ──
+  it('Chat replied: title Chat, the first 140 characters, kind chat with the row number', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 7, text: `Line one\n\n${'a'.repeat(200)}` } });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps.alert).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}` });
+    expect(p.aps).toMatchObject({ 'thread-id': 'chat', category: 'CHAT_REPLY' });
+    expect(p.dispatch).toEqual({ kind: 'chat', i: 7, url: '/chat' });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, url: '/chat' });
+  });
+
+  it('Chat replied clips on code points, never inside an emoji', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: '\u{1F600}'.repeat(150) } });
+    const body: string = JSON.parse(apnsSent[0].payload).aps.alert.body;
+    expect(Array.from(body)).toHaveLength(140);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(body)).toBe(false);   // no half of an emoji
+  });
+
+  it('a failed turn says "Chat stopped with an error"', async () => {
+    await push.notifyChat({ stopped: false, error: 'boom', reply: null });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps.alert).toEqual({ title: 'Chat', body: 'Chat stopped with an error' });
+    expect(p.dispatch).toEqual({ kind: 'chat', url: '/chat' });
+    expect(apnsSent[0].payload).not.toContain('boom');
+    expect(webSent[0]).not.toContain('boom');
+    // A failure after a reply still says the failure, with the row of the reply.
+    apnsSent = [];
+    await push.notifyChat({ stopped: false, error: 'boom', reply: { i: 4, text: 'partial' } });
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { alert: { body: 'Chat stopped with an error' } }, dispatch: { i: 4 } });
+  });
+
+  it('a stopped turn, and a turn with no reply and no error, send nothing', async () => {
+    await push.notifyChat({ stopped: true, reply: { i: 1, text: 'hi' } });
+    await push.notifyChat({ stopped: true, error: 'killed', reply: null });
+    await push.notifyChat({ stopped: false, reply: null });
+    expect(webSent).toEqual([]); expect(apnsSent).toEqual([]);
+  });
+
+  it('a reply of white space only sends nothing', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: ' \n\t ' } });
+    expect(webSent).toEqual([]); expect(apnsSent).toEqual([]);
+  });
+
+  it('one device with Chat in the foreground silences each device for 90 seconds', async () => {
+    vi.useFakeTimers();
+    push.setPresence('mac', true, null, 'chat');
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: 'hi' } });
+    expect(webSent).toHaveLength(0); expect(apnsSent).toHaveLength(0);
+    vi.advanceTimersByTime(90_001);
+    await push.notifyChat({ stopped: false, reply: { i: 2, text: 'hi' } });
+    expect(webSent).toHaveLength(1); expect(apnsSent).toHaveLength(2);
+  });
+
   it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
     key = null;
     expect(await push.sendApnsTest()).toBeNull();

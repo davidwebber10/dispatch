@@ -23,6 +23,13 @@ export interface ApnsDeps {
   badge?: () => number;
 }
 const PRESENCE_TTL_MS = 90_000;
+/** A "Chat replied" body: the first 140 code points of the reply (design 6.2). */
+const CHAT_BODY_MAX = 140;
+/** The first `max` code points of `text`, never half of a surrogate pair. */
+function clipCodePoints(text: string, max: number): string {
+  const cps = Array.from(text);
+  return cps.length <= max ? text : cps.slice(0, max).join('');
+}
 /** The most presence entries kept at one time. */
 const PRESENCE_MAX = 200;
 
@@ -187,6 +194,29 @@ export class PushService {
   async notifyPlugin(input: { pluginId: string; title: string; body: string; url?: string }): Promise<void> {
     const tag = `plugin:${input.pluginId}`;
     await this.fanOut({ kind: 'plugin', title: input.title, body: input.body, group: tag, tag, ...(input.url ? { url: input.url } : {}) }, () => false);
+  }
+
+  /**
+   * "Chat replied" (design 6.2 rule 1). A stopped turn sends nothing, and so does a turn with no reply and no
+   * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
+   * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply
+   * with each run of white space as one space, clipped to 140 code points. Never rejects.
+   */
+  async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null }): Promise<void> {
+    try {
+      if (t.stopped) return;
+      if (!t.error && !t.reply) return;
+      if (this.chatInForeground()) return;
+      let body: string;
+      if (t.error) body = 'Chat stopped with an error';
+      else {
+        body = clipCodePoints(t.reply!.text.replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX);
+        if (!body) return;
+      }
+      await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
+    } catch (err) {
+      console.warn('[push] the Chat notification failed:', err instanceof Error ? err.message : String(err));
+    }
   }
 
   /**

@@ -5,14 +5,14 @@ import { EndlessStore } from '../../src/endless/store.js';
 import { ViewKeeper } from '../../src/endless/view-keeper.js';
 import { Compactor } from '../../src/endless/compactor.js';
 import { appendLogged, type LogInput } from '../../src/endless/log.js';
-import { TurnRunner, formatTurnTiming, type EndlessEvent, type TurnTiming } from '../../src/endless/turn-runner.js';
+import { TurnRunner, formatTurnTiming, type EndlessEvent, type TurnTiming, type TurnDone } from '../../src/endless/turn-runner.js';
 import { TURN_ENV } from '../../src/endless/claude-args.js';
 import { PLACEHOLDER } from '../../src/endless/view.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
 import { FakeManager, texts } from './fake-manager.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 
-function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number } = {}) {
+function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void } = {}) {
   const db = new Database(':memory:');
   initSchema(db);
   const store = new EndlessStore(db);
@@ -30,7 +30,7 @@ function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegist
     systemPrompt: () => 'SYS', statusBlock: (p) => `<status>\nnow: X; project ${p ?? 'none'}\n</status>`,
     projectName: (id) => (id ? `name-${id}` : null), log, emit: (e) => { events.push(e); opts.onEmit?.(e); },
     readImage: opts.readImage ?? (() => ({ mimeType: 'image/png', data: 'AAAA' })), waitMs: opts.waitMs ?? 50, graceMs: 10, keys: opts.keys ? () => opts.keys : undefined, loginEnv: opts.loginEnv,
-    onTiming: opts.onTiming ?? (() => {}), now: opts.now,
+    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone,
   });
   return { store, views, compactor, summarizer, fake, events, log, runner };
 }
@@ -921,5 +921,84 @@ describe('TurnRunner turn timing', () => {
     expect(t.fake.spawned[0].opts.env).toMatchObject(TURN_ENV);
     expect(t.fake.spawned[0].opts.env!.MCP_SERVER_CONNECTION_BATCH_SIZE).toBe('20');
     await finish(t);
+  });
+});
+
+// ── 4.22.0 plan, task 6: the end of each turn, for the "Chat replied" notification ──────────────
+describe('TurnRunner onTurnDone', () => {
+  const make = (over: { onTurnDone?: (t: TurnDone) => void } = {}) => {
+    const done: TurnDone[] = [];
+    const t = setup({ onTurnDone: over.onTurnDone ?? ((d) => { done.push(d); }) });
+    return { t, done };
+  };
+
+  it('onTurnDone gives the last reply row of the turn', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'first'); reply(t, 'The answer is 42.'); await finish(t);
+    const row = [...Array(t.store.count()).keys()].map((i) => t.store.get(i)!).filter((m) => m.kind === 'unii').pop()!;
+    expect(done).toEqual([{ stopped: false, reply: { i: row.i, text: 'The answer is 42.' } }]);
+  });
+
+  it('a reply split over several rows gives the first row and the whole text', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    const long = 'x'.repeat(70_000);
+    reply(t, long); await finish(t);
+    const rows = [...Array(t.store.count()).keys()].map((i) => t.store.get(i)!).filter((m) => m.kind === 'unii');
+    expect(rows.length).toBeGreaterThan(1);
+    expect(done).toEqual([{ stopped: false, reply: { i: rows[0].i, text: long } }]);
+  });
+
+  it('onTurnDone says stopped, with no error, for a turn that the owner stopped', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'partial');
+    expect(t.runner.stop()).toBe(true);
+    await t.runner.whenIdle();
+    expect(done).toHaveLength(1);
+    expect(done[0].stopped).toBe(true);
+    expect(done[0].error).toBeUndefined();
+  });
+
+  it('onTurnDone carries the error of a failed turn, also when the process never started', async () => {
+    const { t, done } = make();
+    (t.fake as any).spawn = () => { throw new Error('spawn claude ENOENT'); };
+    t.runner.send({ text: 'q', project: null, media: [] });
+    await t.runner.whenIdle();
+    expect(t.events.at(-1)).toMatchObject({ type: 'endless:turn', status: 'failed' });
+    expect(done).toEqual([{ stopped: false, error: expect.any(String), reply: null }]);
+  });
+
+  it('a failed turn that replied first carries both the error and the reply', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'partial');
+    t.fake.emitExit(1);
+    await t.runner.whenIdle();
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ stopped: false, error: expect.any(String), reply: { text: 'partial' } });
+  });
+
+  it('a listener that throws does not stop the endless:turn event', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { t } = make({ onTurnDone: () => { throw new Error('listener broke'); } });
+      t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+      reply(t, 'hi'); await finish(t);
+      expect(t.events.at(-1)).toEqual({ type: 'endless:turn', status: 'idle' });
+      expect(t.runner.status).toBe('idle');
+    } finally { warn.mockRestore(); }
+  });
+
+  it('a second turn with no reply gives reply null', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'one', project: null, media: [] }); await settle();
+    reply(t, 'first answer'); await finish(t);
+    t.runner.send({ text: 'two', project: null, media: [] }); await settle();
+    await finish(t);
+    expect(done).toHaveLength(2);
+    expect(done[0].reply?.text).toBe('first answer');
+    expect(done[1]).toEqual({ stopped: false, reply: null });
   });
 });

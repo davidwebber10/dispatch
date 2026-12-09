@@ -609,6 +609,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     finalOutput: (id) => sessionService.finalOutput(id),
     conversation: (id, o) => sessionService.getConversation(id, o),
     pendingPermission: (id) => sessionService.getPendingPermission(id),
+    // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
+    onTurnDone: (t) => { void pushService.notifyChat(t); },
   });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);

@@ -64,6 +64,12 @@ export type EndlessEvent =
   | { type: 'endless:delta'; kind: 'text' | 'thinking'; text: string }
   | { type: 'endless:turn'; status: TurnStatus; error?: string };
 
+/**
+ * How a turn ended. `stopped`: the owner pressed Stop (then `error` is absent). `error`: the turn failed.
+ * `reply`: the last `unii` row that the turn logged (`i` is its first row, `text` the whole text), or null.
+ */
+export interface TurnDone { stopped: boolean; error?: string; reply: { i: number; text: string } | null }
+
 export interface TurnDeps {
   store: EndlessStore;
   views: ViewKeeper;
@@ -105,6 +111,11 @@ export interface TurnDeps {
    * (none: it worked). Chat's sign-in record reads it (signed-out.ts). Called before the `endless:turn` emit.
    */
   onTurnEnded?: (t: { processId: string; harness: ChatHarness; error?: string }) => void;
+  /**
+   * Each turn has ended, for any reason: a stop and a failure before the process started included (the
+   * "Chat replied" notification, design 6.2 rule 1). Called before the `endless:turn` emit; a throw is logged.
+   */
+  onTurnDone?: (t: TurnDone) => void;
   /** The harness that runs the next turn (the Chat setting), read at each turn. Absent: Claude. */
   harness?: () => ChatHarness;
   /**
@@ -193,6 +204,8 @@ export class TurnRunner {
   private afterHandOff: (() => void) | null = null;
   /** Set by stop(): ends the current turn at once, in the wait or while the process runs. */
   private stopTurn: (() => void) | null = null;
+  /** The last reply row that this turn logged (TurnDone.reply). Cleared when a turn starts. */
+  private lastReply: { i: number; text: string } | null = null;
   /** The timing marks of the running turn (null between turns). */
   private marks: TimingMarks | null = null;
 
@@ -325,6 +338,7 @@ export class TurnRunner {
 
   private async run(first: Pending, logIt: boolean): Promise<void> {
     const d = this.d;
+    this.lastReply = null;
     let error: string | undefined;
     let cancel: (() => void) | null = null;
     let stopped = false;
@@ -419,6 +433,10 @@ export class TurnRunner {
         try { d.onTurnEnded?.({ processId: id, harness: this.onCodex ? 'codex' : 'claude', ...(error ? { error } : {}) }); }
         catch (err) { console.warn('[endless] a turn-end listener failed:', err); }
       }
+      const reply = this.lastReply;
+      this.lastReply = null;
+      try { d.onTurnDone?.({ stopped, ...(error ? { error } : {}), reply }); }
+      catch (err) { console.warn('[endless] a turn-done listener failed:', err instanceof Error ? err.message : String(err)); }
       this.reportTiming(!!error);
       d.emit(error ? { type: 'endless:turn', status: 'failed', error } : { type: 'endless:turn', status: 'idle' });
       this.startDeferred(stopped);
@@ -571,6 +589,11 @@ export class TurnRunner {
     return { ended, cancel: () => { if (!settled) { settled = true; detach(); } } };
   }
 
+  /** Keep the last reply of this turn for `onTurnDone`: the first row of its pieces, and the whole text. */
+  private noteReply(rows: EndlessMessage[], text: string): void {
+    if (rows.length) this.lastReply = { i: rows[0].i, text };
+  }
+
   private record(ev: any): void {
     const d = this.d;
     if (ev?.parent_tool_use_id != null) return; // a sub-agent's own steps stay out of the log
@@ -578,7 +601,7 @@ export class TurnRunner {
     if (ev?.type === 'stream_event') {
       // Codex sends no whole assistant text: a reply is whole at its block's stop (codex-translate.ts, final_text).
       if (this.onCodex && ev.event?.type === 'content_block_stop' && typeof ev.event.final_text === 'string') {
-        if (ev.event.final_text.trim()) d.log({ kind: 'unii', text: ev.event.final_text, project });
+        if (ev.event.final_text.trim()) this.noteReply(d.log({ kind: 'unii', text: ev.event.final_text, project }), ev.event.final_text);
         return;
       }
       const delta = ev.event?.type === 'content_block_delta' ? ev.event.delta : null;
@@ -592,7 +615,7 @@ export class TurnRunner {
       // shows them, and the log stays clean for the summaries.
       if (ev.isApiErrorMessage || ev.message?.model === '<synthetic>') return;
       for (const b of ev.message.content) {
-        if (b?.type === 'text' && String(b.text ?? '').trim()) d.log({ kind: 'unii', text: b.text, project });
+        if (b?.type === 'text' && String(b.text ?? '').trim()) this.noteReply(d.log({ kind: 'unii', text: b.text, project }), String(b.text));
         else if (b?.type === 'tool_use') d.log({ kind: 'tool', text: `${b.name} ${JSON.stringify(b.input ?? {})}`, project, ref: idOrNull(b.id) });
         // thinking blocks: streamed above, never logged
       }
