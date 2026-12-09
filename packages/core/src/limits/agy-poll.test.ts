@@ -118,4 +118,45 @@ describe('createAgyPoll', () => {
     expect(await poll('a2')).toBe(false);
     expect(snaps.get('antigravity', 'x', 'a2')).toBeNull();
   });
+
+  // Review A6 (4.22.0): a hung `agy` is ended, and the read gives no figure, so the account is read again
+  // next time. The stand-ins write their pids, and each test ends what is still alive.
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const endAll = (pids: number[]) => { for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } };
+  const pidsIn = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number) : []);
+
+  it('an agy that ignores SIGTERM is killed at the timeout, and the read gives no figure', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-poll-hang-'));
+    const bin = path.join(dir, 'agy');
+    const pidFile = path.join(dir, 'pids');
+    fs.writeFileSync(bin, `#!/bin/sh\necho $$ >> '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
+    try {
+      const { snaps } = setup();
+      const poll = createAgyPoll({ snapshots: snaps, accountFor: () => 'x', env: () => ({ PATH: '/usr/bin:/bin' }), command: () => bin, timeoutMs: 300 });
+      const t0 = Date.now();
+      const r = await Promise.race([poll('a2'), new Promise<string>((res) => setTimeout(() => res('pending'), 8_000))]);
+      expect(r).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(5_000);
+      const [pid] = pidsIn(pidFile);
+      expect(pid).toBeGreaterThan(0);
+      expect(alive(pid)).toBe(false);
+    } finally { endAll(pidsIn(pidFile)); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an agy whose child keeps the output open: the own timer ends the read with no figure', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-poll-open-'));
+    const bin = path.join(dir, 'agy');
+    const pidFile = path.join(dir, 'pids');
+    // The child `sleep` holds stdout open after the stand-in itself is killed.
+    fs.writeFileSync(bin, `#!/bin/sh\necho $$ >> '${pidFile}'\nsleep 30 &\necho $! >> '${pidFile}'\ntrap '' TERM\nwait\n`, { mode: 0o755 });
+    try {
+      const { snaps } = setup();
+      const poll = createAgyPoll({ snapshots: snaps, accountFor: () => 'x', env: () => ({ PATH: '/usr/bin:/bin' }), command: () => bin, timeoutMs: 300 });
+      const t0 = Date.now();
+      const r = await Promise.race([poll('a2'), new Promise<string>((res) => setTimeout(() => res('pending'), 8_000))]);
+      expect(r).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(5_000);
+      expect(alive(pidsIn(pidFile)[0])).toBe(false);
+    } finally { endAll(pidsIn(pidFile)); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

@@ -11,6 +11,11 @@ import { agyCommand } from '../setup/agy-path.js';
 import type { LimitSnapshots, LimitWindows, UsageGroup } from './snapshot.js';
 
 const TIMEOUT_MS = 15_000;
+/**
+ * After the timeout, how long the read still waits for the process to close its output (review A6): a
+ * child of `agy` can keep it open after `agy` itself was killed. Then the read ends with no figure.
+ */
+const GRACE_MS = 2_000;
 
 const percentUsed = (remaining: number): number => Math.min(100, Math.max(0, (1 - remaining) * 100));
 const resetOf = (v: unknown): number | null => {
@@ -62,25 +67,43 @@ export interface AgyPollDeps {
   run?: (accountId: string) => Promise<string | null>;
   /** For tests: the program to start (default: agyCommand(), the full path of the install). */
   command?: () => string;
+  /** For tests: how long one `agy usage --json` may run (default 15 s). */
+  timeoutMs?: number;
 }
 
 export type AgyPoll = (accountId?: string) => Promise<boolean>;
 
-/** The print of `agy usage --json`, also when it exits with an error (the signed-out sentence does). Null when it could not start. */
-function runAgyUsage(command: string, env: Record<string, string>): Promise<string | null> {
+/**
+ * The print of `agy usage --json`, also when it exits with an error (the signed-out sentence does). Null
+ * when it could not start, or did not end in time (review A6): at the timeout the process is killed with
+ * SIGKILL (a hung `agy` can ignore SIGTERM), and an own timer ends the read when its output still stays
+ * open, so the promise always settles and the account is read again next time.
+ */
+function runAgyUsage(command: string, env: Record<string, string>, timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (v: string | null) => { if (settled) return; settled = true; if (timer) clearTimeout(timer); resolve(v); };
+    let child: ReturnType<typeof execFile> | undefined;
     try {
-      execFile(command, ['usage', '--json'], { env, timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (_err, stdout) => {
+      child = execFile(command, ['usage', '--json'], { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (_err, stdout) => {
         const text = typeof stdout === 'string' ? stdout : String(stdout ?? '');
-        resolve(text.trim() ? text : null);
+        finish(text.trim() ? text : null);
       });
-    } catch { resolve(null); }
+    } catch { finish(null); return; }
+    timer = setTimeout(() => {
+      try { child?.kill('SIGKILL'); } catch { /* already gone */ }
+      // The output may stay open (a child of agy holds it): stop reading it.
+      try { child?.stdout?.destroy(); child?.stderr?.destroy(); } catch { /* best effort */ }
+      finish(null);
+    }, timeoutMs + GRACE_MS);
+    timer.unref?.();
   });
 }
 
 export function createAgyPoll(d: AgyPollDeps): AgyPoll {
   const now = d.now ?? Date.now;
-  const run = d.run ?? ((accountId: string) => runAgyUsage((d.command ?? agyCommand)(), d.env(accountId)));
+  const run = d.run ?? ((accountId: string) => runAgyUsage((d.command ?? agyCommand)(), d.env(accountId), d.timeoutMs ?? TIMEOUT_MS));
   return async (accountId = 'cli') => {
     let text: string | null;
     try { text = await run(accountId); } catch { return false; }
