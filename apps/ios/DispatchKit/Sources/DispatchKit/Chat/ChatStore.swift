@@ -55,6 +55,9 @@ import Observation
     @ObservationIgnored private var broadcastGen = 0
     @ObservationIgnored private var putGen = 0
     @ObservationIgnored private var putInstalled = 0
+    /// The `endless:turn` events taken. A state answer that was asked before a newer turn event is older: its turn
+    /// is dropped (the wire has no generation for a turn, so the store counts the events).
+    @ObservationIgnored private var turnEvents = 0
 
     public init(api: ChatAPI, cache: ChatCache) {
         self.api = api
@@ -74,6 +77,7 @@ import Observation
         gen += 1
         let g = gen
         loadingOlder = false
+        let turnsBefore = turnEvents
         async let state = guarded { try await self.api.state() }
         async let settings: Void = loadSettings()
         tailLoads += 1
@@ -89,7 +93,7 @@ import Observation
             cacheTail(rows)
             announce(page.messages)
         }
-        if let s = await state { take(s) }
+        if let s = await state { take(s, turnsBefore: turnsBefore) }
         await settings
     }
 
@@ -143,6 +147,7 @@ import Observation
         case .delta(.thinking, let text):
             if !thinkingGap { liveThinking += text }
         case .turn(let t):
+            turnEvents += 1
             take(t)
         case .settings(let s):
             broadcastGen += 1; writeGen += 1
@@ -177,6 +182,7 @@ import Observation
     public func resyncAfterReconnect() async {
         liveText = ""; liveThinking = ""
         textGap = true; thinkingGap = true
+        let turnsBefore = turnEvents
         async let settings: Void = loadSettings()
         async let state = guarded { try await self.api.state() }
         if unavailable != nil || !loaded || atTail || rows.isEmpty {
@@ -203,7 +209,7 @@ import Observation
                 hasMore = page.hasMore
             }
         }
-        if let s = await state { take(s) } else if turn.status != .running && turn.status != .waiting { textGap = false; thinkingGap = false }
+        if let s = await state { take(s, turnsBefore: turnsBefore) } else if turn.status != .running && turn.status != .waiting { textGap = false; thinkingGap = false }
         await settings
     }
 
@@ -243,8 +249,9 @@ import Observation
 
     // MARK: - Inside
 
-    private func take(_ state: ChatState) {
-        take(state.turn)
+    /// A state answer. Its turn is dropped when a turn event came after the request (`turnsBefore`): that event is newer.
+    private func take(_ state: ChatState, turnsBefore: Int) {
+        if turnEvents == turnsBefore { take(state.turn) }
         if let s = state.signedOut { signedOut = s }
     }
 

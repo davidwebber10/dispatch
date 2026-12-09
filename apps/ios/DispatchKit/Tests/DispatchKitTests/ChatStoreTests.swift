@@ -116,6 +116,37 @@ import Testing
         #expect(s.liveText == "The other file")
     }
 
+    /// Review C5: the state answer says running; the turn ends over the socket before the page arrives.
+    @Test func aTurnEventNewerThanTheStateAnswerWins() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        s.apply(.turn(.init(status: .running, error: nil)))
+        api.set { $0.gated = true }
+        let t = Task { await s.resyncAfterReconnect() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(50))                   // the state answer (running) is in
+        s.apply(.message(row(61, .unii, "done")))
+        s.apply(.turn(.init(status: .idle, error: nil)))                 // the turn ended on the Mac
+        api.set { $0.turn = .init(status: .idle, error: nil) }
+        api.release()
+        await t.value
+        #expect(s.turn.status == .idle, "turn is \(s.turn.status.rawValue)")
+    }
+
+    /// Review C5: the same race in loadTail (each launch).
+    @Test func loadTailDoesNotPutAnOldTurnBack() async {
+        let api = FakeAPI(tail: rows(1...60), turn: .init(status: .running, error: nil))
+        let s = store(api: api, rows: rows(1...60))
+        api.set { $0.gated = true }
+        let t = Task { await s.loadTail() }
+        await waitUntil { api.messageCalls.count >= 1 }
+        try? await Task.sleep(for: .milliseconds(50))
+        s.apply(.turn(.init(status: .idle, error: nil)))
+        api.release()
+        await t.value
+        #expect(s.turn.status == .idle, "turn is \(s.turn.status.rawValue)")
+    }
+
     @Test func aReplyThatEndedDuringTheSleepComesFromTheTail() async {
         let api = FakeAPI(tail: rows(1...60) + [row(61, .unii, "The whole reply.")], turn: .init(status: .idle, error: nil))
         let s = store(api: api, rows: rows(1...60))
