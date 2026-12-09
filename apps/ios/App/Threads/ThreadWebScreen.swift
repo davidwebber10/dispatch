@@ -66,7 +66,7 @@ struct ThreadWebScreen: View {
     }
 
     /// A web view with a store of its own that is not kept on the disk, with no cookie yet (`ThreadPage` writes the
-    /// one cookie after the gate allowed it). The proxy is the route's (the built-in Tailscale route), for the Mac's
+    /// one cookie after the web view's own proof, security check 3 T4). The proxy is the route's (the built-in Tailscale route), for the Mac's
     /// host only (`matchDomains`): another host that a page loads does not go through the tailnet. Nil for a direct
     /// route. No back-forward gesture, no window that a script opens, no link preview.
     @MainActor static func makeWebView(address: DaemonAddress, proxy: ProxyConfiguration?) -> WKWebView {

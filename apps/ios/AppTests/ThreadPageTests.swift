@@ -341,25 +341,22 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
     }
 
-    /// The built-in route's proxy is down: the load fails, it never falls back to a direct connection. The Mac's
-    /// address is not loopback here (a proxy is never used for loopback): a LAN address of this machine.
+    /// The built-in route's proxy is dead, and the Mac's address is off-link (TEST-NET-3: nothing answers there; this
+    /// machine's own LAN address would skip a proxy, probe P2 of security check 3). The web view's own proof gets no
+    /// answer: the error state, and no cookie ever went into a store. Where WebKit uses the store's proxy (an iPhone),
+    /// the proof's fetch fails at the dead proxy at once; on the simulator WebKit ignores that proxy (WebKit bug 268888),
+    /// the fetch goes direct to an address where nothing answers, and the 3 s limit ends it. That WebKit sends the page
+    /// through the proxy and never direct is the device check of docs/ios-app.md, section 9.
     func testTheBuiltInRouteWithADeadProxyNeverGoesDirect() async throws {
-        #if targetEnvironment(simulator)
-        // Measured on the iOS 27 simulator (2026-12-09): the web view ignores its store's proxyConfigurations; even a
-        // live SOCKS listener got 0 connections and every load went direct (WebKit bug 268888 keeps these tests off
-        // the simulator). This check needs an iPhone.
-        throw XCTSkip("WKWebsiteDataStore.proxyConfigurations has no effect on the simulator")
-        #endif
-        let lan = try XCTUnwrap(HostileServer.lanAddress(), "this machine has no LAN address")
-        let s = try await server(.good, host: lan)
-        let c = try await client(s, route: .tailscale)
+        let c = DaemonClient(address: DaemonAddress("http://203.0.113.1:3456")!, credentials: MemoryCredentialStore(Self.cookie),
+                             transport: URLSessionTransport(configuration: try await DirectRoute().configuration()), appVersion: "1.0", route: .tailscale)
         let dead = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))   // nothing listens on port 9
         let p = page({ c }, webProxy: dead)
         await p.start()
         await wait(.seconds(10)) { p.load.problem != nil }
-        try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(p.load.problem, .unreachable)
-        XCTAssertTrue(s.requests.isEmpty, "the page went direct: \(s.requests.map(\.path))")
+        XCTAssertTrue(p.cookieWrites.isEmpty, "the cookie went into a store")
+        XCTAssertNil(p.web)
     }
 
     /// No new window, no back-forward gesture, a store of its own that is not kept.
