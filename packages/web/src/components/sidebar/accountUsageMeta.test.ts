@@ -123,9 +123,16 @@ describe('accountUsageShort', () => {
     expect(short(sum(entry({ windows: { five_hour: { usedPercent: 41, resetsAt: NOW + H } } })))?.text).toBe('5h 41%');
   });
 
-  it('credits: the balance, or the credits percent', () => {
+  // W1 follow-up: the closed control drops the word "credits" so the account name stays readable.
+  it('credits: the balance without the word, or the credits percent', () => {
     const e = entry({ provider: 'codex', windows: { credits: { usedPercent: 12, resetsAt: NOW + H } }, creditBalance: { balance: 83273, unlimited: false } });
-    expect(short(sum(e), { type: 'codex' })).toEqual({ text: '83,273 credits', tone: meta(sum(e), { type: 'codex' })!.tone });
+    expect(short(sum(e), { type: 'codex' })).toEqual({ text: '83,273 cr', tone: meta(sum(e), { type: 'codex' })!.tone });
+    expect(meta(sum(e), { type: 'codex' })?.text).toBe('83,273 credits');
+    const small = entry({ provider: 'codex', windows: {}, creditBalance: { balance: 9999, unlimited: false } });
+    expect(short(sum(small), { type: 'codex' })?.text).toBe('9,999 cr');
+    const unl = entry({ provider: 'codex', windows: {}, creditBalance: { balance: 0, unlimited: true } });
+    expect(short(sum(unl), { type: 'codex' })?.text).toBe('Unlimited');
+    expect(meta(sum(unl), { type: 'codex' })?.text).toBe('Unlimited credits');
     const f = entry({ provider: 'codex', windows: { credits: { usedPercent: 12, resetsAt: NOW + H } } });
     expect(short(sum(f), { type: 'codex' })?.text).toBe('credits 12%');
   });
@@ -141,7 +148,7 @@ describe('accountUsageShort', () => {
   it('stale data: no age', () => {
     expect(short(sum(entry({ asOf: NOW - 2 * H })))).toEqual({ text: 'wk 59%', tone: meta(sum(entry({ asOf: NOW - 2 * H })))!.tone });
     const e = entry({ provider: 'codex', asOf: NOW - 2 * H, windows: { credits: { usedPercent: 12, resetsAt: NOW + H } }, creditBalance: { balance: 83273, unlimited: false } });
-    expect(short(sum(e), { type: 'codex' })?.text).toBe('83,273 credits');
+    expect(short(sum(e), { type: 'codex' })?.text).toBe('83,273 cr');
   });
 
   it('no data', () => {

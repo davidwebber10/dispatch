@@ -204,14 +204,13 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
           fontSize: fontVar(lg ? 14 : 12.5), fontWeight: 500, cursor: disabled ? 'default' : 'pointer', textAlign: 'left',
           position: 'relative', display: 'flex', alignItems: 'center', opacity: disabled ? 0.5 : 1, ...style,
         }}>
-        {/* The name keeps at least 8 characters; a long meta shrinks first (review A9). A short form
-            never shrinks: the name truncates instead (final review W1). */}
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: short ? 0 : '8ch', color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
+        {/* The name keeps at least 8 characters; a long meta shrinks first (review A9). With a short form
+            the name truncates first, down to 6 characters; only then does the short form (final review W1). */}
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: short ? '6ch' : '8ch', color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
           {current?.label ?? (options.length ? placeholder : '—')}
         </span>
-        {current?.meta && (short
-          ? <span data-testid="trigger-meta" style={{ flexShrink: 0, marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{short}</span>
-          : <span data-testid="trigger-meta" style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{current.meta}</span>
+        {current?.meta && (
+          <span data-testid="trigger-meta" style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{short ?? current.meta}</span>
         )}
         {short && <span id={descId} style={srOnly}>{`${current?.label}, ${current?.meta}`}</span>}
         <span aria-hidden="true" style={{ position: 'absolute', right: lg ? 13 : 10, top: lg ? 14 : 11, width: 7, height: 7, borderRight: '1.5px solid var(--color-text-secondary)', borderBottom: '1.5px solid var(--color-text-secondary)', transform: 'rotate(45deg)', pointerEvents: 'none' }} />
