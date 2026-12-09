@@ -42,7 +42,7 @@ export interface AccountsRouteExtras {
 }
 const PROFILE_TTL_MS = 10 * 60_000;
 const PROFILE_WAIT_MS = 3_000;
-/** How long the answer "is this Antigravity account signed in" is kept: `agy models` takes a process. */
+/** After how long the kept answer "is this Antigravity account signed in" is checked again (after the answer): `agy models` takes a process. */
 const AGY_SIGNED_IN_TTL_MS = 30_000;
 
 const isProvider = isAccountProvider;
@@ -98,15 +98,30 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
   // any other miss 4, 8, 16 and at most 30 minutes. A new token or "Check again" asks at once.
   const now = extras.now ?? Date.now;
   const waitMs = extras.profileWaitMs ?? PROFILE_WAIT_MS;
-  // Whether each added Antigravity account is signed in, by account id, kept AGY_SIGNED_IN_TTL_MS.
+  // Whether each added Antigravity account is signed in, by account id (review A10). The list answers
+  // at once with the kept answer (none yet: no `signedIn`), and a check older than AGY_SIGNED_IN_TTL_MS,
+  // or none, starts AFTER the answer: `agy models` is a process, and the list must not wait for it.
+  // One check at a time for an account.
   const agySignedIn = new Map<string, { at: number; value: boolean | 'unknown' }>();
-  const agySignedInOf = async (id: string): Promise<boolean | 'unknown' | null> => {
-    if (!extras.agySignedIn) return null;
+  const agyChecking = new Set<string>();
+  // A sign-in (or a removal) forgets the kept answer; a check that started before it writes nothing.
+  const agyGen = new Map<string, number>();
+  const forgetAgy = (id: string): void => { agySignedIn.delete(id); agyGen.set(id, (agyGen.get(id) ?? 0) + 1); };
+  const agyKeptSignedIn = (id: string): { value: boolean | 'unknown' | null; stale: boolean } => {
     const hit = agySignedIn.get(id);
-    if (hit && now() - hit.at < AGY_SIGNED_IN_TTL_MS) return hit.value;
-    const value = await extras.agySignedIn(id).catch(() => 'unknown' as const);
-    agySignedIn.set(id, { at: now(), value });
-    return value;
+    return { value: hit ? hit.value : null, stale: !hit || now() - hit.at >= AGY_SIGNED_IN_TTL_MS };
+  };
+  const agyCheckLater = (id: string): void => {
+    const check = extras.agySignedIn;
+    if (!check || agyChecking.has(id)) return;
+    agyChecking.add(id);
+    const gen = agyGen.get(id) ?? 0;
+    setImmediate(() => {
+      void check(id).catch(() => 'unknown' as const).then((value) => {
+        // An account removed, or signed in, meanwhile keeps no answer from before.
+        if (accounts.has('agy', id) && (agyGen.get(id) ?? 0) === gen) agySignedIn.set(id, { at: now(), value });
+      }).finally(() => agyChecking.delete(id));
+    });
   };
   const profiles = new Map<string, { at: number; p: { email?: string; plan?: string } | null; failures: number; retryAt: number; stamp: string | null }>();
   const missOf = (id: string): UsageReadResult => {
@@ -146,16 +161,21 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     }));
     // Grok and Antigravity (spec 2026-12-08): as Codex, without the identity read.
     const grok = v.grok.map((a) => ({ ...a, signedIn: a.isCli ? undefined : accounts.signedIn('grok', a.id), ...count('grok', a.id) }));
-    // An added Antigravity account: `agy models` with its HOME, bounded as the Claude profile is. No
-    // answer, or one not known: nothing is said. The CLI login is the Setup screen's to check.
-    const agy = await Promise.all(v.agy.map(async (a) => {
-      const st = a.isCli ? null : await Promise.race([agySignedInOf(a.id), new Promise<null>((r) => setTimeout(() => r(null), waitMs).unref?.())]);
-      return { ...a, ...(typeof st === 'boolean' ? { signedIn: st } : {}), ...count('agy', a.id) };
-    }));
+    // An added Antigravity account: the kept answer of `agy models` with its HOME (review A10); an old or
+    // absent one is checked after this answer. No answer, or one not known: nothing is said. The CLI
+    // login is the Setup screen's to check.
+    const toCheck: string[] = [];
+    const agy = v.agy.map((a) => {
+      if (a.isCli) return { ...a, ...count('agy', a.id) };
+      const kept = agyKeptSignedIn(a.id);
+      if (kept.stale) toCheck.push(a.id);
+      return { ...a, ...(typeof kept.value === 'boolean' ? { signedIn: kept.value } : {}), ...count('agy', a.id) };
+    });
     // `claudeFullSignIn`: "Add account" can offer a sign-in that keeps the claude.ai connectors (a local install).
     // `addable`: the providers that offer "Add account…" (the provider table says which).
     const addable = ACCOUNT_PROVIDERS.filter(addableNow);
     res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable });
+    for (const id of toCheck) agyCheckLater(id);
   });
 
   router.patch('/:provider/:id', (req, res) => {
@@ -257,7 +277,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
   router.post('/agy/:id/login', ownerOnlyStrict, async (req, res) => {
     const id = String(req.params.id);
     if (!agyAccount(id, res)) return;
-    agySignedIn.delete(id);
+    forgetAgy(id);
     try { res.json(await extras.agyLogin!.start({ accountId: id, env: extras.agyEnv!(id) })); } catch (err) { res.status(500).json({ error: clientMessage(err) }); }
   });
   router.post('/agy/:id/login/code', ownerOnlyStrict, async (req, res) => {
@@ -270,7 +290,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     const code = typeof req.body?.code === 'string' ? req.body.code : '';
     try {
       const s = await extras.agyLogin!.submit(code, sessionId);
-      agySignedIn.delete(id);
+      forgetAgy(id);
       res.json(s);
     } catch (err) { res.status(400).json({ error: (err as Error).message }); }
   });
@@ -326,7 +346,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
         catch (err) { return void res.status(500).json({ error: `The account was not removed. ${clientMessage(err)}` }); }
       }
       // An Antigravity account's sign-in that still waits ends with it: its folder goes now.
-      if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } agySignedIn.delete(id); }
+      if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } forgetAgy(id); }
       const removed = accounts.remove(provider, id);
       if (!removed) return void res.status(404).json({ error: 'unknown account' });
       // Its threads lose the pin and run on the default from their next start (what the notice said).

@@ -688,7 +688,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     accounts.prepare('antigravity', { accountId });
     return childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' });
   };
-  const agySignedIn = (accountId: string) => agySignedInWith(agyEnv(accountId));
+  // The sign-in check of the account list (routes/accounts.ts) makes no links: the thread start and the
+  // sign-in build the account's home (review A10). A home not built yet reads as not signed in.
+  const agySignedIn = (accountId: string) => agySignedInWith(childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' }));
   const limits = wireLimits({
     db, env, sessionService, statusService, endless, endlessManager, claudeManager: harnesses.claude,
     accounts, claudeLogin, pushService, broadcaster, spawnEnv: () => spawnEnv.current(), network, clock: opts.clock,

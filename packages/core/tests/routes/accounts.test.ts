@@ -372,6 +372,9 @@ describe('agy account sign-in routes', () => {
   it('adds an Antigravity account and signs it in with the code', async () => {
     const add = await request(app).post('/api/accounts/agy').set(same).send({ label: 'Google two' }).expect(201);
     const id = add.body.id as string;
+    // The first list has no kept answer (review A10); the check runs after it, and the next list has it.
+    expect((await request(app).get('/api/accounts').set(same).expect(200)).body.agy[1].signedIn).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
     const list = await request(app).get('/api/accounts').set(same).expect(200);
     expect(list.body.agy[1]).toMatchObject({ id, label: 'Google two', kind: 'folder', signedIn: false });
     expect(list.body.agy[0].signedIn).toBeUndefined(); // the CLI login is not asked here
@@ -408,28 +411,44 @@ describe('agy account sign-in routes', () => {
     expect(agyLogin.submit).toHaveBeenCalledWith('Y', 's1');
   });
 
-  it('the signed-in answer of an account is kept for 30 seconds', async () => {
+  // Review A10 (4.22.0): the list answers at once from the kept answer, and the check (`agy models`, a
+  // process) runs after the answer. An account with no kept answer yet has no `signedIn`.
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it('the list answers at once with no signedIn, then with the kept answer; it is asked again after 30 seconds', async () => {
     let now = 1_000_000;
     const a = express();
     a.use(express.json());
     a.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, { now: () => now, agySignedIn: async (id) => { signedInCalls.push(id); return true; } }));
     const g = store.addFolderAccount('agy', 'G');
+    expect((await request(a).get('/api/accounts').expect(200)).body.agy[1].signedIn).toBeUndefined();
+    await flush();
+    expect(signedInCalls).toEqual([g.id]);
     expect((await request(a).get('/api/accounts').expect(200)).body.agy[1].signedIn).toBe(true);
     now += 29_000;
     await request(a).get('/api/accounts').expect(200);
+    await flush();
     expect(signedInCalls).toEqual([g.id]);
     now += 2_000;
-    await request(a).get('/api/accounts').expect(200);
+    // Old: the kept answer still comes at once, and a new check starts.
+    expect((await request(a).get('/api/accounts').expect(200)).body.agy[1].signedIn).toBe(true);
+    await flush();
     expect(signedInCalls).toEqual([g.id, g.id]);
   });
 
-  it('a slow sign-in check never holds the list', async () => {
+  it('a slow sign-in check never holds the list, and one check runs at a time for an account', async () => {
     const a = express();
     a.use(express.json());
-    a.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, { agySignedIn: () => new Promise(() => {}), profileWaitMs: 50 }));
+    let started = 0;
+    a.use('/api/accounts', createAccountsRouter(store, { offersFolderLogin: false } as any, { agySignedIn: () => { started += 1; return new Promise(() => {}); } }));
     store.addFolderAccount('agy', 'G');
+    const t0 = Date.now();
     const r = await request(a).get('/api/accounts').expect(200);
+    expect(Date.now() - t0).toBeLessThan(1_000);
     expect(r.body.agy[1].signedIn).toBeUndefined();
+    await request(a).get('/api/accounts').expect(200);
+    await flush();
+    expect(started).toBe(1);
   });
 
   it('with no sign-in service the routes answer 501', async () => {
