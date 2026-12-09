@@ -9,7 +9,7 @@ export const CODEX_COMMON_EFFORTS: readonly string[] = ['low', 'medium', 'high',
 /** Every effort any Codex model takes. */
 export const CODEX_ALL_EFFORTS: readonly string[] = [...CODEX_COMMON_EFFORTS, 'ultra'];
 
-const WITH_ULTRA = new Set(['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra']);
+const WITH_ULTRA = new Set(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra']);
 
 /** The efforts `model` takes: the app-server's list when it gave one, else the table, else the common set. */
 export function codexEffortsFor(model: string | null | undefined, live?: Record<string, readonly string[]> | null): readonly string[] {
@@ -25,6 +25,7 @@ export function codexEffortsFor(model: string | null | undefined, live?: Record<
 // codex-cli 0.166: astra at ultra, then Luna with no effort, ran at ultra), so a switch that drops the old
 // effort must send the new model's own.
 const DEFAULTS: Record<string, string> = {
+  'gpt-6.2-sol': 'low', 'gpt-6.2-astra': 'low',
   'gpt-6.1-sol': 'low', 'gpt-6-astra': 'medium', 'gpt-6.1-terra': 'low', 'gpt-6-sol': 'medium',
   'gpt-6-luna': 'medium', 'gpt-5.6-sol': 'low', 'gpt-5.6-terra': 'medium', 'gpt-5.6-luna': 'medium',
 };

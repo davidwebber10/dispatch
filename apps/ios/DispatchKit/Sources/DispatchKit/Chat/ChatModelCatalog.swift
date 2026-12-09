@@ -7,7 +7,8 @@ public struct ModelOption: Sendable, Equatable {
     public init(id: String?, label: String) { self.id = id; self.label = label }
 }
 
-/// The models and efforts of Chat. No route gives the Chat model list (G4): this mirrors `HARNESSES` of
+/// The models and efforts of Chat. The Codex models are those of the installed Codex, which the daemon sends
+/// (`GET /api/settings/harnesses` `codexModels`); the lists here are for when it sent none. They mirror `HARNESSES` of
 /// packages/core/src/providers/catalog.ts, and a test fails when the two differ. The efforts are those of
 /// providers/slash-commands.ts and codex-efforts.ts.
 public enum ChatModelCatalog {
@@ -17,15 +18,19 @@ public enum ChatModelCatalog {
     }
 
     static let claude: [(id: String, label: String)] = [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
-    static let codex: [(id: String, label: String)] = [("gpt-6-astra", "GPT-6 Astra"), ("gpt-6.1-sol", "GPT-6.1 Sol"), ("gpt-6.1-terra", "GPT-6.1 Terra"), ("gpt-6-luna", "GPT-6 Luna")]
+    static let codex: [(id: String, label: String)] = [("gpt-6.2-sol", "GPT-6.2 Sol"), ("gpt-6.2-astra", "GPT-6.2 Astra"), ("gpt-6.1-terra", "GPT-6.1 Terra"),
+                                                       ("gpt-6.1-sol", "GPT-6.1 Sol"), ("gpt-6-astra", "GPT-6 Astra"), ("gpt-6-luna", "GPT-6 Luna")]
     static let claudeEfforts = ["low", "medium", "high", "xhigh", "max"]
     static let codexCommonEfforts = ["low", "medium", "high", "xhigh", "max"]
-    static let codexWithUltra: Set<String> = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra"]
+    static let codexWithUltra: Set<String> = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra"]
 
     /// The first is the default: "Default (<label of defaultModel>)" for Claude, "Codex default" for Codex (the web's name;
-    /// Codex runs the model of its own config).
-    public static func models(harness: String, defaultModel: String) -> [ModelOption] {
-        if harness == "codex" { return [ModelOption(id: nil, label: "Codex default")] + codex.map { ModelOption(id: $0.id, label: $0.label) } }
+    /// Codex runs the model of its own config). `codexLive`: the installed Codex's own models, when the daemon sent them.
+    public static func models(harness: String, defaultModel: String, codexLive: [ModelOption]? = nil) -> [ModelOption] {
+        if harness == "codex" {
+            let live = (codexLive ?? []).filter { $0.id != nil }
+            return [ModelOption(id: nil, label: "Codex default")] + (live.isEmpty ? codex.map { ModelOption(id: $0.id, label: $0.label) } : live)
+        }
         return [ModelOption(id: nil, label: "Default (\(label(for: defaultModel)))")] + claude.map { ModelOption(id: $0.id, label: $0.label) }
     }
 

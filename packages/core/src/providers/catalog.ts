@@ -112,10 +112,13 @@ export const HARNESSES: Harness[] = [
     features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, coordinator: true, accounts: true, sharedPrettyProcess: true, signIn: 'login', usageLimits: true, automations: true, models: 'cli', effort: 'per-model', compact: true },
     models: [
       { label: 'Default', model: null },
-      // The models Codex's own model/list offers (2026-11-12; providers/codex-efforts.ts has their efforts).
-      { label: 'GPT-6 Astra', model: 'gpt-6-astra' },
-      { label: 'GPT-6.1 Sol', model: 'gpt-6.1-sol' },
+      // The fallback for when the installed CLI's own list cannot be read (providers/codex-models.ts). In the CLI's
+      // order (codex-cli 0.175, 2026-12-09; providers/codex-efforts.ts has their efforts).
+      { label: 'GPT-6.2 Sol', model: 'gpt-6.2-sol' },
+      { label: 'GPT-6.2 Astra', model: 'gpt-6.2-astra' },
       { label: 'GPT-6.1 Terra', model: 'gpt-6.1-terra' },
+      { label: 'GPT-6.1 Sol', model: 'gpt-6.1-sol' },
+      { label: 'GPT-6 Astra', model: 'gpt-6-astra' },
       { label: 'GPT-6 Luna', model: 'gpt-6-luna' },
     ],
   },

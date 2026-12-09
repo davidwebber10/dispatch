@@ -4,6 +4,8 @@ import { codexDefaultEffortFor, codexEffortsFor, CODEX_COMMON_EFFORTS, CODEX_ALL
 describe('codexEffortsFor', () => {
   it('uses the table when the app-server gave no list: ultra for Sol, Terra and Astra, not for Luna', () => {
     expect(codexEffortsFor('gpt-6-astra')).toEqual(CODEX_ALL_EFFORTS);
+    expect(codexEffortsFor('gpt-6.2-sol')).toEqual(CODEX_ALL_EFFORTS);
+    expect(codexEffortsFor('gpt-6.2-astra')).toEqual(CODEX_ALL_EFFORTS);
     expect(codexEffortsFor('gpt-5.6-sol')).toEqual(CODEX_ALL_EFFORTS);
     expect(codexEffortsFor('gpt-6-luna')).toEqual(CODEX_COMMON_EFFORTS);
     expect(codexEffortsFor('gpt-5.6-luna', null)).toEqual(CODEX_COMMON_EFFORTS);
@@ -31,6 +33,8 @@ describe('codexDefaultEffortFor', () => {
   it('prefers the app-server\'s default, then the table, then medium', () => {
     expect(codexDefaultEffortFor('gpt-6-luna', { 'gpt-6-luna': 'high' })).toBe('high');
     expect(codexDefaultEffortFor('gpt-6-luna')).toBe('medium');
+    expect(codexDefaultEffortFor('gpt-6.2-sol')).toBe('low');
+    expect(codexDefaultEffortFor('gpt-6.2-astra')).toBe('low');
     expect(codexDefaultEffortFor('gpt-5.6-sol')).toBe('low');
     expect(codexDefaultEffortFor('gpt-future')).toBe('medium');
     expect(codexDefaultEffortFor(undefined)).toBe('medium');

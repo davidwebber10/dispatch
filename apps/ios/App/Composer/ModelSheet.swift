@@ -11,19 +11,29 @@ struct ChatAccounts: Decodable, Sendable, Equatable {
 /// `GET /api/codex/model-efforts`: the efforts of each Codex model, or null.
 struct CodexEfforts: Decodable, Sendable { var live: [String: [String]]? }
 
-/// What the model sheet loads when it opens: the accounts, their usage and the Codex efforts.
+/// `GET /api/settings/harnesses`, the part that the sheet reads: the models of the installed Codex, in its own order.
+struct HarnessLists: Decodable, Sendable {
+    struct Named: Decodable, Sendable { var label: String; var model: String }
+    var codexModels: [Named]?
+}
+
+/// What the model sheet loads when it opens: the accounts, their usage, and the Codex models and efforts.
 /// A call that fails leaves its part as it was (the sheet still works with the settings alone).
 @MainActor @Observable final class ModelSheetData {
     private(set) var accounts: ChatAccounts?
     private(set) var usage: UsageSummary?
     private(set) var codexEfforts: [String: [String]]?
+    /// The installed Codex's models (nil: the daemon sent none, so the built-in list shows).
+    private(set) var codexModels: [ModelOption]?
 
     func load(_ client: DaemonClient?) async {
         guard let client else { return }
         async let a: ChatAccounts? = try? client.get("/api/accounts")
         async let u: UsageSummary? = try? client.get("/api/usage-limits/summary")
         async let e: CodexEfforts? = try? client.get("/api/codex/model-efforts")
-        let (accounts, usage, efforts) = await (a, u, e)
+        async let h: HarnessLists? = try? client.get("/api/settings/harnesses")
+        let (accounts, usage, efforts, lists) = await (a, u, e, h)
+        if let named = lists?.codexModels, !named.isEmpty { codexModels = named.map { ModelOption(id: $0.model, label: $0.label) } }
         if let accounts { self.accounts = accounts }
         if let usage { self.usage = usage }
         if let efforts { codexEfforts = efforts.live }
@@ -121,7 +131,7 @@ struct ModelSheet: View {
 
     private func modelList(_ s: ChatSettings) -> some View {
         SheetList {
-            ForEach(Array(ChatModelCatalog.models(harness: s.harness, defaultModel: s.defaultModel).enumerated()), id: \.offset) { n, m in
+            ForEach(Array(ChatModelCatalog.models(harness: s.harness, defaultModel: s.defaultModel, codexLive: data.codexModels).enumerated()), id: \.offset) { n, m in
                 SheetRow(first: n == 0, checked: m.id == s.model, id: "model-\(m.id ?? "default")") {
                     save(SettingsPatch(model: .some(m.id)))
                 } label: {
