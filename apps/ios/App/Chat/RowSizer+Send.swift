@@ -56,7 +56,7 @@ struct SendStatusLayout {
         let retryW = ceil((retryTitle(state) as NSString).size(withAttributes: [.font: button]).width)
         let discardW = ceil((discardTitle as NSString).size(withAttributes: [.font: button]).width)
         let y = textFrame.maxY
-        let h = Theme.Metric.outboxButtonHeight
+        let h = max(Theme.Metric.outboxButtonHeight, ceil(button.lineHeight))      // Task 34: the title is not cut at the large sizes
         let discard = CGRect(x: content - discardW, y: y, width: discardW, height: h)
         let retry = CGRect(x: discard.minX - Theme.Metric.outboxButtonGap - retryW, y: y, width: retryW, height: h)
         return SendStatusLayout(text: s, textFrame: textFrame, retryFrame: retry, discardFrame: discard, height: y + h)

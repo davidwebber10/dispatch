@@ -6,12 +6,12 @@ final class TranscriptUITests: XCTestCase {
     @MainActor
     func testTheRowsOfTheChatScene() {
         let app = XCUIApplication.launch(scene: "chat")
-        XCTAssertTrue(app.staticTexts["Notify me when it is done."].waitForExistence(timeout: 5))
+        // A row is one VoiceOver element: the owner's bubble reads "You: <text>"; a reply reads its blocks, its code
+        // block as "Code, <language>" (Task 34; its Copy is an action of the row: AccessibilityTests).
+        XCTAssertTrue(app.descendants(matching: .any)["You: Notify me when it is done."].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Release note 4.22.0"].exists)                  // the thread card
-        let copy = app.buttons["Copy"].firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 3))
-        copy.tap()
-        XCTAssertTrue(app.buttons["Copied"].firstMatch.waitForExistence(timeout: 2))   // the code block says so
+        let reply = app.cells.matching(NSPredicate(format: "label CONTAINS 'Code, bash. ./bin/dispatch access'")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 3))
         // The text on the pasteboard is checked in MarkdownRendererTests.testCopyPutsTheCodeOnThePasteboard: a read of
         // the app's pasteboard from this runner process shows the system's "Allow Paste" alert and blocks the test.
     }
@@ -20,7 +20,7 @@ final class TranscriptUITests: XCTestCase {
     @MainActor
     func testALongPressGivesCopyAndShare() {
         let app = XCUIApplication.launch(scene: "chat")
-        let bubble = app.staticTexts["Notify me when it is done."]
+        let bubble = app.descendants(matching: .any)["You: Notify me when it is done."].firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5))
         bubble.press(forDuration: 1.0)
         XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 3) || app.staticTexts["Share"].exists)

@@ -20,6 +20,7 @@ struct TailscaleSignInView: View {
         VStack(alignment: .leading, spacing: Theme.Metric.stateSubTop) {
             HStack(alignment: .center) {
                 Text("Built-in Tailscale").themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Theme.Metric.listRowH)
                 Toggle("Built-in Tailscale", isOn: Binding(get: { tailscale.wanted }, set: { on in Task { await tailscale.setWanted(on) } }))
                     .labelsHidden()
@@ -78,6 +79,7 @@ struct TailscaleSignInView: View {
             Text(title)
                 .themeText(Theme.Text.kvLabel)
                 .foregroundStyle(color.swiftUI)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, Theme.Metric.listRowV)
                 .padding(.horizontal, Theme.Metric.listRowH)

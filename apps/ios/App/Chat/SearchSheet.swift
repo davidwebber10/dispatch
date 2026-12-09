@@ -61,7 +61,7 @@ struct SearchSheet: View {
             snippet(hit.snippet)
                 .themeText(Theme.Text.searchSnippet)
                 .foregroundStyle(Theme.Color.body.swiftUI)
-                .lineLimit(3)
+                .themeLineLimit(3)
             Text("\(Self.kindText(hit.kind)) · \(Self.dateText(hit.createdAt))")
                 .themeText(Theme.Text.searchMeta)
                 .foregroundStyle(Theme.Color.dim.swiftUI)

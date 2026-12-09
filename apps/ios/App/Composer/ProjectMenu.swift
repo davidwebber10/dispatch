@@ -10,9 +10,7 @@ struct ComposerMenuGlass<Content: View>: View {
             .padding(Theme.Metric.attachMenuPadding)
             .frame(width: Theme.Metric.attachMenuWidth)
             .background {
-                RoundedRectangle(cornerRadius: Theme.Metric.attachMenuRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: Theme.Metric.attachMenuRadius, style: .continuous).fill(Theme.Color.menu.swiftUI))
+                GlassFill(shape: RoundedRectangle(cornerRadius: Theme.Metric.attachMenuRadius, style: .continuous), tint: Theme.Color.menu)
                     .overlay(RoundedRectangle(cornerRadius: Theme.Metric.attachMenuRadius, style: .continuous).strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: 1))
                     .shadow(color: Theme.Color.menuShadow.swiftUI, radius: Theme.Metric.attachMenuShadowRadius, y: Theme.Metric.attachMenuShadowY)
             }
@@ -36,13 +34,13 @@ struct ComposerMenuRow: View {
                 Text(title)
                     .themeText(Theme.Text.menuRowTracked)
                     .foregroundStyle((dim ? Theme.Color.sec : Theme.Color.text).swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                 Spacer(minLength: 0)
                 if let detail {
                     Text(detail)
                         .themeText(Theme.Text.listSub)
                         .foregroundStyle(Theme.Color.sec.swiftUI)
-                        .lineLimit(1)
+                        .themeLineLimit(1)
                 }
                 if checked {
                     IconView(.check, size: Theme.Metric.checkIcon).foregroundStyle(Theme.Color.accent.swiftUI)

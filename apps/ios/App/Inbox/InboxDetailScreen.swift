@@ -133,7 +133,7 @@ struct InboxDetailScreen: View {
             Text(parts.joined(separator: " · "))
                 .themeText(Theme.Text.fromLine)
                 .foregroundStyle(Theme.Color.sec.swiftUI)
-                .lineLimit(1)
+                .themeLineLimit(1)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("item-from")

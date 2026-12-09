@@ -16,14 +16,16 @@ enum RowSizer {
         case .item(let item):
             return itemLayout(item, content: content)
         case .fold(let fold, let open):
-            return RowLayout(height: FoldLayout.height, body: .fold(FoldLayout(fold: fold, open: open)))
+            let f = FoldLayout.make(fold: fold, open: open, width: width)          // Task 34: taller at the accessibility sizes
+            return RowLayout(height: f.height, body: .fold(f))
         // MARK: Send
         case .send(let s):
             return sendLayout(s, width: width)
         case .turnError(let text):
             return turnErrorLayout(text, width: width)
         case .step(let call, _, let rail):
-            return RowLayout(height: Theme.Metric.stepRowHeight, body: .step(.make(callID: call.id, view: describeCall(call), rail: rail)))
+            let s = StepLayout.make(callID: call.id, view: describeCall(call), rail: rail, width: width)     // Task 34: Dynamic Type
+            return RowLayout(height: s.height, body: .step(s))
         case .shelf(_, _, let through):
             guard let shelf else { return .empty }
             let s = ShelfLayout.make(call: shelf.call, tab: shelf.tab, railThrough: through, width: width)
@@ -48,7 +50,8 @@ enum RowSizer {
             // A tool call is drawn in its fold.
             return .empty
         case .loneResult(_, let result):
-            return RowLayout(height: Theme.Metric.stepRowHeight, body: .step(.make(callID: nil, view: loneResultView(result), rail: .none)))
+            let s = StepLayout.make(callID: nil, view: loneResultView(result), rail: .none, width: content + Theme.Metric.sidePadding * 2)
+            return RowLayout(height: s.height, body: .step(s))
         }
     }
 
@@ -220,12 +223,14 @@ enum RowSizer {
             let b = blocksLayout(w.body, width: inner)
             body = b.height > 0 ? b : nil
         }
-        let head = max(Theme.Metric.cardGlyph, ceil(Theme.Font.cardTitle().lineHeight) + Theme.Metric.cardSubTop + ceil(Theme.Font.cardSub().lineHeight))
+        let titleH = CardLayout.titleHeight(title, content: content, go: { if case .started = kind { true } else { false } }())  // Task 34
+        let head = max(Theme.Metric.cardGlyph, (titleH ?? ceil(Theme.Font.cardTitle().lineHeight)) + Theme.Metric.cardSubTop + ceil(Theme.Font.cardSub().lineHeight))
         var h = Theme.Metric.cardPaddingV * 2 + head
         let bodyOrigin = CGPoint(x: Theme.Metric.cardPaddingH, y: Theme.Metric.cardPaddingV + head + Theme.Metric.cardBodyTop)
         if let body { h += Theme.Metric.cardBodyTop + body.height }
         return RowLayout(height: h, body: .card(CardLayout(kind: kind, title: title, subtitle: subtitle, pulse: pulse, icon: icon,
-                                                          cardFrame: CGRect(x: 0, y: 0, width: content, height: h), body: body, bodyOrigin: bodyOrigin)))
+                                                          cardFrame: CGRect(x: 0, y: 0, width: content, height: h), body: body, bodyOrigin: bodyOrigin,
+                                                          titleHeight: titleH)))
     }
 
     // MARK: - Text for Copy and Share

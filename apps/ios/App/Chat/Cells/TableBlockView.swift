@@ -21,6 +21,9 @@ final class TableBlockView: UIView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    /// The table as VoiceOver reads it in its row (the grid's label).
+    var spoken: String? { grid.accessibilityLabel }
+
     func configure(_ table: TableLayout) {
         grid.table = table
         scroll.contentOffset = .zero

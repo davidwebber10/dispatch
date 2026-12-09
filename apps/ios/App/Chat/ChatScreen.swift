@@ -10,26 +10,54 @@ struct ChatScreen: View {
     var body: some View {
         ZStack {
             Theme.Color.bg.swiftUI.ignoresSafeArea()
+            // VoiceOver reads the top bar (the status line, then the round buttons), then the transcript, then the composer:
+            // the code has that order, and the sort priorities say it. The zIndex keeps the order of the layers on the screen.
+            topBar.accessibilityHidden(covered).accessibilitySortPriority(3).zIndex(2)
+            // MARK: Inbox
+            ChatSideButtons(model: model)       // the tray and Threads buttons, the Inbox and the Threads sheet (Tasks 27, 30)
+                .accessibilitySortPriority(2)
+                .zIndex(2)
             content
                 // A container with the same frame as the root merges into it: this one has the safe-area frame and a label.
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Chat")
                 .accessibilityIdentifier("chat-root")
+                .accessibilitySortPriority(1)
+                .accessibilityHidden(covered)
             // MARK: Composer
             ComposerLayer(model: model)         // the composer, its menus and the model sheet (Tasks 23 to 25); its height: ComposerInsetKey
-            // MARK: Inbox
-            ChatSideButtons(model: model)       // the tray and Threads buttons, the Inbox and the Threads sheet (Tasks 27, 30)
+                .modifier(HiddenWhenCovered(covered: covered))
+                .zIndex(1)
             // MARK: Voice
-            VoiceLayer(model: model)            // the voice screen over Chat, its events and the app's life (Task 29)
-            BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }
+            VoiceLayer(model: model).zIndex(3)  // the voice screen over Chat, its events and the app's life (Task 29)
+            BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }.zIndex(4)
             // MARK: Notifications
-            PushLayer(model: model)             // the permission sheet, presence and the DEBUG -openPush (Task 31)
+            PushLayer(model: model).zIndex(5)   // the permission sheet, presence and the DEBUG -openPush (Task 31)
             // MARK: Settings
-            SettingsLayer(model: model)         // the Settings page over Chat and its sheets (Task 33)
+            SettingsLayer(model: model).zIndex(6)   // the Settings page over Chat and its sheets (Task 33)
+        }
+        // VoiceOver: one announcement when a reply ends; the focus stays where it is (the live reply is not read piece by piece).
+        .onChange(of: model.chat.turn.status) { old, new in
+            guard UIAccessibility.isVoiceOverRunning, let text = Self.announcement(from: old, to: new) else { return }
+            UIAccessibility.post(notification: .announcement, argument: text)
         }
     }
 
-    private var content: some View {
+    /// A layer covers Chat (the Inbox, the Threads sheet, the voice screen, the Connection sheet or Settings): VoiceOver
+    /// does not find Chat under it.
+    private var covered: Bool {
+        let push = model.push
+        return push.inboxShown || push.threadsSheetShown || push.settingsShown || model.voice.showScreen || showConnection
+    }
+
+    /// The words that VoiceOver says when the turn changes: "Chat replied" when a turn that ran ends well, else nil.
+    static func announcement(from old: TurnStatus, to new: TurnStatus) -> String? {
+        let ran = old == .running || old == .waiting
+        return ran && new == .idle ? "Chat replied" : nil
+    }
+
+    /// The status line at the left of the top bar (the round buttons at its right are ChatSideButtons).
+    private var topBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: Theme.Metric.statusDotGap) {
                 StatusLine(status: model.status) { showConnection = true }
@@ -38,6 +66,13 @@ struct ChatScreen: View {
             .padding(.leading, Theme.Metric.topBarLeading)
             .padding(.trailing, Theme.Metric.topBarTrailing)
             .frame(height: Theme.Metric.topBarHeight)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: Theme.Metric.topBarHeight).accessibilityHidden(true)       // under the top bar
             ZStack(alignment: .top) {
                 TranscriptView(model: model)
                     .ignoresSafeArea(edges: .bottom)
@@ -71,5 +106,14 @@ struct QuietLines: View {
 
     private func line(_ text: String) -> some View {
         Text(text).themeText(Theme.Text.foldMeta).foregroundStyle(Theme.Color.amber.swiftUI).padding(.vertical, Theme.Metric.foldMetaTop)
+    }
+}
+
+/// Hides a layer from VoiceOver while another layer covers Chat. It adds no accessibility modifier when Chat is not
+/// covered (an `accessibilityHidden(false)` made the composer layer a container with no label).
+private struct HiddenWhenCovered: ViewModifier {
+    let covered: Bool
+    func body(content: Content) -> some View {
+        if covered { content.accessibilityHidden(true) } else { content }
     }
 }

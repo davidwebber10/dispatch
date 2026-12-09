@@ -27,8 +27,10 @@ final class CardCell: TranscriptCell {
         glyphIcon.tintColor = Theme.Color.accent
         glyphIcon.contentMode = .scaleAspectFit
         title.font = Theme.Font.cardTitle()
+        title.adjustsFontForContentSizeCategory = true
         title.textColor = Theme.Color.text
         subtitle.font = Theme.Font.cardSub()
+        subtitle.adjustsFontForContentSizeCategory = true
         subtitle.textColor = Theme.Color.sec
         pulse.backgroundColor = Theme.Color.accent
         pulse.layer.cornerRadius = Theme.Metric.pulse / 2
@@ -56,6 +58,7 @@ final class CardCell: TranscriptCell {
         guard case .card(let c) = layout.body else { return }
         glyphIcon.image = c.icon.image
         title.text = c.title
+        title.numberOfLines = c.titleHeight == nil ? 1 : 0
         subtitle.text = c.subtitle
         pulse.isHidden = !c.pulse
         if case .started = c.kind { go.isHidden = false; card.isEnabled = true; card.accessibilityTraits = .button } else { go.isHidden = true; card.isEnabled = true; card.accessibilityTraits = [] }
@@ -69,7 +72,8 @@ final class CardCell: TranscriptCell {
         guard case .card(let c) = rowLayout.body else { return }
         card.frame = c.cardFrame.offsetBy(dx: inset, dy: 0)
         let pad = Theme.Metric.cardPaddingH, top = Theme.Metric.cardPaddingV, g = Theme.Metric.cardGlyph
-        let head = max(g, ceil(title.font.lineHeight) + Theme.Metric.cardSubTop + ceil(subtitle.font.lineHeight))
+        let titleH = c.titleHeight ?? ceil(title.font.lineHeight)
+        let head = max(g, titleH + Theme.Metric.cardSubTop + ceil(subtitle.font.lineHeight))
         glyph.frame = CGRect(x: pad, y: top + (head - g) / 2, width: g, height: g)
         let gi = Theme.Metric.cardGlyphIcon
         glyphIcon.frame = CGRect(x: (g - gi) / 2, y: (g - gi) / 2, width: gi, height: gi)
@@ -77,9 +81,9 @@ final class CardCell: TranscriptCell {
         go.frame = CGRect(x: card.bounds.width - pad - goSize, y: top + (head - goSize) / 2, width: goSize, height: goSize)
         let textX = glyph.frame.maxX + Theme.Metric.cardGap
         let textW = (go.isHidden ? card.bounds.width - pad : go.frame.minX - Theme.Metric.cardGap) - textX
-        let lines = ceil(title.font.lineHeight) + Theme.Metric.cardSubTop + ceil(subtitle.font.lineHeight)
+        let lines = titleH + Theme.Metric.cardSubTop + ceil(subtitle.font.lineHeight)
         let ty = top + (head - lines) / 2
-        title.frame = CGRect(x: textX, y: ty, width: textW, height: ceil(title.font.lineHeight))
+        title.frame = CGRect(x: textX, y: ty, width: textW, height: titleH)
         let sy = title.frame.maxY + Theme.Metric.cardSubTop
         let sh = ceil(subtitle.font.lineHeight)
         var sx = textX

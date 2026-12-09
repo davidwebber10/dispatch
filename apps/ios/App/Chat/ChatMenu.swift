@@ -32,6 +32,7 @@ struct ChatMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Chat menu")
+        .accessibilityHint("Search, tool calls and Settings.")
         .accessibilityIdentifier("chat-menu")
     }
 }

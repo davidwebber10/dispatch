@@ -9,6 +9,20 @@ final class MediaStripView: UIView {
     /// The name that each tile shows now: an image that arrives late for an old name is dropped.
     private var shown: [ObjectIdentifier: String] = [:]
 
+    /// The tiles that show, for VoiceOver: their words ("Image chart.png") and an action that opens each one. The row
+    /// they are in is one element, so the tiles are not elements of their own.
+    var spokenItems: [String] { tiles.filter { !$0.isHidden && !isHidden }.compactMap(\.accessibilityLabel) }
+    var openActions: [UIAccessibilityCustomAction] {
+        guard !isHidden else { return [] }
+        return tiles.filter { !$0.isHidden }.compactMap { b in
+            guard let label = b.accessibilityLabel else { return nil }
+            return UIAccessibilityCustomAction(name: "Open \(label)") { [weak b] _ in
+                b?.sendActions(for: .primaryActionTriggered)
+                return b != nil
+            }
+        }
+    }
+
     func configure(_ media: MediaLayout?, actions: TranscriptActions?) {
         self.media = media
         self.actions = actions

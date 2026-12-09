@@ -31,9 +31,9 @@ struct FilesKindView: View {
                         IconView(InboxItem.isImage(f) ? .image : .file, size: Theme.Metric.itemFileIcon)
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                         VStack(alignment: .leading, spacing: Theme.Metric.previewTop) {
-                            HiddenText(text: f.name, color: Theme.Color.text).themeText(Theme.Text.inboxTitle).lineLimit(2)
+                            HiddenText(text: f.name, color: Theme.Color.text).themeText(Theme.Text.inboxTitle).themeLineLimit(2)
                             Text(busy == f.id ? (progress ?? "Loading…") : "\(InboxItem.size(f.size)) · \(f.type)")
-                                .themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI).lineLimit(1)
+                                .themeText(Theme.Text.meta).foregroundStyle(Theme.Color.dim.swiftUI).themeLineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }

@@ -35,14 +35,27 @@ final class SpinnerView: UIView {
 
     override var isHidden: Bool { didSet { if isHidden { arc.removeAllAnimations() } else if window != nil { start() } } }
 
+    /// The arc turns; with Reduce Motion (read here, at each start) it fades in and out in place.
     private func start() {
         guard arc.animation(forKey: "turn") == nil else { return }
-        let a = CABasicAnimation(keyPath: "transform.rotation.z")
-        a.fromValue = 0
-        a.toValue = 2 * Double.pi
-        a.duration = 0.9
+        let a: CABasicAnimation
+        if Motion.reduce {
+            a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 1
+            a.toValue = 0.3
+            a.duration = 0.9
+            a.autoreverses = true
+        } else {
+            a = CABasicAnimation(keyPath: "transform.rotation.z")
+            a.fromValue = 0
+            a.toValue = 2 * Double.pi
+            a.duration = 0.9
+        }
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false
         arc.add(a, forKey: "turn")
     }
+
+    /// The motion now: "turn" or "fade" (tests read it).
+    var motionForTests: String? { (arc.animation(forKey: "turn") as? CABasicAnimation).map { $0.keyPath == "opacity" ? "fade" : "turn" } }
 }

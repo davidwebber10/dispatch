@@ -13,43 +13,11 @@ struct PairingView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                PairingMark()
-                    .padding(.top, Theme.Metric.pairTop)
-                Text("Connect to your Mac")
-                    .themeText(Theme.Text.pairTitle)
-                    .foregroundStyle(Theme.Color.text.swiftUI)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, Theme.Metric.pairTitleTop)
-                Text("Scan the code that Dispatch shows on your Mac.")
-                    .themeText(Theme.Text.pairText)
-                    .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
-                    .padding(.top, Theme.Metric.pairTextTop)
-                ScanBox(onCode: scanned)
-                    .padding(.top, Theme.Metric.scanTop)
-                hint
-                    .padding(.top, Theme.Metric.hintTop)
-                if let notice = model.disconnectNotice {
-                    Text(notice)
-                        .themeText(Theme.Text.preview)
-                        .foregroundStyle(Theme.Color.amber.swiftUI)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, Theme.Metric.paragraphGap)
-                        .accessibilityIdentifier("pairing-disconnect-notice")
-                }
-                if let message {
-                    Text(message)
-                        .themeText(Theme.Text.preview)
-                        .foregroundStyle(Theme.Color.red.swiftUI)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, Theme.Metric.paragraphGap)
-                }
-                Spacer(minLength: 0)
+            // At the large text sizes the column does not fit: then it scrolls (the link stays at the bottom).
+            ViewThatFits(in: .vertical) {
+                column
+                ScrollView { column.padding(.bottom, Theme.Metric.pairLinkBottom * 2) }.scrollIndicators(.hidden)
             }
-            .padding(.horizontal, Theme.Metric.pairSide)
-            .frame(maxWidth: .infinity)
 
             Button { showForm = true } label: {
                 Text("Type the address")
@@ -64,6 +32,47 @@ struct PairingView: View {
             TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
         }
         .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
+    }
+
+    /// The mark, the words, the scan box and the hint.
+    private var column: some View {
+        VStack(spacing: 0) {
+            PairingMark()
+                .padding(.top, Theme.Metric.pairTop)
+            Text("Connect to your Mac")
+                .themeText(Theme.Text.pairTitle)
+                .foregroundStyle(Theme.Color.text.swiftUI)
+                .multilineTextAlignment(.center)
+                .padding(.top, Theme.Metric.pairTitleTop)
+            Text("Scan the code that Dispatch shows on your Mac.")
+                .themeText(Theme.Text.pairText)
+                .foregroundStyle(Theme.Color.sec.swiftUI)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                .padding(.top, Theme.Metric.pairTextTop)
+            ScanBox(onCode: scanned)
+                .padding(.top, Theme.Metric.scanTop)
+            hint
+                .padding(.top, Theme.Metric.hintTop)
+            if let notice = model.disconnectNotice {
+                Text(notice)
+                    .themeText(Theme.Text.preview)
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, Theme.Metric.paragraphGap)
+                    .accessibilityIdentifier("pairing-disconnect-notice")
+            }
+            if let message {
+                Text(message)
+                    .themeText(Theme.Text.preview)
+                    .foregroundStyle(Theme.Color.red.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, Theme.Metric.paragraphGap)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Theme.Metric.pairSide)
+        .frame(maxWidth: .infinity)
     }
 
     private var hint: some View {

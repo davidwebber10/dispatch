@@ -163,6 +163,7 @@ struct SecretValueField: UIViewRepresentable {
         f.textContentType = nil
         f.writingToolsBehavior = .none
         f.font = Theme.Text.command.font()
+        f.adjustsFontForContentSizeCategory = true
         f.textColor = Theme.Color.text
         f.tintColor = Theme.Color.accent
         f.attributedPlaceholder = NSAttributedString(string: "Paste the value", attributes: [.foregroundColor: Theme.Color.dim, .font: Theme.Text.itemField.font()])
@@ -212,6 +213,7 @@ struct SecretValueField: UIViewRepresentable {
 /// The sheet of Send a secret.
 struct SendSecretSheet: View {
     @State private var model: SendSecretModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     /// Changes when the client comes or changes: the projects load again.
     let reload: ObjectIdentifier?
@@ -329,7 +331,7 @@ struct SendSecretSheet: View {
                 Text(forLabel)
                     .themeText(Theme.Text.itemField)
                     .foregroundStyle((model.projectId == nil ? Theme.Color.dim : Theme.Color.text).swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                 Spacer(minLength: 0)
                 IconView(.caretDown, size: Theme.Metric.itemCopyIcon).foregroundStyle(Theme.Color.sec.swiftUI)
             }
@@ -344,12 +346,20 @@ struct SendSecretSheet: View {
         return model.threadName.map { "\(p) · \($0)" } ?? "\(p) · The whole project"
     }
 
+    /// The mockup's height, or more at the large text sizes: the line of the field's font and its padding (Task 34).
+    private var fieldHeight: CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let line = max(Theme.Text.command.font(compatibleWith: traits).lineHeight, Theme.Text.itemField.font(compatibleWith: traits).lineHeight)
+        return max(Theme.Metric.itemFieldHeight, ceil(line) + Theme.Metric.listRowV * 2)
+    }
+
     private func field<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Theme.Metric.sectionLabelBottom) {
             Text(label).themeText(Theme.Text.itemLabel).foregroundStyle(Theme.Color.sec.swiftUI).accessibilityHidden(true)
             content()
                 .padding(.horizontal, Theme.Metric.commandCardLeading)
-                .frame(height: Theme.Metric.itemFieldHeight)
+                // At the large text sizes the field grows with its text (Task 34); else it has the mockup's height.
+                .frame(height: fieldHeight)
                 .background(RoundedRectangle(cornerRadius: Theme.Metric.itemFieldRadius, style: .continuous).fill(Theme.Color.surface.swiftUI))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Metric.itemFieldRadius, style: .continuous).strokeBorder(Theme.Color.hair.swiftUI, lineWidth: Theme.Metric.hairline))
         }

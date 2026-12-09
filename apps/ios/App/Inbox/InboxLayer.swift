@@ -18,7 +18,7 @@ struct InboxLayer: View {
         }
         .environment(nav)
         .overlay(alignment: .top) { if let notice = nav.notice { noticeLine(notice) } }
-        .animation(.snappy(duration: 0.25), value: nav.notice)
+        .animation(Motion.animation(.snappy(duration: 0.25)), value: nav.notice)
         .sheet(isPresented: $nav.sendingSecret) {
             let api = model.side.api
             SendSecretSheet(api: api, projects: { try await api.projects() }, reload: model.client.map(ObjectIdentifier.init)) { nav.sendingSecret = false }
@@ -49,7 +49,7 @@ struct InboxLayer: View {
             .background(Capsule().fill(Theme.Color.raised2.swiftUI))
             .overlay(Capsule().strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: Theme.Metric.hairline))
             .padding(.top, Theme.Metric.topBarHeight + Theme.Metric.itemTop)
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .transition(Motion.transition(.move(edge: .top).combined(with: .opacity)))
             .accessibilityIdentifier("inbox-notice")
             .onTapGesture { nav.notice = nil }
     }

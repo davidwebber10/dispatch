@@ -23,6 +23,7 @@ final class PendingBubbleCell: UserBubbleCell {
                                       (discard, SendStatusLayout.discardTitle, Theme.Color.sec, "send-discard")] {
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = Theme.Text.outboxButton.font()
+            b.titleLabel?.adjustsFontForContentSizeCategory = true
             b.setTitleColor(color, for: .normal)
             b.tintColor = color
             b.contentHorizontalAlignment = .right
@@ -32,7 +33,12 @@ final class PendingBubbleCell: UserBubbleCell {
         retry.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .primaryActionTriggered)
         discard.addAction(UIAction { [weak self] _ in self?.onDiscard?() }, for: .primaryActionTriggered)
         for v in [status, retry, discard] { contentView.addSubview(v) }
+        // Its bubble ("You: <text>"), the status and Retry and Discard are elements of their own.
+        isAccessibilityElement = false
     }
+
+    override var accessibilityLabel: String? { get { nil } set {} }
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? { get { nil } set {} }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 

@@ -35,6 +35,7 @@ final class StepRowCell: TranscriptCell {
         iconBox.addSubview(spinner)
         title.lineBreakMode = .byTruncatingTail
         summary.font = Theme.Font.stepArgs()
+        summary.adjustsFontForContentSizeCategory = true
         summary.textColor = Theme.Color.dim
         summary.lineBreakMode = .byTruncatingTail
         for v in [iconBox, title, summary] as [UIView] { contentView.addSubview(v) }
@@ -68,7 +69,8 @@ final class StepRowCell: TranscriptCell {
         icon.image = v.icon.image
         title.attributedText = s.title
         summary.text = s.summary
-        rail.show(RailLayer.segments(for: s.rail, height: Theme.Metric.stepRowHeight))
+        rail.show(RailLayer.segments(for: s.rail, height: s.height, iconCenterY: s.iconCenterY))
+        title.numberOfLines = s.stacked == nil ? 1 : 0
         setChips(running ? [] : v.chips.map { ($0.text, Self.color($0.tone)) })
         state = nil
     }
@@ -88,6 +90,7 @@ final class StepRowCell: TranscriptCell {
         while chips.count < items.count {
             let l = UILabel()
             l.font = Theme.Font.chip()
+            l.adjustsFontForContentSizeCategory = true
             contentView.insertSubview(l, belowSubview: element)
             chips.append(l)
         }
@@ -125,11 +128,15 @@ final class StepRowCell: TranscriptCell {
         element.frame = contentView.bounds
         rail.frame = contentView.bounds
         let h = bounds.height
-        iconBox.frame = CGRect(x: m.stepSidePadding, y: (h - m.stepIconBoxHeight) / 2, width: m.stepIconBoxWidth, height: m.stepIconBoxHeight)
+        iconBox.frame = CGRect(x: m.stepSidePadding, y: (step?.iconCenterY ?? h / 2) - m.stepIconBoxHeight / 2, width: m.stepIconBoxWidth, height: m.stepIconBoxHeight)
         icon.frame = CGRect(x: (m.stepIconBoxWidth - m.stepIcon) / 2, y: (m.stepIconBoxHeight - m.stepIcon) / 2, width: m.stepIcon, height: m.stepIcon)
         let sp = m.stepSpinner
         spinner.frame = CGRect(x: (m.stepIconBoxWidth - sp) / 2, y: (m.stepIconBoxHeight - sp) / 2, width: sp, height: sp)
 
+        if let stacked = step?.stacked {
+            layoutStacked(stacked)
+            return
+        }
         // The chips from the right edge; the title (60% of the row at most); the summary takes the rest.
         var right = bounds.width - m.stepSidePadding
         for l in chips.reversed() where !l.isHidden {
@@ -140,7 +147,9 @@ final class StepRowCell: TranscriptCell {
         }
         if chips.contains(where: { !$0.isHidden }) { right += m.chipGap - m.stepGap }
         let x = iconBox.frame.maxX + m.stepGap
-        let maxTitle = min((bounds.width - m.stepSidePadding * 2) * m.stepTitleMax, max(0, right - x))
+        // At the accessibility sizes the title is not held to 60%: it fits on the line (StepLayout measured it), else it is stacked.
+        let share = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 1 : m.stepTitleMax
+        let maxTitle = min((bounds.width - m.stepSidePadding * 2) * share, max(0, right - x))
         let tw = min(maxTitle, ceil(title.sizeThatFits(CGSize(width: 2_000, height: h)).width))
         title.frame = CGRect(x: x, y: 0, width: tw, height: h)
         let sx = title.frame.maxX + m.stepGap
@@ -148,7 +157,28 @@ final class StepRowCell: TranscriptCell {
         summary.isHidden = summary.frame.width < 12
     }
 
+    /// A stacked row (the accessibility sizes): the title at the full width on its lines, then the chips and the summary
+    /// on the line under it. Only the mono summary can be cut.
+    private func layoutStacked(_ st: StepLayout.Stacked) {
+        let m = Theme.Metric.self
+        let x = iconBox.frame.maxX + m.stepGap
+        let width = max(0, bounds.width - m.stepSidePadding - x)
+        title.frame = CGRect(x: x, y: StepLayout.stackPadding, width: width, height: st.titleHeight)
+        let y = title.frame.maxY + StepLayout.stackGap
+        var cx = x
+        for l in chips where !l.isHidden {
+            let w = ceil(l.sizeThatFits(CGSize(width: 400, height: st.chipLine)).width)
+            l.frame = CGRect(x: cx, y: y, width: min(w, max(0, x + width - cx)), height: st.chipLine)
+            cx += w + m.chipGap
+        }
+        let sx = cx == x ? x : cx - m.chipGap + m.stepGap
+        summary.frame = CGRect(x: sx, y: y, width: max(0, x + width - sx), height: st.chipLine)
+        summary.isHidden = summary.frame.width < 12
+    }
+
     // For the tests.
+    var titleFrame: CGRect { title.frame }
+    var chipFrames: [CGRect] { chips.filter { !$0.isHidden }.map(\.frame) }
     var titleText: String { title.attributedText?.string ?? "" }
     var chipTexts: [String] { chips.filter { !$0.isHidden }.compactMap(\.text) }
     var chipColors: [UIColor] { chips.filter { !$0.isHidden }.compactMap(\.textColor) }

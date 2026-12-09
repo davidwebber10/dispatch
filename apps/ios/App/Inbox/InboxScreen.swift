@@ -196,8 +196,7 @@ struct InboxScreen: View {
             .frame(maxWidth: .infinity)
             .frame(height: Theme.Metric.sendSecretHeight)
             .background(
-                Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Theme.Color.fab.swiftUI))
+                GlassFill(shape: Capsule(), tint: Theme.Color.fab)
                     .overlay(Capsule().strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: 1))
                     .shadow(color: Theme.Color.fabShadow.swiftUI, radius: Theme.Metric.fabShadowRadius, y: Theme.Metric.fabShadowY)
             )

@@ -45,6 +45,7 @@ struct VoiceScreen: View {
                     .foregroundStyle(Theme.Color.text.swiftUI)
                     .multilineTextAlignment(.center)
                     .padding(.top, VoiceTheme.stateTop + (Theme.Metric.orbRingInsets.min() ?? 0))
+                    .fixedSize(horizontal: false, vertical: true)     // at the large sizes the text takes its lines, not "…"
                     .accessibilityIdentifier("voice-state")
                 if let sub {
                     Text(sub)
@@ -53,6 +54,7 @@ struct VoiceScreen: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: VoiceTheme.subMaxWidth)
                         .padding(.top, VoiceTheme.subTop)
+                        .fixedSize(horizontal: false, vertical: true)     // at the large sizes the text takes its lines, not "…"
                         .accessibilityIdentifier("voice-sub")
                 }
                 if let started = session.startedAt, session.isLive {
@@ -189,11 +191,14 @@ struct VoiceLayer: View {
         ZStack {
             if voice.showScreen {
                 VoiceScreen(voice: voice)
-                    .transition(.move(edge: .bottom))
+                    // Over Chat: VoiceOver stays on the call; the escape gesture goes back to Chat (the call goes on).
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { voice.showScreen = false }
+                    .transition(Motion.transition(.move(edge: .bottom)))
                     .zIndex(3)
             }
         }
-        .animation(.snappy(duration: 0.3), value: voice.showScreen)
+        .animation(Motion.animation(.snappy(duration: 0.3)), value: voice.showScreen)
         .task(id: model.client.map(ObjectIdentifier.init)) {
             Self.wire(model)
         }

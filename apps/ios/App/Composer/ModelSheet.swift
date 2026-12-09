@@ -37,6 +37,9 @@ struct ModelSheet: View {
     let data: ModelSheetData
     let close: () -> Void
     @State private var error: String?
+    /// At the accessibility text sizes the efforts are a list (one row each) and an account's usage goes under its name.
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var large: Bool { typeSize.isAccessibilitySize }
 
     private var settings: ChatSettings? { chat.settings }
     private var harness: String { settings?.harness ?? "claude" }
@@ -81,8 +84,12 @@ struct ModelSheet: View {
                 }
                 let efforts = ChatModelCatalog.efforts(harness: harness, model: s.model, live: data.codexEfforts)
                 label("EFFORT")
-                Segmented(items: efforts.map { ($0, Self.effortLabel($0)) }, selected: s.effort, idPrefix: "effort") { e in
-                    save(SettingsPatch(effort: .some(e)))
+                if large {
+                    effortList(efforts, selected: s.effort)
+                } else {
+                    Segmented(items: efforts.map { ($0, Self.effortLabel($0)) }, selected: s.effort, idPrefix: "effort") { e in
+                        save(SettingsPatch(effort: .some(e)))
+                    }
                 }
                 fastRow(s).padding(.top, Theme.Metric.fastRowTop)
             } else {
@@ -118,9 +125,24 @@ struct ModelSheet: View {
                 SheetRow(first: n == 0, checked: m.id == s.model, id: "model-\(m.id ?? "default")") {
                     save(SettingsPatch(model: .some(m.id)))
                 } label: {
-                    Text(m.label).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(1)
+                    Text(m.label).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI).themeLineLimit(1)
                     Spacer(minLength: 0)
                 }
+            }
+        }
+    }
+
+    /// The efforts at the accessibility sizes: one row each with the full word, the picked one checked.
+    private func effortList(_ efforts: [String], selected: String?) -> some View {
+        SheetList {
+            ForEach(Array(efforts.enumerated()), id: \.element) { n, e in
+                SheetRow(first: n == 0, checked: e == selected, id: "effort-\(e)") {
+                    if e != selected { save(SettingsPatch(effort: .some(e))) }
+                } label: {
+                    Text(Self.effortLabel(e)).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityLabel(Self.effortLabel(e))
             }
         }
     }
@@ -136,9 +158,18 @@ struct ModelSheet: View {
                 SheetRow(first: n == 0, checked: a.id == current, id: "account-\(a.id)") {
                     save(SettingsPatch(accountId: .some(a.id)))
                 } label: {
-                    Text(a.label).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let usage { UsageLabel(usage: usage).accessibilityIdentifier("usage-\(a.id)") }
+                    if large {
+                        // The usage under the name: the name never gives way to the figures.
+                        VStack(alignment: .leading, spacing: Theme.Metric.fileSizeTop) {
+                            Text(a.label).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI)
+                            if let usage { UsageLabel(usage: usage, wraps: true).accessibilityIdentifier("usage-\(a.id)") }
+                        }
+                        Spacer(minLength: 0)
+                    } else {
+                        Text(a.label).themeText(Theme.Text.listNameTracked).foregroundStyle(Theme.Color.text.swiftUI).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if let usage { UsageLabel(usage: usage).accessibilityIdentifier("usage-\(a.id)") }
+                    }
                 }
             }
         }
@@ -224,6 +255,8 @@ private struct SheetRow<Label: View>: View {
 /// The usage text of an account: `sec`, `amber` for warn, `red` for danger; the dots between the parts in `faint`.
 private struct UsageLabel: View {
     let usage: UsageText
+    /// At the accessibility sizes the text wraps (one text, the dots in `faint`), under the account's name.
+    var wraps = false
 
     var body: some View {
         let ink: UIColor = switch usage.tone {
@@ -232,7 +265,17 @@ private struct UsageLabel: View {
         case .danger: Theme.Color.red
         }
         let parts = usage.text.components(separatedBy: " · ")
-        return HStack(spacing: 0) {
+        if wraps {
+            return AnyView(parts.enumerated().reduce(Text(verbatim: "")) { t, e in
+                let part = Text(verbatim: e.element).foregroundStyle(ink.swiftUI)
+                return e.offset == 0 ? Text("\(t)\(part)") : Text("\(t)\(Text(verbatim: " · ").foregroundStyle(Theme.Color.faint.swiftUI))\(part)")
+            }
+            .themeText(Theme.Text.usageTracked)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(usage.text))
+        }
+        return AnyView(HStack(spacing: 0) {
             ForEach(Array(parts.enumerated()), id: \.offset) { n, p in
                 if n > 0 {
                     Text("·").foregroundStyle(Theme.Color.faint.swiftUI).padding(.horizontal, Theme.Metric.usageDotPadding)
@@ -244,7 +287,7 @@ private struct UsageLabel: View {
         .lineLimit(1)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(usage.text)
+        .accessibilityLabel(usage.text))
     }
 }
 
@@ -263,10 +306,10 @@ private struct Segmented: View {
                     Text(item.label)
                         .themeText(Theme.Text.segment)
                         .foregroundStyle((on ? Theme.Color.text : Theme.Color.sec).swiftUI)
-                        .lineLimit(1)
+                        .themeLineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: Theme.Metric.segmentHeight)
+                        .frame(minHeight: Theme.Metric.segmentHeight)
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: Theme.Metric.segmentRadius, style: .continuous)

@@ -5,14 +5,34 @@ import DispatchKit
 struct ConnectionSheet: View {
     let model: AppModel
     @State private var askDisconnect = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let status = model.status
         VStack(alignment: .leading, spacing: 0) {
             Capsule().fill(Theme.Color.grabber.swiftUI)
                 .frame(width: Theme.Metric.grabberWidth, height: Theme.Metric.grabberHeight)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, Theme.Metric.sheetGrabberBottom)
+            // At the large text sizes the rows do not fit: then they scroll (the grabber stays).
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }.scrollIndicators(.hidden)
+            }
+        }
+        .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,
+                            bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
+        .frame(maxHeight: UIScreen.main.bounds.height * Theme.Metric.sheetMaxFraction, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+        .task { await model.refreshNotificationState() }
+        .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive) { Task { await model.disconnectThisIPhone() } }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var rows: some View {
+        let status = model.status
+        return VStack(alignment: .leading, spacing: 0) {
             header(status)
             if let facts = model.facts, !facts.missing.isEmpty {
                 Text(updateText)
@@ -40,6 +60,7 @@ struct ConnectionSheet: View {
                     Text("Disconnect this iPhone")
                         .themeText(Theme.Text.kvLabel)
                         .foregroundStyle(Theme.Color.red.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, Theme.Metric.listRowV)
                         .padding(.horizontal, Theme.Metric.listRowH)
@@ -72,13 +93,6 @@ struct ConnectionSheet: View {
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("connection-settings")
             }
-        }
-        .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,
-                            bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
-        .task { await model.refreshNotificationState() }
-        .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { Task { await model.disconnectThisIPhone() } }
-            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -141,11 +155,16 @@ struct ConnectionSheet: View {
 
     private func row(_ label: String, _ value: String) -> some View {
         // The mockup puts the value at the top of the row (not on the baseline of the label).
-        HStack(alignment: .top) {
+        // At the accessibility sizes the value goes under its label (side by side, both are cut).
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
+        return layout {
             Text(label).themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
-            Spacer(minLength: Theme.Metric.listRowH)
+                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Metric.listRowH) }
             Text(value).themeText(Theme.Text.kvValue).foregroundStyle(Theme.Color.sec.swiftUI)
+                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Metric.listRowV)
         .padding(.horizontal, Theme.Metric.listRowH)
     }
@@ -182,13 +201,13 @@ struct BottomSheet<Content: View>: View {
                     .offset(y: max(0, drag))
                     .gesture(DragGesture()
                         .onChanged { drag = $0.translation.height }
-                        .onEnded { v in if v.translation.height > Theme.Metric.sheetCloseDrag { close() } else { withAnimation(.snappy) { drag = 0 } } })
+                        .onEnded { v in if v.translation.height > Theme.Metric.sheetCloseDrag { close() } else { withAnimation(Motion.animation(.snappy)) { drag = 0 } } })
                     .accessibilityAddTraits(.isModal)
                     .accessibilityAction(.escape) { close() }
-                    .transition(.move(edge: .bottom))
+                    .transition(Motion.transition(.move(edge: .bottom)))
             }
         }
-        .animation(.snappy(duration: 0.3), value: isPresented)
+        .animation(Motion.animation(.snappy(duration: 0.3)), value: isPresented)
         .ignoresSafeArea(edges: .bottom)
     }
 

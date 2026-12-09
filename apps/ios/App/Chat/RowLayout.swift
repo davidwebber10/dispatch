@@ -173,6 +173,20 @@ struct CardLayout {
     /// The report's body, in card coordinates.
     var body: BlocksLayout?
     var bodyOrigin: CGPoint
+    /// The height of a title that wraps (the accessibility text sizes); nil: one line.
+    var titleHeight: CGFloat? = nil
+
+    /// The title's height at the accessibility sizes when it does not fit on one line, else nil (no text is measured
+    /// at the other sizes). `content`: the width of the card.
+    static func titleHeight(_ title: String, content: CGFloat, go: Bool, traits: UITraitCollection? = nil) -> CGFloat? {
+        guard (traits ?? .current).preferredContentSizeCategory.isAccessibilityCategory else { return nil }
+        let m = Theme.Metric.self
+        let width = content - m.cardPaddingH * 2 - m.cardGlyph - m.cardGap - (go ? m.cardGo + m.cardGap : 0)
+        let font = Theme.Text.cardTitle.font(compatibleWith: traits)
+        let h = ceil((title as NSString).boundingRect(with: CGSize(width: max(1, width), height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                       attributes: [.font: font], context: nil).height)
+        return h > ceil(font.lineHeight) + 1 ? h : nil
+    }
 }
 
 /// The live bubble: the reply text so far as Markdown blocks (the same blocks as its reply row, so the row
@@ -189,17 +203,88 @@ struct LiveLayout {
 struct FoldLayout {
     var fold: Fold
     var open: Bool
+    /// The lines of the second line: 1, but at the accessibility text sizes, where its parts can stack (`lines`).
+    var metaLines = 1
+    /// The row's height (with `metaLines` lines under the first line).
+    var height: CGFloat = FoldLayout.height
 
     /// The height of the second line: the meta text, or the badge with its padding.
-    static var secondLine: CGFloat {
-        ceil(max(Theme.Font.foldMeta().lineHeight, Theme.Font.chip().lineHeight + Theme.Metric.warnBadgePaddingV * 2))
+    static var secondLine: CGFloat { secondLine(nil) }
+    static func secondLine(_ traits: UITraitCollection?) -> CGFloat {
+        ceil(max(Theme.Text.foldMeta.font(compatibleWith: traits).lineHeight,
+                 Theme.Text.chip.font(compatibleWith: traits).lineHeight + Theme.Metric.warnBadgePaddingV * 2))
     }
     /// The first line: 22 pt at the default text size (the line height of `foldLine`), scaled with Dynamic Type.
-    static var lineHeight: CGFloat {
-        let font = Theme.Font.foldLine()
+    static var lineHeight: CGFloat { lineHeight(nil) }
+    static func lineHeight(_ traits: UITraitCollection?) -> CGFloat {
+        let font = Theme.Text.foldLine.font(compatibleWith: traits)
         return ceil(max(font.lineHeight, font.pointSize * (Theme.Text.foldLine.line ?? 1)))
     }
-    static var height: CGFloat { Theme.Metric.foldPaddingV * 2 + lineHeight + Theme.Metric.foldMetaTop + secondLine }
+    static var height: CGFloat { height(metaLines: 1) }
+    static func height(metaLines: Int, traits: UITraitCollection? = nil) -> CGFloat {
+        let n = CGFloat(max(1, metaLines))
+        return Theme.Metric.foldPaddingV * 2 + lineHeight(traits) + Theme.Metric.foldMetaTop * n + secondLine(traits) * n
+    }
+
+    // MARK: The second line at the accessibility text sizes
+
+    /// The width of the text column: the row less the icon column, the caret column and their gaps.
+    static func textWidth(_ width: CGFloat) -> CGFloat {
+        let m = Theme.Metric.self
+        return max(1, width - m.sidePadding * 2 - m.foldIconColumn - m.foldGap - m.foldCaretColumn)
+    }
+
+    /// The parts of the second line on their lines: all on one line when they fit side by side, else each part on a
+    /// line of its own (a part wider than the column wraps, and takes the lines it needs). Each entry: the index of
+    /// the part, and the first line and the count of lines it takes.
+    static func lines(_ widths: [CGFloat], width: CGFloat) -> [(part: Int, line: Int, count: Int)] {
+        let gap = Theme.Metric.foldMetaGap
+        let total = widths.reduce(0, +) + gap * CGFloat(max(0, widths.count - 1))
+        if total <= width + 0.5 { return widths.indices.map { ($0, 0, 1) } }
+        var out: [(Int, Int, Int)] = []
+        var line = 0
+        for (k, w) in widths.enumerated() {
+            let n = max(1, Int(ceil((w - 0.5) / width)))
+            out.append((k, line, n))
+            line += n
+        }
+        return out
+    }
+
+    /// The count of lines that `lines` gives.
+    static func lineCount(_ widths: [CGFloat], width: CGFloat) -> Int {
+        lines(widths, width: width).map { $0.line + $0.count }.max() ?? 1
+    }
+
+    /// The widths of the parts: the badge (with its padding), the meta text, the edit figure, the icons of the kinds.
+    static func partWidths(badge: String?, meta: String?, diff: (add: String, del: String)?, kinds: Int, traits: UITraitCollection? = nil) -> [CGFloat] {
+        let m = Theme.Metric.self
+        let chip = Theme.Text.chip.font(compatibleWith: traits)
+        func w(_ s: String, _ f: UIFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
+        var out: [CGFloat] = []
+        if let badge { out.append(w(badge, chip) + m.warnBadgePaddingH * 2) }
+        if let meta { out.append(w(meta, Theme.Text.foldMeta.font(compatibleWith: traits))) }
+        if let diff { out.append(w(diff.add, chip) + m.kindIconGap + w(diff.del, chip)) }
+        if kinds > 0 { out.append(CGFloat(kinds) * m.kindIcon + CGFloat(kinds - 1) * m.kindIconGap) }
+        return out
+    }
+
+    /// The fold row measured for a width. At the default text sizes the second line is one line (no text is
+    /// measured). At the accessibility sizes the row takes the lines of the larger of its two forms (it runs, it is
+    /// done), so its height does not change when the run ends. A run is at most an hour in the meta text's form.
+    static func make(fold: Fold, open: Bool, width: CGFloat, traits: UITraitCollection? = nil) -> FoldLayout {
+        guard (traits ?? .current).preferredContentSizeCategory.isAccessibilityCategory else {
+            return FoldLayout(fold: fold, open: open, height: height(metaLines: 1, traits: traits))
+        }
+        let stats = foldStats(fold.calls)
+        let badge = failedBadge(stats)
+        let diff = stats.diff.map(diffText)
+        let column = textWidth(width)
+        let running = lineCount(partWidths(badge: badge, meta: liveMeta(stats, seconds: 3_599), diff: nil, kinds: 0, traits: traits), width: column)
+        let done = lineCount(partWidths(badge: badge, meta: nil, diff: diff, kinds: kindStack(fold.calls).count, traits: traits), width: column)
+        let n = max(running, done)
+        return FoldLayout(fold: fold, open: open, metaLines: n, height: height(metaLines: n, traits: traits))
+    }
 }
 
 /// A step row (screen 15): one call of an open fold, 38 pt high. Whether it is open and the time of a call
@@ -213,12 +298,70 @@ struct StepLayout {
     var title: NSAttributedString
     /// The summary line: the error line of a failed call, else the summary.
     var summary: String?
+    /// The height of the row: `max(38, the scaled line height + 16)` on one line.
+    var height: CGFloat = Theme.Metric.stepRowHeight
+    /// At the accessibility text sizes, a title that does not fit with the chips takes the full width (it wraps), and
+    /// the chips and the summary go on the line under it. Nil: the row is one line.
+    var stacked: Stacked?
 
-    static func make(callID: String?, view: CallView, rail: RailPart) -> StepLayout {
-        let font = Theme.Font.stepTitle()
+    struct Stacked: Equatable {
+        /// The height of the title (its lines) and of the line of the chips.
+        var titleHeight: CGFloat
+        var chipLine: CGFloat
+    }
+
+    /// The top and the bottom padding of a stacked row, and the gap between its title and its chips.
+    static let stackPadding: CGFloat = 8
+    static let stackGap: CGFloat = 4
+
+    /// The y of the icon box's centre: the middle of a one-line row, the middle of the first title line of a stacked one.
+    var iconCenterY: CGFloat {
+        guard stacked != nil else { return height / 2 }
+        return Self.stackPadding + Self.lineHeight(title) / 2
+    }
+
+    static func lineHeight(_ title: NSAttributedString) -> CGFloat {
+        let font = (title.length > 0 ? title.attribute(.font, at: title.length - 1, effectiveRange: nil) as? UIFont : nil) ?? Theme.Font.stepTitle()
+        return ceil(font.lineHeight)
+    }
+
+    /// The x where the title starts, and the width of the row's text (the row less its side padding and the icon box).
+    static func textWidth(_ width: CGFloat) -> CGFloat {
+        let m = Theme.Metric.self
+        return max(1, width - m.stepSidePadding * 2 - m.stepIconBoxWidth - m.stepGap)
+    }
+
+    /// The chips' width, as the cell places them (the gap between two chips, and one gap before the first).
+    static func chipsWidth(_ texts: [String], traits: UITraitCollection?) -> CGFloat {
+        guard !texts.isEmpty else { return 0 }
+        let font = Theme.Text.chip.font(compatibleWith: traits)
+        let w = texts.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.reduce(0, +)
+        return w + Theme.Metric.chipGap * CGFloat(texts.count - 1) + Theme.Metric.stepGap
+    }
+
+    /// The step row measured for a width (the width of the list). At the default text sizes it measures no text.
+    static func make(callID: String?, view: CallView, rail: RailPart, width: CGFloat, traits: UITraitCollection? = nil) -> StepLayout {
+        var s = make(callID: callID, view: view, rail: rail, traits: traits)
+        let line = lineHeight(s.title)
+        s.height = max(Theme.Metric.stepRowHeight, line + 16)
+        guard (traits ?? .current).preferredContentSizeCategory.isAccessibilityCategory else { return s }
+        let column = textWidth(width)
+        let chips = view.state == .running ? ["running"] : view.chips.map(\.text)
+        let chipsW = chipsWidth(chips, traits: traits)
+        let titleW = ceil(s.title.boundingRect(with: CGSize(width: 10_000, height: 1_000), options: [.usesLineFragmentOrigin], context: nil).width)
+        if titleW + chipsW <= column { return s }
+        let titleH = ceil(s.title.boundingRect(with: CGSize(width: column, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
+        let chipLine = ceil(max(Theme.Text.chip.font(compatibleWith: traits).lineHeight, Theme.Text.stepArgs.font(compatibleWith: traits).lineHeight))
+        s.stacked = Stacked(titleHeight: max(line, titleH), chipLine: chipLine)
+        s.height = stackPadding * 2 + max(line, titleH) + stackGap + chipLine
+        return s
+    }
+
+    static func make(callID: String?, view: CallView, rail: RailPart, traits: UITraitCollection? = nil) -> StepLayout {
+        let font = Theme.Text.stepTitle.font(compatibleWith: traits)
         let title = NSMutableAttributedString()
         if let server = view.server {
-            let regular = Theme.Text.stepServer.font()
+            let regular = Theme.Text.stepServer.font(compatibleWith: traits)
             title.append(NSAttributedString(string: "\(server) \u{00B7} ", attributes: [.font: regular, .foregroundColor: Theme.Color.dim]))
         }
         title.append(NSAttributedString(string: view.title, attributes: [.font: font, .foregroundColor: Theme.Color.body, .kern: -0.01 * font.pointSize]))

@@ -10,10 +10,10 @@ struct SettingsLayer: View {
         ZStack {
             if model.showSettings {
                 SettingsScreen(model: model) { model.showSettings = false }
-                    .transition(.move(edge: .trailing))
+                    .transition(Motion.transition(.move(edge: .trailing)))
             }
         }
-        .animation(.snappy(duration: 0.3), value: model.showSettings)
+        .animation(Motion.animation(.snappy(duration: 0.3)), value: model.showSettings)
         #if DEBUG
         // A screen check opens Settings at launch: `-open settings`.
         .onAppear {
@@ -77,11 +77,11 @@ struct SettingsScreen: View {
             .ignoresSafeArea(edges: .top)
             if showLicences {
                 LicensesView { showLicences = false }
-                    .transition(.move(edge: .trailing))
+                    .transition(Motion.transition(.move(edge: .trailing)))
                     .zIndex(1)
             }
         }
-        .animation(.snappy(duration: 0.3), value: showLicences)
+        .animation(Motion.animation(.snappy(duration: 0.3)), value: showLicences)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-root")
         .accessibilityAddTraits(.isModal)
@@ -294,7 +294,7 @@ struct SettingsValueRow: View {
             Spacer(minLength: Theme.Metric.listRowH)
             if let value {
                 Text(value).themeText(Theme.Text.kvValue).foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                     .minimumScaleFactor(0.7)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
@@ -313,15 +313,18 @@ struct SettingsFieldRow: View {
     let placeholder: String
     let id: String
     var url = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center) {
+        // At the accessibility sizes the field goes under its label, at the full width (else it has no room).
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .center))
+        layout {
             Text(label).themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI).fixedSize()
-            Spacer(minLength: Theme.Metric.listRowH)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Metric.listRowH) }
             TextField(label, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.Color.dim.swiftUI))
                 .themeText(Theme.Text.kvValue)
                 .foregroundStyle(Theme.Color.text.swiftUI)
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .keyboardType(url ? .URL : .default)
@@ -330,6 +333,7 @@ struct SettingsFieldRow: View {
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(id)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Metric.listRowV)
         .padding(.horizontal, Theme.Metric.listRowH)
     }
@@ -442,9 +446,9 @@ struct SettingsSegmented: View {
                     Text(item.label)
                         .themeText(Theme.Text.segment)
                         .foregroundStyle((on ? Theme.Color.text : Theme.Color.sec).swiftUI)
-                        .lineLimit(1)
+                        .themeLineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .frame(height: Theme.Metric.segmentHeight)
+                        .frame(minHeight: Theme.Metric.segmentHeight)
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: Theme.Metric.segmentRadius, style: .continuous)

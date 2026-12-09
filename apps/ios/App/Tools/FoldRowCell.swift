@@ -71,9 +71,11 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         caret.tintColor = Theme.Color.dim
         caret.contentMode = .scaleAspectFit
         meta.font = Theme.Font.foldMeta()
+        meta.adjustsFontForContentSizeCategory = true
         meta.textColor = Theme.Color.dim
+        meta.numberOfLines = 0              // at the accessibility sizes the meta text can take two lines (FoldLayout.lines)
         badgeBack.layer.cornerRadius = Theme.Metric.warnBadgeRadius
-        for l in [badge, add, del] { l.font = Theme.Font.chip() }
+        for l in [badge, add, del] { l.font = Theme.Font.chip(); l.adjustsFontForContentSizeCategory = true }
         // "+16 −4" is one green, as `C_ADD` of the web client (review D11a).
         add.textColor = Theme.Color.addText
         del.textColor = Theme.Color.addText
@@ -90,6 +92,8 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         element.accessibilityIdentifier = "fold-row"
         element.accessibilityTraits = .button
         element.onActivate = { [weak self] in self?.onToggle?(); return self?.onToggle != nil }
+        // The label has the whole line; "Read the full line" only when the Marquee cuts it on screen (asked when VoiceOver reads it).
+        element.cutLine = { [weak self] in self.flatMap { $0.line.isCut ? $0.line.text : nil } }
         contentView.addSubview(element)
         isAccessibilityElement = false
     }
@@ -152,7 +156,7 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         element.accessibilityLabel = s.label
         element.accessibilityValue = s.open ? "expanded" : "collapsed"
         let turned = s.open ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
-        if old != nil && old?.open != s.open && !UIAccessibility.isReduceMotionEnabled {
+        if old != nil && old?.open != s.open && !Motion.reduce {
             UIView.animate(withDuration: 0.2) { self.caret.transform = turned }
         } else {
             caret.transform = turned
@@ -178,25 +182,51 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
 
         let y1 = y0 + lineH + m.foldMetaTop
         let h1 = FoldLayout.secondLine
-        var x = textX
+        // The parts of the second line, side by side; at the accessibility sizes each on its line when they do not fit.
+        let s = state
+        let parts = FoldLayout.lines(FoldLayout.partWidths(badge: s?.badge, meta: s?.running == true ? s?.meta : nil,
+                                                           diff: s?.running == true ? nil : s?.diff, kinds: s?.running == true ? 0 : kindViews.count),
+                                     width: traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? caretX - textX : .greatestFiniteMagnitude)
+        var k = 0
+        var x = textX, lineOfX = 0
+        /// The x and the y of the next part (a new line starts at the text's x).
+        func place(_ n: Int = 1) -> (x: CGFloat, y: CGFloat, h: CGFloat) {
+            let p = k < parts.count ? parts[k] : (part: k, line: lineOfX, count: 1)
+            k += 1
+            if p.line != lineOfX { x = textX; lineOfX = p.line }
+            let y = y1 + CGFloat(p.line) * (h1 + m.foldMetaTop)
+            return (x, y, CGFloat(p.count) * h1 + CGFloat(p.count - 1) * m.foldMetaTop)
+        }
         if !badge.isHidden {
             let w = ceil(badge.sizeThatFits(CGSize(width: 400, height: h1)).width)
-            badgeBack.frame = CGRect(x: x, y: y1, width: w + m.warnBadgePaddingH * 2, height: h1)
+            let p = place()
+            badgeBack.frame = CGRect(x: p.x, y: p.y, width: w + m.warnBadgePaddingH * 2, height: h1)
             badge.frame = badgeBack.frame.insetBy(dx: m.warnBadgePaddingH, dy: 0)
             x = badgeBack.frame.maxX + m.foldMetaGap
         }
-        meta.frame = CGRect(x: x, y: y1, width: max(0, caretX - x), height: h1)
+        if !meta.isHidden {
+            let p = place()
+            meta.frame = CGRect(x: p.x, y: p.y, width: max(0, caretX - p.x), height: p.h)
+        } else {
+            meta.frame = CGRect(x: x, y: y1, width: max(0, caretX - x), height: h1)
+        }
         if !add.isHidden {
+            let p = place()
+            x = p.x
             for l in [add, del] {
                 let w = ceil(l.sizeThatFits(CGSize(width: 200, height: h1)).width)
-                l.frame = CGRect(x: x, y: y1, width: w, height: h1)
+                l.frame = CGRect(x: x, y: p.y, width: w, height: h1)
                 x += w + m.kindIconGap
             }
             x += m.foldMetaGap - m.kindIconGap
         }
-        for v in kindViews {
-            v.frame = CGRect(x: x, y: y1 + (h1 - m.kindIcon) / 2, width: m.kindIcon, height: m.kindIcon)
-            x += m.kindIcon + m.kindIconGap
+        if !kindViews.isEmpty, kindViews.contains(where: { !$0.isHidden }) {
+            let p = place()
+            x = p.x
+            for v in kindViews {
+                v.frame = CGRect(x: x, y: p.y + (h1 - m.kindIcon) / 2, width: m.kindIcon, height: m.kindIcon)
+                x += m.kindIcon + m.kindIconGap
+            }
         }
     }
 }
@@ -204,5 +234,19 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
 /// The one VoiceOver element of the fold row: a button that opens or closes the fold.
 final class FoldRowElement: UIView {
     var onActivate: (() -> Bool)?
+    /// The text of the row's Marquee line when it is cut on screen, else nil.
+    var cutLine: (() -> String?)?
     override func accessibilityActivate() -> Bool { onActivate?() ?? false }
+
+    /// "Read the full line" (the line moves, so VoiceOver gets it whole) only while the Marquee cuts its line.
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            guard let text = cutLine?() else { return nil }
+            return [UIAccessibilityCustomAction(name: "Read the full line") { _ in
+                UIAccessibility.post(notification: .announcement, argument: text)
+                return true
+            }]
+        }
+        set {}
+    }
 }

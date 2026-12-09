@@ -113,8 +113,11 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
         return UIAction { _ in LinkPolicy.open(url) }
     }
 
+    /// Words before the text for VoiceOver ("You: " in the owner's bubble).
+    var spokenPrefix = ""
+
     override var accessibilityTraits: UIAccessibilityTraits { get { .staticText } set {} }
-    override var accessibilityLabel: String? { get { attributedText.string } set {} }
+    override var accessibilityLabel: String? { get { spokenPrefix + attributedText.string } set {} }
     override var accessibilityValue: String? { get { nil } set {} }
 }
 

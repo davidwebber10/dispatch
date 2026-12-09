@@ -34,7 +34,7 @@ final class SendUITests: XCTestCase {
     func testTheBubbleShowsAtOnce() {
         let app = launch()
         send(app, "Is the release note done?")
-        XCTAssertTrue(app.staticTexts["Is the release note done?"].waitForExistence(timeout: 1))
+        XCTAssertTrue(app.descendants(matching: .any)["You: Is the release note done?"].firstMatch.waitForExistence(timeout: 1))
         XCTAssertFalse(app.descendants(matching: .any)["send-status"].exists)
         let sent = expectation(for: NSPredicate { _, _ in self.sentIds.count == 1 }, evaluatedWith: nil)
         wait(for: [sent], timeout: 5)
@@ -58,7 +58,7 @@ final class SendUITests: XCTestCase {
         XCTAssertEqual(Set(sentIds).count, 1)                                  // the same clientId: the daemon cannot start two turns
         XCTAssertTrue(status.waitForExistence(timeout: 3))
         app.buttons["send-discard"].tap()
-        XCTAssertFalse(app.staticTexts["hello from the train"].waitForExistence(timeout: 1))
+        XCTAssertFalse(app.descendants(matching: .any)["You: hello from the train"].firstMatch.waitForExistence(timeout: 1))
     }
 
     @MainActor

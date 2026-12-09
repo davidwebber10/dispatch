@@ -129,6 +129,7 @@ final class ShelfCell: TranscriptCell {
         singleBack.layer.cornerRadius = Theme.Metric.shelfTabRadius
         singleBack.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         singleTab.font = Theme.Font.shelfTabOn()
+        singleTab.adjustsFontForContentSizeCategory = true
         singleTab.textColor = Theme.Color.text
         singleTab.textAlignment = .center
         var c = UIButton.Configuration.plain()

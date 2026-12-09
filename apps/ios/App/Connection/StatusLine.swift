@@ -21,8 +21,10 @@ struct StatusLine: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(status.line)
+            .accessibilityValue(StatusDot.words(status))          // the dot's colour in words
             .accessibilityIdentifier("status-line")
-            .accessibilityHint("Shows the connection to the Mac.")
+            .accessibilityHint("Connection details")
             if status.showsOpenTailscale {
                 OpenTailscaleButton()
             }
@@ -33,8 +35,18 @@ struct StatusLine: View {
 }
 
 /// The dot of the status line: green when connected, amber while it connects, red when the Mac gives no answer.
+/// Its colour is also in words: the line itself (but for "connected"), and `words` for VoiceOver.
 struct StatusDot: View {
     let status: ConnectionStatus
+
+    static func words(_ status: ConnectionStatus) -> String {
+        switch status {
+        case .connected: "Connected"
+        case .connecting: "Connecting"
+        case .reconnecting: "Reconnecting"
+        case .unreachable: "Not connected"
+        }
+    }
 
     var body: some View {
         let (fill, halo): (UIColor, UIColor) = switch status {

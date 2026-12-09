@@ -70,16 +70,49 @@ final class BlocksView: UIView {
         super.layoutSubviews()
         if let m = placed?.media, let h = placed?.height { media.frame = CGRect(x: 0, y: h - m.size.height, width: bounds.width, height: m.size.height) }
     }
+
+    // MARK: VoiceOver: the blocks read as one text, in their order
+
+    var spoken: String {
+        var parts: [String] = []
+        var t = 0, c = 0, b = 0
+        for p in placed?.blocks ?? [] {
+            switch p.block {
+            case .text: if t < texts.count { parts.append(texts[t].attributedText.string) }; t += 1
+            case .code: if c < codes.count, let s = codes[c].spoken { parts.append(s) }; c += 1
+            case .table: if b < tables.count, let s = tables[b].spoken { parts.append(s) }; b += 1
+            case .rule: break
+            }
+        }
+        return (parts + media.spokenItems).joined(separator: "\n")
+    }
+
+    /// Each link ("Open <text>"), "Copy" of each code block, and "Open <file>" of each image or file.
+    var spokenActions: [UIAccessibilityCustomAction] {
+        let shownCodes = codes.filter { !$0.isHidden }
+        let copies = shownCodes.enumerated().map { k, v in
+            let a = v.copyAction
+            if shownCodes.count > 1 { a.name = "Copy code \(k + 1)" }
+            return a
+        }
+        return texts.filter { !$0.isHidden }.flatMap { $0.accessibilityCustomActions ?? [] } + copies + media.openActions
+    }
 }
 
-/// A reply of Chat: Markdown blocks at full width in `body`.
+/// A reply of Chat: Markdown blocks at full width in `body`. For VoiceOver the row is one element: its text, with
+/// each link, each Copy and each file as an action.
 final class ReplyCell: TranscriptCell {
     let blocks = BlocksView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.addSubview(blocks)
+        isAccessibilityElement = true
     }
+
+    override var accessibilityLabel: String? { get { blocks.spoken } set {} }
+    override var accessibilityTraits: UIAccessibilityTraits { get { .staticText } set {} }
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? { get { blocks.spokenActions } set {} }
 
     override func apply(_ layout: RowLayout) {
         guard case .blocks(let b) = layout.body else { blocks.isHidden = true; return }

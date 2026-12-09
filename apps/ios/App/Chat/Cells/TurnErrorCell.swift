@@ -20,6 +20,7 @@ final class TurnErrorCell: TranscriptCell {
         label.accessibilityIdentifier = "turn-error"
         retry.setTitle(SendStatusLayout.retryTitle, for: .normal)
         retry.titleLabel?.font = Theme.Text.outboxButton.font()
+        retry.titleLabel?.adjustsFontForContentSizeCategory = true
         retry.setTitleColor(Theme.Color.text, for: .normal)
         retry.backgroundColor = Theme.Color.raised2
         retry.layer.cornerRadius = Theme.Metric.outboxButtonHeight / 2

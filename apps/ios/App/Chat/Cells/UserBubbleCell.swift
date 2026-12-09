@@ -2,7 +2,8 @@ import UIKit
 import DispatchKit
 
 /// The owner's message: a bubble at the right whose small corner is at the bottom trailing side, the
-/// project name over it, the voice icon, and image tiles and file chips.
+/// project name over it, the voice icon, and image tiles and file chips. For VoiceOver the row is one element,
+/// "You: <text>", with each link and each file as an action (a send that waits shows its own buttons: `PendingBubbleCell`).
 class UserBubbleCell: TranscriptCell {
     private let project = UILabel()
     private let media = MediaStripView()
@@ -13,6 +14,7 @@ class UserBubbleCell: TranscriptCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         project.font = Theme.Font.meta()
+        project.adjustsFontForContentSizeCategory = true
         project.textColor = Theme.Color.dim
         project.textAlignment = .right
         voice.tintColor = Theme.Color.sec
@@ -21,6 +23,19 @@ class UserBubbleCell: TranscriptCell {
         for v in [project, media, bubble] { contentView.addSubview(v) }
         bubble.addSubview(voice)
         bubble.addSubview(text)
+        text.spokenPrefix = "You: "
+        isAccessibilityElement = true
+    }
+
+    override var accessibilityLabel: String? {
+        get { ([text.accessibilityLabel ?? "You:"] + (media.isHidden ? [] : media.spokenItems)).joined(separator: ", ") }
+        set {}
+    }
+    override var accessibilityHint: String? { get { text.accessibilityHint } set {} }
+    override var accessibilityTraits: UIAccessibilityTraits { get { .staticText } set {} }
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { (text.accessibilityCustomActions ?? []) + (media.isHidden ? [] : media.openActions) }
+        set {}
     }
 
     override func apply(_ layout: RowLayout) {

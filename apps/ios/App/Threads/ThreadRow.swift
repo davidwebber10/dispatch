@@ -55,11 +55,11 @@ struct ThreadRow: View {
                 Text(thread.label)
                     .themeText(Theme.Text.threadTitleTracked)
                     .foregroundStyle(Theme.Color.text.swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                 Text(ThreadGroups.subline(thread, now: now))
                     .themeText(Theme.Text.threadSubLined)
                     .foregroundStyle((thread.state == .needs_you ? Theme.Color.amber : Theme.Color.sec).swiftUI)
-                    .lineLimit(2)
+                    .themeLineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

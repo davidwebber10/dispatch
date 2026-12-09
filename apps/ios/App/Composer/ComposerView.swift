@@ -46,9 +46,7 @@ struct ComposerView: View {
 
     private var glass: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.composerRadius, style: .continuous)
-        return shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(Theme.Color.composer.swiftUI))
+        return GlassFill(shape: shape, tint: Theme.Color.composer)
             .overlay(shape.strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: 1))
             .overlay(alignment: .top) {
                 // `inset 0 1px 0`: the light along the top edge.
@@ -70,6 +68,7 @@ struct ComposerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Attach")
+        .accessibilityHint("Photos, the camera, files or a project.")
         .accessibilityIdentifier("composer-plus")
     }
 
@@ -112,6 +111,7 @@ struct ComposerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityHint(id == "composer-voice" ? "Starts a voice call with Chat." : "")
         .accessibilityIdentifier(id)
     }
 }

@@ -14,6 +14,12 @@ final class LiveBubbleCell: TranscriptCell {
         caret.layer.cornerRadius = Theme.Metric.caretRadius
         caret.isAccessibilityElement = false
         for v in [thinking, blocks, caret] { contentView.addSubview(v) }
+        // VoiceOver does not read the reply piece by piece while it streams: one quiet element, and one announcement
+        // ("Chat replied", ChatScreen) when the turn ends; the reply's row then reads the whole text.
+        isAccessibilityElement = true
+        accessibilityLabel = "Chat is replying"
+        accessibilityTraits = .staticText
+        accessibilityIdentifier = "live-reply"
     }
 
     override func apply(_ layout: RowLayout) {

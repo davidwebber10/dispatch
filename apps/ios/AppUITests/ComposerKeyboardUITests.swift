@@ -23,7 +23,7 @@ final class ComposerKeyboardUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         box.typeText("Where is the release note?")
         app.buttons["Send"].tap()
-        let bubble = app.staticTexts["Where is the release note?"]
+        let bubble = app.descendants(matching: .any)["You: Where is the release note?"].firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 2))
         sleep(1)                                                                // the keyboard's spring is over
         XCTAssertLessThanOrEqual(bubble.frame.maxY, composerTop(app), "the sent row is under the composer")
@@ -41,7 +41,7 @@ final class ComposerKeyboardUITests: XCTestCase {
         let app = launch()
         let list = app.collectionViews["transcript"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
-        let row = app.staticTexts["Notify me when it is done."]
+        let row = app.descendants(matching: .any)["You: Notify me when it is done."].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         list.swipeDown(velocity: .slow)
         sleep(1)

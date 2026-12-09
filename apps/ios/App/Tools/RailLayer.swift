@@ -17,11 +17,12 @@ final class RailLayer: CALayer {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// The segments of a step row of this height, in the row's coordinates. The icon box (24 pt) is centred.
-    static func segments(for part: RailPart, height: CGFloat) -> [CGRect] {
+    /// The segments of a step row of this height, in the row's coordinates. The icon box (24 pt) is centred, or at
+    /// `iconCenterY` (a stacked row at the accessibility sizes has its icon at its first line).
+    static func segments(for part: RailPart, height: CGFloat, iconCenterY: CGFloat? = nil) -> [CGRect] {
         let m = Theme.Metric.self
         let x = m.railX - m.railWidth / 2
-        let boxTop = (height - m.stepIconBoxHeight) / 2
+        let boxTop = (iconCenterY ?? height / 2) - m.stepIconBoxHeight / 2
         let up = CGRect(x: x, y: 0, width: m.railWidth, height: max(0, boxTop - m.railGap))
         let downY = boxTop + m.stepIconBoxHeight + m.railGap
         let down = CGRect(x: x, y: downY, width: m.railWidth, height: max(0, height - downY))

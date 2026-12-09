@@ -21,6 +21,7 @@ final class CodeBlockView: UIView {
         layer.borderColor = Theme.Color.hair.cgColor
         clipsToBounds = true
         language.font = Theme.Font.codeHeader()
+        language.adjustsFontForContentSizeCategory = true
         language.textColor = Theme.Color.dim
         rule.backgroundColor = Theme.Color.hair
         var config = UIButton.Configuration.plain()
@@ -75,6 +76,17 @@ final class CodeBlockView: UIView {
         scroll.frame = CGRect(x: 0, y: code.headerHeight, width: w, height: bounds.height - code.headerHeight)
         text.frame = CGRect(x: Theme.Metric.codePaddingH, y: Theme.Metric.codePaddingV, width: code.textSize.width + 1, height: code.textSize.height)
         scroll.contentSize = CGSize(width: code.textSize.width + 1 + Theme.Metric.codePaddingH * 2, height: scroll.frame.height)
+    }
+
+    /// VoiceOver (the row is one element): "Code, <language>", then the code.
+    var spoken: String? {
+        guard let code = layoutInfo else { return nil }
+        let lang = code.language.flatMap { $0.isEmpty ? nil : $0 }
+        return (lang.map { "Code, \($0)" } ?? "Code") + ". " + code.raw
+    }
+    /// The action "Copy" of the row (the code block's button as a VoiceOver action).
+    var copyAction: UIAccessibilityCustomAction {
+        UIAccessibilityCustomAction(name: "Copy") { [weak self] _ in self?.copy(); return self != nil }
     }
 
     private func copy() {

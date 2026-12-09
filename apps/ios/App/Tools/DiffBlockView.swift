@@ -7,6 +7,8 @@ struct MonoLine: @unchecked Sendable, Equatable {
     var text: String
     var color: UIColor
     var background: UIColor?
+    /// What VoiceOver says for the line when it is not its text: "added: …", "removed: …" (a diff's colour in words).
+    var said: String? = nil
 }
 
 /// Mono text of a shelf, cut into the lines that it draws: the plain Input and Output (wrapped at the width,
@@ -92,8 +94,8 @@ struct MonoLines: @unchecked Sendable, Equatable {
         for l in lines {
             var t = l.text.count > lineLimit ? String(l.text.prefix(lineLimit)) + "\u{2026}" : l.text
             switch l.kind {
-            case .add: t = "+ " + t; out.append(MonoLine(text: t, color: Theme.Color.diffAddText, background: Theme.Color.diffAddBg))
-            case .del: t = "\u{2212} " + t; out.append(MonoLine(text: t, color: Theme.Color.diffDelText, background: Theme.Color.diffDelBg))
+            case .add: out.append(MonoLine(text: "+ " + t, color: Theme.Color.diffAddText, background: Theme.Color.diffAddBg, said: "added: " + t)); t = "+ " + t
+            case .del: out.append(MonoLine(text: "\u{2212} " + t, color: Theme.Color.diffDelText, background: Theme.Color.diffDelBg, said: "removed: " + t)); t = "\u{2212} " + t
             case .ctx: t = "  " + t; out.append(MonoLine(text: t, color: Theme.Color.sec))
             }
             longest = max(longest, t.count)
@@ -109,7 +111,7 @@ struct MonoLines: @unchecked Sendable, Equatable {
     /// The text that VoiceOver reads (the start of it).
     var spoken: String {
         var s = header.map { $0 + "\n" } ?? ""
-        for l in lines { if s.count > 2_000 { break }; s += l.text + "\n" }
+        for l in lines { if s.count > 2_000 { break }; s += (l.said ?? l.text) + "\n" }
         return s
     }
 }

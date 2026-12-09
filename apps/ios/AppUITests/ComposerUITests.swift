@@ -58,6 +58,6 @@ final class ComposerUITests: XCTestCase {
         XCTAssertLessThan(send.frame.height, 44)
         let left = send.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -4, dy: 0))
         left.tap()
-        XCTAssertTrue(app.staticTexts["hello"].waitForExistence(timeout: 2), "a touch 4 pt left of Send did not send")
+        XCTAssertTrue(app.descendants(matching: .any)["You: hello"].firstMatch.waitForExistence(timeout: 2), "a touch 4 pt left of Send did not send")
     }
 }

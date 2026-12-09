@@ -184,6 +184,7 @@ struct SelectableTextBox: View {
             v.dataDetectorTypes = []
             v.tintColor = Theme.Color.accent
             v.indicatorStyle = .white
+            v.adjustsFontForContentSizeCategory = true
             v.accessibilityIdentifier = "item-text"
             return v
         }

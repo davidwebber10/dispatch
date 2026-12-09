@@ -13,17 +13,17 @@ struct InboxRow: View {
                 Text(drop.title)
                     .themeText(drop.read ? Theme.Text.inboxTitleReadTracked : Theme.Text.inboxTitleTracked)
                     .foregroundStyle((drop.read ? Theme.Color.body : Theme.Color.text).swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                 Text(InboxPreview.line(drop))
                     .themeText(Theme.Text.preview)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(1)
+                    .themeLineLimit(1)
                     .padding(.top, Theme.Metric.previewTop)
                 if !meta.isEmpty {
                     Text(meta)
                         .themeText(Theme.Text.meta)
                         .foregroundStyle(Theme.Color.dim.swiftUI)
-                        .lineLimit(1)
+                        .themeLineLimit(1)
                         .padding(.top, Theme.Metric.metaTop)
                 }
             }

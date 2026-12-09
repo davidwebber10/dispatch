@@ -14,7 +14,9 @@ final class MarqueeView: UIView {
     var textColor: UIColor = Theme.Color.body { didSet { if !textColor.isEqual(oldValue) { label.textColor = textColor } } }
     /// A tap on the line (a touch that ended with less than 8 pt of movement).
     var onTap: (() -> Void)?
-    private(set) var machine = MarqueeMachine(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    private(set) var machine = MarqueeMachine(reduceMotion: Motion.reduce)
+    /// The line is wider than the view: a part of it is out of sight (VoiceOver offers "Read the full line").
+    var isCut: Bool { ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: bounds.height)).width) > bounds.width + 0.5 }
     /// The width of each fade (`MarqueeTiming.fade`).
     var maskFadeWidth: CGFloat { CGFloat(MarqueeTiming.fade) }
 
@@ -34,6 +36,7 @@ final class MarqueeView: UIView {
         clipsToBounds = true
         isAccessibilityElement = false
         label.font = font
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = textColor
         label.lineBreakMode = .byClipping
         label.numberOfLines = 1
@@ -64,7 +67,7 @@ final class MarqueeView: UIView {
         if measuredFor?.text != text || measuredFor?.width != bounds.width || !(measuredFor?.font.isEqual(font) ?? false) {
             measuredFor = (text, bounds.width, font)
             stopMotion()
-            machine = MarqueeMachine(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            machine = MarqueeMachine(reduceMotion: Motion.reduce)
             machine.setText(hidden: Double(max(0, width - bounds.width)))
             if let x = fixedOffset, width > bounds.width {
                 machine.hold(at: x)
@@ -87,7 +90,8 @@ final class MarqueeView: UIView {
 
     private func scheduleNext() {
         wait?.cancel()
-        guard window != nil || animatesWithoutWindow, let step = machine.next() else { return }
+        // Reduce Motion is read here too: it can change while the line waits (the drag still works).
+        guard window != nil || animatesWithoutWindow, !Motion.reduce, let step = machine.next() else { return }
         wait = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(step.waitMs))
             guard !Task.isCancelled, let self else { return }

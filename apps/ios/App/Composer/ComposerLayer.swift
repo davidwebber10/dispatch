@@ -53,13 +53,19 @@ struct ComposerLayer: View {
                     if menu == .attach {
                         AttachMenu(project: composer.project?.name, photos: { open { showPhotos = true } }, camera: openCamera,
                                    files: { open { showFiles = true } }, projects: { menu = .projects })
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel("Attach menu")
+                            .accessibilityAction(.escape) { closeMenu() }
                             .padding(.leading, Theme.Metric.attachMenuLeading)
-                            .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                            .transition(Motion.transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity)))
                     }
                     if menu == .projects {
                         ProjectMenu(composer: composer) { closeMenu() }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel("Projects")
+                            .accessibilityAction(.escape) { closeMenu() }
                             .padding(.leading, Theme.Metric.attachMenuLeading)
-                            .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+                            .transition(Motion.transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity)))
                     }
                     ComposerView(composer: composer, menuOpen: menu != .closed, onPlus: togglePlus, onModel: openModel)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -74,7 +80,7 @@ struct ComposerLayer: View {
         }
         .ignoresSafeArea(edges: .bottom)
         .ignoresSafeArea(.keyboard)
-        .animation(.snappy(duration: 0.25), value: menu)
+        .animation(Motion.animation(.snappy(duration: 0.25)), value: menu)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { keyboardMoved($0, hide: true) }
         // MARK: Composer inset (a drag down on the transcript moves the keyboard: the composer follows the finger)
@@ -109,7 +115,8 @@ struct ComposerLayer: View {
             .presentationBackground(.clear)
             .preferredColorScheme(.dark)
             .onAppear { sheetUp = true }
-            .task { await sheetData.load(model.client) }
+            // Again when the client comes: a sheet that opens at the start (before the link) still gets the accounts.
+            .task(id: model.client.map(ObjectIdentifier.init)) { await sheetData.load(model.client) }
         }
         .onChange(of: composer.showModelSheet) { _, show in if show { presentSheet() } }
         .onChange(of: sheetUp) { _, up in

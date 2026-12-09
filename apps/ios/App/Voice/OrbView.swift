@@ -2,19 +2,21 @@ import SwiftUI
 import DispatchKit
 
 /// The orb of screen 7 (176) with its three rings (`.orbw`, `.ring.a/.b/.c`). One `Canvas` in a
-/// `TimelineView(.animation)`: each frame draws, and nothing is laid out again. With Reduce Motion the
-/// timeline pauses, so the orb and the rings do not move.
+/// `TimelineView(.animation)`: each frame draws, and nothing is laid out again. With Reduce Motion nothing grows or
+/// drifts: the orb stays still and the rings only fade in and out, in place.
 struct OrbView: View {
     let state: VoiceState?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduce
+    private var reduceMotion: Bool { systemReduce || Motion.reduce }
 
     /// The space the rings need: the box (236) plus twice the outer ring's inset (70).
     static var side: CGFloat { Theme.Metric.orbBox - 2 * (Theme.Metric.orbRingInsets.min() ?? 0) }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
-            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-            Canvas(rendersAsynchronously: false) { gc, size in draw(&gc, size: size, t: t) }
+        let still = reduceMotion
+        TimelineView(.animation(minimumInterval: still ? 1.0 / 15 : nil, paused: false)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            Canvas(rendersAsynchronously: false) { gc, size in draw(&gc, size: size, t: t, still: still) }
         }
         .frame(width: Self.side, height: Self.side)
         .accessibilityHidden(true)
@@ -31,7 +33,7 @@ struct OrbView: View {
         }
     }
 
-    private func draw(_ gc: inout GraphicsContext, size: CGSize, t: TimeInterval) {
+    private func draw(_ gc: inout GraphicsContext, size: CGSize, t: TimeInterval, still: Bool) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
         let accent = Theme.Color.accent
         let speed = state == .speaking ? 3.2 : 1.4
@@ -40,13 +42,14 @@ struct OrbView: View {
         // The rings, from the outside in. Each drifts out a little, one after the other.
         for (i, inset) in Theme.Metric.orbRingInsets.enumerated().reversed() {
             let phase = CGFloat(sin(t * speed - Double(i) * 0.7))
-            let r = (Theme.Metric.orbBox / 2 - inset) * (1 + VoiceTheme.ringDrift * energy * phase)
-            let alpha = VoiceTheme.ringAlphas[i] * (1 + 0.4 * energy * phase)
+            // Reduce Motion: no drift, and the fade is a little deeper so the state still shows.
+            let r = (Theme.Metric.orbBox / 2 - inset) * (still ? 1 : 1 + VoiceTheme.ringDrift * energy * phase)
+            let alpha = VoiceTheme.ringAlphas[i] * (1 + (still ? 0.6 : 0.4) * energy * phase)
             gc.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
                       with: .color(accent.withAlphaComponent(alpha).swiftUI), lineWidth: VoiceTheme.ringLine)
         }
 
-        let r = Theme.Metric.orb / 2 * (1 + VoiceTheme.breathe * energy * wave)
+        let r = Theme.Metric.orb / 2 * (still ? 1 : 1 + VoiceTheme.breathe * energy * wave)
         let rect = CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
         // The glow (box-shadow 0 0 90px accent 50%): a radial fade around the orb.
         // A blur falls off like a bell, not a line: half at the edge, then fast.

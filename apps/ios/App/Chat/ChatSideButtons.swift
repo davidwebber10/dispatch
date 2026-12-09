@@ -34,7 +34,10 @@ struct ChatSideButtons: View {
 
             if nav.isOpen {
                 InboxLayer(model: model, nav: nav)
-                    .transition(.move(edge: .trailing))
+                    // A layer over Chat: VoiceOver stays in it, and the escape gesture closes it.
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { nav.close() }
+                    .transition(Motion.transition(.move(edge: .trailing)))
                     .zIndex(1)
             }
             BottomSheet(isPresented: $showThreads) {
@@ -45,7 +48,7 @@ struct ChatSideButtons: View {
             }
             .zIndex(2)
         }
-        .animation(.snappy(duration: 0.3), value: nav.isOpen)
+        .animation(Motion.animation(.snappy(duration: 0.3)), value: nav.isOpen)
         .sheet(isPresented: $showSearch) {
             SearchSheet(chat: model.client) { hit in Task { await model.chat.open(at: hit.i) } }
         }
@@ -102,6 +105,7 @@ struct ChatSideButtons: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Threads")
+        .accessibilityHint("The threads that Chat started.")
         .accessibilityValue(threads.needsYou > 0 ? "\(threads.needsYou) need you" : "")
         .accessibilityIdentifier("threads-button")
     }
@@ -131,6 +135,8 @@ struct CountBadge: View {
     var body: some View {
         Text("\(count)")
             .themeText(Theme.Text.badge)
+            // The badge sits on a round button of a fixed size: it grows only a little (the button's value says the count).
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             .foregroundStyle((quiet ? Theme.Color.body : Theme.Color.accentInk).swiftUI)
             .padding(.horizontal, Theme.Metric.badgePaddingH)
             .frame(minWidth: Theme.Metric.badgeMin, minHeight: Theme.Metric.badgeMin)
