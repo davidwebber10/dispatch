@@ -217,6 +217,18 @@ final class PushModelTests: XCTestCase {
         XCTAssertEqual(system.badges.last, 0)
     }
 
+    /// Review F4: `registerForRemoteNotifications` one time for each launch, and one time for each new pairing.
+    func testRemoteRegistrationOneTimeForEachLaunchAndPairing() async {
+        let system = FakePushSystem()
+        system.status = .authorized
+        let m = model(system: system)
+        for _ in 0..<10 { await m.connected(facts: facts(apns: true)) }
+        XCTAssertEqual(system.registeredForRemote, 1)
+        m.forget()
+        for _ in 0..<10 { await m.connected(facts: facts(apns: true)) }
+        XCTAssertEqual(system.registeredForRemote, 2)
+    }
+
     func testTheRowText() async {
         let system = FakePushSystem()
         let m = model(system: system)

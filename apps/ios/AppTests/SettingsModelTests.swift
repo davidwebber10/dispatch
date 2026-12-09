@@ -8,7 +8,7 @@ import DispatchKit
 final class SettingsTransport: HTTPTransport {
     struct Seen: Equatable { var method: String; var host: String; var path: String; var body: String? }
     private let inner: HTTPTransport
-    private let state = Mutex<(seen: [Seen], answers: [String: (Int, String)], failing: [String: URLError.Code], deadHosts: Set<String>)>(([], [:], [:], []))
+    private let state = Mutex<(seen: [Seen], answers: [String: (Int, String)], failing: [String: URLError.Code], deadHosts: [String: URLError.Code])>(([], [:], [:], [:]))
     private let hostAnswers = Mutex<[String: (Int, String)]>([:])
 
     init(scene: String) {
@@ -19,17 +19,17 @@ final class SettingsTransport: HTTPTransport {
     func fail(_ key: String, _ code: URLError.Code) { state.withLock { $0.failing[key] = code } }
     /// `"<host> <METHOD> <path>"`: an answer of one host only.
     func answer(host: String, _ key: String, _ status: Int, _ body: String) { hostAnswers.withLock { $0["\(host) \(key)"] = (status, body) } }
-    func noAnswer(from host: String) { state.withLock { _ = $0.deadHosts.insert(host) } }
-    func answerAgain(from host: String) { state.withLock { _ = $0.deadHosts.remove(host) } }
+    func noAnswer(from host: String, _ code: URLError.Code = .timedOut) { state.withLock { $0.deadHosts[host] = code } }
+    func answerAgain(from host: String) { state.withLock { _ = $0.deadHosts.removeValue(forKey: host) } }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let method = request.httpMethod ?? "GET", host = request.url?.host() ?? "", path = request.url?.path ?? ""
         let key = "\(method) \(path)"
         let (answer, code, dead) = state.withLock { s in
             s.seen.append(Seen(method: method, host: host, path: path, body: request.httpBody.map { String(decoding: $0, as: UTF8.self) }))
-            return (s.answers[key], s.failing[key], s.deadHosts.contains(host))
+            return (s.answers[key], s.failing[key], s.deadHosts[host])
         }
-        if dead { throw URLError(.timedOut) }
+        if let dead { throw URLError(dead) }
         if let (status, body) = hostAnswers.withLock({ $0["\(host) \(key)"] }) {
             return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
         }
@@ -215,6 +215,42 @@ final class SettingsModelTests: XCTestCase {
         for _ in 0..<4 { await a.check() }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertFalse(t.seen.contains { $0.host == "mac.example.com" })
+    }
+
+    /// Review F4: the switches between the first and the fallback address. Each failed check of 100 (one each
+    /// second of a stand-in clock) with no network gives no switch; with a network the switches keep at least 5 s
+    /// apart, then two times longer up to 60 s.
+    func testTheSwitchesKeepTheirPace() async throws {
+        for (code, network) in [(URLError.Code.notConnectedToInternet, false), (.dataNotAllowed, false), (.timedOut, true)] {
+            let t = SettingsTransport(scene: "settings")
+            let (a, s) = try await started(t)
+            var clock: Duration = .zero
+            a.now = { clock }
+            s.submitFallback("https://mac.example.com:3456")
+            t.noAnswer(from: "mini.tail1a2b.ts.net", code)
+            t.noAnswer(from: "mac.example.com", code)
+            // A switch: a whoami to the other host (all that happened in one second of the clock has its time).
+            var host = a.client?.address.url.host() ?? ""
+            var read = t.seen.count
+            var switches: [Duration] = []
+            for _ in 0..<100 {
+                clock += .seconds(1)
+                await a.check()
+                try await Task.sleep(for: .milliseconds(15))
+                let seen = t.seen
+                for r in seen[read...] where r.path == "/api/whoami" && r.host != host { switches.append(clock); host = r.host }
+                read = seen.count
+            }
+            if !network {
+                XCTAssertEqual(switches, [], "\(code)")
+                continue
+            }
+            XCTAssertGreaterThan(switches.count, 2)
+            for (i, pair) in zip(switches, switches.dropFirst()).enumerated() {
+                let limit = min(Duration.seconds(5) * (1 << i), .seconds(60))
+                XCTAssertGreaterThanOrEqual(pair.1 - pair.0, limit, "switch \(i + 1)")
+            }
+        }
     }
 
     // MARK: The name of the Mac

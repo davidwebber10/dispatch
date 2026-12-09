@@ -110,6 +110,7 @@ import DispatchKit
         // A locked Keychain: keep everything and read again at the unlock or the next foreground.
         guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
         credentialLocked = false
+        watchPath()
         await connect(to: address)
     }
 
@@ -250,7 +251,7 @@ import DispatchKit
         case .unreachable(let code):
             lastUnreachable = code
             tailscaleCheck(answered: false, kind: kind)         // MARK: Tailscale
-            fallbackCheck(answered: false)          // MARK: Settings
+            fallbackCheck(answered: false, code: code)          // MARK: Settings
         case .credentialLocked:
             break                                   // not a revoke: the next foreground asks again
         }
@@ -365,7 +366,6 @@ import DispatchKit
             Task { [weak self] in for await signal in socket.signals { self?.take(signal) } },
         ]
         await socket.start()
-        watchPath()
     }
 
     private func take(_ signal: SocketSignal) {
@@ -397,29 +397,28 @@ import DispatchKit
         await socket?.stop()
         socket = nil
         link = .closed
-        pathMonitor?.cancel()
-        pathMonitor = nil
     }
 
-    /// A change of the network path (Wi-Fi to cellular, a VPN that comes up): is the socket still alive?
+    /// A change of the network path (Wi-Fi to cellular, a VPN that comes up): is the socket still alive? One monitor
+    /// for the life of the app. A path that comes back asks the Mac at once (a check that had no network waits).
     private func watchPath() {
         guard !environment.isScene, pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         pathSeen = false
         monitor.pathUpdateHandler = { [weak self] path in
             let up = path.status == .satisfied
-            Task { @MainActor in
-                self?.networkAvailable = up
-                await self?.pathChanged()
-            }
+            Task { @MainActor in await self?.pathChanged(up: up) }
         }
         monitor.start(queue: .main)
         pathMonitor = monitor
     }
 
     /// The first answer of the monitor is the path as it is, not a change.
-    private func pathChanged() async {
+    private func pathChanged(up: Bool) async {
+        let cameBack = up && !networkAvailable
+        networkAvailable = up
         guard pathSeen else { pathSeen = true; return }
+        if cameBack, phase == .ready { requestCheck() }
         await socket?.checkAlive()
     }
 
@@ -573,6 +572,10 @@ import DispatchKit
     @ObservationIgnored private var fallbackMisses = 0
     /// The phone has a network path (the path monitor; true until it says otherwise). No fallback without one.
     @ObservationIgnored var networkAvailable = true
+    /// The time of now for the pace of the switches (a test gives a stand-in).
+    @ObservationIgnored var now: () -> Duration = { ContinuousClock.now - AppModel.origin }
+    @ObservationIgnored private var switchPacer = SwitchPacer()
+    nonisolated static let origin = ContinuousClock.now
     /// The fallback address answered as another machine: it is not used again in this launch.
     @ObservationIgnored private var fallbackRefused = false
     /// The line of Settings after the fallback address answered as another machine.
@@ -607,15 +610,23 @@ import DispatchKit
     }
 
     /// A check of the first address: after two in a row with no answer on the direct route, and with a network, the
-    /// fallback address. The built-in Tailscale route goes to the direct route first (`tailscaleCheck`).
-    private func fallbackCheck(answered: Bool) {
+    /// fallback address. The built-in Tailscale route goes to the direct route first (`tailscaleCheck`). An error of
+    /// "no network" counts for nothing: the app waits for the path to come back.
+    private func fallbackCheck(answered: Bool, code: URLError.Code? = nil) {
+        if answered { switchPacer.reset() }
         guard let fallbackAddress, route.kind == .direct, phase == .ready, !fallbackRefused else { fallbackMisses = 0; return }
         if answered { fallbackMisses = 0; return }
-        guard networkAvailable else { return }
+        guard networkAvailable, !(code.map(meansNoNetwork) ?? false) else { return }
         fallbackMisses += 1
         guard fallbackMisses >= 2 else { return }
         fallbackMisses = 0
-        Task { [weak self] in await self?.connect(to: fallbackAddress) }
+        switchAddress(to: fallbackAddress)
+    }
+
+    /// A connect to the other address, at the pace of `SwitchPacer` (at least 5 s apart, up to 60 s).
+    private func switchAddress(to target: DaemonAddress) {
+        guard switchPacer.mayStart(at: now()) else { return }
+        Task { [weak self] in await self?.connect(to: target) }
     }
 
     /// The check of a client on the fallback address. Its answer never clears the credential or the cache and never
@@ -629,6 +640,7 @@ import DispatchKit
         switch answer {
         case .sameMac(let took):
             lastUnreachable = nil
+            switchPacer.reset()
             if let known { fetchFacts(client, deviceId: known, responseTime: took) }
         case .notMyMac:
             fallbackRefused = true
@@ -636,7 +648,7 @@ import DispatchKit
             Task { [weak self] in await self?.connect(to: first) }
         case .unreachable(let code):
             lastUnreachable = code
-            Task { [weak self] in await self?.connect(to: first) }
+            if !meansNoNetwork(code) { switchAddress(to: first) }      // no network: wait for the path
         case .credentialLocked:
             break
         }

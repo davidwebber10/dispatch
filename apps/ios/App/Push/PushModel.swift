@@ -45,6 +45,8 @@ import DispatchKit
     /// `connected` ran for this pairing (late facts may then register the token).
     @ObservationIgnored private var isConnected = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
+    /// `registerForRemoteNotifications` ran in this launch for this pairing (one time each).
+    @ObservationIgnored private var registeredForRemote = false
     /// A scene with `-askPush`: the sheet shows one time whatever iOS answered before (UI tests).
     @ObservationIgnored var askInScene = false
     @ObservationIgnored private static let log = Logger(subsystem: "dispatch.ios", category: "push")
@@ -130,8 +132,15 @@ import DispatchKit
         await refreshPermission()
         if buildHasPush, hasAPNS, askInScene || (permission == .notDetermined && store.string(Self.askedKey) == nil) { showPermission = true }
         if hasAPNS { askInScene = false }
-        if buildHasPush, permission == .on, !offInApp, registersForRemote { system.registerForRemote() }
+        if buildHasPush, permission == .on, !offInApp { registerForRemoteOnce() }
         await registerIfReady()
+    }
+
+    /// One time for each launch, and one time for each new pairing (`forget`).
+    private func registerForRemoteOnce() {
+        guard registersForRemote, !registeredForRemote else { return }
+        registeredForRemote = true
+        system.registerForRemote()
     }
 
     func refreshPermission() async {
@@ -157,7 +166,7 @@ import DispatchKit
         permission = granted ? .on : .denied
         guard granted else { return }
         store.set(Self.offKey, nil)
-        if registersForRemote { system.registerForRemote() }
+        registerForRemoteOnce()
         await registerIfReady()
     }
 
@@ -174,7 +183,7 @@ import DispatchKit
             if permission == .notDetermined || permission == .unknown { await refreshPermission() }
             if permission == .notDetermined { await turnOn(); return }
             guard permission == .on else { return }
-            if registersForRemote { system.registerForRemote() }
+            registerForRemoteOnce()
             await registerIfReady()
         } else {
             store.set(Self.offKey, "1")
@@ -196,6 +205,7 @@ import DispatchKit
         navigator.forget()
         open = nil
         isConnected = false
+        registeredForRemote = false
         hasAPNS = false
         missingAPNS = false
         registration = .idle
