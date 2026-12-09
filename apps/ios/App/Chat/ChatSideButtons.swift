@@ -9,6 +9,10 @@ struct ChatSideButtons: View {
     @State private var showThreads = false
     @State private var showSearch = false
     @State private var openThread: PaneThread?
+    #if DEBUG
+    /// `-open item:<id>` opens the item once the Inbox has the client (as a real tap does, after the attach).
+    @State private var launchItem: String? = ChatSideButtons.launchItem()
+    #endif
 
     private var inbox: InboxStore { model.side.inbox }
     /// Open or not, and the item page (Task 28): on the model, so a notification can open an item.
@@ -58,6 +62,13 @@ struct ChatSideButtons: View {
         }
         .task(id: model.client.map(ObjectIdentifier.init)) {
             model.side.attach(model.client)
+            #if DEBUG
+            // The item page loads through the Inbox's client: it opens only after the attach (final review R8e).
+            if model.client != nil, let id = launchItem {
+                launchItem = nil
+                model.openInboxItem(id)
+            }
+            #endif
             if model.client != nil {
                 async let unread: Void = model.refreshUnread()          // and the badge
                 async let listed: Void = threads.load()
@@ -84,17 +95,25 @@ struct ChatSideButtons: View {
         .onChange(of: inbox.unread) { _, unread in Task { await model.push.badge(unread) } }
         #if DEBUG
         // A screen check opens the Inbox or the Threads sheet at launch: `-open inbox`, `-open threads`;
-        // an Inbox item `-open item:<id>`, and Send a secret `-open send-secret`.
+        // an Inbox item `-open item:<id>` (the task above opens it, after the attach), and Send a secret `-open send-secret`.
         .onAppear {
             let args = ProcessInfo.processInfo.arguments
             guard let i = args.firstIndex(of: "-open"), let what = args.dropFirst(i + 1).first else { return }
             if what == "inbox" { nav.isOpen = true }
-            if what.hasPrefix("item:") { model.openInboxItem(String(what.dropFirst(5))) }
             if what == "send-secret" { nav.isOpen = true; nav.sendingSecret = true }
             if what == "threads" { showThreads = true }
         }
         #endif
     }
+
+    #if DEBUG
+    /// The id of `-open item:<id>`, if the launch has it.
+    private static func launchItem() -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-open"), let what = args.dropFirst(i + 1).first, what.hasPrefix("item:") else { return nil }
+        return String(what.dropFirst(5))
+    }
+    #endif
 
     private var threadsButton: some View {
         Button { showThreads = true } label: {
