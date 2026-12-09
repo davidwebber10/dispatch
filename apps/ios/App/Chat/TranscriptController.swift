@@ -280,19 +280,25 @@ import DispatchKit
         var snapshot: NSDiffableDataSourceSnapshot<Int, String>
         let shown = dataSource.snapshot()
         let shownIDs = shown.itemIdentifiers
-        let added = next.count - shownIDs.count
-        if added > 0, let first = shownIDs.first, next[added].id == first,
-           zip(shownIDs, next[added...]).allSatisfy({ $0 == $1.id }) {
-            // Rows came only before (a page of older rows): insert them before the first row, not a whole new snapshot.
+        // Review D8: a page of older rows changes the head of the ids too (the first day row takes the `i` of the new
+        // first row; a fold that crosses the edge of the page takes the id of its new first call). The ids after the
+        // head are the end of the new ids: the head is deleted and the new head inserted before the first kept row.
+        let common = Self.commonEnd(shownIDs, next)
+        let oldHead = shownIDs.count - common
+        var stays: Set<String>?
+        if common > 0, next.count - common >= oldHead, oldHead <= Self.headLimit {
             snapshot = shown
-            snapshot.insertItems(next[..<added].map(\.id), beforeItem: first)
+            if oldHead > 0 { snapshot.deleteItems(Array(shownIDs[..<oldHead])) }
+            if next.count > common { snapshot.insertItems(next[..<(next.count - common)].map(\.id), beforeItem: shownIDs[oldHead]) }
+            stays = Set(shownIDs[oldHead...])
         } else {
             snapshot = NSDiffableDataSourceSnapshot<Int, String>()
             snapshot.appendSections([0])
             snapshot.appendItems(next.map(\.id))
+            wholeSnapshots += 1
         }
         if liveChanged && old.contains("live") { changed.append("live") }
-        let kept = changed.filter { dataSource.snapshot().indexOfItem($0) != nil }
+        let kept = changed.filter { stays?.contains($0) ?? (shown.indexOfItem($0) != nil) }
         if !kept.isEmpty { snapshot.reconfigureItems(kept) }
         // (A reload for a prepended page costs more: each visible cell draws again; measured 22 long frames against 4.)
         checkConsistency("before the apply", layoutHolds: shownIDs.count)
@@ -340,6 +346,11 @@ import DispatchKit
         }
         #endif
     }
+
+    /// The renders that applied a whole new snapshot (each visible cell draws again). Tests read it.
+    private(set) var wholeSnapshots = 0
+    /// The ids of the snapshot on screen. Tests read it.
+    var shownIDs: [String] { dataSource.snapshot().itemIdentifiers }
 
     /// The time of the last renders, for the frame meter test: the rows, the rows measured, and the parts.
     struct RenderTime { var rows: Int; var measured: Int; var buildMs: Double; var measureMs: Double; var applyMs: Double; var prepared = false }
@@ -544,11 +555,24 @@ import DispatchKit
         return PreparedRows(nodes: nodes, items: items, made: made, width: width, category: category)
     }
 
-    /// What the store observation draws: when it is the same after a prepared page, no second render.
+    /// The count of ids at the end of `shown` that are the end of `next` too.
+    nonisolated static func commonEnd(_ shown: [String], _ next: [RowNode]) -> Int {
+        var n = 0
+        while n < shown.count, n < next.count, shown[shown.count - 1 - n] == next[next.count - 1 - n].id { n += 1 }
+        return n
+    }
+
+    /// The most rows of the old head that an insert before the kept rows replaces (a day row, a fold row, a quiet row; a
+    /// longer head is a change in the middle: a whole new snapshot).
+    static let headLimit = 8
+
+    /// What the store observation draws: when it is the same after a prepared page, no second render. The live text is
+    /// not part of it (the live bubble is measured at each render and each frame); that a bubble shows is. A change of
+    /// the Outbox is: its sends are rows (review D8).
     private var storeSignature: [Int] {
         let s = store
         return [s.rows.count, s.rows.first?.i ?? -1, s.rows.last?.i ?? -1, s.focus ?? -1, s.atTail ? 1 : 0, s.hasMore ? 1 : 0,
-                s.turn.status.hashValue, s.liveRevision]
+                s.turn.status.hashValue, s.liveText.isEmpty && s.liveThinking.isEmpty ? 0 : 1, model.outbox.revision]
     }
 
     /// The gap over a row: 20 between rows; a fold row reaches 4 pt into the gap at each side.

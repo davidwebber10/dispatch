@@ -113,6 +113,44 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(after.minY, before.minY, accuracy: 0.5)
     }
 
+    /// Review D8: a page of older rows of the same day changes the head of the ids (the day row takes the `i` of the new
+    /// first row; a fold that crosses the edge of the page takes the id of its new first call). The rows after the head
+    /// stay: the apply deletes and inserts only the head, in one apply (no whole new snapshot), and the rows on screen do
+    /// not move.
+    func testTheIDsOnScreenAreTheEndOfTheIDsAfterAnOlderPage() async throws {
+        func row(_ i: Int, _ kind: RowKind, _ text: String, ref: String? = nil) -> ChatRow {
+            ChatRow(i: i, kind: kind, text: text, size: text.utf8.count, project: nil, ref: ref, media: [],
+                    createdAt: 1_796_810_400_000 + Int64(i) * 1000, isError: nil, projectName: nil, clientId: nil)
+        }
+        // The older page ends with two calls; the tail starts with their results and one more call: one fold.
+        var older = rows(1...56)
+        older += [row(57, .tool, #"Read {"file_path":"/a.swift"}"#, ref: "r57"), row(58, .tool, #"Grep {"pattern":"x"}"#, ref: "r58")]
+        var tail = [row(59, .echo, "one", ref: "r57"), row(60, .echo, "two", ref: "r58"), row(61, .tool, #"Bash {"command":"ls"}"#, ref: "r61"),
+                    row(62, .echo, "three", ref: "r61")]
+        tail += rows(63...120, long: true)
+        let (c, store, _) = try await controllerInWindow(rows: tail, older: older)
+        XCTAssertTrue(store.hasMore)
+        let before = c.shownIDs
+        XCTAssertEqual(Array(before.prefix(2)), ["day:61", "fold:chat:t61"], "the tail's own head (the results 59 and 60 have no call in it)")
+        let whole = c.wholeSnapshots
+        let cv = c.collectionView!
+        cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false)
+        let mark = try XCTUnwrap(c.frameOfRow("e63"))
+        let shown = cv.convert(mark, to: nil)
+        for _ in 0..<60 where store.rows.first?.i != 1 { try await frames(1) }
+        try await frames(3)
+        XCTAssertEqual(store.rows.first?.i, 1)
+        let after = c.shownIDs
+        XCTAssertEqual(after, c.rows.map(\.id))
+        XCTAssertEqual(Array(after.prefix(1)), ["day:1"])
+        XCTAssertTrue(after.contains("fold:chat:t57"));  XCTAssertFalse(after.contains("fold:chat:t61"));  XCTAssertFalse(after.contains("day:61"))
+        // The old ids after the changed head are the end of the new ids.
+        XCTAssertEqual(Array(after.suffix(before.count - 2)), Array(before.dropFirst(2)))
+        XCTAssertEqual(c.wholeSnapshots, whole, "an older page is no whole new snapshot")
+        XCTAssertNil(c.consistencyProblem())
+        XCTAssertEqual(cv.convert(try XCTUnwrap(c.frameOfRow("e63")), to: nil).minY, shown.minY, accuracy: 0.5)
+    }
+
     func testTheReplyRowReplacesTheLiveBubbleWithNoJump() async throws {
         let (c, store, _) = try await controllerInWindow(rows: rows(1...60))
         store.apply(.turn(.init(status: .running, error: nil)))

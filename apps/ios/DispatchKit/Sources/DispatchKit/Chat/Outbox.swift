@@ -57,7 +57,9 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     /// The daemon's duplicate window is 10 minutes from its receipt; the app asks from 9 minutes after the tap.
     public nonisolated static let safeRetrySeconds: TimeInterval = 9 * 60
 
-    public private(set) var pending: [PendingSend] = []
+    public private(set) var pending: [PendingSend] = [] { didSet { revision &+= 1 } }
+    /// One more for each change of `pending` (the transcript's check that a page it prepared is still current).
+    @ObservationIgnored public private(set) var revision = 0
     /// The last sends that a row confirmed (newest last, at most 8), with the time, and no attachment data. The
     /// transcript keeps a bubble until its row is drawn (a row after a gap waits for a resync).
     @ObservationIgnored public private(set) var recentlyConfirmed: [ConfirmedSend] = []

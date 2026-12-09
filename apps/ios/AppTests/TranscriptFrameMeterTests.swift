@@ -76,6 +76,7 @@ final class TranscriptFrameMeterTests: XCTestCase {
         }
 
         let cv = c.collectionView!
+        let wholeBefore = c.wholeSnapshots
         let meter = FrameMeter()
         meter.start()
         var last = CACurrentMediaTime()
@@ -97,15 +98,9 @@ final class TranscriptFrameMeterTests: XCTestCase {
             print(String(format: "render rows=%d measured=%d build=%.1f measure=%.1f apply=%.1f prepared=%d", r.rows, r.measured, r.buildMs, r.measureMs, r.applyMs, r.prepared ? 1 : 0))
         }
         XCTAssertEqual(c.store.rows.first?.i, 1, "the scroll reached the first row")
-        if preload {
-            XCTAssertLessThanOrEqual(meter.long, 2)
-        } else {
-            // A page of older rows is 200 rows, asked for 2,500 pt before the top, and inserted before the first row
-            // (no whole new snapshot). Measured 1 to 3 long frames in 10 runs (worst 33 to 38 ms; before: 1 to 10);
-            // the long frame left is the first page's apply. 0 with the rows loaded.
-            XCTExpectFailure("A page of older rows can give a long frame (the snapshot apply on the main thread).", strict: false) {
-                XCTAssertLessThanOrEqual(meter.long, 2)
-            }
-        }
+        // A page of older rows is 200 rows, asked for 2,500 pt before the top, built and measured off the main thread, and
+        // applied as a delete and an insert of the changed head only (review D8: no whole new snapshot).
+        XCTAssertLessThanOrEqual(meter.long, 2)
+        if !preload { XCTAssertEqual(c.wholeSnapshots, wholeBefore, "each older page is an insert of its head, not a whole new snapshot") }
     }
 }
