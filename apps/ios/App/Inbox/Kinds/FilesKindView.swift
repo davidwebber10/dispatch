@@ -3,7 +3,7 @@ import UIKit
 import DispatchKit
 
 /// `files`: a list with name, size and type. A tap opens Quick Look for a type it can show, else the share sheet;
-/// each row has Share. At most `InboxItem.filesMax` rows, then "+N more"; the list is lazy.
+/// each row has Share. At most `InboxItem.filesMax` rows, then "+N more". A plain stack, not a lazy one: in a `LazyVStack` the Copy pill lost its "Copied" state (InboxDetailUITests.testCopyOnACommand); the cut bounds the work.
 struct FilesKindView: View {
     let drop: InboxDrop
     let files: InboxFileLoader
@@ -14,7 +14,7 @@ struct FilesKindView: View {
 
     var body: some View {
         let cut = InboxItem.cut(drop.files, max: InboxItem.filesMax)
-        LazyVStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
+        VStack(alignment: .leading, spacing: Theme.Metric.itemCardGap) {
             if drop.files.isEmpty { ItemHint(text: "This item has no files.") }
             ForEach(cut.shown, id: \.id) { f in row(f) }
             MoreLine(more: cut.more)

@@ -2,13 +2,13 @@ import SwiftUI
 import DispatchKit
 
 /// `command` (screen 6): the folder (`cwd`), then one card for each command (mono, `accent`) with its Copy pill.
-/// At most `InboxItem.commandsMax` cards, then "+N more"; the list is lazy.
+/// At most `InboxItem.commandsMax` cards, then "+N more". A plain stack, not a lazy one: in a `LazyVStack` the Copy pill lost its "Copied" state (InboxDetailUITests.testCopyOnACommand); the cut bounds the work.
 struct CommandKindView: View {
     let drop: InboxDrop
 
     var body: some View {
         let cut = InboxItem.cut(InboxItem.commands(drop), max: InboxItem.commandsMax)
-        LazyVStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
+        VStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
             if let cwd = drop.cwd, !cwd.isEmpty {
                 Text(cwd)
                     .themeText(Theme.Text.cwd)

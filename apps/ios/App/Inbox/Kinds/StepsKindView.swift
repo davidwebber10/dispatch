@@ -2,14 +2,14 @@ import SwiftUI
 import DispatchKit
 
 /// `steps`: a numbered list; a step with a command has the command's card and its Copy. At most
-/// `InboxItem.stepsMax` steps, then "+N more"; the list is lazy.
+/// `InboxItem.stepsMax` steps, then "+N more". A plain stack, not a lazy one: in a `LazyVStack` the Copy pill lost its "Copied" state (InboxDetailUITests.testCopyOnACommand); the cut bounds the work.
 struct StepsKindView: View {
     let drop: InboxDrop
 
     var body: some View {
         let steps = drop.steps ?? []
         let cut = InboxItem.cut(steps, max: InboxItem.stepsMax)
-        LazyVStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
+        VStack(alignment: .leading, spacing: Theme.Metric.itemGap) {
             if steps.isEmpty { ItemHint(text: "This item has no steps.") }
             ForEach(Array(cut.shown.enumerated()), id: \.offset) { k, step in
                 HStack(alignment: .top, spacing: Theme.Metric.itemCardGap) {
