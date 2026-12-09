@@ -16,25 +16,35 @@ struct LicensesView: View {
         return text
     }
 
+    /// `text()` in parts, at the separator lines of make-licenses.sh.
+    static func sections() -> [String] {
+        let all = text() ?? "The licence file is not in this build."
+        let parts = all.components(separatedBy: "\n" + String(repeating: "-", count: 70) + "\n")
+        return parts.map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }
+    }
+
     var body: some View {
         ZStack {
             Theme.Color.sheet.swiftUI.ignoresSafeArea()
             VStack(spacing: 0) {
                 SettingsTopBar(back: "Settings", onBack: onBack)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         Text("Licences")
                             .themeText(Theme.Text.bigTitleTracked)
                             .foregroundStyle(Theme.Color.text.swiftUI)
                             .padding(.top, Theme.Metric.bigTitleTop)
                             .padding(.bottom, Theme.Metric.sectionLabelTop)
                             .accessibilityAddTraits(.isHeader)
-                        Text(Self.text() ?? "The licence file is not in this build.")
-                            .themeText(Theme.Text.cwd)
-                            .foregroundStyle(Theme.Color.body.swiftUI)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("licences-text")
+                        // One text for each package (the text is about 150 KB with the Go modules of libtailscale).
+                        ForEach(Array(Self.sections().enumerated()), id: \.offset) { i, part in
+                            Text(part)
+                                .themeText(Theme.Text.cwd)
+                                .foregroundStyle(Theme.Color.body.swiftUI)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier(i == 0 ? "licences-text" : "licences-text-\(i)")
+                        }
                     }
                     .padding(EdgeInsets(top: 0, leading: Theme.Metric.sheetPaddingH, bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
                 }

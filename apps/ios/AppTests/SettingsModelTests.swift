@@ -332,5 +332,11 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertTrue(text.contains("MIT License"))
         XCTAssertTrue(text.contains("Apache License"))
         XCTAssertFalse(try XCTUnwrap(LicensesView.text(includeTailscale: false)).contains("libtailscale"))
+        // Review F10g: the Go code that libtailscale builds in has its licences too.
+        for name in ["The Go standard library", "\ntailscale.com v1.106.3 (LICENSE)", "golang.org/x/crypto", "golang.org/x/net", "gvisor.dev/gvisor",
+                     "github.com/tailscale/wireguard-go", "PATENTS"] {
+            XCTAssertTrue(text.contains(name), name)
+        }
+        XCTAssertFalse(text.contains("/Users/"))
     }
 }
