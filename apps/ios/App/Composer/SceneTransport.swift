@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import Synchronization
 import DispatchKit
@@ -88,3 +89,4 @@ final class SceneTransport: HTTPTransport {
         }
     }
 }
+#endif
