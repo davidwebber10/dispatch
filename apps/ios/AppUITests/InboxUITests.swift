@@ -31,7 +31,10 @@ final class InboxUITests: XCTestCase {
         button.tap()
         app.buttons["Unread 3"].tap()
         XCTAssertTrue(app.staticTexts["Install the app on your iPhone"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.staticTexts["Release 4.21.0"].waitForExistence(timeout: 1))
+        // The read row goes (review D13): wait up to 3 s for it to go, as `waitForExistence` is true at once while
+        // the row's removal still animates.
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["Release 4.21.0"])
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 3), .completed)
         app.buttons["Chat"].tap()
         XCTAssertTrue(button.waitForExistence(timeout: 3))
     }

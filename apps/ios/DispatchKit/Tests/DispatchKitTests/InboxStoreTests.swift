@@ -146,6 +146,7 @@ final class GatedInboxAPI: InboxAPI {
     init(_ inner: FakeInboxAPI) { self.inner = inner }
     var waiting: Int { gate.withLock { $0.waiting.count } }
     func release() { let w = gate.withLock { g in defer { g.waiting = []; g.held = false }; return g.waiting }; w.forEach { $0.resume() } }
+    func hold() { gate.withLock { $0.held = true } }
     func inbox(unreadOnly: Bool, limit: Int, before: String?) async throws -> InboxPage {
         let page = try await inner.inbox(unreadOnly: unreadOnly, limit: limit, before: before)
         if gate.withLock({ $0.held }) { await withCheckedContinuation { c in gate.withLock { $0.waiting.append(c) } } }
@@ -191,6 +192,27 @@ extension InboxStoreTests {
         api.release();  await load.value
         #expect(s.drops.map(\.id) == ["new", "old"], "the late page removed the new drop: \(s.drops.map(\.id))")
         #expect(s.unread == 2, "the badge went back to \(s.unread)")
+    }
+
+    /// Review D13: a tap on the Unread chip hides the read rows at once; the rows of All do not stay under the Unread
+    /// chip while its page is on its way (a slow page, or a slow simulator in a full UI run).
+    @Test func theUnreadChipHidesTheReadRowsBeforeItsPageComes() async {
+        let fake = FakeInboxAPI(drops: [drop(.text, id: "u", createdAt: "2026-12-09T09:00:00.000Z"),
+                                        drop(.link, id: "r", read: true, createdAt: "2026-12-08T09:00:00.000Z")], unread: 1)
+        let api = GatedInboxAPI(fake);  api.release()
+        let s = InboxStore(api: api);  await s.load()
+        #expect(s.drops.map(\.id) == ["u", "r"])
+        api.hold()
+        s.filter = .unread
+        #expect(s.drops.map(\.id) == ["u"], "the read row is under the Unread chip: \(s.drops.map(\.id))")
+        let load = Task { await s.load() }
+        await until { api.waiting == 1 }
+        #expect(s.drops.map(\.id) == ["u"])
+        api.release();  await load.value
+        #expect(s.drops.map(\.id) == ["u"])
+        // Back to All: the page brings the read row again.
+        s.filter = .all;  await s.load()
+        #expect(s.drops.map(\.id) == ["u", "r"])
     }
 
     /// A drop deleted while the page is on its way stays deleted, even when the page still has it.

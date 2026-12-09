@@ -59,7 +59,10 @@ extension DaemonClient: InboxAPI {
     public private(set) var loaded = false
     /// The error of the last load; nil after an answer.
     public private(set) var error: String?
-    public var filter: Filter = .all
+    /// Unread hides the read rows at once, before its page comes (review D13): the rows of All never show under it.
+    public var filter: Filter = .all {
+        didSet { if filter == .unread && oldValue != .unread { drops.removeAll(where: \.read) } }
+    }
 
     private let api: InboxAPI
     /// Goes up at each event that changed a drop; `touched` has the count of the last event of each drop.
