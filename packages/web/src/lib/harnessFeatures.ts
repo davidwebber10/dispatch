@@ -1,4 +1,4 @@
-import { HARNESSES, harnessFeatures, type HarnessFeatures } from '../../../core/src/providers/catalog';
+import { HARNESSES, harnessFeatures, harnessLabel as coreHarnessLabel, type HarnessFeatures } from '../../../core/src/providers/catalog';
 
 /**
  * What a thread's harness can do, read from core's one table (providers/catalog.ts `features`).
@@ -26,5 +26,5 @@ export const defaultsToPretty = (type: string | null | undefined): boolean => {
   return !!h && (h.defaultMode ?? h.modes[0]) === 'pretty';
 };
 
-/** The harness's own name ("Codex"), for text a person reads. An unknown type reads as itself. */
-export const harnessLabel = (type: string | null | undefined): string => HARNESSES.find((h) => h.type === type)?.label ?? String(type ?? '');
+/** The harness's own name ("Codex"), for text a person reads: core's catalog `harnessLabel`. An unknown type reads as itself. */
+export const harnessLabel = (type: string | null | undefined): string => coreHarnessLabel(String(type ?? ''));
