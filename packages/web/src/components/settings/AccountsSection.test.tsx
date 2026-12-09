@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { AccountsSection } from './AccountsSection';
+import { AccountsSection, AGY_KEYCHAIN_NOTE, agyKeychainNote } from './AccountsSection';
 import { codexLoginTiming } from './CodexLogin';
 import { api } from '../../api/client';
 import { useProjects } from '../../stores/projects';
@@ -139,6 +139,66 @@ describe('<AccountsSection>', () => {
     render(<AccountsSection />);
     const page = await openAccount('Grok: CLI login (this computer)', 'grok', 'cli');
     expect(within(page).queryByText('Sign in to Grok')).toBeNull();
+  });
+
+  // Plan 2026-12-08 Task 14: an Antigravity account signs in here with Google's page and the code.
+  const withAgy = (extra: object[] = []): AccountsView => ({
+    ...view(),
+    agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, ...extra] as any,
+    defaults: { claude: 'w1', codex: 'cli', agy: 'cli' },
+    addable: ['claude', 'codex', 'agy'],
+  });
+  const waitingAgy = { id: 'as1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null } as any;
+
+  it('the page of an Antigravity account with no login has the row Sign in to Antigravity, which signs that account in', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withAgy([{ id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const login = vi.spyOn(api, 'accountsAgyLogin').mockResolvedValue(waitingAgy);
+    vi.spyOn(api, 'accountsAgyLoginStatus').mockResolvedValue({ session: waitingAgy });
+    const cliStart = vi.spyOn(api, 'cliSignInStart');
+    render(<AccountsSection />);
+    expect(await screen.findByTestId('account-agy-a2')).toHaveTextContent('Not signed in');
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    expect(within(page).getByText('Sign in to Antigravity')).toBeInTheDocument();
+    fireEvent.click(await within(page).findByRole('button', { name: 'Sign in to Second' }));
+    await waitFor(() => expect(login).toHaveBeenCalledWith('a2'));
+    expect(cliStart).not.toHaveBeenCalled();
+  });
+
+  it('outcome K: the page of an added Antigravity account says what its threads cannot read; the CLI login does not', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withAgy([{ id: 'a2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }]));
+    const { unmount } = render(<AccountsSection />);
+    const page = await openAccount('Antigravity: Second', 'agy', 'a2');
+    expect(within(page).getByText('Keychain')).toBeInTheDocument();
+    expect(within(page).getByText(AGY_KEYCHAIN_NOTE)).toBeInTheDocument();
+    unmount();
+    render(<AccountsSection />);
+    const cli = await openAccount('Antigravity: CLI login (this computer)', 'agy', 'cli');
+    expect(within(cli).queryByText('Keychain')).toBeNull();
+  });
+
+  it('adding an Antigravity account: the sheet states the keychain cost, makes the account, then signs it in here', async () => {
+    vi.spyOn(api, 'getAccounts').mockResolvedValue(withAgy());
+    const add = vi.spyOn(api, 'accountsAdd').mockResolvedValue({ id: 'a2', label: 'Second' });
+    const login = vi.spyOn(api, 'accountsAgyLogin').mockResolvedValue(waitingAgy);
+    vi.spyOn(api, 'accountsAgyLoginStatus').mockResolvedValue({ session: waitingAgy });
+    const code = vi.spyOn(api, 'accountsAgyLoginCode').mockResolvedValue({ ...waitingAgy, status: 'complete', url: null });
+    render(<AccountsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Antigravity account' }));
+    expect(screen.getByText(AGY_KEYCHAIN_NOTE)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith('agy', 'Second'));
+    await waitFor(() => expect(login).toHaveBeenCalledWith('a2'));
+    fireEvent.change(await screen.findByLabelText('Sign-in code'), { target: { value: 'CODE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+    await waitFor(() => expect(code).toHaveBeenCalledWith('a2', 'CODE', 'as1'));
+    await waitFor(() => expect(screen.queryByLabelText('Account name')).toBeNull());
+  });
+
+  it('outcome N gives no keychain sentence; outcome K gives it', () => {
+    expect(agyKeychainNote(true)).toBeNull();
+    expect(agyKeychainNote(false)).toBe(AGY_KEYCHAIN_NOTE);
+    expect(AGY_KEYCHAIN_NOTE).toBe('Threads on this account cannot read your macOS keychain. A tool that keeps its login there (gh, git over HTTPS with the keychain helper) is signed out in them. SSH keys and files work.');
   });
 
   it('an older daemon with no grok list shows no Grok group', async () => {

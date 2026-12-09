@@ -15,13 +15,23 @@ import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
 import { CompanyConnections } from '../connections/CompanyConnections';
 import { useSignInRecovered } from '../../stores/signInRecovered';
-import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS } from '../../lib/accountProviders';
+import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, AGY_LINK_KEYCHAINS } from '../../lib/accountProviders';
+import { CliAppSignIn } from '../setup/LazyCliSetup';
 import { startCliSignIn } from '../../lib/cliSignIn';
 import { useProjects } from '../../stores/projects';
 import { useNavigation } from '../../stores/navigation';
 
 /** A Grok sign-in thread needs a project to run in (plan 2026-12-08 Task 10). */
 export const NO_PROJECT_FOR_SIGN_IN = 'Open a project, then use Sign in on this account.';
+
+/**
+ * What a thread on an added Antigravity account cannot read (outcome K of plan 2026-12-08 Task 11):
+ * its home folder has no link to the owner's keychain.
+ */
+export const AGY_KEYCHAIN_NOTE = 'Threads on this account cannot read your macOS keychain. A tool that keeps its login there (gh, git over HTTPS with the keychain helper) is signed out in them. SSH keys and files work.';
+/** The keychain sentence for the outcome: none when the account keeps the keychain (outcome N). */
+export const agyKeychainNote = (linkKeychains: boolean): string | null => (linkKeychains ? null : AGY_KEYCHAIN_NOTE);
+const AGY_NOTE = agyKeychainNote(AGY_LINK_KEYCHAINS);
 
 /**
  * Settings → Accounts (multi-account spec 2026-11-06): the signed-in accounts under each harness,
@@ -145,8 +155,27 @@ export function AccountsSection() {
   const signInGrok = async (a: Account) => {
     try { if (!(await openGrokSignIn(a))) setError(NO_PROJECT_FOR_SIGN_IN); } catch { setError('Could not start the sign-in.'); }
   };
+  /** The Antigravity account whose sign-in shows in the add sheet (plan 2026-12-08 Task 14). */
+  const [agySignIn, setAgySignIn] = useState<string | null>(null);
+  /** A new Antigravity account: make its folder, then sign it in here with Google's page and the code. */
+  const addAgy = async () => {
+    setBusy(true);
+    try {
+      const a = await api.accountsAdd('agy', label);
+      setAgySignIn(a.id);
+      await load();
+    } catch { setError('Could not add the Antigravity account.'); }
+    finally { setBusy(false); }
+  };
+  /** An Antigravity account signed in (here or on its page): the list reads its sign-in again. */
+  const agySignedIn = (id: string) => { useSignInRecovered.getState().mark('agy', id); void load(); };
+  const agySignInEnded = (id: string) => { setAgySignIn(null); setAdding(null); setLabel(''); agySignedIn(id); };
   const codexSignInEnded = () => { setCodexSignIn(null); setAdding(null); setLabel(''); void load(); };
-  const closeAdd = () => { if (adding === 'codex' && codexSignIn) { codexSignInEnded(); return; } setAdding(null); setLabel(''); setGrokNote(null); };
+  const closeAdd = () => {
+    if (adding === 'codex' && codexSignIn) { codexSignInEnded(); return; }
+    if (adding === 'agy' && agySignIn) { void api.accountsAgyLoginCancel(agySignIn).catch(() => {}); setAgySignIn(null); void load(); }
+    setAdding(null); setLabel(''); setGrokNote(null);
+  };
 
   const confirm = (
     <ConfirmModal
@@ -202,9 +231,10 @@ export function AccountsSection() {
             {provider === 'claude' && a.kind === 'folder' && a.signedIn !== undefined && (
               <SettingsRow label="Sign-in" control={a.signedIn ? <StatusMark tone="accent">Signed in</StatusMark> : <StatusMark tone="yellow">Not signed in</StatusMark>} />
             )}
-            {(provider === 'codex' || provider === 'grok') && !a.isCli && a.signedIn !== undefined && (
+            {(provider === 'codex' || provider === 'grok' || provider === 'agy') && !a.isCli && a.signedIn !== undefined && (
               <SettingsRow label="Sign-in" control={a.signedIn ? <StatusMark tone="accent">Signed in</StatusMark> : <StatusMark tone="yellow">Not signed in</StatusMark>} />
             )}
+            {provider === 'agy' && !a.isCli && AGY_NOTE && <SettingsRow label="Keychain" hint={AGY_NOTE} />}
             <SettingsRow label="Threads on it" value={a.threadCount ? threadsLabel(a.threadCount) : 'None'} />
           </SettingsGroup>
 
@@ -236,6 +266,14 @@ export function AccountsSection() {
             <SettingsGroup title="Sign in">
               <SettingsRow label="Sign in to Grok" hint="This account has no login yet. Dispatch opens a “Sign in — Grok” thread for it in your project."
                 control={<Button aria-label={`Sign in again to ${a.label}`} onClick={() => void signInGrok(a)} variant="primary" size="sm" icon={<SignIn size={14} weight="bold" />}>Sign in</Button>} />
+            </SettingsGroup>
+          )}
+
+          {provider === 'agy' && !a.isCli && a.signedIn === false && (
+            <SettingsGroup title="Sign in">
+              <SettingsRow label="Sign in to Antigravity" hint="This account has no login yet. Dispatch shows a link to Google’s sign-in page; paste the code here.">
+                <CliAppSignIn key={a.id} provider="agy" accountId={a.id} label={a.label} onDone={() => agySignedIn(a.id)} />
+              </SettingsRow>
             </SettingsGroup>
           )}
 
@@ -285,7 +323,7 @@ export function AccountsSection() {
     return (
       <SettingsGroup title={PROVIDER_TITLE[provider]}
         action={(!view || canAddAccount(view, provider)) &&
-          <Button variant="ghost" size="sm" icon={<Plus size={12} weight="bold" />} aria-label={`Add ${PROVIDER_TITLE[provider]} account`} onClick={() => { setAdding(provider); setLabel(''); setCodexSignIn(null); setGrokNote(null); }}
+          <Button variant="ghost" size="sm" icon={<Plus size={12} weight="bold" />} aria-label={`Add ${PROVIDER_TITLE[provider]} account`} onClick={() => { setAdding(provider); setLabel(''); setCodexSignIn(null); setAgySignIn(null); setGrokNote(null); }}
             style={{ height: 26, padding: '0 10px', gap: 5 }}>
             Add account
           </Button>
@@ -326,7 +364,7 @@ export function AccountsSection() {
       <Sheet open={adding !== null} onClose={closeAdd} title={addTitle}>
         {adding && (
           <>
-            {!(adding === 'codex' && codexSignIn) && (
+            {!(adding === 'codex' && codexSignIn) && !(adding === 'agy' && agySignIn) && (
               <input aria-label="Account name" value={label} onChange={(e) => setLabel(e.target.value)}
                 placeholder={adding === 'claude' ? 'Name, like Work or Personal (optional)' : 'Name, like Work or Personal'}
                 style={{ ...fieldFor(isMobile), width: '100%', boxSizing: 'border-box' }} />
@@ -354,6 +392,19 @@ export function AccountsSection() {
                 onDone={() => { setAdding(null); setLabel(''); void load(); }} />
             ) : codexSignIn ? (
               <CodexLogin accountId={codexSignIn} onDone={codexSignInEnded} onCancel={codexSignInEnded} />
+            ) : adding === 'agy' ? (
+              agySignIn ? (
+                <CliAppSignIn key={agySignIn} provider="agy" accountId={agySignIn} label="Antigravity" autoStart onDone={() => agySignInEnded(agySignIn)} />
+              ) : (
+                <>
+                  <div style={noteText}>Dispatch shows a link to Google’s sign-in page. Sign in there, then paste the code here.</div>
+                  {AGY_NOTE && <div style={noteText}>{AGY_NOTE}</div>}
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <Button disabled={busy} onClick={() => void addAgy()} variant="primary" size="sm" style={{ height: isMobile ? 36 : 30 }}>Add and sign in</Button>
+                    <Button onClick={closeAdd} variant="ghost" size="sm" style={{ height: isMobile ? 36 : 30 }}>Cancel</Button>
+                  </div>
+                </>
+              )
             ) : adding === 'grok' ? (
               <>
                 <div style={noteText}>Dispatch opens a “Sign in — Grok” thread for the new account in your project. Finish the sign-in there.</div>

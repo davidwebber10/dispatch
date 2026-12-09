@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { linkEntries, removeLinksBelow } from './link-entries.js';
+import { AGY_LINK_KEYCHAINS } from './account-providers.js';
 
 /**
  * The home folder of an added Antigravity account (spec 2026-12-08, section 5.3; plan Task 12). A
@@ -27,9 +28,10 @@ export const AGY_LOGIN_FILES: readonly string[] = [];
 
 /**
  * Outcome N of Task 11: true, `Library` is one link and the account keeps the owner's keychain.
- * Outcome K (assumed until the owner test runs): false, `Library/Keychains` is not linked.
+ * Outcome K (assumed until the owner test runs): false, `Library/Keychains` is not linked. The value
+ * lives in the provider table (shared with the web, which states the cost on the account's page).
  */
-export const AGY_LINK_KEYCHAINS: boolean = false;
+export { AGY_LINK_KEYCHAINS };
 
 export interface AgyAccountHomeSpec {
   /** The account folder (`<dataDir>/agy-accounts/<id>`). Made when absent. */

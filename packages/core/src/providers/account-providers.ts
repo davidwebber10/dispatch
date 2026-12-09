@@ -31,6 +31,14 @@ export interface AccountProviderSpec {
   addable: boolean;
 }
 
+/**
+ * Whether an Antigravity account's threads keep the owner's macOS keychain (plan 2026-12-08 Task 11):
+ * outcome N, true (`Library` is one link); outcome K, false (`Library/Keychains` is not linked, and
+ * Settings → Accounts says what a thread on the account cannot read). K until the owner test runs.
+ * providers/agy-account-home.ts builds the home from it.
+ */
+export const AGY_LINK_KEYCHAINS: boolean = false;
+
 export const ACCOUNT_PROVIDER_SPECS: Record<AccountProvider, AccountProviderSpec> = {
   claude: { type: 'claude-code', title: 'Claude', harnessTitle: 'Claude Code', folder: null, env: () => ({}), resumeSurvivesSwitch: true, addable: true },
   // A Codex session lives in its CODEX_HOME, so it cannot resume under another account.

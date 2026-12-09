@@ -164,6 +164,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const [accountError, setAccountError] = useState<string | null>(null);
   // The Codex account whose device-code sign-in shows now (a new one, or "Sign in again").
   const [codexSignIn, setCodexSignIn] = useState<string | null>(null);
+  /** The added Antigravity account whose in-app sign-in shows in the add panel (plan 2026-12-08 Task 14). */
+  const [agySignIn, setAgySignIn] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -250,6 +252,30 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     } finally {
       setAccountBusy(false);
     }
+  }
+  /**
+   * A new Antigravity account (plan 2026-12-08 Task 14): make its folder, then sign it in right here
+   * with Google's page and the code (CliAppSignIn with the account). A left sign-in keeps the account,
+   * which then offers its sign-in again when it is picked.
+   */
+  async function addAgyAccount() {
+    if (accountBusy) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const a = await api.accountsAdd('agy', accountLabel.trim());
+      setAgySignIn(a.id);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Could not add the Antigravity account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+  /** An Antigravity sign-in ended: reload the list and pick that account, as `codexSignInEnded` does. */
+  async function agySignInEnded(id: string) {
+    setAgySignIn(null);
+    setAddingAccount(false);
+    try { setAccounts(await api.getAccounts()); setAccountId(id); } catch { /* the list stays; Settings → Accounts has it */ }
   }
   /** A Codex sign-in ended (done or cancelled): reload the list and keep that account picked. */
   async function codexSignInEnded(id: string) {
@@ -720,6 +746,17 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
               </div>
             );
           })()}
+          {accountProvider === 'agy' && accounts && !addingAccount && (() => {
+            // An Antigravity account with no login (plan 2026-12-08 Task 14): its sign-in, right here.
+            const picked = accountList.find((a) => a.id === effectiveAccountId);
+            if (!picked || picked.isCli || picked.signedIn !== false) return null;
+            return (
+              <div data-testid="account-signin" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
+                <span style={rowHint}>"{picked.label}" is not signed in.</span>
+                <CliAppSignIn key={picked.id} provider="agy" accountId={picked.id} label={picked.label} onDone={() => void agySignInEnded(picked.id)} />
+              </div>
+            );
+          })()}
           {accountProvider && accounts && addingAccount && (
             <div data-testid="add-account" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: m ? '8px 0 12px' : '10px 2px', borderBottom: `1px solid ${DIVIDER}` }}>
               <input aria-label="Account name" value={accountLabel} onChange={(e) => setAccountLabel(e.target.value)}
@@ -729,19 +766,23 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                 <ClaudeLogin buttonLabel="Log in to the new Claude account" start={() => api.accountsClaudeLogin(accountLabel.trim())} onDone={() => void accountAdded()} />
               ) : codexSignIn ? (
                 <CodexLogin accountId={codexSignIn} onDone={() => void codexSignInEnded(codexSignIn)} onCancel={() => void codexSignInEnded(codexSignIn)} />
+              ) : agySignIn ? (
+                <CliAppSignIn key={agySignIn} provider="agy" accountId={agySignIn} label="Antigravity" autoStart onDone={() => void agySignInEnded(agySignIn)} />
               ) : (
                 <>
                   <span style={rowHint}>{accountProvider === 'grok'
                     ? `Dispatch opens a “Sign in — ${spec.label}” thread for the new account. Finish the sign-in there.`
-                    : 'Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.'}</span>
-                  <button type="button" disabled={accountBusy} onClick={() => void (accountProvider === 'grok' ? addGrokAccount() : addCodexAccount())}
+                    : accountProvider === 'agy'
+                      ? 'Dispatch shows a link to Google’s sign-in page. Sign in there, then paste the code here.'
+                      : 'Dispatch shows a link and a code. Open the link on any device, sign in to ChatGPT, and enter the code.'}</span>
+                  <button type="button" disabled={accountBusy} onClick={() => void (accountProvider === 'grok' ? addGrokAccount() : accountProvider === 'agy' ? addAgyAccount() : addCodexAccount())}
                     style={{ ...control, alignSelf: 'flex-start', height: m ? 36 : 30, padding: '0 12px', font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, cursor: accountBusy ? 'default' : 'pointer', opacity: accountBusy ? 0.7 : 1 }}>
                     {accountBusy ? 'Adding…' : 'Add and sign in'}
                   </button>
                 </>
               )}
               {accountError && <span style={{ fontSize: fontVar(12), color: 'var(--color-status-red)' }}>{accountError}</span>}
-              <button type="button" onClick={() => { if (codexSignIn) void api.accountsCodexLoginCancel(codexSignIn).catch(() => {}); setCodexSignIn(null); setAddingAccount(false); setAccountError(null); }}
+              <button type="button" onClick={() => { if (codexSignIn) void api.accountsCodexLoginCancel(codexSignIn).catch(() => {}); if (agySignIn) void api.accountsAgyLoginCancel(agySignIn).catch(() => {}); setCodexSignIn(null); setAgySignIn(null); setAddingAccount(false); setAccountError(null); }}
                 style={{ alignSelf: 'flex-start', background: 'none', border: 'none', padding: 0, font: `500 ${fontVar(m ? 14 : 12.5)} var(--font-sans)`, color: 'var(--color-text-tertiary)', cursor: 'pointer' }}>Cancel</button>
             </div>
           )}

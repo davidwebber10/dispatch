@@ -66,6 +66,12 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   // sign-in shell: a login that needs one goes to Settings > Accounts instead.
   const plain = usesPlainWording();
   const cli = can('threads.cli');
+  // The added account the sign-in is for (absent: the CLI login): the account that failed, or for a
+  // frame with no account the thread's own account.
+  const addedAccount = (() => {
+    const a = signedOut ?? (current && !auth.accountId ? accounts.find((x) => x.id === current.id) : undefined);
+    return a && !a.isCli ? a : undefined;
+  })();
   const signIn = async () => {
     setError(null);
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
@@ -73,8 +79,7 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     try {
       // An added account (a Grok account, plan 2026-12-08 Task 10): its own sign-in thread, which runs the
       // login with that account's environment. The CLI login keeps the plain sign-in thread.
-      const account = signedOut ?? (current && !auth.accountId ? accounts.find((a) => a.id === current.id) : undefined);
-      await openCliSignInThread(tab.sessionId, tab.type, account && !account.isCli ? { id: account.id, label: account.label } : undefined);
+      await openCliSignInThread(tab.sessionId, tab.type, addedAccount ? { id: addedAccount.id, label: addedAccount.label } : undefined);
       setPhase('cli-thread');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start the sign-in.');
@@ -101,10 +106,11 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
       </>
     );
   } else if (tab.type === 'antigravity' && cli) {
-    // Antigravity signs in here, with a link and a code: no sign-in thread.
+    // Antigravity signs in here, with a link and a code: no sign-in thread. An added account signs in
+    // with its own routes (its HOME; plan 2026-12-08 Task 14), the CLI login as before.
     body = (
       <>
-        <CliAppSignIn provider="agy" label={harnessLabel} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
+        <CliAppSignIn key={addedAccount?.id ?? 'cli'} provider="agy" label={harnessLabel} {...(addedAccount ? { accountId: addedAccount.id } : {})} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
         <div>{retryBtn}</div>
       </>
     );

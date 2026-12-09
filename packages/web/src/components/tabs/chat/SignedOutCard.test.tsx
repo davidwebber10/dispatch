@@ -20,6 +20,14 @@ vi.mock('../../../api/client', () => ({
     accountsCodexLoginCancel: vi.fn(),
     createTerminal: vi.fn(),
     switchAccount: vi.fn(),
+    cliSignInStart: vi.fn(),
+    cliSignInStatus: vi.fn(),
+    cliSignInCode: vi.fn(),
+    cliSignInCancel: vi.fn(),
+    accountsAgyLogin: vi.fn(),
+    accountsAgyLoginStatus: vi.fn(),
+    accountsAgyLoginCode: vi.fn(),
+    accountsAgyLoginCancel: vi.fn(),
     listTerminals: vi.fn().mockResolvedValue([]),
   },
 }));
@@ -162,6 +170,31 @@ describe('SignedOutCard', () => {
     render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'grok', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok', config: { signIn: 'grok' } }));
+  });
+
+  // Plan 2026-12-08 Task 14: an Antigravity account signs in with its own routes (its HOME).
+  const agyView = { ...view, agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'a2', label: 'Google two', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, agy: 'cli' } };
+  const waiting = { id: 'x1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null };
+
+  it('Antigravity on an added account: Sign in starts that account’s sign-in', async () => {
+    useAccounts.setState({ view: agyView, loading: false } as any);
+    (api.accountsAgyLogin as any).mockResolvedValue(waiting);
+    (api.accountsAgyLoginStatus as any).mockResolvedValue({ session: waiting });
+    render(<SignedOutCard tab={tab({ type: 'antigravity', config: { transport: 'structured', accountId: 'a2' } })} auth={{ provider: 'antigravity', accountId: 'a2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText('Google two is signed out')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    await waitFor(() => expect(api.accountsAgyLogin).toHaveBeenCalledWith('a2'));
+    expect(api.cliSignInStart).not.toHaveBeenCalled();
+  });
+
+  it('Antigravity on the CLI login: Sign in starts the CLI login’s sign-in, as before', async () => {
+    useAccounts.setState({ view: agyView, loading: false } as any);
+    (api.cliSignInStart as any).mockResolvedValue(waiting);
+    (api.cliSignInStatus as any).mockResolvedValue({ session: waiting });
+    render(<SignedOutCard tab={tab({ type: 'antigravity', config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'antigravity', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    await waitFor(() => expect(api.cliSignInStart).toHaveBeenCalledWith('agy'));
+    expect(api.accountsAgyLogin).not.toHaveBeenCalled();
   });
 
   it('Switch account opens the existing AccountSwitchModal', async () => {

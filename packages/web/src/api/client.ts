@@ -409,6 +409,12 @@ export const api = {
   cliSignInStart: (name: ProviderName) => req<CliSignInSession>(`/api/setup/signin/${name}`, { method: 'POST' }),
   cliSignInCode: (name: ProviderName, code: string, id?: string) => req<CliSignInSession>(`/api/setup/signin/${name}/code`, { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   cliSignInCancel: (name: ProviderName) => req<void>(`/api/setup/signin/${name}`, { method: 'DELETE' }),
+  // The in-app sign-in of an added Antigravity account (plan 2026-12-08 Task 13): the same attempt as
+  // cliSignIn*, run with that account's HOME, so the login lands in its folder.
+  accountsAgyLogin: (id: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'POST' }),
+  accountsAgyLoginCode: (id: string, code: string, sessionId?: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login/code`, { method: 'POST', body: body({ code, ...(sessionId ? { id: sessionId } : {}) }) }),
+  accountsAgyLoginStatus: (id: string) => req<{ session: CliSignInSession | null }>(`/api/accounts/agy/${encodeURIComponent(id)}/login`),
+  accountsAgyLoginCancel: (id: string) => req<void>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
   updateTerminal: (id: string, fields: { label?: string; config?: Record<string, unknown> }) =>
     req<Terminal>(`/api/terminals/${id}`, { method: 'PATCH', body: body(fields) }),
   /** Spend one banked limit reset (Codex). Owner only. */
