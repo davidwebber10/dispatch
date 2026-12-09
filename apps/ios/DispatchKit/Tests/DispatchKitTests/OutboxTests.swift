@@ -311,7 +311,7 @@ final class TestClock: Sendable {
     @Test func aConfirmIsRememberedAndADiscardIsNot() {
         let o = outbox(api: NeverAPI());  let a = o.enqueue(body("a"));  let b = o.enqueue(body("b"))
         o.discard(a.clientId);  o.confirm([userRow(9, "b", clientId: b.clientId)])
-        #expect(o.recentlyConfirmed.map(\.send.clientId) == [b.clientId])
+        #expect(o.recentlyConfirmed.map(\.clientId) == [b.clientId])
     }
 
     @Test func aDiscardDuringTheSendStaysDiscarded() async {
@@ -321,5 +321,26 @@ final class TestClock: Sendable {
         while api.waitingCount == 0 { await Task.yield() }
         o.discard(p.clientId);  api.release();  await done
         #expect(o.pending.isEmpty)
+    }
+
+    // MARK: - Review E5: a confirmed send keeps no attachment data
+
+    /// The bytes of every text inside a value (its fields, their fields, the elements of each list).
+    func textBytes(_ value: Any) -> Int {
+        if let s = value as? String { return s.utf8.count }
+        return Mirror(reflecting: value).children.reduce(0) { $0 + textBytes($1.value) }
+    }
+
+    /// P9 of review E. Eight confirmed sends with 4 MB of base64 each: the Outbox must not hold 32 MB for an hour.
+    @Test func aConfirmedSendKeepsNoAttachmentData() async {
+        let big = String(repeating: "A", count: 4_000_000)
+        let o = outbox(api: SendFakeAPI())
+        for k in 0..<8 {
+            let p = o.enqueue(body("photo \(k)", images: [SendImage(media_type: "image/jpeg", data: big)]));  await o.deliver(p.clientId)
+            o.confirm([userRow(k, "photo \(k)", clientId: p.clientId)])
+        }
+        let held = textBytes(o.recentlyConfirmed)
+        #expect(held < 100_000, "the Outbox still holds \(held / 1_000_000) MB of base64 of sends that have their rows")
+        #expect(o.recentlyConfirmed.count == 8)
     }
 }

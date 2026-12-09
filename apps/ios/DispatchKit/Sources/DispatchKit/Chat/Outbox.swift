@@ -59,9 +59,9 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     public nonisolated static let safeRetrySeconds: TimeInterval = 9 * 60
 
     public private(set) var pending: [PendingSend] = []
-    /// The last sends that a row confirmed (newest last, at most 8), with the time. The transcript keeps a bubble until
-    /// its row is drawn (a row after a gap waits for a resync) and draws the row's images from the send's own data.
-    @ObservationIgnored public private(set) var recentlyConfirmed: [(send: PendingSend, at: Date)] = []
+    /// The last sends that a row confirmed (newest last, at most 8), with the time, and no attachment data. The
+    /// transcript keeps a bubble until its row is drawn (a row after a gap waits for a resync).
+    @ObservationIgnored public private(set) var recentlyConfirmed: [ConfirmedSend] = []
     /// A send ended with `.failed` or `.unknownResult` (the app plays the error haptic).
     @ObservationIgnored public var onFailure: (@MainActor (PendingSend) -> Void)?
 
@@ -249,7 +249,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     }
 
     private func remember(_ p: PendingSend) {
-        recentlyConfirmed.append((p, now()))
+        recentlyConfirmed.append(ConfirmedSend(p, at: now()))
         if recentlyConfirmed.count > 8 { recentlyConfirmed.removeFirst(recentlyConfirmed.count - 8) }
     }
 
@@ -261,6 +261,22 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         restored.remove(id)
         taken[id] = nil
         disk.remove(id)
+    }
+}
+
+/// A send that a row confirmed: its row as the bubble drew it (the text, the project name, the names of its
+/// attachments) and its times. It holds no attachment data.
+public struct ConfirmedSend: Sendable, Equatable {
+    public var row: SendRow
+    public var createdAt: Date
+    /// When the row confirmed it.
+    public var at: Date
+    public var clientId: String { row.clientId }
+
+    public init(_ p: PendingSend, at: Date) {
+        row = SendRow(p)
+        createdAt = p.createdAt
+        self.at = at
     }
 }
 

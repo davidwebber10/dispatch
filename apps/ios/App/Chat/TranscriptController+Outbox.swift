@@ -8,7 +8,8 @@ import DispatchKit
 ///
 /// A send's bubble has the layout of its row to be. When its row arrives, the row takes the bubble's place in the same
 /// snapshot, at the same height. A send that the Outbox confirmed stays drawn until its row is drawn (a row after a gap
-/// waits for a resync), for 5 seconds at most. The images of a send are drawn from its own data, also in its row.
+/// waits for a resync), for 5 seconds at most. The images of a send are drawn from its own data; its row shows the
+/// same thumbnails.
 struct SendState {
     /// The sends that the last render drew, by item id.
     var drawn: [String: SendRow] = [:]
@@ -65,30 +66,29 @@ extension TranscriptController {
         let outbox = model.outbox
         let tail = store.rows.suffix(ChatStore.page)
         let known = Set(tail.compactMap(\.clientId))
-        var sends = outbox.pending.filter { !known.contains($0.clientId) }
+        var sends = outbox.pending.filter { !known.contains($0.clientId) }.map { (row: SendRow($0), createdAt: $0.createdAt) }
         // A confirmed send whose row is not drawn yet keeps its place.
         let now = Date()
-        let pendingIds = Set(sends.map(\.clientId))
-        for (p, at) in outbox.recentlyConfirmed where !known.contains(p.clientId) && !pendingIds.contains(p.clientId)
-            && now.timeIntervalSince(at) < Self.sendHoldSeconds && sendState.drawn["pending:\(p.clientId)"] != nil {
-            sends.append(p)
+        let pendingIds = Set(sends.map(\.row.clientId))
+        for c in outbox.recentlyConfirmed where !known.contains(c.clientId) && !pendingIds.contains(c.clientId)
+            && now.timeIntervalSince(c.at) < Self.sendHoldSeconds && sendState.drawn["pending:\(c.clientId)"] != nil {
+            sends.append((c.row, c.createdAt))
         }
         sends.sort { $0.createdAt < $1.createdAt }
-        // The rows of confirmed sends show their images from the send's data (no flash of an empty tile).
-        for (p, _) in outbox.recentlyConfirmed where !p.body.images.isEmpty {
-            guard let row = tail.last(where: { $0.clientId == p.clientId }) else { continue }
-            for (k, name) in row.media.filter({ ConvItems.isImage(media: $0) }).enumerated() where k < p.body.images.count {
-                sendState.localImages[name] = (p.clientId, k)
+        // The rows of confirmed sends show the thumbnails that their bubbles drew (no flash of an empty tile).
+        for c in outbox.recentlyConfirmed where !c.row.images.isEmpty {
+            guard let row = tail.last(where: { $0.clientId == c.clientId }) else { continue }
+            for (k, name) in row.media.filter({ ConvItems.isImage(media: $0) }).enumerated() where k < c.row.images.count {
+                sendState.localImages[name] = (c.clientId, k)
             }
         }
         var out = nodes
         var live: RowNode?
         if case .live? = out.last { live = out.removeLast() }
         var drawn: [String: SendRow] = [:]
-        for p in sends {
-            let row = SendRow(p)
-            drawn["pending:\(p.clientId)"] = row
-            for (k, name) in row.images.enumerated() { sendState.localImages[name] = (p.clientId, k) }
+        for (row, _) in sends {
+            drawn["pending:\(row.clientId)"] = row
+            for (k, name) in row.images.enumerated() { sendState.localImages[name] = (row.clientId, k) }
             out.append(.send(row))
         }
         sendState.drawn = drawn
@@ -145,13 +145,18 @@ extension TranscriptController {
 
     // MARK: - Images of a send
 
-    /// The thumbnail of a send's image (also in its confirmed row). False for a name of the daemon's media.
+    /// The thumbnail of a send's image (also in its confirmed row, from the thumbnail that its bubble drew). False for
+    /// a name of the daemon's media, and for a confirmed send whose thumbnail was not drawn (the daemon's media loads).
     func sendThumbnail(_ name: String, done: @escaping @MainActor (UIImage?) -> Void) -> Bool {
         if let image = sendState.thumbs.object(forKey: name as NSString) { done(image); return true }
         guard let source = sendState.localImages[name] else { return false }
         let outbox = model.outbox
-        guard let send = outbox.pending.first(where: { $0.clientId == source.clientId })
-                ?? outbox.recentlyConfirmed.first(where: { $0.send.clientId == source.clientId })?.send,
+        if let c = outbox.recentlyConfirmed.first(where: { $0.clientId == source.clientId }), source.index < c.row.images.count {
+            guard let image = sendState.thumbs.object(forKey: c.row.images[source.index] as NSString) else { return false }
+            done(image)
+            return true
+        }
+        guard let send = outbox.pending.first(where: { $0.clientId == source.clientId }),
               source.index < send.body.images.count else { return false }
         let base64 = send.body.images[source.index].data
         let side = Theme.Metric.mediaTile * traitCollection.displayScale
