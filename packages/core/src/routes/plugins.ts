@@ -18,7 +18,8 @@ import * as sessionsDb from '../db/sessions.js';
 import { PATH_REFUSALS } from '../files/path-policy.js';
 import { pathPolicyFor } from '../files/path-policy-default.js';
 import { checkProjectFile, ProjectFileError, PROJECT_FILE_MIME, readProjectCodeFile, sendProjectFile } from '../plugins/files.js';
-import { INBOX_PLUGIN } from './inbox.js';
+import { INBOX_PLUGIN, expireInboxSecrets } from './inbox.js';
+import { deleteInboxDrop } from '../inbox/auto-delete.js';
 import { currentProfile } from '../os/profile.js';
 import { boxLog } from '../os/box-log.js';
 import { SNAPSHOT_MAX_BYTES, takeSnapshot, snapshotPath, removeSnapshot, removeAllSnapshots } from '../plugins/snapshots.js';
@@ -287,6 +288,36 @@ export function newInboxItem(value: unknown, dropId: string, nowMs: number): boo
   return Number.isFinite(made) && nowMs - made <= NEW_ITEM_MAX_AGE_MS && made - nowMs <= 60_000;
 }
 
+/**
+ * The thread of a thread key (a role run's too) that calls the Inbox's data, else null: the owner, the plugin's
+ * own key and the web client reach every item (security review 2, C1).
+ */
+function inboxThreadOf(req: Request): string | null {
+  if (req.params.id !== INBOX_PLUGIN) return null;
+  try { const p = principalOf(req); return p.kind === 'thread' ? p.terminalId : null; } catch { return null; }
+}
+
+/** An Inbox document that the thread wrote: its stored writer, set from the key (never from the body). */
+const ownItem = (doc: { writer: pluginData.Writer | null }, terminalId: string): boolean => doc.writer?.terminalId === terminalId;
+
+const NOT_YOUR_ITEM = { error: 'not_your_item', message: 'A thread changes its own Inbox items only.' } as const;
+
+/** The cap of the Inbox (was the prune of packages/plugins/previews/mcp/server.mjs, which now lists its own items only). */
+const INBOX_PRUNE_AT = 1800;
+const INBOX_PRUNE_TO = 1500;
+
+/**
+ * Past INBOX_PRUNE_AT drops, the oldest SEEN drops go (their files with them) down to INBOX_PRUNE_TO. Called when
+ * a new drop is written: no timer. An unseen drop always stays.
+ */
+function pruneInbox(db: Database.Database, dataDir: string, broadcast: (e: { type: string; [k: string]: unknown }) => void): void {
+  const docs = pluginData.listDocs(db, INBOX_PLUGIN, { values: true }).filter((d) => d.key.startsWith(INBOX_DROP_PREFIX) && d.value && typeof d.value === 'object');
+  if (docs.length <= INBOX_PRUNE_AT) return;
+  const at = (d: pluginData.PluginDoc) => String((d.value as { createdAt?: unknown }).createdAt ?? '');
+  const seen = docs.filter((d) => (d.value as { seenAt?: unknown }).seenAt).sort((a, b) => (at(a) < at(b) ? -1 : 1));
+  for (const d of seen.slice(0, Math.max(0, docs.length - INBOX_PRUNE_TO))) deleteInboxDrop(db, dataDir, d.key.slice(INBOX_DROP_PREFIX.length), broadcast);
+}
+
 /** Who called: a thread, a plugin, the owner (any other principal), or unknown. */
 function callerKind(req: Request): string {
   try { return principalOf(req).kind; } catch { return 'unknown'; }
@@ -430,11 +461,20 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
   const dataRead = keyRoute({ plugin: ownPluginRule, thread: grantRule(plugins, 'read'), roleRun: grantRule(plugins, 'read') });
   const dataWrite = keyRoute({ plugin: ownPluginRule, thread: grantRule(plugins, 'write'), roleRun: grantRule(plugins, 'write') });
   const settingsRule = keyRoute({ plugin: ownPluginRule });
+  // The Inbox: a secret past its 24 hours loses its value in the store at each read, list or write (no timer).
+  const expireSecrets = (req: Request): void => {
+    if (req.params.id !== INBOX_PLUGIN) return;
+    for (const key of expireInboxSecrets(db)) plugins.broadcast({ type: 'plugin:data', id: INBOX_PLUGIN, key });
+  };
 
   router.get('/plugins/:id/data', dataRead, (req, res) => {
     if (!known(req, res)) return;
     res.setHeader('Cache-Control', 'no-store');
-    const docs = req.query.values === '1' ? pluginData.listDocs(db, req.params.id, { values: true }).map((d) => withoutSecret(req.params.id, d)) : pluginData.listDocs(db, req.params.id);
+    expireSecrets(req);
+    // A thread key lists its own Inbox items only (security review 2, C1): never another thread's, never the owner's.
+    const thread = inboxThreadOf(req);
+    const all = req.query.values === '1' ? pluginData.listDocs(db, req.params.id, { values: true }).map((d) => withoutSecret(req.params.id, d)) : pluginData.listDocs(db, req.params.id);
+    const docs = thread ? all.filter((d) => ownItem(d, thread)) : all;
     // The Inbox list (the app's load, and each post's prune): how many drops it held. Never a title or a value.
     if (req.params.id === INBOX_PLUGIN) boxLog('inbox.list', { count: docs.filter((d) => d.key.startsWith(INBOX_DROP_PREFIX)).length, values: req.query.values === '1', by: callerKind(req) });
     res.json({ docs });
@@ -442,8 +482,11 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
 
   router.get('/plugins/:id/data/:key', dataRead, (req, res) => {
     if (!known(req, res)) return;
+    expireSecrets(req);
     const doc = pluginData.getDoc(db, req.params.id, req.params.key);
-    if (!doc) return void res.status(404).json({ error: 'document not found' });
+    // Another thread's Inbox item is not there for a thread key (security review 2, C1).
+    const thread = inboxThreadOf(req);
+    if (!doc || (thread && !ownItem(doc, thread))) return void res.status(404).json({ error: 'document not found' });
     res.setHeader('Cache-Control', 'no-store');
     res.json(withoutSecret(req.params.id, doc));
   });
@@ -454,6 +497,11 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     const body = req.body as { value?: unknown } | undefined;
     if (!body || typeof body !== 'object' || !('value' in body)) return void res.status(400).json({ error: 'bad_body', message: 'Send { "value": ... }.' });
     try {
+      expireSecrets(req);
+      // A thread key changes its own Inbox items only, and makes none under an id that another writer holds.
+      const thread = inboxThreadOf(req);
+      const before = pluginData.getDoc(db, req.params.id, req.params.key);
+      if (thread && before && !ownItem(before, thread)) return void res.status(403).json(NOT_YOUR_ITEM);
       const writer = writerOf(req);
       const isDrop = req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX);
       // A thread key's Inbox item names the key's thread and project (security review S3): never another thread.
@@ -462,11 +510,12 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
       // wrote a real, unseen item that was made just now). A later write (seen, renamed), an owner write, and a
       // write that brings back a deleted item send no notification.
       const source = isDrop ? inboxSourceOf(req) : null;
-      const fresh = source !== null && !pluginData.getDoc(db, req.params.id, req.params.key)
+      const fresh = source !== null && !before
         && newInboxItem(value, req.params.key.slice(INBOX_DROP_PREFIX.length), Date.now());
       const doc = pluginData.setDoc(db, req.params.id, req.params.key, value, writer);
       plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key });
       if (isDrop) logInboxPut(req.params.key, value, writer, req);
+      if (isDrop && !before) pruneInbox(db, dataDir(), (e) => plugins.broadcast(e));
       if (fresh && limits.onInboxDrop) {
         const v = value as { title?: unknown } | null;
         // Only the title: never `text` (a secret's value) and never `note`.
@@ -480,6 +529,12 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
 
   router.delete('/plugins/:id/data/:key', dataWrite, (req, res) => {
     if (!known(req, res)) return;
+    expireSecrets(req);
+    const thread = inboxThreadOf(req);
+    if (thread) {
+      const doc = pluginData.getDoc(db, req.params.id, req.params.key);
+      if (doc && !ownItem(doc, thread)) return void res.status(403).json(NOT_YOUR_ITEM);
+    }
     if (!pluginData.deleteDoc(db, req.params.id, req.params.key)) return void res.status(404).json({ error: 'document not found' });
     plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key, deleted: true });
     res.status(204).end();

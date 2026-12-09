@@ -231,6 +231,15 @@ const LOGIN_MAX_FAILURES = 10;
 /** Upper bound on the sign-in failure map: a flood of callers cannot grow it without limit. */
 const LOGIN_MAX_BUCKETS = 1000;
 
+/**
+ * POST /api/access/prove for the whole daemon (security review 2, C2): a loopback caller (a tunnel on this Mac)
+ * gets one bucket per X-Forwarded-For value, so a caller on this Mac can name a new client per request. This
+ * window bounds the total, whatever the headers say. The phone makes one proof per address check.
+ * The bound is high on purpose (100 a second): one proof costs about 0.15 ms, so this is a guard of the CPU,
+ * and a low bound would let any caller that reaches the port block the proofs of the owner's phone.
+ */
+export const PROVE_GLOBAL_MAX = 6000;
+
 /** The sign-in failure count for each caller (a bucket: the peer, or the peer and the proxy's view of the client). */
 export interface LoginLimiter {
   /** True while the caller has `LOGIN_MAX_FAILURES` failures in the current window. An ended window is forgotten. */
@@ -308,6 +317,8 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
   const failures = createLoginLimiter(now);
   // POST /api/access/prove: the same limiter rule, its own counters, so a proof never locks out a sign-in.
   const proveTries = createLoginLimiter(now);
+  // And one fixed window of a minute for every proof of the daemon (PROVE_GLOBAL_MAX).
+  const proveAll = { start: 0, n: 0 };
   // The HMAC key for a device id that is not in the device list: random, made once per process run.
   const proveDecoyKey = crypto.randomBytes(32);
 
@@ -417,6 +428,9 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
       return void res.status(403).json({ error: 'origin_refused' });
     }
     if (proveTries.blocked(bucket)) return void res.status(429).json({ error: 'too_many_tries' });
+    if (now() - proveAll.start >= LOGIN_WINDOW_MS) { proveAll.start = now(); proveAll.n = 0; }
+    if (proveAll.n >= PROVE_GLOBAL_MAX) return void res.status(429).json({ error: 'too_many_tries' });
+    proveAll.n++;
     proveTries.fail(bucket);
     const given = (req.body as { deviceId?: unknown; nonce?: unknown } | undefined) ?? {};
     const { deviceId, nonce } = given;

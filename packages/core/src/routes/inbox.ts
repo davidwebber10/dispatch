@@ -111,6 +111,28 @@ function secretExpired(doc: Stored, now: number): boolean {
   return Number.isNaN(t) || now - t > SECRET_TTL_MS;
 }
 
+/**
+ * Remove the value of every `secret` drop past its 24 hours, in the store (security review 2, C1): the same rule
+ * as the plugin's `expireSecret` (packages/plugins/previews/web.js): `text` null and `expired: true`; the item
+ * stays. No timer: each read, list or write of the Inbox's data calls this first. Returns the keys it changed.
+ */
+export function expireInboxSecrets(db: Database.Database, nowMs: number = Date.now()): string[] {
+  const rows = db.prepare(`SELECT key FROM plugin_data WHERE plugin_id = ? AND key LIKE 'preview:%'
+    AND json_valid(value) AND json_extract(value, '$.kind') = 'secret' AND json_type(value, '$.text') IS NOT NULL
+    AND json_type(value, '$.text') != 'null'`).all(INBOX_PLUGIN) as Array<{ key: string }>;
+  const changed: string[] = [];
+  for (const { key } of rows) {
+    const doc = pluginData.getDoc(db, INBOX_PLUGIN, key);
+    const v = doc?.value as Record<string, unknown> | null;
+    if (!doc || !v || typeof v !== 'object') continue;
+    const made = Date.parse(String(v.createdAt ?? ''));
+    if (!Number.isNaN(made) && nowMs - made <= SECRET_TTL_MS) continue;
+    pluginData.setDoc(db, INBOX_PLUGIN, key, { ...v, text: null, expired: true }, null);
+    changed.push(key);
+  }
+  return changed;
+}
+
 export interface InboxDeps {
   /** Broadcast to the events socket (the native window's Inbox follows `plugin:data`). */
   broadcast?: (event: { type: string; [k: string]: unknown }) => void;
@@ -165,8 +187,11 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
     return out;
   };
 
-  const all = (): Stored[] => storedDrops(db);
+  // A secret past its 24 hours loses its value in the store at each read (no timer).
+  const expire = () => { for (const key of expireInboxSecrets(db, now())) broadcast(key); };
+  const all = (): Stored[] => { expire(); return storedDrops(db); };
   const one = (dropId: string): Stored | null => {
+    expire();
     const doc = pluginData.getDoc(db, INBOX_PLUGIN, `${DOC_PREFIX}${dropId}`);
     return doc && isStored(doc.value) && doc.value.id === dropId ? doc.value : null;
   };

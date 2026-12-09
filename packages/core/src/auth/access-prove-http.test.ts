@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { createAccessGate } from './access-gate.js';
+import { createAccessGate, PROVE_GLOBAL_MAX } from './access-gate.js';
 import { createAccessConfig } from './known-hosts.js';
 import { createTokenSource, deviceCookieValue, rotateAccessToken } from './access-token.js';
 import { createDeviceStore, type DeviceStore } from './devices.js';
@@ -33,14 +33,14 @@ const expected = (cookie: string, nonce: string, deviceId: string) =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update(cookie, 'utf8').digest())
     .update(`dispatch-prove-v1|${nonce}|${deviceId}`, 'utf8').digest('hex');
 
-function build(getToken: () => string = createTokenSource(dir)) {
+function build(getToken: () => string = createTokenSource(dir), now?: () => number) {
   const db = new Database(':memory:');
   initSchema(db);
   const devices: DeviceStore = createDeviceStore(db, { getToken });
   const gate = createAccessGate({
     getToken, isGatewayPeer: () => false, config: createAccessConfig(dir),
     tailscale: { self: async () => null, isOwnerPeer: async () => false },
-    basePath: '', devices,
+    basePath: '', devices, ...(now ? { now } : {}),
   });
   const app = express();
   app.use((req, _res, next) => { Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true }); next(); });
@@ -134,6 +134,36 @@ describe('POST /api/access/prove', () => {
     expect(limited.body).toEqual({ error: 'too_many_tries' });
     peer = '192.168.1.10';
     expect((await prove(b.app, { deviceId: id, nonce: NONCE })).status).toBe(200);
+  });
+
+  test('security review 2, C2: a loopback caller that changes X-Forwarded-For meets one daemon-wide limit (PROVE_GLOBAL_MAX a minute)', async () => {
+    let t = 5_000_000;
+    const b = build(undefined, () => t);
+    const id = device(b);
+    peer = '127.0.0.1';
+    const codes: number[] = [];
+    for (let i = 0; i < PROVE_GLOBAL_MAX + 10; i++) {
+      codes.push((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', `10.0.${i >> 8}.${i & 255}`)).status);
+    }
+    expect(codes.filter((c) => c === 200)).toHaveLength(PROVE_GLOBAL_MAX);
+    expect(codes.slice(PROVE_GLOBAL_MAX)).toEqual(Array(10).fill(429));
+    // Another peer too: the limit is the daemon's, not the caller's.
+    peer = '192.168.1.30';
+    const other = await prove(b.app, { deviceId: id, nonce: NONCE });
+    expect(other.status).toBe(429);
+    expect(other.body).toEqual({ error: 'too_many_tries' });
+    // A minute later the daemon answers again.
+    t += 60_000;
+    expect((await prove(b.app, { deviceId: id, nonce: NONCE })).status).toBe(200);
+  });
+
+  test('security review 2, C2: behind a tunnel one visitor\'s limit does not stop another visitor', async () => {
+    const b = build();
+    const id = device(b);
+    peer = '127.0.0.1';
+    for (let i = 0; i < 10; i++) expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '203.0.113.7')).status).toBe(200);
+    expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '203.0.113.7')).status).toBe(429);
+    expect((await prove(b.app, { deviceId: id, nonce: NONCE }).set('X-Forwarded-For', '198.51.100.4')).status).toBe(200);
   });
 
   test('after a token rotation the old cookie\'s proof no longer verifies', async () => {

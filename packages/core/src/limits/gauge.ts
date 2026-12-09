@@ -581,6 +581,8 @@ export class UsageGauge {
         this.codexPolling.add(id);
         reads.push(this.d.pollCodex(id).catch(() => false).finally(() => { this.codexPolling.delete(id); }));
       } else if (this.d.polls?.[a.provider]) {
+        // The Refresh of every account skips a CLI login that Dispatch never used (security review 2, C3).
+        if (!only && this.pollUnused(a.provider, id)) continue;
         const p = this.startPoll(a.provider, id, now);
         if (p) reads.push(p);
       }
@@ -679,6 +681,16 @@ export class UsageGauge {
   private lastPoll = new Map<string, number>();
   private polling = new Set<string>();
 
+  /**
+   * The CLI login of a polled provider (Antigravity) that this Mac never ran a thread of (security review 2, C3):
+   * every Mac lists it, also with the harness not installed, so a read of it at each start would start
+   * `agy` for people who never used it. An added account, or a thread of the type (archived too), ends that.
+   */
+  private pollUnused(provider: string, accountId: string): boolean {
+    if (accountId !== 'cli') return false;
+    return !this.d.db.prepare('SELECT 1 FROM terminals WHERE type = ? LIMIT 1').get(provider);
+  }
+
   /** Start one poll of an account, unless one runs. Never throws; the promise never rejects. */
   private startPoll(provider: string, accountId: string, now: number): Promise<unknown> | null {
     const read = this.d.polls?.[provider];
@@ -721,6 +733,7 @@ export class UsageGauge {
       } else {
         // Nothing active: only the first read of an account with no figure.
         if (last !== undefined) continue;
+        if (this.pollUnused(a.provider, a.accountId)) continue;
         if (this.d.snapshots.get(a.provider, this.d.accountFor(a.provider, a.accountId), a.accountId)) continue;
       }
       void this.startPoll(a.provider, a.accountId, now);

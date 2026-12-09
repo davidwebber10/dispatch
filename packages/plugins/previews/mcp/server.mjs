@@ -197,6 +197,9 @@ function sentText(result) {
  * Keep the store under the cap: past PRUNE_AT documents, the oldest seen previews go (their files with them).
  * And a secret's text goes 24 hours after it was posted (Drops, 2026-11-11). This runs at each post; the
  * app does the same when it loads the list. No timer.
+ * Since security review 2 (C1) the daemon lists only this thread's own items to a thread key, removes old secret
+ * values itself and keeps the whole Inbox under the cap at each new drop (routes/plugins.ts); this stays as a
+ * harmless second pass over the thread's own items.
  */
 async function prune() {
   const list = await call('GET', `/api/plugins/${encodeURIComponent(PLUGIN)}/data?values=1`);
