@@ -1449,16 +1449,23 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   /** `system/task_*` frames of a subagent (a `local_agent` task, or one whose tool_use_id is a known Agent call). */
   private observeTask(s: Session, e: any): void {
     const t = s.subagents!;
-    const callId = typeof e.tool_use_id === 'string' ? e.tool_use_id : (typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined);
+    const byCall = typeof e.tool_use_id === 'string' ? e.tool_use_id : undefined;
+    const byTask = typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined;
+    // SendMessage continues an agent (Claude Code 2.1.340, tests/fixtures/subagents/claude-subagent-sendmessage-resume.jsonl):
+    // its task_* frames keep the agent's task_id under the SendMessage call's tool_use_id. It is the agent it was,
+    // never a new one.
+    const callId = byCall && t.has(byCall) ? byCall : byTask && t.has(byTask) ? byTask : byCall ?? byTask;
     if (callId && t.has(callId)) t.touch(callId);
     switch (e.subtype) {
       case 'task_started': {
         if (!callId || (e.task_type && e.task_type !== 'local_agent' && !t.has(callId))) return;
         if (typeof e.task_id === 'string') s.taskToAgent?.set(e.task_id, callId);
+        const resumed = t.has(callId) && !t.isRunning(callId);
         t.ensure(callId, { title: str(e.description), kind: str(e.subagent_type), prompt: str(e.prompt), nativeId: str(e.task_id) });
         const a = t.get(callId)!;
         if (!a.nativeId && typeof e.task_id === 'string') a.nativeId = e.task_id;
         if (e.is_backgrounded === true) a.background = true;
+        if (resumed) t.update(callId, { state: 'working' }, { revive: true });
         return;
       }
       case 'task_progress': {
