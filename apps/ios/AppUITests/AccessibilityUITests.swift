@@ -349,6 +349,7 @@ enum AuditFilter {
         "threads": "the rows of the Threads sheet under its edge: the sheet scrolls",
         "connection": "the rows of the Connection sheet under its edge: the sheet scrolls",
         "model sheet": "the rows of the model sheet under its edge: the sheet scrolls",
+        "inbox": "the rows of the Inbox list under the screen's edge: the list scrolls (seen in 5 of 9 runs; the row colours are in ContrastTests)",
     ]
 
     static func reason(_ issue: XCUIAccessibilityAuditIssue, screen: String) -> String? {
