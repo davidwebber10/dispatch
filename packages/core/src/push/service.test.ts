@@ -388,6 +388,24 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(webSent).toHaveLength(1); expect(apnsSent).toHaveLength(2);
   });
 
+  // ── 4.22.0 plan, task 8: a thread's notice ──
+  it('a notice: kind notify, the group of its thread, and the thread presence rule', async () => {
+    push.setPresence('a2', true, 't1');
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'salsify · Fix login', text: 'Build is done', i: 12 });
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN]);
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps).toMatchObject({ alert: { title: 'salsify · Fix login', body: 'Build is done' }, 'thread-id': 'thread:t1' });
+    expect(p.aps.category).toBeUndefined();
+    expect(p.dispatch).toEqual({ kind: 'notify', i: 12, terminalId: 't1', sessionId: 's1' });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'salsify · Fix login', body: 'Build is done', terminalId: 't1', sessionId: 's1' });
+  });
+
+  it('a notice with no Chat row has no i', async () => {
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'T', text: 'x' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch).toEqual({ kind: 'notify', terminalId: 't1', sessionId: 's1' });
+  });
+
   it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
     key = null;
     expect(await push.sendApnsTest()).toBeNull();

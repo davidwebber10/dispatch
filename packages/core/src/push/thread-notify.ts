@@ -1,0 +1,72 @@
+/**
+ * The rules of the `notify` thread tool (design 6.2 rule 3, plan 4.22.0 task 8): a thread tells the owner one
+ * short thing. The text is cleaned to one line, the daemon sets the title (`<project> · <thread label>`), one
+ * `work` row goes to Chat's log (it starts no turn), and one notification goes to every device that does not
+ * view the thread. A thread may send 6 notices in a rolling hour.
+ */
+import type Database from 'better-sqlite3';
+import type { PushService } from './service.js';
+import { threadPushTitle } from './notify.js';
+
+export const NOTIFY_LIMIT = 6;
+export const NOTIFY_WINDOW_MS = 3_600_000;
+export const NOTIFY_TEXT_MAX = 500;
+
+/**
+ * Line breaks (CR, LF, U+2028, U+2029), C0 and C1 control characters, DEL, the zero-width and direction marks
+ * U+200B to U+200F, the direction embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069, and
+ * U+FEFF. Each run becomes one space: a notice is one clean line that cannot reorder the text around it.
+ */
+const UNSAFE_RUN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
+
+/** The notice as one clean line, or null: not a string, empty after the clean-up, or over 500 code points. */
+export function cleanNoticeText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw.replace(UNSAFE_RUN, ' ').trim();
+  if (!text) return null;
+  if (Array.from(text).length > NOTIFY_TEXT_MAX) return null;
+  return text;
+}
+
+export type NotifyOutcome =
+  | { ok: true }
+  | { ok: false; status: 400 | 404 | 429; error: 'bad_text' | 'not_found' | 'rate_limited'; message: string };
+
+export interface ThreadNotifier { notify(terminalId: string, text: unknown): NotifyOutcome }
+
+const BAD_TEXT = `text must be 1 to ${NOTIFY_TEXT_MAX} characters.`;
+const RATE_LIMITED = `This thread sent ${NOTIFY_LIMIT} notices in the last hour. That is the limit. Try again later.`;
+
+export function createThreadNotifier(deps: {
+  db: Database.Database;
+  push: Pick<PushService, 'notifyNotice'>;
+  /** Logs the Chat row: its `i`, or null when Chat is not ready (the notice is still sent). */
+  logNotice: (terminalId: string, text: string) => number | null;
+  now?: () => number;
+}): ThreadNotifier {
+  const now = deps.now ?? (() => Date.now());
+  /** The times of the accepted notices of each thread inside the window. In memory: a restart starts again. */
+  const sent = new Map<string, number[]>();
+
+  return {
+    notify(terminalId, raw) {
+      const t = threadPushTitle(deps.db, terminalId);
+      if (!t) return { ok: false, status: 404, error: 'not_found', message: 'thread not found' };
+      const text = cleanNoticeText(raw);
+      if (text === null) return { ok: false, status: 400, error: 'bad_text', message: BAD_TEXT };
+      const at = now();
+      const recent = (sent.get(terminalId) ?? []).filter((x) => at - x < NOTIFY_WINDOW_MS);
+      if (recent.length) sent.set(terminalId, recent); else sent.delete(terminalId);
+      if (recent.length >= NOTIFY_LIMIT) return { ok: false, status: 429, error: 'rate_limited', message: RATE_LIMITED };
+      recent.push(at);
+      sent.set(terminalId, recent);
+      let i: number | null = null;
+      try { i = deps.logNotice(terminalId, text); } catch (err) {
+        console.warn('[notify] the Chat row of a notice failed:', err instanceof Error ? err.message : String(err));
+      }
+      deps.push.notifyNotice({ terminalId, sessionId: t.sessionId, title: t.title, text, ...(i === null ? {} : { i }) })
+        .catch((err) => console.warn('[notify] the notice push failed:', err instanceof Error ? err.message : String(err)));
+      return { ok: true };
+    },
+  };
+}

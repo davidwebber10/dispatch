@@ -86,6 +86,7 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/terminals/:terminalId/message',
   'POST /api/terminals/:terminalId/permission',
   'POST /api/terminals/:terminalId/report-status',
+  'POST /api/terminals/:terminalId/notify',
   'POST /api/terminals/:terminalId/start',
   'DELETE /api/terminals/:terminalId',
   // 4.15.0: Chat switches the model of a thread it started, and sets the overseer worker matrix.

@@ -192,6 +192,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/stop`]: allow(),
   [`POST ${T}/compact`]: onChat(),
   [`POST ${T}/report-status`]: allow(THREAD),
+  [`POST ${T}/notify`]: allow(THREAD),
   [`POST ${T}/board`]: allow(),
   [`POST ${T}/transport`]: check('thread.transport.cli', both(chatTransportOnly, drivable)),
   [`POST ${T}/model`]: onChat(),

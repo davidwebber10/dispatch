@@ -38,10 +38,10 @@ describe('agency-mcp', () => {
     expect(names).toEqual([
       'answer_agent', 'complete_agent', 'ledger_add', 'ledger_add_from_agent', 'ledger_decide_self', 'ledger_import',
       'ledger_list', 'ledger_mark_default', 'ledger_note', 'ledger_resolve', 'ledger_set_title', 'ledger_show', 'list_agents', 'list_missions',
-      'list_projects', 'list_threads', 'list_watches', 'message_agent', 'message_thread', 'plugin_list', 'post_image', 'queue_agent', 'read_agent',
+      'list_projects', 'list_threads', 'list_watches', 'message_agent', 'message_thread', 'notify', 'plugin_list', 'post_image', 'queue_agent', 'read_agent',
       'read_thread', 'report_status', 'skill_list', 'spawn_agent', 'start_agent', 'unwatch_thread', 'watch_thread',
     ]);
-    expect(TOOLS).toHaveLength(30);
+    expect(TOOLS).toHaveLength(31);
   });
 
   it('initialize returns protocolVersion + tools capability', async () => {
@@ -549,6 +549,48 @@ describe('agency-mcp', () => {
     const r = res!.result as any;
     expect(r.isError).toBe(true);
     expect((r.content[0] as any).text).toContain('Unknown tool');
+  });
+
+  // 4.22.0 plan, task 8: the notify tool.
+  describe('notify', () => {
+    it('notify posts the text to the thread\'s own route and answers "Sent."', async () => {
+      process.env.DISPATCH_TERMINAL = 'self-1';
+      const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ ok: true }) });
+      global.fetch = fetchMock as any;
+      const r = await callTool('notify', { text: 'Build is done' });
+      expect(r).toEqual({ content: [{ type: 'text', text: 'Sent.' }] });
+      const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/notify'))!;
+      expect(call[0]).toBe('http://localhost:9999/api/terminals/self-1/notify');
+      expect(call[1].method).toBe('POST');
+      expect(JSON.parse(call[1].body)).toEqual({ text: 'Build is done' });
+    });
+
+    it('notify gives the limit message as an error text', async () => {
+      process.env.DISPATCH_TERMINAL = 'self-1';
+      const message = 'This thread sent 6 notices in the last hour. That is the limit. Try again later.';
+      global.fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 429, statusText: 'Too Many Requests', text: async () => JSON.stringify({ error: 'rate_limited', message }) }) as any;
+      const r = await callTool('notify', { text: 'again' });
+      expect(r.isError).toBe(true);
+      expect((r.content[0] as any).text).toContain('That is the limit');
+    });
+
+    it('notify refuses an empty text with no call to the daemon', async () => {
+      process.env.DISPATCH_TERMINAL = 'self-1';
+      const fetchMock = vi.fn();
+      global.fetch = fetchMock as any;
+      for (const text of [' ', '', 'a'.repeat(501), 42]) {
+        const r = await callTool('notify', { text });
+        expect(r.isError).toBe(true);
+        expect((r.content[0] as any).text).toContain('text must be 1 to 500 characters.');
+      }
+      expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/notify'))).toHaveLength(0);
+    });
+
+    it('the tool description says when to use it, and the schema has text only', () => {
+      const tool = TOOLS.find((t) => t.name === 'notify') as any;
+      expect(tool.description).toBe('Send the owner one short notification on their phone, and one line in Chat\'s log. Use it only when the owner asked to be told about something (for example "tell me when the build is done"). Do not use it for a status report or for a question: report_status does that. Limit: 6 in one hour for each thread.');
+      expect(tool.inputSchema).toEqual({ type: 'object', properties: { text: { type: 'string', description: 'What to tell the owner: 1 to 500 characters of plain text.' } }, required: ['text'] });
+    });
   });
 
   describe('report_status', () => {

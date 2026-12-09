@@ -85,6 +85,8 @@ import { createShareRouter } from './share/routes.js';
 import type { ShareService } from './share/service.js';
 import { signOutCodexCli } from './auth/codex-signout.js';
 import { createApnsRouter } from './routes/push-apns.js';
+import { createNotifyRouter } from './routes/notify.js';
+import type { ThreadNotifier } from './push/thread-notify.js';
 import type { ApnsKeyStore } from './push/apns-key.js';
 
 /** Everything the `/api` routes need. `createApp` (tests) and `startServer` (daemon) both build one. */
@@ -109,6 +111,8 @@ export interface ApiRouteDeps {
   pushService: PushService;
   /** The APNs key of the iPhone app (push/apns-key.ts). Absent: the `/api/push/apns` routes are not mounted. */
   apnsKeys?: ApnsKeyStore;
+  /** The `notify` thread tool (push/thread-notify.ts). Absent (a bare createApp): its route is not mounted. */
+  notifier?: ThreadNotifier;
   ledgerService: LedgerService;
   toolsBase: string;
   toolsAuth: ToolAuthProber;
@@ -221,6 +225,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
+  if (d.notifier) mount('/api', createNotifyRouter(d.notifier)); // 4.22.0: the notify thread tool
   // subagents-v1: the subagents of a thread (list, one subagent's journal, stop).
   mount('/api', createSubagentsRouter({
     journal: d.journal,

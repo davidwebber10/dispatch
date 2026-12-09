@@ -465,6 +465,19 @@ export const TOOLS = [
       required: ['state', 'summary'],
     },
   },
+  // 4.22.0 (design 6.2 rule 3): one short notification to the owner's phone, and one line in Chat's log.
+  {
+    name: 'notify',
+    description:
+      'Send the owner one short notification on their phone, and one line in Chat\'s log. Use it only when the owner ' +
+      'asked to be told about something (for example "tell me when the build is done"). Do not use it for a status ' +
+      'report or for a question: report_status does that. Limit: 6 in one hour for each thread.',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string', description: 'What to tell the owner: 1 to 500 characters of plain text.' } },
+      required: ['text'],
+    },
+  },
   // --- decision ledger (structured-recap spec, Unit 3): overseer only; the routes reject others ---
   {
     name: 'ledger_add',
@@ -1077,6 +1090,28 @@ async function reportStatus(args: { state: string; summary: string; ask?: string
   return { ok: true, note: REPORT_STATUS_NOTE };
 }
 
+/**
+ * The `notify` tool: the thread's own route only (the daemon checks the key, cleans the text, sets the title and
+ * counts the limit). A refusal shows the daemon's own sentence (the limit message says what to do).
+ */
+async function notifyOwner(args: { text?: unknown }): Promise<string> {
+  const self = requireSelf('notify');
+  const text = typeof args?.text === 'string' ? args.text.trim() : '';
+  const n = Array.from(text).length;
+  if (n < 1 || n > 500) throw new Error('text must be 1 to 500 characters.');
+  const url = `${apiBase()}/api/terminals/${encodeURIComponent(self)}/notify`;
+  const res = await fetch(url, { method: 'POST', headers: authHeaders(url, { 'content-type': 'application/json' }), body: JSON.stringify({ text }) });
+  const raw = await res.text().catch(() => '');
+  if (!res.ok) {
+    const keyErr = keyErrorFrom(res.status, raw);
+    if (keyErr) throw keyErr;
+    let data: any = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+    throw new Error(data?.message || data?.error || `POST ${url} -> ${res.status} ${res.statusText}`);
+  }
+  return 'Sent.';
+}
+
 // --- decision ledger (structured-recap spec, Unit 3) -------------------------
 
 /**
@@ -1304,6 +1339,8 @@ export async function callTool(
       case 'report_status':
         if (statusToolHidden()) throw new Error('report_status is not available in this thread.');
         result = await reportStatus(args ?? {}); break;
+      // notify's result IS the text "Sent." — return it as is, not as a JSON string.
+      case 'notify': return { content: [{ type: 'text', text: await notifyOwner(args ?? {}) }] };
       case 'ledger_add': result = await ledgerAdd(args ?? {}); break;
       case 'ledger_resolve': result = await ledgerResolve(args ?? {}); break;
       case 'ledger_note': result = await ledgerNote(args ?? {}); break;

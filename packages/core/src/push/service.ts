@@ -197,6 +197,19 @@ export class PushService {
   }
 
   /**
+   * A thread's notice (the `notify` tool, design 6.2 rule 3; push/thread-notify.ts checked it). Kind `notify`,
+   * the group of its thread, the body is the text, no tag. A device that views this thread in the foreground
+   * is skipped (the thread bell rule). `i`: the notice's row in Chat's log, when Chat logged one.
+   */
+  async notifyNotice(t: { terminalId: string; sessionId: string; title: string; text: string; i?: number }): Promise<void> {
+    const note: PushNote = {
+      kind: 'notify', title: t.title, body: t.text, group: `thread:${t.terminalId}`,
+      terminalId: t.terminalId, sessionId: t.sessionId, ...(typeof t.i === 'number' ? { i: t.i } : {}),
+    };
+    await this.fanOut(note, (deviceId) => this.isViewing(deviceId, t.terminalId));
+  }
+
+  /**
    * "Chat replied" (design 6.2 rule 1). A stopped turn sends nothing, and so does a turn with no reply and no
    * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
    * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply

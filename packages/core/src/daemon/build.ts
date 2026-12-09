@@ -87,6 +87,7 @@ import { ToolAuthProber } from '../tools/auth-probe.js';
 import { SecretsService } from '../secrets/service.js';
 import { PushService } from '../push/service.js';
 import { wireThreadSettledPush } from '../push/notify.js';
+import { createThreadNotifier } from '../push/thread-notify.js';
 import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
@@ -612,6 +613,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
     onTurnDone: (t) => { void pushService.notifyChat(t); },
   });
+  // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
+  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text) });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
@@ -1053,7 +1056,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, ledgerService,
+    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
