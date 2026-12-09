@@ -7,6 +7,7 @@
 import type Database from 'better-sqlite3';
 import type { PushService } from './service.js';
 import { threadPushTitle } from './notify.js';
+import { DAEMON_NOTICE_LIMIT, type NoticeLimits } from './notice-limits.js';
 
 export const NOTIFY_LIMIT = 6;
 export const NOTIFY_WINDOW_MS = 3_600_000;
@@ -52,6 +53,7 @@ export interface ThreadNotifier { notify(terminalId: string, text: unknown): Not
 
 const BAD_TEXT = `text must be 1 to ${NOTIFY_TEXT_MAX} characters.`;
 const RATE_LIMITED = `This thread sent ${NOTIFY_LIMIT} notices in the last hour. That is the limit. Try again later.`;
+const DAEMON_LIMITED = `Dispatch sent ${DAEMON_NOTICE_LIMIT} notifications in the last hour. That is the limit. Try again later.`;
 
 export function createThreadNotifier(deps: {
   db: Database.Database;
@@ -59,6 +61,8 @@ export function createThreadNotifier(deps: {
   /** Logs the Chat row: its `i`, or null when Chat is not ready (the notice is still sent). */
   logNotice: (terminalId: string, text: string) => number | null;
   now?: () => number;
+  /** The daemon-wide limit of notices and Inbox notifications together (review B2). Absent: no such limit. */
+  limits?: Pick<NoticeLimits, 'allowNotice'>;
 }): ThreadNotifier {
   const now = deps.now ?? (() => Date.now());
   /** The times of the accepted notices of each thread inside the window. In memory: a restart starts again. */
@@ -74,6 +78,7 @@ export function createThreadNotifier(deps: {
       const recent = (sent.get(terminalId) ?? []).filter((x) => at - x < NOTIFY_WINDOW_MS);
       if (recent.length) sent.set(terminalId, recent); else sent.delete(terminalId);
       if (recent.length >= NOTIFY_LIMIT) return { ok: false, status: 429, error: 'rate_limited', message: RATE_LIMITED };
+      if (deps.limits && !deps.limits.allowNotice()) return { ok: false, status: 429, error: 'rate_limited', message: DAEMON_LIMITED };
       recent.push(at);
       sent.set(terminalId, recent);
       let i: number | null = null;

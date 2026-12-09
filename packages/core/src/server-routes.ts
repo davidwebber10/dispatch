@@ -246,7 +246,8 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     defaultAccount: accountsForAssist ? (h) => accountsForAssist.defaultId(h) : undefined,
     hasAccount: accountsForAssist ? (h, id) => accountsForAssist.has(h, id) : undefined,
     push: d.pushService,
-    // A new Inbox item rings each device (4.22.0, design 6.2 rule 4). A voice send writes its doc directly and sends none (D10).
+    // A new Inbox item rings each device (4.22.0, design 6.2 rule 4), inside its limits (push/notice-limits.ts).
+    // A voice send writes its doc directly and sends none (D10).
     onInboxDrop: (drop) => { void d.pushService.notifyInbox(drop); },
     secretRoots: defaultSecretRoots(d.dataDir),
     dataDir: d.dataDir,

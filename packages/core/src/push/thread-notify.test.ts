@@ -6,6 +6,7 @@ import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
 import { cleanNoticeText, createThreadNotifier, NOTIFY_LIMIT, NOTIFY_TEXT_MAX, NOTIFY_WINDOW_MS, type ThreadNotifier } from './thread-notify.js';
 import { threadPushTitle } from './notify.js';
+import { createNoticeLimits, DAEMON_NOTICE_LIMIT } from './notice-limits.js';
 
 let db: Database.Database;
 let pushed: { terminalId: string; sessionId: string; title: string; text: string; i?: number }[];
@@ -115,6 +116,19 @@ describe('the notify rules', () => {
     expect(n.notify('t1', 'eight')).toEqual({ ok: true });
     expect(pushed.filter((p) => p.terminalId === 't1')).toHaveLength(7);
     expect(logged.filter(([id]) => id === 't1')).toHaveLength(7);   // a refused notice logs no row
+  });
+
+  it('a notice over the daemon-wide limit is refused with the same kind of limit error, and logs no row (review B2)', () => {
+    const limits = createNoticeLimits({ now: () => now, log: () => {} });
+    for (let k = 0; k < DAEMON_NOTICE_LIMIT; k++) expect(limits.allowInbox(`thread:x${k}`)).toBe(true);
+    const m = createThreadNotifier({ db, push: { notifyNotice: async (t) => { pushed.push(t); } }, logNotice: (id, text) => { logged.push([id, text]); return 1; }, now: () => now, limits });
+    expect(m.notify('t1', 'x')).toEqual({ ok: false, status: 429, error: 'rate_limited', message: 'Dispatch sent 60 notifications in the last hour. That is the limit. Try again later.' });
+    expect(pushed).toEqual([]); expect(logged).toEqual([]);
+    now += 3_600_000;
+    expect(m.notify('t1', 'x')).toEqual({ ok: true });
+    // A notice that the daemon-wide limit refused did not use a place of the thread's own limit.
+    for (let k = 0; k < 5; k++) expect(m.notify('t1', `n${k}`)).toEqual({ ok: true });
+    expect(m.notify('t1', 'seven').ok).toBe(false);
   });
 
   it('a refused text does not count toward the limit', () => {

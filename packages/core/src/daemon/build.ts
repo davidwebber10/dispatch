@@ -617,7 +617,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     onTurnDone: (t) => { void pushService.notifyChat(t); },
   });
   // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
-  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text) });
+  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text), limits: pushService.noticeLimits });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
