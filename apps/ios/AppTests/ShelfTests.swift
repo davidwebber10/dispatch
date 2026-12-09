@@ -36,6 +36,13 @@ final class ShelfTests: XCTestCase {
         XCTAssertGreaterThan(s.contentHeight, s.bodyHeight)       // it scrolls inside itself
     }
 
+    /// Review D11d: the output has one colour (the web client's `pre`): no quiet "Exit code" line and no red "FAIL" line.
+    func testTheOutputHasNoLineColour() {
+        let m = MonoLines.wrapped("Exit code 1\nFAIL src/a.test.tsx\n  ok 3 tests\nFAIL again", width: 360, more: 0)
+        XCTAssertEqual(m.lines.count, 4)
+        XCTAssertEqual(Set(m.lines.map(\.color)), [Theme.Color.body])
+    }
+
     func testAnInputThatIsNotJSONOrIsCutStillOpens() {
         for input in ["not json", #"{"file_path":"/a/b/lea"#, String(repeating: "y", count: 1_000_000)] {
             let s = ShelfLayout.make(call: call("Edit", input, output: nil), tab: nil, railThrough: true, width: 402)

@@ -35,10 +35,9 @@ struct MonoLines: @unchecked Sendable, Equatable {
         let cols = max(8, Int((width - m.shelfTextPaddingH * 2) / charWidth))
         var out: [MonoLine] = []
         out.reserveCapacity(text.utf8.count / max(1, cols) + 8)
-        var firstLine = true
+        // One colour for each line (the web client's `pre`; review D11d).
+        let color = Theme.Color.body
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let color = lineColor(raw, first: firstLine)
-            firstLine = false
             if raw.isEmpty { out.append(MonoLine(text: "", color: color)); continue }
             var start = raw.startIndex
             while start < raw.endIndex {
@@ -50,13 +49,6 @@ struct MonoLines: @unchecked Sendable, Equatable {
         if more > 0 { out.append(MonoLine(text: "+\(more.formatted()) more characters", color: Theme.Color.dim)) }
         let lh = lineHeightNow
         return MonoLines(header: nil, lines: out, width: width, height: m.shelfTextPaddingV * 2 + lh * CGFloat(out.count), lineHeight: lh, headerHeight: 0)
-    }
-
-    /// The quiet first line "Exit code N" and the red "FAIL" lines of a test run (the mockup's output).
-    private static func lineColor(_ line: Substring, first: Bool) -> UIColor {
-        if first && line.hasPrefix("Exit code") { return Theme.Color.dim }
-        if line.hasPrefix("FAIL") { return Theme.Color.red }
-        return Theme.Color.body
     }
 
     /// A diff: the file name, then each line with its sign ("+", "−" or a space) on its background.
