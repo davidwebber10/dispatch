@@ -7,7 +7,8 @@ enum RowSizer {
     static let measurer = RowMeasurer()
 
     /// `width` is the width of the list; the rows sit inside its side padding.
-    static func layout(for node: RowNode, width: CGFloat) -> RowLayout {
+    /// A shelf needs its call (the step row before it) and the tab that the owner picked: `shelf`.
+    static func layout(for node: RowNode, width: CGFloat, shelf: ShelfInput? = nil) -> RowLayout {
         let content = max(1, width - Theme.Metric.sidePadding * 2)
         switch node {
         case .day(let label):
@@ -18,8 +19,11 @@ enum RowSizer {
             return RowLayout(height: FoldLayout.height, body: .fold(FoldLayout(fold: fold, open: open)))
         case .step(let call, _, let rail):
             return RowLayout(height: Theme.Metric.stepRowHeight, body: .step(.make(callID: call.id, view: describeCall(call), rail: rail)))
+        case .shelf(_, _, let through):
+            guard let shelf else { return .empty }
+            let s = ShelfLayout.make(call: shelf.call, tab: shelf.tab, railThrough: through, width: width)
+            return RowLayout(height: s.height, body: .shelf(s))
         default:
-            // A row that a later task draws (the steps, the shelf) is a plain row of height 0 until then.
             return .empty
         }
     }
@@ -51,6 +55,15 @@ enum RowSizer {
         return CallView(kind: .other, icon: .wrench, server: nil, title: "Result", summary: first, summaryIsMono: true,
                         chips: failed ? [Chip(text: "Failed", tone: .warn)] : size.map { [Chip(text: $0, tone: .muted)] } ?? [],
                         state: failed ? .error : .ok, error: nil, file: nil)
+    }
+
+    /// What a shelf row is measured with.
+    struct ShelfInput: Sendable { var call: ToolCall; var tab: ShelfTab? }
+
+    /// The layout of a shelf still holds: the same call, tab and rail.
+    static func shelfIsFresh(_ l: RowLayout, input: ShelfInput?, railThrough: Bool) -> Bool {
+        guard case .shelf(let s) = l.body, let input else { return false }
+        return s.call == input.call && s.railThrough == railThrough && (input.tab == nil || input.tab == s.tab)
     }
 
     static func quiet(_ text: String) -> RowLayout {

@@ -103,6 +103,15 @@ enum Theme {
         static let shelfTabOn = TextStyle(size: 13, weight: .semibold)
         static let shelfText = TextStyle(size: 12.5, weight: .regular, mono: true, line: 1.6)
         static let diffHeader = TextStyle(size: 12, weight: .regular, mono: true)
+        /// The plan of a TodoWrite shelf (TodoView.tsx: 12.5, the entry in progress semibold).
+        static let shelfTodo = TextStyle(size: 12.5, weight: .regular)
+        static let shelfTodoActive = TextStyle(size: 12.5, weight: .semibold)
+        /// The facts of a web shelf (WebView.tsx): the URL (500 12 mono), the query (500 12.5), the prompt (12).
+        static let shelfURL = TextStyle(size: 12, weight: .medium, mono: true)
+        static let shelfQuery = TextStyle(size: 12.5, weight: .medium)
+        static let shelfPrompt = TextStyle(size: 12, weight: .regular)
+        /// "View file" in the tabs of a shelf (`.shelf .tabs a`: 500 13px).
+        static let shelfViewFile = TextStyle(size: 13, weight: .medium)
         static let placeholder = TextStyle(size: 17, weight: .regular)
         static let modelPill = TextStyle(size: 14, weight: .medium)
         static let sheetTitle = TextStyle(size: 24, weight: .bold)
@@ -170,6 +179,12 @@ enum Theme {
         static func shelfTabOn() -> UIFont { Text.shelfTabOn.font() }
         static func shelfText() -> UIFont { Text.shelfText.font() }
         static func diffHeader() -> UIFont { Text.diffHeader.font() }
+        static func shelfTodo() -> UIFont { Text.shelfTodo.font() }
+        static func shelfTodoActive() -> UIFont { Text.shelfTodoActive.font() }
+        static func shelfURL() -> UIFont { Text.shelfURL.font() }
+        static func shelfQuery() -> UIFont { Text.shelfQuery.font() }
+        static func shelfPrompt() -> UIFont { Text.shelfPrompt.font() }
+        static func shelfViewFile() -> UIFont { Text.shelfViewFile.font() }
         static func placeholder() -> UIFont { Text.placeholder.font() }
         static func modelPill() -> UIFont { Text.modelPill.font() }
         static func sheetTitle() -> UIFont { Text.sheetTitle.font() }
@@ -346,6 +361,14 @@ enum Theme {
         static let diffHeaderTop: CGFloat = 9
         static let diffHeaderH: CGFloat = 13
         static let diffHeaderBottom: CGFloat = 7
+        /// The tab bar (`.shelf .tabs`: padding 6 8 0, gap 2) and "View file" (icon 14, gap 5).
+        static let shelfTabBarTop: CGFloat = 6
+        static let shelfTabBarLeading: CGFloat = 8
+        static let shelfTabGap: CGFloat = 2
+        static let shelfViewFileIcon: CGFloat = 14
+        static let shelfViewFileGap: CGFloat = 5
+        /// The gap between the facts of a web or query shelf (WebView.tsx gap 8).
+        static let shelfFactGap: CGFloat = 8
 
         // Composer
         static let composerInset: CGFloat = 12

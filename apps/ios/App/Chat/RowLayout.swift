@@ -25,6 +25,8 @@ struct RowLayout: @unchecked Sendable {
         case fold(FoldLayout)
         /// One call of an open fold, on the rail (Task 20); a lone result is a step row with no shelf.
         case step(StepLayout)
+        /// The open body of a step: its tabs and its view (Task 21).
+        case shelf(ShelfLayout)
     }
 
     static let empty = RowLayout(height: 0, body: .empty)

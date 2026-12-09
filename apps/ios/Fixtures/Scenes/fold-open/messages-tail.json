@@ -94,7 +94,7 @@
    "kind": "tool",
    "text": "Edit {\"file_path\":\"/Users/owner/Sites/dispatch/packages/web/src/components/common/SearchSelect.tsx\",\"old_string\":\"<li key={o.value} role=\\\"option\\\">\\n  <span>{o.label}</span>\\n  {o.hint && <Hint text={o.hint} />}\",\"new_string\":\"<li key={o.value} role=\\\"option\\\">\\n  <span className=\\\"row\\\">\\n    <span>{o.label}</span>\\n    {o.meta && <Meta text={o.meta} />}\\n  </span>\\n  {o.hint && <Hint text={o.hint} />}\\n  {o.usage !== undefined && (\\n    <span className=\\\"usage\\\" data-hot={o.usage >= 95}>\\n      {o.usage}%\\n    </span>\\n  )}\\n</li>\"}",
    "size": 541,
-   "project": null,
+   "project": "dispatch",
    "ref": "toolu_scene_9",
    "media": [],
    "createdAt": 1796810432000,

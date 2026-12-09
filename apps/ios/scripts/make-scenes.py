@@ -41,9 +41,9 @@ class Rows:
     def reply(self, text):
         return self.add("unii", text)
 
-    def tool(self, name, inp, out=None, error=False):
+    def tool(self, name, inp, out=None, error=False, project=None):
         ref = "toolu_scene_%d" % self.i
-        self.add("tool", "%s %s" % (name, json.dumps(inp, separators=(",", ":"))), ref=ref)
+        self.add("tool", "%s %s" % (name, json.dumps(inp, separators=(",", ":"))), ref=ref, project=project)
         if out is not None:
             extra = {"ref": ref}
             if error:
@@ -73,7 +73,9 @@ def seven_steps(r, running=False):
     r.tool("Read", {"file_path": REPO + "/common/SearchSelect.tsx"}, lines(229))
     r.tool("Read", {"file_path": REPO + "/sidebar/NewThreadModal.tsx"}, lines(809))
     r.tool("Grep", {"pattern": "useUsageLimits", "path": "/Users/owner/Sites/dispatch/packages/web/src"}, lines(14, REPO + "/a.tsx:"))
-    r.tool("Edit", {"file_path": REPO + "/common/SearchSelect.tsx", "old_string": SEARCH_OLD, "new_string": SEARCH_NEW}, "The file was updated.")
+    # The edit has the project of the turn: its shelf offers "View file" (screen 17).
+    r.tool("Edit", {"file_path": REPO + "/common/SearchSelect.tsx", "old_string": SEARCH_OLD, "new_string": SEARCH_NEW}, "The file was updated.",
+           project="dispatch")
     test = {"command": "pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/NewThreadModal.test.tsx",
             "description": "Run the menu tests"}
     if running:

@@ -70,6 +70,7 @@ import DispatchKit
         let live = UICollectionView.CellRegistration<LiveBubbleCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let fold = UICollectionView.CellRegistration<FoldRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         let step = UICollectionView.CellRegistration<StepRowCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
+        let shelf = UICollectionView.CellRegistration<ShelfCell, String> { [weak self] cell, _, id in self?.fill(cell, id) }
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { [weak self] cv, path, id in
             switch self?.cellKind(id) ?? .empty {
             case .day: cv.dequeueConfiguredReusableCell(using: day, for: path, item: id)
@@ -80,6 +81,7 @@ import DispatchKit
             case .live: cv.dequeueConfiguredReusableCell(using: live, for: path, item: id)
             case .fold: cv.dequeueConfiguredReusableCell(using: fold, for: path, item: id)
             case .step: cv.dequeueConfiguredReusableCell(using: step, for: path, item: id)
+            case .shelf: cv.dequeueConfiguredReusableCell(using: shelf, for: path, item: id)
             }
         }
         setUpLatestButton()
@@ -172,17 +174,26 @@ import DispatchKit
         // measured here from the store's text (its node holds no text).
         var missing: [(Int, RowNode)] = []
         var liveChanged = false
+        var shelves: [String: RowSizer.ShelfInput] = [:]
         for (k, node) in next.enumerated() {
             if case .live = node {
                 measured[node.id] = Measured(node: node, width: width, category: category, layout: liveLayout(width: width))
                 liveChanged = true
                 continue
             }
+            if case .shelf(_, _, let through) = node {
+                // A shelf is measured with its call and its tab (Task 21).
+                let input = Self.shelfInput(next, k, tabs: shelfTabs)
+                if let m = measured[node.id], m.width == width, m.category == category, RowSizer.shelfIsFresh(m.layout, input: input, railThrough: through) { continue }
+                shelves[node.id] = input
+                missing.append((k, node))
+                continue
+            }
             if let m = measured[node.id], m.width == width, m.category == category, m.node == node { continue }
             missing.append((k, node))
         }
         drawnRevision = store.liveRevision
-        let made = Self.measure(missing.map(\.1), width: width)
+        let made = Self.measure(missing.map(\.1), width: width, shelves: shelves)
         let t2 = CACurrentMediaTime()
         var changed: [String] = []
         let old = Set(rows.map(\.id))
@@ -340,9 +351,9 @@ import DispatchKit
             let s = self.store
             let signature = self.storeSignature
             let (rows, text, thinking, open, focus) = (s.rows, s.liveText, s.liveThinking, self.open, s.focus)
-            let (width, category, known) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured)
+            let (width, category, known, tabs) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured, self.shelfTabs)
             let prepared = await Task.detached(priority: .userInitiated) {
-                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known)
+                Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known, tabs: tabs)
             }.value
             let same = self.storeSignature == signature && self.open == open
             let lastID = self.rows.last?.id
@@ -399,14 +410,22 @@ import DispatchKit
     }
 
     nonisolated static func prepare(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
-                                    width: CGFloat, category: UIContentSizeCategory, known: [String: Measured]) -> PreparedRows {
+                                    width: CGFloat, category: UIContentSizeCategory, known: [String: Measured],
+                                    tabs: [String: ShelfTab] = [:]) -> PreparedRows {
         let nodes = buildNodes(rows: rows, liveText: liveText, liveThinking: liveThinking, open: open, focus: focus)
-        let missing = nodes.filter { node in
+        var shelves: [String: RowSizer.ShelfInput] = [:]
+        let missing = nodes.enumerated().filter { k, node in
             if case .live = node { return false }
+            if case .shelf(_, _, let through) = node {
+                let input = shelfInput(nodes, k, tabs: tabs)
+                shelves[node.id] = input
+                guard let m = known[node.id] else { return true }
+                return !(m.width == width && m.category == category && RowSizer.shelfIsFresh(m.layout, input: input, railThrough: through))
+            }
             guard let m = known[node.id] else { return true }
             return !(m.width == width && m.category == category && m.node == node)
-        }
-        let layouts = measure(missing, width: width)
+        }.map(\.1)
+        let layouts = measure(missing, width: width, shelves: shelves)
         var made: [String: Measured] = [:]
         for (node, l) in zip(missing, layouts) { made[node.id] = Measured(node: node, width: width, category: category, layout: l) }
         return PreparedRows(nodes: nodes, made: made, width: width, category: category)
@@ -437,14 +456,14 @@ import DispatchKit
     }
 
     /// Many rows at once on the worker threads (and this one); one or two rows here.
-    nonisolated static func measure(_ nodes: [RowNode], width: CGFloat) -> [RowLayout] {
-        guard nodes.count > 2 else { return nodes.map { RowSizer.layout(for: $0, width: width) } }
+    nonisolated static func measure(_ nodes: [RowNode], width: CGFloat, shelves: [String: RowSizer.ShelfInput] = [:]) -> [RowLayout] {
+        guard nodes.count > 2 else { return nodes.map { RowSizer.layout(for: $0, width: width, shelf: shelves[$0.id]) } }
         let out = UnsafeMutableBufferPointer<RowLayout>.allocate(capacity: nodes.count)
         out.initialize(repeating: .empty)
         defer { out.deallocate() }
         let box = SendableBuffer(pointer: out)
         DispatchQueue.concurrentPerform(iterations: nodes.count) { k in
-            box.pointer[k] = RowSizer.layout(for: nodes[k], width: width)
+            box.pointer[k] = RowSizer.layout(for: nodes[k], width: width, shelf: shelves[nodes[k].id])
         }
         return Array(out)
     }
@@ -453,7 +472,7 @@ import DispatchKit
 
     // MARK: - Cells
 
-    enum CellKind { case day, user, reply, card, empty, live, fold, step }
+    enum CellKind { case day, user, reply, card, empty, live, fold, step, shelf }
 
     private func cellKind(_ id: String) -> CellKind {
         guard let m = measured[id] else { return .empty }
@@ -466,6 +485,7 @@ import DispatchKit
         case .live: return .live
         case .fold: return .fold
         case .step: return .step
+        case .shelf: return .shelf
         }
     }
 
@@ -479,6 +499,10 @@ import DispatchKit
         if let c = cell as? StepRowCell, case .step(let s) = l.body {
             c.onToggle = s.callID.map { callID in { [weak self] in self?.toggleStep(callID) } }
             c.show(stepState(s))
+        }
+        if let c = cell as? ShelfCell, case .shelf(let s) = l.body {
+            c.onTab = { [weak self] tab in self?.setShelfTab(s.callID, tab) }
+            c.onViewFile = { [weak self] file in self?.openFile(file, project: s.call.project) }
         }
     }
 
@@ -561,10 +585,65 @@ import DispatchKit
 
     /// A tap on a step row: its shelf opens or closes, and the row under the finger does not move.
     func toggleStep(_ callID: String) {
-        keepingRowInPlace("step:\(callID)") {
-            open.toggleStep(callID)
-            render()
+        guard !open.isStepOpen(callID), let k = index["step:\(callID)"], case .step(let call, _, _) = rows[k] else {
+            keepingRowInPlace("step:\(callID)") { open.toggleStep(callID); render() }
+            return
         }
+        // Opening: the shelf is made off the main thread (a call can have 1 MB of output), then shown.
+        let through = k + 1 < rows.count && { if case .step = rows[k + 1] { true } else { false } }()
+        showShelf(call: call, tab: shelfTabs[callID], railThrough: through) { [weak self] in self?.open.toggleStep(callID) }
+    }
+
+    // MARK: - Shelves (Task 21)
+
+    /// The tab that the owner picked on each shelf, by the id of the call.
+    private var shelfTabs: [String: ShelfTab] = [:]
+    private var shelfTask: Task<Void, Never>?
+
+    /// The input of the shelf at `k`: its call is the step row before it.
+    nonisolated static func shelfInput(_ nodes: [RowNode], _ k: Int, tabs: [String: ShelfTab]) -> RowSizer.ShelfInput? {
+        guard k > 0, case .step(let call, _, _) = nodes[k - 1] else { return nil }
+        return RowSizer.ShelfInput(call: call, tab: tabs[call.id])
+    }
+
+    /// Makes the shelf of `call` off the main thread, then runs `change` and draws it, with the step row in place.
+    private func showShelf(call: ToolCall, tab: ShelfTab?, railThrough: Bool, change: @escaping () -> Void) {
+        guard let cv = collectionView else { return }
+        let width = cv.bounds.width, category = traitCollection.preferredContentSizeCategory
+        shelfTask?.cancel()
+        shelfTask = Task { @MainActor [weak self] in
+            let made = await Task.detached(priority: .userInitiated) {
+                ShelfLayout.make(call: call, tab: tab, railThrough: railThrough, width: width)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            let id = "shelf:\(call.id)"
+            self.keepingRowInPlace("step:\(call.id)") {
+                change()
+                self.measured[id] = Measured(node: .shelf(callID: call.id, foldID: "", railThrough: railThrough), width: width, category: category,
+                                             layout: RowLayout(height: made.height, body: .shelf(made)))
+                self.render()
+                // A shelf on screen (a new tab) takes its new layout.
+                if self.dataSource.snapshot().indexOfItem(id) != nil {
+                    var snap = self.dataSource.snapshot()
+                    snap.reconfigureItems([id])
+                    self.dataSource.apply(snap, animatingDifferences: false)
+                }
+            }
+        }
+    }
+
+    /// A tap on a tab of a shelf.
+    func setShelfTab(_ callID: String, _ tab: ShelfTab) {
+        guard let k = index["shelf:\(callID)"], k > 0, case .step(let call, _, _) = rows[k - 1],
+              case .shelf(_, _, let through) = rows[k] else { return }
+        showShelf(call: call, tab: tab, railThrough: through) { [weak self] in self?.shelfTabs[callID] = tab }
+    }
+
+    /// "View file": the file sheet reads the file from the Mac.
+    func openFile(_ path: String, project: String?) {
+        guard let project, let client = model.client else { return }
+        let sheet = FileSheet(client: client, project: project, path: path)
+        present(UINavigationController(rootViewController: sheet), animated: true)
     }
 
     /// A tap on a fold row: it opens or closes, and the row under the finger does not move.
@@ -616,7 +695,11 @@ import DispatchKit
     // MARK: - Long press: Copy and Share
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let path = indexPaths.first, path.item < rows.count, let text = RowSizer.copyText(rows[path.item]) else { return nil }
+        guard let path = indexPaths.first, path.item < rows.count else { return nil }
+        // The shelf gives the whole text of its tab, not the clipped text it draws (Task 21).
+        var shelfText: String?
+        if case .shelf(let s)? = measured[rows[path.item].id]?.layout.body { shelfText = s.copyText }
+        guard let text = shelfText ?? RowSizer.copyText(rows[path.item]) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
                 UIAction(title: "Copy", image: IconName.copy.image) { _ in UIPasteboard.general.string = text },
