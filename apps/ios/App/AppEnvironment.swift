@@ -59,7 +59,22 @@ struct AppEnvironment {
     static func fromLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> AppEnvironment {
         #if DEBUG
         if let i = arguments.firstIndex(of: "-scene"), i + 1 < arguments.count, let env = scene(named: arguments[i + 1]) { return env }
+        if arguments.contains("-resetState") { resetLiveState() }
         #endif
         return .live
     }
+
+    #if DEBUG
+    /// `-resetState 1` (DEBUG only; `EndToEndUITests` and `scripts/e2e.sh`): the real app starts as on a new phone.
+    /// The credential leaves the Keychain, the defaults go, and the cache and the Outbox files go. The built-in
+    /// Tailscale state is not touched.
+    static func resetLiveState() {
+        KeychainCredentialStore().clear()
+        if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Dispatch", isDirectory: true)
+        for name in ["chat-cache.sqlite", "chat-cache.sqlite-wal", "chat-cache.sqlite-shm", "chat-cache-outbox"] {
+            try? FileManager.default.removeItem(at: support.appendingPathComponent(name))
+        }
+    }
+    #endif
 }
