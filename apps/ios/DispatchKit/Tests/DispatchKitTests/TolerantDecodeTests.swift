@@ -73,6 +73,21 @@ import Testing
         #expect(decoded.drops.count == count);  #expect(decoded.drops[1].kind == .unknown)
     }
 
+    /// Review C9: a drop of the old tool has `kind: null` (routes/inbox.ts: `kind: string | null`), or no kind.
+    /// It decodes to the unknown kind and stays in the list. The other null fields of the daemon's type decode too.
+    @Test func aDropWithNoKindStaysInTheList() throws {
+        let json = #"""
+        {"drops":[{"id":"d1","threadId":null,"threadTitle":null,"projectId":null,"projectName":null,"title":"Notes","note":null,"kind":null,
+        "createdAt":"2026-12-08T10:00:00.000Z","read":false,"readAt":null,"files":[],"text":null},
+        {"id":"d2","threadId":null,"threadTitle":null,"projectId":null,"projectName":null,"title":"Old","note":null,
+        "createdAt":"2026-12-08T10:00:00.000Z","read":true,"readAt":"2026-12-08T11:00:00.000Z","files":[],"text":"hello","steps":[{"text":"a"}]}],"hasMore":false,"unread":1}
+        """#
+        let page = try JSONDecoder().decode(InboxPage.self, from: Data(json.utf8))
+        #expect(page.drops.map(\.id) == ["d1", "d2"], "drops: \(page.drops.count), unread: \(page.unread)")
+        #expect(page.drops.map(\.kind) == [.unknown, .unknown])
+        #expect(page.drops.last?.steps == [InboxStep(text: "a", command: nil)])
+    }
+
     @Test func aDropThatDoesNotDecodeIsLeftOutAndItsNeighboursStay() throws {
         var page = try JSONSerialization.jsonObject(with: Fixture.data("inbox.json")) as! [String: Any]
         var drops = page["drops"] as! [[String: Any]]
