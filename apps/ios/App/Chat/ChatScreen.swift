@@ -15,6 +15,12 @@ struct ChatScreen: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Chat")
                 .accessibilityIdentifier("chat-root")
+            // MARK: Composer
+            ComposerLayer(model: model)         // the composer, its menus and the model sheet (Tasks 23 to 25); its height: ComposerInsetKey
+            // MARK: Inbox
+            ChatSideButtons(model: model)       // the tray and Threads buttons, the Inbox and the Threads sheet (Tasks 27, 30)
+            // MARK: Voice
+            VoiceLayer(model: model)            // the voice screen over Chat, its events and the app's life (Task 29)
             BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model) }
         }
     }

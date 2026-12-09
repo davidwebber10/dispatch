@@ -1,0 +1,65 @@
+import Foundation
+import Synchronization
+import DispatchKit
+
+/// The transport of a scene, over `FixtureTransport`: Chat's settings keep each `PUT /api/endless/settings`
+/// (a later `GET` answers with it, as the daemon does), and with the launch argument `-requestLog <path>` each
+/// request line (`<METHOD> <path> <body>`) goes to that file, for the UI tests (Task 25).
+final class SceneTransport: HTTPTransport {
+    private let inner: HTTPTransport
+    private let logURL: URL?
+    /// The settings after the last PUT, as JSON.
+    private let settings = Mutex<Data?>(nil)
+    private let lock = Mutex(())
+
+    init(_ inner: HTTPTransport, arguments: [String] = ProcessInfo.processInfo.arguments) {
+        self.inner = inner
+        if let i = arguments.firstIndex(of: "-requestLog"), i + 1 < arguments.count {
+            logURL = URL(fileURLWithPath: arguments[i + 1])
+        } else {
+            logURL = nil
+        }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) }
+        log(body.map { "\(method) \(path) \($0)" } ?? "\(method) \(path)")
+        guard path == "/api/endless/settings", let url = request.url else { return try await inner.send(request) }
+        if method == "PUT" {
+            var current = try await held()
+            if let data = request.httpBody, let patch = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for (k, v) in patch { current[k] = v is NSNull ? nil : v }
+            }
+            let stored = try JSONSerialization.data(withJSONObject: current)
+            settings.withLock { $0 = stored }
+            return (stored, HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
+        }
+        if method == "GET", let held = settings.withLock({ $0 }) {
+            return (held, HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
+        }
+        return try await inner.send(request)
+    }
+
+    /// The settings as they are: the last PUT, else the scene's file.
+    private func held() async throws -> [String: Any] {
+        if let s = settings.withLock({ $0 }), let o = try? JSONSerialization.jsonObject(with: s) as? [String: Any] { return o }
+        var get = URLRequest(url: URL(string: "http://scene/api/endless/settings")!)
+        get.httpMethod = "GET"
+        let (data, _) = try await inner.send(get)
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    private func log(_ line: String) {
+        guard let logURL else { return }
+        lock.withLock { _ in
+            let data = Data((line + "\n").utf8)
+            if let h = try? FileHandle(forWritingTo: logURL) {
+                h.seekToEndOfFile(); h.write(data); try? h.close()
+            } else {
+                try? data.write(to: logURL)
+            }
+        }
+    }
+}

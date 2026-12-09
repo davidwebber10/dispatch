@@ -46,7 +46,7 @@ struct AppEnvironment {
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: cacheURL.path + suffix) }
         return AppEnvironment(credentials: MemoryCredentialStore(paired ? "v2.dev-scene.sig" : nil), defaults: defaults, cacheURL: cacheURL,
-                              appVersion: appVersion, transport: FixtureTransport(directory: dir), connector: FixtureSocket(directory: dir), isScene: true)
+                              appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)), connector: FixtureSocket(directory: dir), isScene: true)
     }
     #endif
 

@@ -1,0 +1,61 @@
+import XCTest
+
+final class InboxUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scene", "inbox", "-now", "2026-12-09T14:41:00Z"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testTheListOfScreen5() {
+        let app = launch()
+        let button = app.buttons["inbox-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        for t in ["Inbox", "All", "Unread 3", "Install the app on your iPhone", "A secret. Open it to see it", "Send a secret"] {
+            XCTAssertTrue(app.staticTexts[t].waitForExistence(timeout: 3) || app.buttons[t].exists, t)
+        }
+        // The note of a secret is never on screen.
+        XCTAssertFalse(app.staticTexts["The key ID of the APNs key"].exists)
+    }
+
+    @MainActor
+    func testTheBadgeAndTheUnreadChip() {
+        let app = launch()
+        let button = app.buttons["inbox-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["inbox-badge"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["inbox-badge"].label, "3")
+        button.tap()
+        app.buttons["Unread 3"].tap()
+        XCTAssertTrue(app.staticTexts["Install the app on your iPhone"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["Release 4.21.0"].waitForExistence(timeout: 1))
+        app.buttons["Chat"].tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testSwipeGivesDelete() {
+        let app = launch()
+        app.buttons["inbox-button"].tap()
+        let row = app.staticTexts["Release 4.21.0"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.swipeLeft()
+        let delete = app.buttons["Delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 3))
+        delete.tap()
+        XCTAssertFalse(row.waitForExistence(timeout: 1))
+    }
+
+    @MainActor
+    func testMarkAllRead() {
+        let app = launch()
+        app.buttons["inbox-button"].tap()
+        XCTAssertTrue(app.buttons["Unread 3"].waitForExistence(timeout: 3))
+        app.buttons["inbox-menu"].tap()
+        app.buttons["Mark all read"].tap()
+        XCTAssertTrue(app.buttons["Unread 0"].waitForExistence(timeout: 3))
+    }
+}

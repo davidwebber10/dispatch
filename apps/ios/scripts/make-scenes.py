@@ -184,7 +184,10 @@ def main():
     }
     files = {"media-chart.png": png(320, 200, (0x4A, 0x8E, 0x9A)),
              "media-notes.txt": b"Q4 notes\n\nThe menu ships in 4.22.0.\n"}
-    write("chat", chat_rows(), routes_extra=media, files_extra=files)
+    # The composer's sheet (Task 25): accounts.json and usage-summary.json are kept by hand in the chat scene.
+    sheet = {"GET /api/accounts": "accounts.json", "GET /api/usage-limits/summary": "usage-summary.json",
+             "GET /api/codex/model-efforts": {"status": 200, "body": {"live": None, "defaults": None}}}
+    write("chat", chat_rows(), routes_extra={**media, **sheet}, files_extra=files)
     rows, events = streaming()
     write("streaming", rows, turn="running", events=events)
     write("fold-done", fold_rows(True))

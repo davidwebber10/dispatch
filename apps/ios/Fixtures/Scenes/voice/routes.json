@@ -1,0 +1,59 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/accounts": "accounts.json",
+  "GET /api/usage-limits/summary": "usage-summary.json",
+  "GET /api/codex/model-efforts": {
+    "status": 200,
+    "body": {
+      "live": null,
+      "defaults": null
+    }
+  },
+  "GET /api/voice/status": "voice-status.json",
+  "POST /api/voice/session": {
+    "status": 201,
+    "body": {
+      "id": "5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42",
+      "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+      "provider": "realtime",
+      "model": "gpt-realtime-2.1",
+      "target": {
+        "kind": "chat",
+        "id": "chat",
+        "label": "Chat"
+      }
+    }
+  },
+  "POST /api/voice/session/5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42/ping": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "state": "listening"
+    }
+  },
+  "POST /api/voice/session/5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42/interrupt": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/voice/session/5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42/end": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  }
+}

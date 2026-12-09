@@ -1,0 +1,140 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/terminals/t-grok": {
+    "status": 200,
+    "body": {
+      "id": "t-grok",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "Grok account test",
+      "config": {
+        "alertsEnabled": true
+      }
+    }
+  },
+  "PATCH /api/terminals/t-grok/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-grok",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-grok": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/terminals/t-note": {
+    "status": 200,
+    "body": {
+      "id": "t-note",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "Release note 4.22.0",
+      "config": {
+        "alertsEnabled": true
+      }
+    }
+  },
+  "PATCH /api/terminals/t-note/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-note",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-note": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/terminals/t-apns": {
+    "status": 200,
+    "body": {
+      "id": "t-apns",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "APNs sender",
+      "config": {}
+    }
+  },
+  "PATCH /api/terminals/t-apns/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-apns",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-apns": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/terminals/t-menu": {
+    "status": 200,
+    "body": {
+      "id": "t-menu",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "Menu usage figure",
+      "config": {}
+    }
+  },
+  "PATCH /api/terminals/t-menu/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-menu",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-menu": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/terminals/t-recon": {
+    "status": 200,
+    "body": {
+      "id": "t-recon",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "Recon: Chat contract",
+      "config": {}
+    }
+  },
+  "PATCH /api/terminals/t-recon/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-recon",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-recon": {
+    "status": 204,
+    "body": null
+  },
+  "GET /api/terminals/t-other": {
+    "status": 200,
+    "body": {
+      "id": "t-other",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+      "label": "Fix login",
+      "config": {}
+    }
+  },
+  "PATCH /api/terminals/t-other/alerts": {
+    "status": 200,
+    "body": {
+      "id": "t-other",
+      "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+    }
+  },
+  "DELETE /api/terminals/t-other": {
+    "status": 204,
+    "body": null
+  }
+}

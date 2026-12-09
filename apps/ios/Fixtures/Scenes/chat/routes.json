@@ -14,5 +14,14 @@
     }
   },
   "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
-  "GET /api/endless/media/1796794789259-1-be722dd4-q4-notes.txt": "media-notes.txt"
+  "GET /api/endless/media/1796794789259-1-be722dd4-q4-notes.txt": "media-notes.txt",
+  "GET /api/accounts": "accounts.json",
+  "GET /api/usage-limits/summary": "usage-summary.json",
+  "GET /api/codex/model-efforts": {
+    "status": 200,
+    "body": {
+      "live": null,
+      "defaults": null
+    }
+  }
 }

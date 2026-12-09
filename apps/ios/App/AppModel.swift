@@ -24,6 +24,12 @@ import DispatchKit
     /// True after the first open of the socket: a later `.connecting` is a reconnect.
     private(set) var hasOpened = false
     let chat: ChatStore
+    // MARK: Inbox
+    /// The Inbox and the Threads sheet (Tasks 27, 30; `Inbox/SideStores.swift`). The socket's events reach them after Chat.
+    let side = SideStores()
+    // MARK: Voice
+    /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
+    let voice = VoiceModel()
     private(set) var client: DaemonClient?
     /// Whether the owner allows notifications (the "Notifications" row).
     private(set) var notificationsOn = false
@@ -76,6 +82,11 @@ import DispatchKit
     var macName: String {
         facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey) ?? address?.firstLabel ?? "the Mac"
     }
+
+    // MARK: Composer
+    /// The composer's way to the draft (the cache) and to the Chat routes (Tasks 23 to 25; `Composer/`).
+    var composerCache: ChatCache { cache }
+    var composerAPI: ChatAPI { chatAPI }
 
     // MARK: - Start
 
@@ -293,6 +304,8 @@ import DispatchKit
     private func take(_ signal: SocketSignal) {
         // The store drops the live text and resyncs on a reconnect (frames were lost; deltas are not replayed).
         chat.take(signal)
+        // MARK: Inbox (the side stores take each frame from the one consumer of the socket)
+        if case .event(let event) = signal { side.apply(event) }
         if case .link(let state) = signal { linkChanged(state) }
     }
 

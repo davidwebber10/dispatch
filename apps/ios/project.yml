@@ -65,6 +65,8 @@ targets:
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIRequiresFullScreen: true
+        # 120 Hz on a ProMotion iPhone (the transcript scroll, the Marquee line, the voice orb).
+        CADisableMinimumFrameDurationOnPhone: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSCameraUsageDescription: Scan the pairing code, and attach a photo.

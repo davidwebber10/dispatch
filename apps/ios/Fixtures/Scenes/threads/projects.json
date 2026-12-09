@@ -1,0 +1,95 @@
+{
+ "projects": [
+  {
+   "id": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "name": "Dispatch",
+   "folder": "/fixture/home/dispatch",
+   "live": 3,
+   "needsYou": 1,
+   "openItems": 0,
+   "lastReport": null,
+   "messages": 7
+  }
+ ],
+ "threads": [
+  {
+   "id": "t-grok",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Grok account test",
+   "harness": "claude-code",
+   "state": "needs_you",
+   "startedBy": "chat",
+   "via": null,
+   "startedAt": "2026-12-09T14:20:00.000Z",
+   "lastActivityAt": "2026-12-09T14:36:00.000Z",
+   "question": "Which Grok account do I sign in?",
+   "structured": true
+  },
+  {
+   "id": "t-note",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Release note 4.22.0",
+   "harness": "claude-code",
+   "state": "working",
+   "startedBy": "chat",
+   "via": null,
+   "startedAt": "2026-12-09T14:39:00.000Z",
+   "lastActivityAt": "2026-12-09T14:40:50.000Z",
+   "question": null,
+   "structured": true
+  },
+  {
+   "id": "t-apns",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "APNs sender",
+   "harness": "codex",
+   "state": "working",
+   "startedBy": "chat",
+   "via": null,
+   "startedAt": "2026-12-09T14:27:00.000Z",
+   "lastActivityAt": "2026-12-09T14:40:30.000Z",
+   "question": null,
+   "structured": true
+  },
+  {
+   "id": "t-menu",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Menu usage figure",
+   "harness": "claude-code",
+   "state": "done",
+   "startedBy": "chat",
+   "via": null,
+   "startedAt": "2026-12-09T13:58:00.000Z",
+   "lastActivityAt": "2026-12-09T14:12:00.000Z",
+   "question": null,
+   "structured": true
+  },
+  {
+   "id": "t-recon",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Recon: Chat contract",
+   "harness": "claude-code",
+   "state": "idle",
+   "startedBy": "chat",
+   "via": null,
+   "startedAt": "2026-12-09T13:10:00.000Z",
+   "lastActivityAt": "2026-12-09T13:40:00.000Z",
+   "question": null,
+   "structured": true
+  },
+  {
+   "id": "t-other",
+   "project": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "label": "Fix login",
+   "harness": "claude-code",
+   "state": "working",
+   "startedBy": "user",
+   "via": null,
+   "startedAt": "2026-12-09T14:30:00.000Z",
+   "lastActivityAt": "2026-12-09T14:40:00.000Z",
+   "question": null,
+   "structured": true
+  }
+ ],
+ "truncated": false
+}
