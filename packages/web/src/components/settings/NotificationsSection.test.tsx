@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { NotificationsSection } from './NotificationsSection';
 import { AccessSection } from './AccessSection';
 import { UsageLimitsSection } from './UsageLimitsSection';
@@ -9,8 +9,9 @@ import { useUsageLimits } from '../../stores/usageLimits';
 beforeEach(() => {
   vi.restoreAllMocks();
   useUsageLimits.setState({ summary: null });
-  vi.spyOn(api, 'getUsageLimitSettings').mockResolvedValue({ warnPercent: 85, pushOnWarn: true });
+  vi.spyOn(api, 'getUsageLimitSettings').mockResolvedValue({ warnPercent: 85, pushOnWarn: true, notificationText: true });
   vi.spyOn(api, 'getPushSubscriptions').mockResolvedValue({ subscriptions: [] });
+  vi.spyOn(api, 'getApnsKey').mockResolvedValue({ configured: false });
 });
 
 describe('NotificationsSection', () => {
@@ -41,5 +42,36 @@ describe('NotificationsSection', () => {
     render(<UsageLimitsSection />);
     await waitFor(() => expect(screen.getByLabelText('Warning level percent')).toBeInTheDocument());
     expect(screen.queryByRole('switch', { name: 'Push alert at the warning level' })).toBeNull();
+  });
+
+  // 4.22.0 plan, task 10: the text switch and the iPhone app card.
+  it('the text switch saves notificationText and keeps its value when a usage-limits broadcast arrives', async () => {
+    const save = vi.spyOn(api, 'setUsageLimitSettings').mockResolvedValue({ warnPercent: 85, pushOnWarn: true, notificationText: false });
+    render(<NotificationsSection />);
+    const sw = () => screen.getByRole('switch', { name: 'Show message text in notifications' });
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'true'));
+    fireEvent.click(sw());
+    expect(save).toHaveBeenCalledWith({ notificationText: false });
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'false'));
+    act(() => { useUsageLimits.setState({ summary: { warnPercent: 85, pushOnWarn: true, providers: [], paused: [] } as never }); });
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'false'));
+    expect(screen.getByRole('switch', { name: 'Push alert at the warning level' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('keeps the saved text switch when a broadcast comes before the first load answers', async () => {
+    let answer!: (v: { warnPercent: number; pushOnWarn: boolean; notificationText: boolean }) => void;
+    vi.spyOn(api, 'getUsageLimitSettings').mockImplementation(() => new Promise((r) => { answer = r; }));
+    render(<NotificationsSection />);
+    act(() => { useUsageLimits.setState({ summary: { warnPercent: 85, pushOnWarn: true, providers: [], paused: [] } as never }); });
+    await act(async () => { answer({ warnPercent: 85, pushOnWarn: true, notificationText: false }); });
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Show message text in notifications' })).toHaveAttribute('aria-checked', 'false'));
+  });
+
+  it('the order: usage alerts, message text, the iPhone app, then the devices', async () => {
+    render(<NotificationsSection />);
+    await screen.findByRole('group', { name: 'iPhone app' });
+    const names = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
+    expect(names.filter((n) => ['Usage alerts', 'Message text', 'iPhone app', 'Devices that get alerts'].includes(n ?? ''))).toEqual(['Usage alerts', 'Message text', 'iPhone app', 'Devices that get alerts']);
+    expect(screen.getByText(/Off: a notification says only that Chat replied or that a thread sent a notice\./)).toBeInTheDocument();
   });
 });

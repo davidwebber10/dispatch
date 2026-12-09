@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSettings } from '../../stores/settings';
 import { useUsageLimitSettings } from './UsageLimitsSection';
 import { PushSubscriptionsList } from './PushSubscriptionsList';
+import { IphoneAppCard } from './IphoneAppCard';
 import { SettingsPage, SettingsGroup, SettingsRow, Toggle } from './ui';
 
 /** The push sent when a usage window reaches the warning level (all devices; the daemon sends it). */
@@ -16,9 +17,22 @@ function UsageAlertGroup() {
   );
 }
 
+/** Whether a notification shows the text of a Chat reply and of a thread's notice (all devices, 4.22.0). */
+function MessageTextGroup() {
+  const { cfg, save } = useUsageLimitSettings();
+  return (
+    <SettingsGroup title="Message text">
+      <SettingsRow label="Show message text in notifications"
+        hint="Off: a notification says only that Chat replied or that a thread sent a notice. On: the text passes through Apple's push servers and the browser's push servers."
+        control={cfg ? <Toggle on={cfg.notificationText} onClick={() => save({ notificationText: !cfg.notificationText })} label="Show message text in notifications" /> : null} />
+    </SettingsGroup>
+  );
+}
+
 /**
  * Settings → Notifications. This device: whether this browser or phone receives push. Usage alerts:
- * the alert the daemon sends beyond the per-thread bell. Then the devices that receive them.
+ * the alert the daemon sends beyond the per-thread bell. Message text: the text switch. The iPhone app: its
+ * APNs key. Then the devices that receive them.
  */
 export function NotificationsSection() {
   const pushEnabled = useSettings((s) => s.pushEnabled);
@@ -44,6 +58,8 @@ export function NotificationsSection() {
           control={<Toggle on={pushEnabled} label="Push notifications on this device" onClick={() => void togglePush()} />} />
       </SettingsGroup>
       <UsageAlertGroup />
+      <MessageTextGroup />
+      <IphoneAppCard />
       <PushSubscriptionsList />
     </SettingsPage>
   );

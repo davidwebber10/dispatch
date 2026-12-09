@@ -60,11 +60,17 @@ export class PushService {
   private vapid: { publicKey: string; privateKey: string };
   private send: Sender;
   private apns: ApnsDeps | null;
+  private showText: () => boolean;
   private presence = new Map<string, { foreground: boolean; activeTerminalId: string | null; view: 'chat' | null; ts: number }>();
 
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps } = {}) {
+  /**
+   * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
+   * a Chat reply says "Chat replied" and a notice says "Sent you a notice". Default: on.
+   */
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean } = {}) {
     this.db = db;
     this.apns = opts.apns ?? null;
+    this.showText = opts.showText ?? (() => true);
     const dir = opts.vapidDir ?? path.join(os.homedir(), '.dispatch');
     this.vapid = this.loadOrCreateVapid(dir);
     webpush.setVapidDetails(vapidSubject(), this.vapid.publicKey, this.vapid.privateKey);
@@ -157,6 +163,11 @@ export class PushService {
     return false;
   }
 
+  /** The text switch. A reader that throws (the database closed) keeps the default: on. */
+  private textShown(): boolean {
+    try { return this.showText() !== false; } catch { return true; }
+  }
+
   /** "Notify unless viewing it": suppress only a fresh, foregrounded report of THIS thread. */
   private isViewing(deviceId: string, terminalId: string): boolean {
     const p = this.presence.get(deviceId);
@@ -199,11 +210,12 @@ export class PushService {
   /**
    * A thread's notice (the `notify` tool, design 6.2 rule 3; push/thread-notify.ts checked it). Kind `notify`,
    * the group of its thread, the body is the text, no tag. A device that views this thread in the foreground
-   * is skipped (the thread bell rule). `i`: the notice's row in Chat's log, when Chat logged one.
+   * is skipped (the thread bell rule). `i`: the notice's row in Chat's log, when Chat logged one. With the text
+   * switch off, the body is "Sent you a notice" (the Chat log row keeps its text).
    */
   async notifyNotice(t: { terminalId: string; sessionId: string; title: string; text: string; i?: number }): Promise<void> {
     const note: PushNote = {
-      kind: 'notify', title: t.title, body: t.text, group: `thread:${t.terminalId}`,
+      kind: 'notify', title: t.title, body: this.textShown() ? t.text : 'Sent you a notice', group: `thread:${t.terminalId}`,
       terminalId: t.terminalId, sessionId: t.sessionId, ...(typeof t.i === 'number' ? { i: t.i } : {}),
     };
     await this.fanOut(note, (deviceId) => this.isViewing(deviceId, t.terminalId));
@@ -213,7 +225,8 @@ export class PushService {
    * "Chat replied" (design 6.2 rule 1). A stopped turn sends nothing, and so does a turn with no reply and no
    * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
    * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply
-   * with each run of white space as one space, clipped to 140 code points. Never rejects.
+   * with each run of white space as one space, clipped to 140 code points ("Chat replied" with the text switch
+   * off). Never rejects.
    */
   async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null }): Promise<void> {
     try {
@@ -225,6 +238,7 @@ export class PushService {
       else {
         body = clipCodePoints(t.reply!.text.replace(/\s+/g, ' ').trim(), CHAT_BODY_MAX);
         if (!body) return;
+        if (!this.textShown()) body = 'Chat replied';
       }
       await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
     } catch (err) {

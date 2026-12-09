@@ -197,18 +197,20 @@ describe('PushService fan-out to Web Push and APNs', () => {
   let known: (id: string) => boolean;
   let push: PushService;
   let apnsSend: ApnsSend;
+  let show: boolean;
 
   beforeEach(() => {
     db.prepare('DELETE FROM push_subscriptions').run();
     pushDb.upsert(db, { deviceId: 'w1', endpoint: 'https://fcm.googleapis.com/fcm/send/w1', p256dh: 'k', auth: 'a' });
     apnsDb.upsert(db, { deviceId: 'a1', token: TOKEN, environment: 'sandbox', label: null });
     apnsDb.upsert(db, { deviceId: 'a2', token: TOKEN2, environment: 'production', label: null });
-    webSent = []; apnsSent = []; answers = {}; key = GOOD; known = () => true;
+    webSent = []; apnsSent = []; answers = {}; key = GOOD; known = () => true; show = true;
     apnsSend = async (_k, m) => { apnsSent.push(m); return answers[m.token] ?? { ok: true }; };
     push = new PushService(db, {
       vapidDir: dir,
       send: async (_sub, payload) => { webSent.push(payload); },
       apns: { key: () => key, send: (k, m) => apnsSend(k, m), deviceKnown: (id) => known(id), badge: () => 2 },
+      showText: () => show,
     });
   });
 
@@ -423,6 +425,32 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(body.startsWith('Sales by region ')).toBe(true);
     expect(Array.from(body)).toHaveLength(140);
     expect(JSON.parse(webSent[0]).body).toBe(body);
+  });
+
+  // ── 4.22.0 plan, task 10: the text switch (notificationText) ──
+  it('with the text switch off, a Chat reply says "Chat replied" and a notice says "Sent you a notice"', async () => {
+    show = false;
+    await push.notifyChat({ stopped: false, reply: { i: 7, text: 'The secret plan' } });
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'salsify · Fix login', text: 'The secret plan', i: 8 });
+    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat replied', 'Sent you a notice']);
+    expect(webSent.map((p) => JSON.parse(p).body)).toEqual(['Chat replied', 'Sent you a notice']);
+    expect(JSON.stringify([apnsSent, webSent])).not.toContain('The secret plan');
+    // The title of a notice (the daemon's own) stays.
+    expect(JSON.parse(apnsSent.filter((m) => m.token === TOKEN)[1].payload).aps.alert.title).toBe('salsify · Fix login');
+  });
+
+  it('with the text switch off, a failed turn and a thread bell keep their text', async () => {
+    show = false;
+    await push.notifyChat({ stopped: false, error: 'boom', reply: null });
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+    await push.notifyInbox({ dropId: 'd1', title: 'Sales by region' });
+    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'Sales by region']);
+  });
+
+  it('a text switch reader that throws keeps the text on', async () => {
+    const p2 = new PushService(db, { vapidDir: dir, send: async () => {}, apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, showText: () => { throw new Error('db closed'); } });
+    await p2.notifyChat({ stopped: false, reply: { i: 1, text: 'hello there' } });
+    expect(JSON.parse(apnsSent[0].payload).aps.alert.body).toBe('hello there');
   });
 
   it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {

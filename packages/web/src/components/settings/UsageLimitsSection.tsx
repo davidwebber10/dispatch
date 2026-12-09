@@ -21,9 +21,10 @@ const note: React.CSSProperties = { fontSize: fontVar(11.5), color: 'var(--color
 export function clampWarn(n: number): number { return Math.min(WARN_MAX, Math.max(WARN_MIN, Math.round(n))); }
 
 /**
- * The daemon-wide usage limit settings (#127): the warning threshold and the push alert. Every device sees
- * the same; the daemon sends the push. Used by Settings > Usage limits (the threshold) and Settings >
- * Notifications (the push alert); each keeps its own copy and follows the daemon's broadcasts.
+ * The daemon-wide usage limit settings (#127): the warning threshold and the push alert, and the text switch of
+ * the notifications (`notificationText`, 4.22.0). Every device sees the same; the daemon sends the push.
+ * Used by Settings > Usage limits (the threshold) and Settings > Notifications (the push alert and the text
+ * switch); each keeps its own copy and follows the daemon's broadcasts.
  * A failed PUT rolls the row back to what the daemon last confirmed.
  */
 export function useUsageLimitSettings() {
@@ -35,27 +36,48 @@ export function useUsageLimitSettings() {
   // something), and this device's own saves. `rev` counts every write that took effect. A GET or a PUT
   // remembers the count when it started and installs its answer only if no later write happened meanwhile.
   const rev = useRef(0);
-  const install = (s: UsageLimitSettings) => { rev.current++; setCfg(s); setDraft(String(s.warnPercent)); };
+  // The last installed state, for the broadcast (it carries no text switch: that value stays as it was).
+  const last = useRef<UsageLimitSettings | null>(null);
+  // Counts this device's own saves of the text switch: the only writer of it besides the first GET.
+  const textRev = useRef(0);
+  const install = (s: UsageLimitSettings) => {
+    const next = { ...s, notificationText: s.notificationText !== false };
+    rev.current++; last.current = next; setCfg(next); setDraft(String(next.warnPercent));
+  };
 
   useEffect(() => {
     const started = rev.current;
+    const textStarted = textRev.current;
     let alive = true;
     api.getUsageLimitSettings()
-      .then((s) => { if (alive && rev.current === started) install(s); })
+      .then((s) => {
+        if (!alive) return;
+        if (rev.current === started) { install(s); return; }
+        // A broadcast built the state first. It has no text switch: take that one value from this answer,
+        // unless this device saved the switch meanwhile.
+        if (last.current && textRev.current === textStarted && last.current.notificationText !== (s.notificationText !== false)) {
+          install({ ...last.current, notificationText: s.notificationText !== false });
+        }
+      })
       .catch(() => { if (alive && rev.current === started) setErr('Could not load the usage limit settings.'); });
     return () => { alive = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Another device changed the threshold or the push switch: the broadcast carries both, and builds the state
   // when the GET has not answered yet. An older daemon sends no push switch: then only the threshold follows.
+  // The broadcast has no text switch: the one installed last stays (default on until the GET answers).
   useEffect(() => {
     if (!summary) return;
-    if (summary.pushOnWarn !== undefined) { install({ warnPercent: summary.warnPercent, pushOnWarn: summary.pushOnWarn }); return; }
+    if (summary.pushOnWarn !== undefined) {
+      install({ warnPercent: summary.warnPercent, pushOnWarn: summary.pushOnWarn, notificationText: last.current?.notificationText ?? true });
+      return;
+    }
     if (cfg && summary.warnPercent !== cfg.warnPercent) install({ ...cfg, warnPercent: summary.warnPercent });
   }, [summary?.warnPercent, summary?.pushOnWarn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = (patch: Partial<UsageLimitSettings>) => {
     if (!cfg) return;
     const prior = cfg;
+    if ('notificationText' in patch) textRev.current++;
     install({ ...cfg, ...patch });
     const started = rev.current;
     setErr(null);

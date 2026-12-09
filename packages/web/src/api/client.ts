@@ -7,7 +7,7 @@ import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, Se
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -56,8 +56,11 @@ export interface PushSubscriptionInfo {
 }
 
 export class ApiError extends Error {
-  /** `code`: the server's machine-readable `{ code }`, when its answer had one. */
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+  /**
+   * `code`: the server's machine-readable `{ code }`, when its answer had one. `serverMessage`: the server's
+   * `{ message }` for a person, when its answer had one.
+   */
+  constructor(message: string, readonly status: number, readonly code?: string, readonly serverMessage?: string) { super(message); }
 }
 
 export interface DictationSettings { provider?: string; model?: string; secretName?: string; /** Missing means on. */ cleanFillers?: boolean; saved: boolean }
@@ -90,9 +93,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     // a deleted file from a directory or a refused path.
     let detail = '';
     let code: string | undefined;
-    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; if (typeof b?.code === 'string') code = b.code; } catch { /* not JSON */ }
+    let serverMessage: string | undefined;
+    try {
+      const b = await res.json();
+      if (typeof b?.error === 'string') detail = b.error;
+      if (typeof b?.code === 'string') code = b.code;
+      if (typeof b?.message === 'string') serverMessage = b.message;
+    } catch { /* not JSON */ }
     if (res.status === 401 && detail === 'auth_required') reloadForSignIn();
-    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status, code);
+    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status, code, serverMessage);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -721,6 +730,11 @@ export const api = {
   pushUnsubscribe: (deviceId: string) => req<{ ok: true }>('/api/push/unsubscribe', { method: 'POST', body: body({ deviceId }) }),
   pushPresence: (deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view?: 'chat') =>
     req<{ ok: true }>('/api/push/presence', { method: 'POST', body: body({ deviceId, foreground, activeTerminalId, ...(view ? { view } : {}) }) }),
+  // The iPhone app (4.22.0): the APNs key (owner; never returned) and the test notification.
+  getApnsKey: () => req<ApnsKeyInfo>('/api/push/apns'),
+  setApnsKey: (k: { keyId: string; teamId: string; bundleId: string; key: string }) => req<ApnsKeyInfo>('/api/push/apns', { method: 'PUT', body: body(k) }),
+  deleteApnsKey: () => req<void>('/api/push/apns', { method: 'DELETE' }),
+  testApns: () => req<ApnsTestResult>('/api/push/apns/test', { method: 'POST' }),
   setTerminalAlerts: (id: string, enabled: boolean) =>
     req<Terminal>(`/api/terminals/${id}/alerts`, { method: 'PATCH', body: body({ enabled }) }),
 

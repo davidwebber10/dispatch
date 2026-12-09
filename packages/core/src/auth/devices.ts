@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { deviceCookieValue, parseDeviceCookie, tokenFingerprint } from './access-token.js';
 import { tokenMatches } from './box-token.js';
 import { isLoopbackAddress } from '../files/reveal.js';
+import { IOS_APP_UA } from '../push/label.js';
 
 /**
  * Signed-in devices (network exposure spec, 8.1 and 8.2).
@@ -68,6 +69,8 @@ const LEGACY_KEY = 'access.legacy_ended_for';
 /** A short device name from a User-Agent string. Best effort; the owner can rename it. */
 export function deviceNameFromUserAgent(ua: string | undefined): string {
   if (!ua) return 'Unknown device';
+  // The native app (4.22.0): `Dispatch-iOS/<version> (iPhone)`. Before each other test, as its string holds "iPhone".
+  if (IOS_APP_UA.test(ua)) return 'iPhone app';
   let os: string | null = null;
   if (/iPhone/.test(ua)) os = 'iPhone';
   else if (/iPad/.test(ua)) os = 'iPad';

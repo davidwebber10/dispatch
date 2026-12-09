@@ -710,7 +710,12 @@ export interface UsageSummary {
   paused: UsagePausedGroup[];
 }
 /** GET/PUT /api/settings/usage-limits: daemon-wide, every device sees the same values. */
-export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean }
+export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean; /** "Show message text in notifications" (4.22.0). Default true. */ notificationText: boolean }
+
+/** The APNs key of the iPhone app (`GET /api/push/apns`): its ids only, never the key. */
+export interface ApnsKeyInfo { configured: boolean; keyId?: string; teamId?: string; bundleId?: string }
+/** "Send a test" (`POST /api/push/apns/test`): how many devices got it, and Apple's reason for each failure. */
+export interface ApnsTestResult { sent: number; failed: { deviceId: string; reason: string }[] }
 
 
 /** Accounts per harness (multi-account spec 2026-11-06). `cli` is the CLI's own login on the daemon's computer. */
