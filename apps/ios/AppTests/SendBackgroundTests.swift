@@ -89,4 +89,30 @@ final class SendBackgroundTests: XCTestCase {
         XCTAssertEqual(tasks.begun, 2)
         XCTAssertEqual(tasks.ended, [1, 2])
     }
+
+    /// Final review R8e: the app's call site keeps the order of the taps. Two taps in a row (each a task of the main actor,
+    /// as the Send button makes it): the Outbox gets them in that order, and the daemon gets them in that order, many times.
+    func testTwoTapsAreSentInTheirOrder() async {
+        for round in 0..<100 {
+            let api = ComposerFakeAPI()
+            api.set { $0.sendGated = true }
+            let cache = try! ChatCache(url: composerCacheURL())
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true)
+            let outbox = Outbox(api: api, folder: folder, hasClientId: { true })
+            let m = ComposerModel(chat: ChatStore(api: api, cache: cache), api: api, cache: cache, outbox: outbox, tasks: FakeBackgroundTasks())
+            m.text = "one"
+            let first = Task { await m.submit() }
+            for _ in 0..<10_000 where !m.text.isEmpty { await Task.yield() }
+            m.text = "two"
+            let second = Task { await m.submit() }
+            for _ in 0..<10_000 where outbox.pending.count < 2 { await Task.yield() }
+            XCTAssertEqual(outbox.pending.map(\.body.text), ["one", "two"], "round \(round)")
+            for _ in 0..<10_000 where api.sendsWaiting == 0 { await Task.yield() }
+            api.releaseSends()
+            await first.value
+            await second.value
+            XCTAssertEqual(api.sent.map(\.text), ["one", "two"], "round \(round)")
+            if api.sent.map(\.text) != ["one", "two"] { break }
+        }
+    }
 }

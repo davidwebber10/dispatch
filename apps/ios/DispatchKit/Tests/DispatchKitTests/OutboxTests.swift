@@ -271,15 +271,18 @@ final class TestClock: Sendable {
     @Test func twoSendsKeepTheirOrder() async {
         let api = SendFakeAPI(gated: true);  let o = outbox(api: api)
         let a = o.enqueue(body("one"));  let b = o.enqueue(body("two"))
-        async let first: Void = o.deliver(a.clientId)
-        async let second: Void = o.deliver(b.clientId)
-        while api.waitingCount == 0 { await Task.yield() }
+        // In the order of the taps, as the composer calls it (final review R8e: two `async let` do not fix an order).
+        let first = Task { await o.deliver(a.clientId) }
+        for _ in 0..<10_000 where api.waitingCount == 0 { await Task.yield() }
+        #expect(api.waitingCount == 1)
+        let second = Task { await o.deliver(b.clientId) }
         try? await Task.sleep(for: .milliseconds(30))
         #expect(api.sent.map(\.text) == ["one"])                                   // the second waits for the answer to the first
         api.releaseOne()
-        while api.waitingCount == 0 { await Task.yield() }
+        for _ in 0..<10_000 where api.waitingCount == 0 { await Task.yield() }
         api.releaseOne()
-        _ = await (first, second)
+        await first.value
+        await second.value
         #expect(api.sent.map(\.text) == ["one", "two"]);  #expect(api.mostInFlight == 1)
         #expect(o.pending.map(\.body.text) == ["one", "two"])
     }

@@ -17,6 +17,9 @@ final class ComposerFakeAPI: ChatAPI {
         var sendError: DaemonError?
         /// The send waits until it is cancelled (the phone is locked).
         var sendHangs = false
+        /// Each send waits for `releaseSends()`.
+        var sendGated = false
+        var sendWaiting: [CheckedContinuation<Void, Never>] = []
     }
     let box = Mutex(State())
     func set(_ change: (inout State) -> Void) { box.withLock { change(&$0) } }
@@ -24,6 +27,8 @@ final class ComposerFakeAPI: ChatAPI {
     var sendCalls: Int { box.withLock { $0.sent.count } }
     var stopCalls: Int { box.withLock { $0.stopCalls } }
     var puts: [SettingsPatch] { box.withLock { $0.puts } }
+    var sendsWaiting: Int { box.withLock { $0.sendWaiting.count } }
+    func releaseSends() { let w = box.withLock { s in defer { s.sendWaiting = []; s.sendGated = false }; return s.sendWaiting }; w.forEach { $0.resume() } }
 
     func messages(limit: Int, before: Int?, around: Int?) async throws -> MessagesPage { MessagesPage(messages: [], hasMore: false, hasMoreAfter: false) }
     func state() async throws -> ChatState { ChatState(turn: TurnState(status: .idle, error: nil), total: 0) }
@@ -40,7 +45,8 @@ final class ComposerFakeAPI: ChatAPI {
         }
     }
     func send(_ body: SendBody) async throws -> SendAnswer {
-        let (error, hangs) = box.withLock { s in s.sent.append(body); return (s.sendError, s.sendHangs) }
+        let (error, hangs, gated) = box.withLock { s in s.sent.append(body); return (s.sendError, s.sendHangs, s.sendGated) }
+        if gated { await withCheckedContinuation { c in box.withLock { $0.sendWaiting.append(c) } } }
         if hangs { try await Task.sleep(for: .seconds(60)) }
         if let error { throw error }
         return .accepted
