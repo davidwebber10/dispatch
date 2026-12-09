@@ -29,6 +29,8 @@ struct ConnectionSheet: View {
                 row("Response", model.facts?.responseTime.map(Self.milliseconds) ?? "No answer")
                 row("Tailscale app", model.route.kind == .tailscale ? "Not needed" : (model.vpnUp ? "On" : "Off"))
                 row("Notifications", model.notificationsOn ? "On" : "Off")
+                // MARK: Tailscale
+                if let tailscale = model.tailscale { TailscaleSignInView(tailscale: tailscale) }
             }
             section("This iPhone")
             list {
@@ -43,6 +45,14 @@ struct ConnectionSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+            // MARK: Tailscale
+            if model.tailscale != nil {
+                Text("Disconnect this iPhone ends the pairing with the Mac. It does not sign out of Tailscale.")
+                    .themeText(Theme.Text.meta)
+                    .foregroundStyle(Theme.Color.dim.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(EdgeInsets(top: Theme.Metric.sectionLabelBottom, leading: Theme.Metric.sectionLabelH, bottom: 0, trailing: Theme.Metric.sectionLabelH))
             }
         }
         .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,

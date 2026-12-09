@@ -84,6 +84,8 @@ import DispatchKit
         guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
         chat.openFromCache()
         phase = .ready
+        // MARK: Tailscale
+        setUpTailscale()                            // the node starts beside the first draw of the cache, not before it
         // A locked Keychain: keep everything and read again at the unlock or the next foreground.
         guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
         credentialLocked = false
@@ -191,6 +193,7 @@ import DispatchKit
         switch await client.checkWhoami() {
         case .paired(let deviceId, let took):
             lastUnreachable = nil
+            tailscaleCheck(answered: true)          // MARK: Tailscale
             self.deviceId = deviceId
             tieTheCache(to: deviceId)
             if var f = facts, f.deviceId == deviceId { f.responseTime = took; facts = f }
@@ -199,6 +202,7 @@ import DispatchKit
             await revoked()
         case .unreachable(let code):
             lastUnreachable = code
+            tailscaleCheck(answered: false)         // MARK: Tailscale
         case .credentialLocked:
             break                                   // not a revoke: the next foreground asks again
         }
@@ -345,6 +349,64 @@ import DispatchKit
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
         if let c = try? ChatCache(url: url) { return c }
         return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent("chat-cache-\(UUID().uuidString).sqlite"))
+    }
+
+    // MARK: Tailscale
+
+    /// The built-in Tailscale node: its switch, sign-in and state (nil when the build has no TailscaleKit).
+    /// "Disconnect this iPhone" and a revoke do not touch it; only "Sign out of Tailscale" signs it out.
+    private(set) var tailscale: TailscaleController?
+    @ObservationIgnored private var tailscaleRoute: DaemonRoute?
+    /// Checks in a row over the built-in route that got no answer: at 2 the app uses the direct route until the
+    /// node's state changes.
+    @ObservationIgnored private var tailscaleFailures = 0
+    /// Route changes run one after the other.
+    @ObservationIgnored private var routeSwitch: Task<Void, Never>?
+
+    private func setUpTailscale() {
+        guard tailscale == nil, let (controller, route) = TailscaleSetup.make(environment: environment) else { return }
+        tailscale = controller
+        tailscaleRoute = route
+        controller.onChange = { [weak self] in
+            self?.tailscaleFailures = 0
+            self?.applyRoute()
+        }
+        Task { await controller.startIfWanted() }
+    }
+
+    /// Picks the route again (`chooseRoute`). With the switch off or the node down, the direct route, as before.
+    func applyRoute() {
+        guard let tailscale, let tailscaleRoute, let address, phase == .ready else { return }
+        let kind: RouteKind = tailscaleFailures >= 2 ? .direct
+            : chooseRoute(wanted: tailscale.wanted, frameworkInBuild: true, signedIn: tailscale.isConnected, address: address)
+        guard kind != route.kind else { return }
+        route = kind == .tailscale ? tailscaleRoute : DirectRoute()
+        let previous = routeSwitch
+        routeSwitch = Task { [weak self] in
+            await previous?.value
+            await self?.reconnectOnTheRoute()
+        }
+    }
+
+    /// A new client and a new socket on the route of now, with the same address and credential (no new pairing).
+    /// The store resyncs when the new socket opens (the reconnect path), so no row is lost or shown two times.
+    private func reconnectOnTheRoute() async {
+        // A facts fetch of the old client drops its answer once the client changes, and blocks a new one: let it end.
+        await factsTask?.value
+        guard phase == .ready, client != nil, let address, let transport = try? await makeTransport() else { return }
+        let client = DaemonClient(address: address, credentials: environment.credentials, transport: transport, appVersion: environment.appVersion)
+        self.client = client
+        chatAPI.set(client)
+        lastUnreachable = nil
+        await check()
+        guard phase == .ready, self.client === client else { return }
+        await startSocket(client)
+    }
+
+    private func tailscaleCheck(answered: Bool) {
+        guard route.kind == .tailscale else { return }
+        tailscaleFailures = answered ? 0 : tailscaleFailures + 1
+        if tailscaleFailures >= 2 { applyRoute() }
     }
 
     // MARK: - Texts of the pairing screen

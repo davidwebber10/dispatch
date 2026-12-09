@@ -1,0 +1,19 @@
+# The built-in Tailscale route (Task 32). project.yml includes this file only when DISPATCH_TAILSCALE is true,
+# and `gen` / scripts/setup.sh set it to true only when Frameworks/TailscaleKit.xcframework (scripts/build-tailscale.sh)
+# and this file exist. The framework is built unsigned; "embed and sign" signs it with the app.
+targets:
+  Dispatch:
+    dependencies:
+      - framework: Frameworks/TailscaleKit.xcframework
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        # The code of the route compiles only with this flag and the module (`#if canImport(TailscaleKit) &&
+        # DISPATCH_TAILSCALE`): a TailscaleKit.framework left in DerivedData by an older build is not enough.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DISPATCH_TAILSCALE
+  DispatchTests:
+    settings:
+      base:
+        # The live node test (AppTests/TailscaleNodeLiveTests.swift) compiles only in a build with the framework.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DISPATCH_TAILSCALE
