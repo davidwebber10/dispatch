@@ -33,6 +33,10 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # The scenes of a DEBUG build (`-scene <name>`): fixture answers, no secret.
+      - path: Fixtures/Scenes
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: DispatchKit
       - package: WebRTC

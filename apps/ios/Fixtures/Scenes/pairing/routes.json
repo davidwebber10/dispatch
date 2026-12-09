@@ -1,0 +1,13 @@
+{
+  "POST /api/access/login": {"status": 200, "body": {"ok": true}, "headers": {"Set-Cookie": "dispatch_access=v2.dev-scene.sig; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax"}},
+  "POST /api/access/login {\"code\":\"ZZZZ2222\"}": {"status": 401, "body": {"error": "bad_code"}},
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {"status": 200, "body": {"ok": true}}
+}

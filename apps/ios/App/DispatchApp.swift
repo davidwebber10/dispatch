@@ -2,25 +2,48 @@ import SwiftUI
 
 @main
 struct DispatchApp: App {
+    @State private var model = AppModel(environment: .fromLaunchArguments())
+    @State private var started = false
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(model: model)
                 .preferredColorScheme(.dark)
+                .task {
+                    await model.start()
+                    started = true
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase == .active, started else { return }
+                    Task { await model.sceneBecameActive() }
+                }
         }
     }
 }
 
-/// The root of the app. Later tasks put the pairing screen or Chat here.
+/// The root of the app: the pairing screen, or Chat.
 struct RootView: View {
+    let model: AppModel
+
     var body: some View {
         ZStack {
+            // The root marker (LaunchUITests). Not a container: a container with an identifier takes in the
+            // identifier and label of the screen inside it.
             Theme.Color.bg.swiftUI.ignoresSafeArea()
+                .accessibilityElement()
+                .accessibilityLabel("Dispatch")
+                .accessibilityIdentifier("root")
+            switch model.phase {
+            case .pairing(let address):
+                PairingView(model: model, keptAddress: address)
+            case .ready:
+                ChatScreen(model: model)
+            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-theme-check") { ThemeCheckView() }
             #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("root")
     }
 }

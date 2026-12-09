@@ -1,0 +1,58 @@
+import Foundation
+import DispatchKit
+
+/// Where the app keeps its state and how it reaches the Mac. `live` is the real app; a DEBUG build with the
+/// launch argument `-scene <name>` answers from `Fixtures/Scenes/<name>` (tests use the same scenes).
+struct AppEnvironment {
+    /// The credential: the Keychain in the real app, memory in a scene.
+    var credentials: CredentialStore
+    var defaults: UserDefaults
+    /// The SQLite cache of Chat (Application Support, not in a backup).
+    var cacheURL: URL
+    var appVersion: String
+    /// A scene's transport and socket. Nil: the app makes them from the route (`URLSessionTransport`, `URLSessionConnector`).
+    var transport: HTTPTransport?
+    var connector: SocketConnector?
+    /// True for a scene: no network monitor, no Keychain.
+    var isScene: Bool
+
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
+
+    static var live: AppEnvironment {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Dispatch", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        var folder = support
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return AppEnvironment(credentials: KeychainCredentialStore(), defaults: .standard, cacheURL: support.appendingPathComponent("chat-cache.sqlite"),
+                              appVersion: appVersion, transport: nil, connector: nil, isScene: false)
+    }
+
+    /// The address that a paired scene starts with.
+    static let sceneAddress = "http://mini.tail1a2b.ts.net:3456"
+
+    /// A scene of the app bundle. Each launch starts it fresh: its own defaults and an empty cache.
+    /// Each scene starts paired, but `pairing` (no credential and no address).
+    static func scene(named name: String) -> AppEnvironment? {
+        guard let dir = Bundle.main.url(forResource: "Scenes", withExtension: nil)?.appendingPathComponent(name, isDirectory: true),
+              FileManager.default.fileExists(atPath: dir.path) else { return nil }
+        let suite = "dispatch.scene.\(name)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let paired = name != "pairing"
+        if paired { defaults.set(sceneAddress, forKey: AppModel.addressKey) }
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(name).sqlite")
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: cacheURL.path + suffix) }
+        return AppEnvironment(credentials: MemoryCredentialStore(paired ? "v2.dev-scene.sig" : nil), defaults: defaults, cacheURL: cacheURL,
+                              appVersion: appVersion, transport: FixtureTransport(directory: dir), connector: FixtureSocket(directory: dir), isScene: true)
+    }
+
+    /// `-scene <name>` in a DEBUG build; else the real app.
+    static func fromLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> AppEnvironment {
+        #if DEBUG
+        if let i = arguments.firstIndex(of: "-scene"), i + 1 < arguments.count, let env = scene(named: arguments[i + 1]) { return env }
+        #endif
+        return .live
+    }
+}

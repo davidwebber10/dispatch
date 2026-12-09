@@ -1,0 +1,134 @@
+import SwiftUI
+import DispatchKit
+
+/// Screen 9: the first start. Scan the code that the Mac shows, or type the address.
+struct PairingView: View {
+    let model: AppModel
+    let keptAddress: String?
+    @State private var showForm = false
+    @State private var message: String?
+    @State private var busy = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                PairingMark()
+                    .padding(.top, Theme.Metric.statusBarHeight + Theme.Metric.pairTop)
+                Text("Connect to your Mac")
+                    .themeText(Theme.Text.pairTitle)
+                    .foregroundStyle(Theme.Color.text.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, Theme.Metric.pairTitleTop)
+                Text("Scan the code that Dispatch shows on your Mac.")
+                    .themeText(Theme.Text.pairText)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                    .padding(.top, Theme.Metric.pairTextTop)
+                ScanBox(onCode: scanned)
+                    .padding(.top, Theme.Metric.scanTop)
+                hint
+                    .padding(.top, Theme.Metric.hintTop)
+                if let message {
+                    Text(message)
+                        .themeText(Theme.Text.preview)
+                        .foregroundStyle(Theme.Color.red.swiftUI)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, Theme.Metric.paragraphGap)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Metric.pairSide)
+            .frame(maxWidth: .infinity)
+
+            Button { showForm = true } label: {
+                Text("Type the address")
+                    .themeText(Theme.Text.link)
+                    .foregroundStyle(Theme.Color.accent.swiftUI)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, Theme.Metric.pairLinkBottom)
+        }
+        .ignoresSafeArea(edges: [.top, .bottom])
+        .sheet(isPresented: $showForm) {
+            TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
+        }
+    }
+
+    private var hint: some View {
+        let last = Text("Add a device").foregroundStyle(Theme.Color.text.swiftUI)
+        return Text("Settings › Devices › \(last)")
+            .foregroundStyle(Theme.Color.sec.swiftUI)
+            .themeText(Theme.Text.pairHint)
+    }
+
+    private func scanned(_ text: String) {
+        guard !busy, let link = PairingInput.scanned(text) else { return }
+        busy = true
+        message = nil
+        Task {
+            do { try await model.pair(address: link.address, code: link.code) }
+            catch { message = AppModel.pairingMessage(for: error, address: link.address) }
+            busy = false
+        }
+    }
+}
+
+/// The mark: the Dispatch tray on the accent gradient, with its glow.
+struct PairingMark: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: Theme.Metric.markRadius, style: .continuous)
+            .fill(LinearGradient(colors: [Theme.Color.markTop.swiftUI, Theme.Color.markBottom.swiftUI],
+                                 startPoint: UnitPoint(x: 0.21, y: 0.09), endPoint: UnitPoint(x: 0.79, y: 0.91)))
+            .frame(width: Theme.Metric.mark, height: Theme.Metric.mark)
+            .overlay(IconView(.trayFill, size: Theme.Metric.markIcon).foregroundStyle(Theme.Color.accentInk.swiftUI))
+            .shadow(color: Theme.Color.markGlow.swiftUI, radius: Theme.Metric.markGlowRadius / 2, x: 0, y: Theme.Metric.markGlowY)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The scan box: the camera when the phone can scan, else the QR icon. Four corner marks in `accent`.
+struct ScanBox: View {
+    let onCode: (String) -> Void
+    @State private var canScan = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Metric.scanBoxRadius, style: .continuous)
+        ZStack {
+            shape.fill(RadialGradient(colors: [Theme.Color.scanInner.swiftUI, Theme.Color.scanOuter.swiftUI],
+                                      center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: Theme.Metric.scanBox * 0.78))
+            if canScan {
+                ScannerView(onCode: onCode).clipShape(shape)
+            } else {
+                IconView(.qrCode, size: Theme.Metric.scanIcon).foregroundStyle(Theme.Color.hair.swiftUI)
+            }
+            ForEach(0..<4, id: \.self) { CornerMark(corner: $0) }
+        }
+        .frame(width: Theme.Metric.scanBox, height: Theme.Metric.scanBox)
+        .overlay(shape.strokeBorder(Theme.Color.hair.swiftUI, lineWidth: 1))
+        .task { canScan = await ScannerView.canScan() }
+        .accessibilityElement()
+        .accessibilityLabel(canScan ? "Camera. Point it at the code on the Mac." : "The camera is off. Type the address instead.")
+    }
+}
+
+/// One corner mark of the scan box: 44 long, 3.5 wide, with a radius of 16, at 22 from the edges.
+struct CornerMark: View {
+    let corner: Int        // 0 top leading, 1 top trailing, 2 bottom leading, 3 bottom trailing
+
+    var body: some View {
+        let l = Theme.Metric.cornerLength, w = Theme.Metric.cornerWidth, r = Theme.Metric.cornerRadius
+        Path { p in
+            let h = w / 2
+            p.move(to: CGPoint(x: h, y: l))
+            p.addLine(to: CGPoint(x: h, y: r))
+            p.addArc(tangent1End: CGPoint(x: h, y: h), tangent2End: CGPoint(x: r, y: h), radius: r - h)
+            p.addLine(to: CGPoint(x: l, y: h))
+        }
+        .stroke(Theme.Color.accent.swiftUI, lineWidth: w)
+        .frame(width: l, height: l)
+        .scaleEffect(x: corner % 2 == 0 ? 1 : -1, y: corner < 2 ? 1 : -1)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: [Alignment.topLeading, .topTrailing, .bottomLeading, .bottomTrailing][corner])
+        .padding(Theme.Metric.cornerInset)
+    }
+}

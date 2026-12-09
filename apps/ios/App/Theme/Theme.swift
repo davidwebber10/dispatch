@@ -42,6 +42,19 @@ enum Theme {
         static let syntaxString = UIColor(hex: 0x98C379)
         static let markTop = UIColor(hex: 0x8FD0DB)
         static let markBottom = UIColor(hex: 0x4A8E9A)
+        /// The scan box of the pairing screen: a radial gradient from `scanInner` (at 50% 40%) to `scanOuter`.
+        static let scanInner = UIColor(hex: 0x1C1C20)
+        static let scanOuter = UIColor(hex: 0x0D0D10)
+        /// The glow under the mark (`accent` at 30%).
+        static let markGlow = UIColor(hex: 0x6FB4C0, alpha: 0.30)
+        /// The grabber of a sheet (white 20%).
+        static let grabber = UIColor(white: 1, alpha: 0.20)
+        /// The state tile of the Connection sheet and the halo of the status dot.
+        static let greenSoft = UIColor(hex: 0x3ECF6A, alpha: 0.12)
+        static let greenHalo = UIColor(hex: 0x3ECF6A, alpha: 0.14)
+        static let amberHalo = UIColor(hex: 0xE8B04B, alpha: 0.14)
+        static let redSoft = UIColor(hex: 0xF0616D, alpha: 0.12)
+        static let redHalo = UIColor(hex: 0xF0616D, alpha: 0.14)
     }
 
     /// One text style of the mockup. `line` is a multiple of the size; `tracking` is in em.
@@ -73,7 +86,7 @@ enum Theme {
         static let code = TextStyle(size: 14, weight: .regular, mono: true, line: 1.55)
         static let codeHeader = TextStyle(size: 11.5, weight: .medium, mono: true, upperCase: true)
         static let dayLabel = TextStyle(size: 11, weight: .medium, mono: true, upperCase: true, tracking: 0.09)
-        static let status = TextStyle(size: 15, weight: .medium)
+        static let status = TextStyle(size: 15, weight: .medium, tracking: -0.01)
         static let badge = TextStyle(size: 11.5, weight: .bold)
         static let listNumber = TextStyle(size: 13, weight: .medium, mono: true)
         static let foldLine = TextStyle(size: 15.5, weight: .regular, line: 22/15.5)
@@ -111,12 +124,16 @@ enum Theme {
         static let threadSub = TextStyle(size: 13.5, weight: .regular)
         static let cardTitle = TextStyle(size: 15.5, weight: .semibold)
         static let cardSub = TextStyle(size: 13.5, weight: .regular)
-        static let pairTitle = TextStyle(size: 30, weight: .bold, line: 1.12)
-        static let pairHint = TextStyle(size: 12, weight: .medium, mono: true)
-        static let link = TextStyle(size: 16.5, weight: .medium)
-        static let kvLabel = TextStyle(size: 16, weight: .regular)
+        static let pairTitle = TextStyle(size: 30, weight: .bold, line: 1.12, tracking: -0.035)
+        /// The line under the title of the pairing screen (`.pair>p`: 16.5, line 1.45, tracking -0.01 em).
+        static let pairText = TextStyle(size: 16.5, weight: .regular, line: 1.45, tracking: -0.01)
+        /// The line under "Connected" (`.stat p`: 14.5).
+        static let statSub = TextStyle(size: 14.5, weight: .regular)
+        static let pairHint = TextStyle(size: 12, weight: .medium, mono: true, tracking: 0.05)
+        static let link = TextStyle(size: 16.5, weight: .medium, tracking: -0.012)
+        static let kvLabel = TextStyle(size: 16, weight: .regular, tracking: -0.012)
         static let kvValue = TextStyle(size: 14, weight: .regular, mono: true)
-        static let statTitle = TextStyle(size: 21, weight: .bold)
+        static let statTitle = TextStyle(size: 21, weight: .bold, tracking: -0.03)
         static let fab = TextStyle(size: 16.5, weight: .semibold)
         static let menuRow = TextStyle(size: 17, weight: .regular)
     }
@@ -349,6 +366,31 @@ enum Theme {
         // Connection
         static let stateTile: CGFloat = 52
         static let stateTileRadius: CGFloat = 16
+        static let stateTileIcon: CGFloat = 27
+        static let stateTileGap: CGFloat = 14
+        static let statusDotGap: CGFloat = 9
+
+        /// The status bar of the mockups (`.sb`). A screen that draws under it places its top from here.
+        static let statusBarHeight: CGFloat = 58
+        static let sheetGrabberBottom: CGFloat = 18
+        static let stateSubTop: CGFloat = 2
+
+        // Pairing (the rest of `.pair`)
+        static let pairTop: CGFloat = 34
+        static let pairSide: CGFloat = 30
+        static let markIcon: CGFloat = 34
+        static let markGlowRadius: CGFloat = 34
+        static let markGlowY: CGFloat = 14
+        static let pairTitleTop: CGFloat = 26
+        static let pairTextTop: CGFloat = 10
+        static let pairTextMaxWidth: CGFloat = 300
+        static let scanTop: CGFloat = 34
+        static let cornerInset: CGFloat = 22
+        static let cornerRadius: CGFloat = 16
+        static let scanIcon: CGFloat = 92
+        static let hintTop: CGFloat = 22
+        static let fieldHeight: CGFloat = 52
+        static let fieldRadius: CGFloat = 14
     }
 }
 

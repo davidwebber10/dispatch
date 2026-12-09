@@ -5,6 +5,6 @@ final class LaunchUITests: XCTestCase {
     func testTheAppStarts() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.otherElements["root"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["root"].waitForExistence(timeout: 10))
     }
 }

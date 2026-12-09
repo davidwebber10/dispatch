@@ -15,9 +15,11 @@ public struct DaemonFacts: Sendable, Equatable {
     public var deviceId: String
     /// The Tailscale HostName of the Mac, else the first label of the address (G3).
     public var macName: String
+    /// How long `GET /api/whoami` took (the "Response" row of the Connection sheet).
+    public var responseTime: Duration?
 
-    public init(version: String, capabilities: Set<String>, deviceId: String, macName: String) {
-        self.version = version; self.capabilities = capabilities; self.deviceId = deviceId; self.macName = macName
+    public init(version: String, capabilities: Set<String>, deviceId: String, macName: String, responseTime: Duration? = nil) {
+        self.version = version; self.capabilities = capabilities; self.deviceId = deviceId; self.macName = macName; self.responseTime = responseTime
     }
 
     /// The capabilities that this daemon lacks, in the order of `Capability.allCases`.
@@ -36,11 +38,15 @@ extension DaemonClient {
     /// `.unreachable`: no answer from `whoami`; the credential stays.
     public func check() async -> PairingCheck {
         guard credentials.read() != nil else { credentials.clear(); return .mustPair }
-        async let who: Result<WhoAmI, DaemonError> = attempt { try await self.get("/api/whoami") }
+        async let timedWho: (Result<WhoAmI, DaemonError>, Duration) = {
+            let clock = ContinuousClock(), start = clock.now
+            let r: Result<WhoAmI, DaemonError> = await attempt { try await self.get("/api/whoami") }
+            return (r, clock.now - start)
+        }()
         async let host: Result<HostContext, DaemonError> = attempt { try await self.get("/api/host-context") }
         async let update: Result<UpdateState, DaemonError> = attempt { try await self.get("/api/state/update") }
         async let tailscale: Result<TailscaleState, DaemonError> = attempt { try await self.get("/api/state/tailscale") }
-        let (w, h, u, t) = await (who, host, update, tailscale)
+        let ((w, took), h, u, t) = await (timedWho, host, update, tailscale)
 
         let deviceId: String
         switch w {
@@ -57,7 +63,7 @@ extension DaemonClient {
         let capabilities = (try? h.get().capabilities).map(Set.init) ?? []
         let version = (try? u.get().currentVersion) ?? ""
         let name = (try? t.get().hostname)?.flatMap { $0.isEmpty ? nil : $0 } ?? address.firstLabel
-        return .paired(DaemonFacts(version: version, capabilities: capabilities, deviceId: deviceId, macName: name))
+        return .paired(DaemonFacts(version: version, capabilities: capabilities, deviceId: deviceId, macName: name, responseTime: took))
     }
 }
 
