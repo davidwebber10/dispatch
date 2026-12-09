@@ -138,7 +138,7 @@ struct InboxScreen: View {
                         onOpen(drop)
                     }
                     .onAppear { if drop.id == rows.last?.id, query.isEmpty { Task { await store.loadMore() } } }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {          // a delete needs the tap on Delete
                         Button(role: .destructive) { Task { await store.delete(drop.id) } } label: { Text("Delete") }
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: Theme.Metric.sidePadding, bottom: 0, trailing: Theme.Metric.sidePadding))
