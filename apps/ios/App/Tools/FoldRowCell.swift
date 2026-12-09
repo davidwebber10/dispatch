@@ -61,6 +61,10 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
     private let element = FoldRowElement()
     /// The row's state as VoiceOver reads it ("expanded" or "collapsed"). Tests read it.
     var stateForTests: String? { element.accessibilityValue }
+    /// The colours of the edit figure, the badge's frame when it shows, and the frame of the meta text. Tests read them.
+    var diffColorsForTests: (add: UIColor?, del: UIColor?) { (add.textColor, del.textColor) }
+    var badgeFrameForTests: CGRect? { badgeBack.isHidden ? nil : badgeBack.frame }
+    var metaTextFrameForTests: CGRect { meta.frame }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -72,8 +76,9 @@ final class FoldRowCell: TranscriptCell, UIGestureRecognizerDelegate {
         meta.textColor = Theme.Color.dim
         badgeBack.layer.cornerRadius = Theme.Metric.warnBadgeRadius
         for l in [badge, add, del] { l.font = Theme.Font.chip() }
+        // "+16 −4" is one green, as `C_ADD` of the web client (review D11a).
         add.textColor = Theme.Color.addText
-        del.textColor = Theme.Color.red
+        del.textColor = Theme.Color.addText
         line.onTap = { [weak self] in self?.onToggle?() }
         for v in [spinner, icon, line, caret, meta, badgeBack, badge, add, del] as [UIView] { contentView.addSubview(v) }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
