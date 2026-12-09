@@ -21,9 +21,11 @@ struct FoldRowState: Equatable {
             && a.diff?.add == b.diff?.add && a.diff?.del == b.diff?.del && a.kinds == b.kinds && a.open == b.open && a.label == b.label
     }
 
-    static func make(fold: Fold, stats: FoldStats? = nil, open: Bool, turn: TurnStatus, seconds: Int?) -> FoldRowState {
+    /// `atTail`: false in a window (a search jump). A fold runs only at the tail: in a window a call's result can come
+    /// after the window's last row (review D10f).
+    static func make(fold: Fold, stats: FoldStats? = nil, open: Bool, turn: TurnStatus, seconds: Int?, atTail: Bool = true) -> FoldRowState {
         let stats = stats ?? foldStats(fold.calls)
-        let running = foldIsRunning(stats, isTail: fold.isTail, turnRunning: turn == .running)
+        let running = atTail && foldIsRunning(stats, isTail: fold.isTail, turnRunning: turn == .running)
         let live = foldLiveStep(fold.calls)
         let badge = failedBadge(stats)
         let diff = stats.diff.map(diffText)

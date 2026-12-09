@@ -35,7 +35,7 @@ import DispatchKit
     private var foldCache = FoldStatsCache()
     private var renderScheduled = false
     /// A snapshot is being applied (`render`).
-    private var applying = false
+    private(set) var applying = false
     private var renderedOnce = false
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
@@ -46,6 +46,13 @@ import DispatchKit
     // MARK: Composer inset
     /// The keyboard layout guide's top, as a view (`TranscriptController+Composer.swift`), and its moves under a finger.
     var keyboardProbe: KeyboardProbe?
+    /// The move of the bottom inset in the keyboard's spring, while it runs.
+    var insetAnimator: UIViewPropertyAnimator?
+    var insetIsAnimating: Bool { insetAnimator?.state == .active }
+    /// An inset that came during an apply: it is applied after it.
+    var pendingInset: CGFloat?
+    /// A test puts a finger on the list (`isTracking` and `isDragging` are read-only).
+    var fingerDownForTests = false
     var interactiveKeyboardMoves = 0
 
     struct Measured: @unchecked Sendable { var node: RowNode; var width: CGFloat; var category: UIContentSizeCategory; var layout: RowLayout }
@@ -161,7 +168,7 @@ import DispatchKit
     private func observeStore() {
         withObservationTracking {
             let s = store
-            _ = s.rows; _ = s.turn; _ = s.focus; _ = s.atTail; _ = s.hasMore
+            _ = s.rows; _ = s.turn; _ = s.focus; _ = s.atTail; _ = s.hasMore; _ = s.jumps
         } onChange: { [weak self] in
             Task { @MainActor in self?.scheduleRender() }
         }
@@ -175,22 +182,40 @@ import DispatchKit
             guard let self else { return }
             self.renderScheduled = false
             self.observeStore()
-            // A page of older rows is being prepared: it draws the store as it is when it lands.
-            if self.prepending { self.renderWanted = true; return }
-            let pinned = !self.renderedOnce || self.isPinnedToBottom
-            if pinned { self.layout.floorFill = 0 }      // at the bottom: a short list sits at the bottom again
-            self.open.setFocus(self.store.focus)         // a new search jump opens its fold again (Task 22)
-            self.render()
-            if pinned { self.scrollToBottom() }
-            self.showFocus()                             // Task 22
+            if self.prepending {
+                // A page of older rows is being prepared: a change of the store waits for it (the page draws the store
+                // as it is when it lands). A jump or "Back to latest" does not wait: the page goes (review D10a).
+                guard self.pageStart != self.windowMark else { self.renderWanted = true; return }
+                self.cancelOlderPage()
+            }
+            self.renderFromStore()
         }
     }
+
+    /// The draw of a change of the store: at the bottom the list stays at its bottom; else the first row on screen keeps
+    /// its place (rows of a page that came after its own apply was cancelled come in here); a new jump scrolls to its row.
+    private func renderFromStore() {
+        let pinned = !renderedOnce || isPinnedToBottom
+        if pinned { layout.floorFill = 0 }      // at the bottom: a short list sits at the bottom again
+        open.setFocus(store.focus)              // a new search jump opens its fold again (Task 22)
+        let anchor = !pinned && drawnMark == windowMark ? firstVisibleRow() : nil
+        render()
+        if pinned { scrollToBottom() } else if let anchor { keepingRowInPlace(anchor.id, offsetBefore: anchor.screenY) }
+        showFocus()                             // Task 22
+    }
+
+    /// What says which rows the store holds: the tail or a window, and the jump that made it.
+    struct WindowMark: Equatable { var atTail: Bool; var focus: Int?; var jumps: Int }
+    var windowMark: WindowMark { WindowMark(atTail: store.atTail, focus: store.focus, jumps: store.jumps) }
 
     // MARK: - Render
 
     /// The rows of the transcript from the store, as one snapshot.
     func render(prepared: PreparedRows? = nil) {
         guard isViewLoaded, let cv = collectionView else { return }
+        // One queue (review D10b): each render that is not the page's own runs now, and a page of older rows that is
+        // on its way goes (its rows, when they come, come as a change of the store, with the rows on screen kept).
+        if prepared == nil, prepending { cancelOlderPage() }
         // One render at a time: a render asked for inside an apply (a layout pass, a scroll) runs after it, with the
         // newest state.
         if applying {
@@ -276,6 +301,7 @@ import DispatchKit
         }
         // The layout takes these rows in the update that applies the snapshot, not before (see `TranscriptLayout`).
         layout.stageRows(heights: heights, gaps: gaps)
+        finishInsetMove()                       // review D10d: the inset's move and the apply do not overlap
 
         var snapshot: NSDiffableDataSourceSnapshot<Int, String>
         let shown = dataSource.snapshot()
@@ -306,6 +332,7 @@ import DispatchKit
         dataSource.apply(snapshot, animatingDifferences: false)
         layout.commitStagedRows()
         applying = false
+        drawnMark = windowMark
         checkConsistency("after the apply", layoutHolds: next.count)
         let t3 = CACurrentMediaTime()
         renderTimes.append(RenderTime(rows: next.count, measured: missing.count, buildMs: (t1 - t0) * 1000, measureMs: (t2 - t1) * 1000,
@@ -316,6 +343,7 @@ import DispatchKit
         if streaming { ticker.start() } else { ticker.stop() }
         updateLatestButton()
         updateFolds()
+        if let inset = pendingInset { pendingInset = nil; applyComposerInset(inset) }
     }
 
     // MARK: - Consistency (DEBUG)
@@ -377,7 +405,8 @@ import DispatchKit
     private func frameTick() {
         let rev = store.liveRevision
         guard rev != drawnRevision, let cv = collectionView else { return }
-        let hasLive = !store.liveText.isEmpty || !store.liveThinking.isEmpty
+        // The live bubble belongs to the tail (review D10f).
+        let hasLive = store.atTail && (!store.liveText.isEmpty || !store.liveThinking.isEmpty)
         let pinned = isPinnedToBottom
         guard hasLive, let k = index["live"] else {
             // The bubble comes or goes: the rows change.
@@ -433,7 +462,7 @@ import DispatchKit
         guard let cv = collectionView else { return }
         cv.layoutIfNeeded()
         let y = max(-cv.adjustedContentInset.top, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
-        cv.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
+        guard moveList(to: y, animated: animated) else { updateLatestButton(); return }
         if !animated { updateLatestButton() } else { latestButton.isHidden = true }
     }
 
@@ -443,6 +472,34 @@ import DispatchKit
     /// A page of older rows is prepared off the main thread; a render that the store asks for waits.
     private var prepending = false
     private var renderWanted = false
+    /// The page on its way, its number (a page whose number is old does nothing more), and the window it is for.
+    private var olderTask: Task<Void, Never>?
+    private var olderEpoch = 0
+    private var pageStart: WindowMark?
+    /// The window that is on screen.
+    private var drawnMark: WindowMark?
+
+    /// A page of older rows that is on its way does nothing more.
+    private func cancelOlderPage() {
+        olderEpoch &+= 1
+        olderTask?.cancel()
+        olderTask = nil
+        pageStart = nil
+        prepending = false
+        loadingOlder = false
+        renderWanted = false
+    }
+
+    /// The finger is on the list. The code moves the list only when it is not (review D10e).
+    var fingerIsDown: Bool { fingerDownForTests || (collectionView.map { $0.isTracking || $0.isDragging } ?? false) }
+
+    /// The one way that the code moves the list: never under the finger.
+    @discardableResult
+    func moveList(to y: CGFloat, animated: Bool = false) -> Bool {
+        guard let cv = collectionView, !fingerIsDown else { return false }
+        if animated { cv.setContentOffset(CGPoint(x: 0, y: y), animated: true) } else { cv.contentOffset = CGPoint(x: 0, y: y) }
+        return true
+    }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateLatestButton()
@@ -454,48 +511,69 @@ import DispatchKit
         guard let cv = collectionView, renderedOnce, !loadingOlder, store.hasMore, store.loaded,
               ScrollRule.shouldLoadOlder(offsetY: Double(cv.contentOffset.y + cv.adjustedContentInset.top), threshold: ScrollRule.olderLead) else { return }
         loadingOlder = true
-        Task { @MainActor [weak self] in
+        prepending = true
+        renderWanted = false
+        olderEpoch &+= 1
+        let epoch = olderEpoch
+        pageStart = windowMark
+        let first = store.rows.first?.i
+        olderTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.loadingOlder = false }
-            let first = self.store.rows.first?.i
-            self.prepending = true
-            self.renderWanted = false
-            defer {
-                self.prepending = false
-                if self.renderWanted { self.renderWanted = false; self.scheduleRender() }
-            }
             await self.store.loadOlder()
+            guard epoch == self.olderEpoch else { return }
+            defer {
+                if epoch == self.olderEpoch {
+                    self.olderTask = nil
+                    self.pageStart = nil
+                    self.loadingOlder = false
+                    self.prepending = false
+                    if self.renderWanted { self.renderWanted = false; self.scheduleRender() }
+                }
+            }
             guard self.store.rows.first?.i != first else { return }
             // The build and the measure of all rows run off the main thread; the main thread only applies them.
             let s = self.store
             let signature = self.storeSignature
-            let (rows, text, thinking, open, focus) = (s.rows, s.liveText, s.liveThinking, self.open, s.focus)
+            let (rows, text, thinking, open, focus) = (s.rows, s.atTail ? s.liveText : "", s.atTail ? s.liveThinking : "", self.open, s.focus)
             let (width, category, known, tabs, items) = (cv.bounds.width, self.traitCollection.preferredContentSizeCategory, self.measured, self.shelfTabs, self.itemCache)
             let prepared = await Task.detached(priority: .userInitiated) {
                 Self.prepare(rows: rows, liveText: text, liveThinking: thinking, open: open, focus: focus, width: width, category: category, known: known,
                              tabs: tabs, items: items)
             }.value
+            guard epoch == self.olderEpoch else { return }
+            // The finger is on the list: the rows that came in above would move the rows under it. The page waits for
+            // the finger to lift (review D10e).
+            while self.fingerIsDown {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard epoch == self.olderEpoch else { return }
+            }
             let same = self.storeSignature == signature && self.open == open
             let lastID = self.rows.last?.id
             let oldHeight = cv.contentSize.height, oldOffset = cv.contentOffset.y
             let anchor = self.firstVisibleRow()
+            self.prepending = false                 // the page's own render
             self.render(prepared: same ? prepared : nil)
             if same { self.renderWanted = false }
             cv.layoutIfNeeded()
             if self.rows.last?.id == lastID {
                 // Rows came only before: the rows on screen move down by the height that came in.
-                cv.contentOffset.y = CGFloat(ScrollRule.offsetAfterPrepend(offsetY: Double(oldOffset), oldContentHeight: Double(oldHeight),
-                                                                           newContentHeight: Double(cv.contentSize.height)))
+                self.moveList(to: CGFloat(ScrollRule.offsetAfterPrepend(offsetY: Double(oldOffset), oldContentHeight: Double(oldHeight),
+                                                                        newContentHeight: Double(cv.contentSize.height))))
             } else if let anchor {
                 self.keepingRowInPlace(anchor.id, offsetBefore: anchor.screenY)
             }
         }
     }
 
+    /// The first row on screen whose id a page of older rows does not change: a day row takes the `i` of its new
+    /// first row, and a fold at the edge of the page the id of its new first call, so they are passed over.
     private func firstVisibleRow() -> (id: String, screenY: CGFloat)? {
         guard let cv = collectionView else { return nil }
         let top = cv.contentOffset.y
-        guard let k = (0..<rows.count).first(where: { layout.frame(at: $0).maxY > top && layout.height(at: $0) > 0 }) else { return nil }
+        guard let first = (0..<rows.count).first(where: { layout.frame(at: $0).maxY > top && layout.height(at: $0) > 0 }) else { return nil }
+        let bottom = top + cv.bounds.height
+        let k = (first..<rows.count).prefix { layout.frame(at: $0).minY < bottom }
+            .first { k in layout.height(at: k) > 0 && !rows[k].id.hasPrefix("day:") && !rows[k].id.hasPrefix("fold:") } ?? first
         return (rows[k].id, layout.frame(at: k).minY - top)
     }
 
@@ -503,12 +581,14 @@ import DispatchKit
         guard let cv = collectionView, let k = index[id] else { return }
         let minY = -cv.adjustedContentInset.top
         let maxY = max(minY, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
-        cv.contentOffset = CGPoint(x: 0, y: min(max(layout.frame(at: k).minY - before, minY), maxY))
+        moveList(to: min(max(layout.frame(at: k).minY - before, minY), maxY))
     }
 
     /// The nodes of the store's rows, in order.
     private func buildRows() -> [RowNode] {
-        Self.buildNodes(rows: store.rows, liveText: store.liveText, liveThinking: store.liveThinking, open: open, focus: store.focus, cache: &itemCache)
+        // The live bubble belongs to the tail (review D10f): a window shows none.
+        Self.buildNodes(rows: store.rows, liveText: store.atTail ? store.liveText : "", liveThinking: store.atTail ? store.liveThinking : "",
+                        open: open, focus: store.focus, cache: &itemCache)
     }
 
     nonisolated static func buildNodes(rows: [ChatRow], liveText: String, liveThinking: String, open: OpenState, focus: Int?,
@@ -650,8 +730,15 @@ import DispatchKit
     private var foldTimer: Task<Void, Never>?
     private var seenFolds: Set<String> = []
 
+    /// The state that the row `id` of a fold shows. Tests read it.
+    func foldRowStateForTests(_ id: String) -> FoldRowState? {
+        guard let m = measured[id], case .fold(let f) = m.layout.body else { return nil }
+        return foldState(f)
+    }
+
     private func foldState(_ f: FoldLayout) -> FoldRowState {
-        FoldRowState.make(fold: f.fold, stats: foldCache.stats(f.fold), open: f.open, turn: store.turn.status, seconds: clock.seconds(foldID: f.fold.id, now: Date()))
+        FoldRowState.make(fold: f.fold, stats: foldCache.stats(f.fold), open: f.open, turn: store.turn.status, seconds: clock.seconds(foldID: f.fold.id, now: Date()),
+                          atTail: store.atTail)
     }
 
     /// Each render: the clock looks at each fold, the cells on screen take their new state, and the meta
@@ -663,7 +750,7 @@ import DispatchKit
         for node in rows {
             guard case .fold(let f, _) = node else { continue }
             ids.insert(f.id)
-            let running = foldIsRunning(foldCache.stats(f), isTail: f.isTail, turnRunning: store.turn.status == .running)
+            let running = store.atTail && foldIsRunning(foldCache.stats(f), isTail: f.isTail, turnRunning: store.turn.status == .running)
             clock.observe(foldID: f.id, steps: f.calls.count, running: running, now: now)
             anyRunning = anyRunning || running
         }
@@ -701,7 +788,7 @@ import DispatchKit
 
     private func stepState(_ s: StepLayout) -> StepRowState {
         var running: String?
-        if s.view.state == .running, let id = s.callID {
+        if store.atTail, s.view.state == .running, let id = s.callID {         // a step runs only at the tail (D10f)
             let start = stepSeen[id] ?? Date()
             if stepSeen[id] == nil { stepSeen[id] = start }
             let secs = Int(Date().timeIntervalSince(start).rounded())
@@ -738,6 +825,8 @@ import DispatchKit
     private let focusMark = UIView()
     /// The search focus that the list has scrolled to.
     private var shownFocus: Int?
+    /// The jump (`ChatStore.jumps`) that the list has scrolled to: a second pick of the same hit is a new jump (D10g).
+    private var shownJump = -1
 
     private func setUpSearch() {
         open.setMode(model.toolCalls)
@@ -756,6 +845,7 @@ import DispatchKit
         backPill.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.backPill.isHidden = true
+            self.cancelOlderPage()                 // review D10a: the tail draws when it comes, with no page to wait for
             Task { await self.store.backToLatest() }
         }, for: .primaryActionTriggered)
         view.addSubview(backPill)
@@ -805,15 +895,17 @@ import DispatchKit
         let size = backPill.systemLayoutSizeFitting(CGSize(width: view.bounds.width, height: Theme.Metric.latestPillHeight))
         backPill.frame = CGRect(x: (view.bounds.width - size.width) / 2, y: latestButton.frame.maxY - Theme.Metric.latestPillHeight,
                                 width: size.width, height: Theme.Metric.latestPillHeight)
-        guard let focus = store.focus else { shownFocus = nil; return }
-        guard focus != shownFocus, let k = Self.rowIndex(holding: focus, in: rows), let cv = collectionView else { return }
+        guard let focus = store.focus else { shownFocus = nil; shownJump = -1; return }
+        let jump = store.jumps
+        guard focus != shownFocus || jump != shownJump, !fingerIsDown, let k = Self.rowIndex(holding: focus, in: rows), let cv = collectionView else { return }
         shownFocus = focus
+        shownJump = jump
         cv.layoutIfNeeded()
         let frame = layout.frame(at: k)
         let visible = cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
         let y = frame.midY - cv.adjustedContentInset.top - visible / 2
         let maxY = max(-cv.adjustedContentInset.top, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
-        cv.setContentOffset(CGPoint(x: 0, y: min(max(-cv.adjustedContentInset.top, y), maxY)), animated: false)
+        moveList(to: min(max(-cv.adjustedContentInset.top, y), maxY))
         focusMark.layer.removeAllAnimations()
         focusMark.frame = frame
         cv.bringSubviewToFront(focusMark)
@@ -821,7 +913,7 @@ import DispatchKit
         // The mark stays 2 s, then fades (a later jump starts its own 2 s).
         let mark = focusMark
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard self?.shownFocus == focus else { return }
+            guard self?.shownJump == jump else { return }
             UIView.animate(withDuration: 0.4) { mark.alpha = 0 }
         }
         UIAccessibility.post(notification: .layoutChanged, argument: cv.cellForItem(at: IndexPath(item: k, section: 0)))
@@ -924,7 +1016,7 @@ import DispatchKit
             layout.floorFill = 0
         }
         let maxY = max(minY, cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height)
-        cv.contentOffset = CGPoint(x: 0, y: min(max(target, minY), maxY))
+        moveList(to: min(max(target, minY), maxY))
     }
 
     /// The frame of the row `id` in the list, or nil when it is not a row.

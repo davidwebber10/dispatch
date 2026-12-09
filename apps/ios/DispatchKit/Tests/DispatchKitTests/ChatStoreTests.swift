@@ -268,6 +268,32 @@ import Testing
         #expect(s.atTail);  #expect(s.focus == nil);  #expect(s.rows.last?.i == 100)
     }
 
+    /// Review D10c: "Back to latest" keeps the window on screen until the tail comes (no empty list in between).
+    @Test func backToLatestKeepsTheWindowUntilTheTailComes() async {
+        let api = FakeAPI(tail: rows(1...100));  api.set { $0.hasMoreAfter = true; $0.hasMore = true }
+        let s = store(api: api)
+        await s.open(at: 10)
+        let window = s.rows
+        api.set { $0.gated = true }
+        let calls = api.messageCalls.count
+        async let back: Void = s.backToLatest()
+        await waitUntil { api.messageCalls.count > calls }
+        #expect(s.rows == window);  #expect(!s.rows.isEmpty)
+        api.release()
+        await back
+        #expect(s.atTail);  #expect(s.focus == nil);  #expect(s.rows.last?.i == 100)
+    }
+
+    /// Review D10g: a second pick of the same search hit is a new jump (the list scrolls to it again).
+    @Test func aSecondJumpToTheSameRowIsANewJump() async {
+        let api = FakeAPI(tail: rows(1...100));  api.set { $0.hasMoreAfter = true; $0.hasMore = true }
+        let s = store(api: api)
+        await s.open(at: 10)
+        let first = s.jumps
+        await s.open(at: 10)
+        #expect(s.focus == 10);  #expect(s.jumps == first + 1)
+    }
+
     @Test func loadOlderPrependsThePreviousPageWithNoRowTwoTimes() async {
         let api = FakeAPI(tail: rows(1...100))
         let s = store(api: api)

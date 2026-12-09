@@ -20,6 +20,8 @@ import Observation
     public private(set) var hasMore = false
     public private(set) var atTail = true
     public private(set) var focus: Int?
+    /// One more for each jump (`open(at:)`): a second pick of the same search hit is a new jump (review D10g).
+    public private(set) var jumps = 0
     public private(set) var turn = TurnState(status: .idle, error: nil)
     public private(set) var liveText = "" { didSet { if liveText != oldValue { liveRevision &+= 1 } } }
     public private(set) var liveThinking = "" { didSet { if liveThinking != oldValue { liveRevision &+= 1 } } }
@@ -132,16 +134,15 @@ import Observation
         hasMore = page.hasMore
         atTail = !page.hasMoreAfter
         focus = i
+        jumps &+= 1
         loaded = true
         if atTail { cacheTail(rows) }
         announce(page.messages)
     }
 
-    /// Leaves a window and shows the tail.
+    /// Leaves a window and shows the tail. The window stays until the tail comes (review D10c): `loadTail` puts the
+    /// tail in its place (a window is not part of the tail, so none of its rows is kept).
     public func backToLatest() async {
-        atTail = true
-        focus = nil
-        rows = []
         await loadTail()
     }
 

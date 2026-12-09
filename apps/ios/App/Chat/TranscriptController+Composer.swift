@@ -46,9 +46,11 @@ extension TranscriptController {
     /// spring. A list at its bottom stays at its bottom; a list that the owner moved keeps its rows where they are.
     func applyComposerInset(_ inset: CGFloat, animated: Bool? = nil) {
         guard isViewLoaded, let cv = collectionView else { return }
+        // Inside an apply the inset waits for its end (review D10d: the inset change and a render are serial).
+        if applying { pendingInset = inset; return }
         let next = bottomInset(forComposer: inset)
         guard next != bottomInset else { return }
-        let dragging = cv.isDragging || cv.isTracking || model.chatBridge.interactiveKeyboard != nil
+        let dragging = fingerIsDown || model.chatBridge.interactiveKeyboard != nil
         let change = { [weak self] in
             guard let self else { return }
             self.bottomInset = next                       // updateInsets keeps a list at its bottom at its bottom
@@ -59,7 +61,18 @@ extension TranscriptController {
         guard animated ?? (!dragging && view.window != nil) else { change(); return }
         let animator = UIViewPropertyAnimator(duration: 0.5, timingParameters: Self.keyboardSpring())
         animator.addAnimations(change)
+        insetAnimator = animator
         animator.startAnimation()
+    }
+
+    /// The inset's move in the keyboard's spring ends now (at its end values): a render does not apply its rows while
+    /// the list's insets animate (review D10d).
+    func finishInsetMove() {
+        guard let a = insetAnimator else { return }
+        insetAnimator = nil
+        guard a.state == .active else { return }
+        a.stopAnimation(false)
+        a.finishAnimation(at: .end)
     }
 
     /// The keyboard layout guide moved. Only a drag of the list moves the keyboard frame by frame (the open and the
