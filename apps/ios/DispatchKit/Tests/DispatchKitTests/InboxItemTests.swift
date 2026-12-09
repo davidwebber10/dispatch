@@ -131,4 +131,65 @@ import Testing
         #expect(InboxItem.shareText(drop(.link, url: "https://x.y/z")) == "A drop\n\nhttps://x.y/z")
         #expect(InboxItem.shareText(drop(.secret, note: "n")) == nil)
     }
+
+    // MARK: The kind's time (review G5)
+
+    private func seconds(_ body: () -> Void) -> Double {
+        let t = ContinuousClock.now
+        body()
+        let d = ContinuousClock.now - t
+        return Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    }
+
+    /// The time of `kind(of:)` must not grow with the square of the blank lines (`^\\s*` of the two list patterns).
+    @Test(arguments: [2_000, 4_000, 8_000])
+    func theKindOfBlankLinesGrowsInALine(count: Int) {
+        let d = drop(.unknown, text: String(repeating: "\n", count: count) + "x")
+        let s = seconds { _ = InboxItem.kind(of: d) }
+        #expect(s < 0.016, "\(count) blank lines: \(s) s")
+    }
+
+    @Test func theKindOfATextOfLineBreaksIsFast() {
+        let d = drop(.unknown, text: String(repeating: "\n", count: 60_000) + "x")
+        var k = InboxKind.unknown
+        let s = seconds { k = InboxItem.kind(of: d) }
+        #expect(s < 0.05, "kind(of:) took \(s) s")
+        #expect(k == .text)
+    }
+
+    /// Each Markdown mark with a long input made against it (about 100,000 characters): no pattern takes long.
+    static let hostile: [String] = [
+        String(repeating: "[", count: 99_000),
+        String(repeating: "[a](", count: 24_000),
+        String(repeating: "**a*", count: 24_000),
+        String(repeating: "|", count: 99_000) + "x",
+        String(repeating: "| a ", count: 24_000) + "\n",
+        String(repeating: "#", count: 6) + String(repeating: " ", count: 99_000),
+        String(repeating: "- \n", count: 33_000),
+        String(repeating: " ", count: 99_000) + "-",
+        String(repeating: "1.\t\n", count: 24_000),
+        String(repeating: "- a\n\n", count: 20_000),
+    ]
+
+    @Test(arguments: hostile)
+    func noMarkdownMarkIsSlow(text: String) {
+        let s = seconds { _ = InboxItem.looksLikeMarkdown(text, title: "t") }
+        #expect(s < 0.1, "\(text.prefix(8).debugDescription)…: \(s) s")
+    }
+
+    /// Above 100,000 characters a text with no kind is `text`, with no detection.
+    @Test func aLongTextWithNoKindIsText() {
+        let md = "# Title\n\n- one\n- two\n"
+        #expect(InboxItem.kind(of: drop(.unknown, text: md)) == .doc)
+        let long = md + String(repeating: "a", count: 100_001)
+        #expect(InboxItem.kind(of: drop(.unknown, text: long)) == .text)
+    }
+
+    /// The marks still find what the web finds.
+    @Test func theMarksStillFindMarkdown() {
+        #expect(InboxItem.looksLikeMarkdown("  - one\n\t- two\n**b**", title: ""))
+        #expect(InboxItem.looksLikeMarkdown("1. a\n2) b\n[x](https://a.b/c)", title: ""))
+        #expect(InboxItem.looksLikeMarkdown("| a | b |\n```\ncode\n```", title: ""))
+        #expect(!InboxItem.looksLikeMarkdown("just one **bold** word", title: ""))
+    }
 }

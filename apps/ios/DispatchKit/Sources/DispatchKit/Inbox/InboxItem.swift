@@ -11,9 +11,13 @@ public enum InboxItem {
     /// The kind to draw: the drop's own kind, else (null, or a kind newer than this app) the look the content asks
     /// for, as `inferKind` of web.js: pictures only → images; other files → files; a lone http(s) URL → link;
     /// Markdown → doc; any other text → text.
+    /// Above this many characters a text with no kind is `text`: no detection runs on it.
+    public static let kindDetectMax = 100_000
+
     public static func kind(of d: InboxDrop) -> InboxKind {
         if d.kind != .unknown { return d.kind }
         let text = d.text ?? ""
+        if text.utf16.count > kindDetectMax { return .text }
         if JS.trim(text).isEmpty {
             if !d.files.isEmpty && d.files.allSatisfy({ $0.type.hasPrefix("image/") }) { return .images }
             return d.files.isEmpty ? .text : .files
@@ -24,14 +28,27 @@ public enum InboxItem {
         return .text
     }
 
+    /// The marks of `looksLikeMarkdown` of web.js, compiled one time. Each runs in a time that grows in a line with the
+    /// text: a list line starts with `^[ \t]*` (the web's `^\s*` crosses blank lines, so 60,000 of them took a
+    /// minute), and a link's two parts cannot hold their own opening bracket (a line of "[" or of "[a](" was quadratic).
+    /// A link with a nested bracket still has an inner part that matches, so the answer is the web's.
+    private static let marks: [NSRegularExpression] = [
+        #"^#{1,6}\s+\S"#, #"\*\*[^*\n]+\*\*"#, #"(^[ \t]*[-*+]\s+\S.*\n){2,}"#, #"(^[ \t]*\d+[.)]\s+\S.*\n){2,}"#,
+        #"^```"#, #"^\|.+\|\s*$"#, #"\[[^\[\]\n]+\]\([^()\s]+\)"#,
+    ].map { try! NSRegularExpression(pattern: $0, options: [.anchorsMatchLines]) }
+
     /// `looksLikeMarkdown` of web.js: a title that ends in .md, or two different Markdown marks.
     public static func looksLikeMarkdown(_ text: String, title: String) -> Bool {
         let tl = JS.trim(title).lowercased()
         if tl.hasSuffix(".md") || tl.hasSuffix(".markdown") { return true }
         let s = text.hasSuffix("\n") ? text : text + "\n"
-        let marks = [#"(?m)^#{1,6}\s+\S"#, #"\*\*[^*\n]+\*\*"#, #"(?m)(^\s*[-*+]\s+\S.*\n){2,}"#, #"(?m)(^\s*\d+[.)]\s+\S.*\n){2,}"#,
-                     #"(?m)^```"#, #"(?m)^\|.+\|\s*$"#, #"\[[^\]\n]+\]\([^)\s]+\)"#]
-        return marks.filter { s.range(of: $0, options: .regularExpression) != nil }.count >= 2
+        let all = NSRange(location: 0, length: (s as NSString).length)
+        var found = 0
+        for m in marks where m.firstMatch(in: s, range: all) != nil {
+            found += 1
+            if found >= 2 { return true }
+        }
+        return false
     }
 
     // MARK: Links
@@ -195,9 +212,12 @@ public enum InboxItem {
     // MARK: Share
 
     /// What "Share" of the menu gives: the title and the content. A secret has nothing to share.
-    public static func shareText(_ d: InboxDrop) -> String? {
+    public static func shareText(_ d: InboxDrop) -> String? { shareText(d, kind: kind(of: d)) }
+
+    /// The same, with the kind that the page already worked out.
+    public static func shareText(_ d: InboxDrop, kind: InboxKind) -> String? {
         let body: String
-        switch kind(of: d) {
+        switch kind {
         case .secret: return nil
         case .command: body = commands(d).joined(separator: "\n")
         case .link, .card: body = [d.text, d.url].compactMap { $0 }.joined(separator: "\n")

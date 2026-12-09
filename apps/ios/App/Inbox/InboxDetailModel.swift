@@ -11,6 +11,9 @@ import DispatchKit
 
     let id: String
     private(set) var drop: InboxDrop?
+    /// The kind to draw, worked out one time for each drop (off the main thread for a drop with no kind: the
+    /// detection reads the whole text). Nil until it is known; the views read only this.
+    private(set) var kind: InboxKind?
     private(set) var phase: Phase
 
     @ObservationIgnored private let store: InboxStore
@@ -22,7 +25,19 @@ import DispatchKit
         self.api = api
         let d = store.drops.first { $0.id == id }
         drop = d
+        kind = d.flatMap { $0.kind == .unknown ? nil : $0.kind }
         phase = d == nil ? .loading : .ready
+    }
+
+    /// A drop to show, and its kind: the drop's own kind at once, else the detection off the main thread. A detection
+    /// that ends after another drop came is dropped.
+    private func take(_ d: InboxDrop) async {
+        let changed = drop != d
+        drop = d
+        if d.kind != .unknown { kind = d.kind; return }
+        guard changed || kind == nil else { return }
+        let k = await Task.detached(priority: .userInitiated) { InboxItem.kind(of: d) }.value
+        if drop == d { kind = k }
     }
 
     /// Marks the item read (the store's optimistic mark when the list has it; else the route and the count again),
@@ -30,7 +45,7 @@ import DispatchKit
     func load() async {
         if let d = store.drops.first(where: { $0.id == id }) {
             if !d.read { await store.open(id) }
-            if let now = store.drops.first(where: { $0.id == id }) { drop = now }
+            if let now = store.drops.first(where: { $0.id == id }) { await take(now) }
         }
         do {
             var fresh = try await api.drop(id)
@@ -39,7 +54,7 @@ import DispatchKit
                 if let marked = try? await api.markRead(id) { fresh = marked }
                 await store.refreshUnread()
             }
-            drop = fresh
+            await take(fresh)
             if phase != .deleted { phase = .ready }
         } catch DaemonError.http(status: 404, _, _) {
             if phase != .deleted { phase = .gone }
@@ -52,7 +67,7 @@ import DispatchKit
     func dropChanged(deleted: Bool) async {
         guard phase == .ready || phase == .loading else { return }
         if deleted { phase = .gone; return }
-        do { drop = try await api.drop(id); phase = .ready }
+        do { await take(try await api.drop(id)); phase = .ready }
         catch DaemonError.http(status: 404, _, _) { phase = .gone }
         catch {}
     }

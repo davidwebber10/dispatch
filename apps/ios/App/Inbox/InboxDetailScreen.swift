@@ -53,7 +53,7 @@ struct InboxDetailScreen: View {
         }
     }
 
-    private var isSecret: Bool { model.drop.map { InboxItem.kind(of: $0) == .secret } ?? false }
+    private var isSecret: Bool { model.kind == .secret }
 
     // MARK: The parts
 
@@ -72,7 +72,7 @@ struct InboxDetailScreen: View {
             .accessibilityIdentifier("item-back")
             Spacer(minLength: 0)
             Menu {
-                if let d = model.drop, let text = InboxItem.shareText(d) {
+                if let d = model.drop, let kind = model.kind, let text = InboxItem.shareText(d, kind: kind) {
                     Button { ItemPresenter.share([text]) } label: { Label("Share", image: IconName.export.assetName) }
                 }
                 Button(role: .destructive) { askDelete = true } label: { Label("Delete", image: IconName.trash.assetName) }
@@ -120,7 +120,7 @@ struct InboxDetailScreen: View {
         let time = InboxPreview.time(d.createdAt, now: SceneClock.now, calendar: .current)
         let parts = [d.projectName, d.threadTitle, time].compactMap { $0?.isEmpty == false ? $0 : nil }
         return HStack(spacing: Theme.Metric.itemFromGap) {
-            IconView(InboxPreview.icon(InboxItem.kind(of: d)), size: Theme.Metric.itemFromIcon)
+            IconView(InboxPreview.icon(model.kind ?? .unknown), size: Theme.Metric.itemFromIcon)
                 .foregroundStyle(Theme.Color.accent.swiftUI)
             Text(parts.joined(separator: " · "))
                 .themeText(Theme.Text.fromLine)
@@ -132,7 +132,9 @@ struct InboxDetailScreen: View {
     }
 
     @ViewBuilder private func kindView(_ d: InboxDrop) -> some View {
-        switch InboxItem.kind(of: d) {
+        switch model.kind {
+        case nil:
+            ProgressView().tint(Theme.Color.sec.swiftUI).frame(maxWidth: .infinity).accessibilityLabel("Loading the item")
         case .command: CommandKindView(drop: d)
         case .link: LinkKindView(drop: d)
         case .code: CodeKindView(drop: d)

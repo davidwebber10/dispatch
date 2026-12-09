@@ -156,4 +156,43 @@ final class InboxDetailTests: XCTestCase {
         XCTAssertEqual(nav.path, [])
         XCTAssertEqual(nav.notice, InboxDetailModel.goneText)
     }
+
+    // MARK: The kind (review G5)
+
+    /// The kind is worked out one time when the item loads, off the main thread; the views read the stored kind.
+    func testTheKindOfAnItemWithNoKindIsStoredWhenItLoads() async {
+        let api = API()
+        var d = drop("d5")
+        d.kind = .unknown; d.commands = nil
+        d.text = "# Notes\n\n- one\n- two\n"
+        api.drops["d5"] = d
+        let store = InboxStore(api: api)
+        let m = InboxDetailModel(id: "d5", store: store, api: api)
+        XCTAssertNil(m.kind, "no kind before the item loads")
+        await m.load()
+        XCTAssertEqual(m.kind, .doc)
+    }
+
+    func testAKnownKindIsThereAtOnce() async {
+        let api = API()
+        api.drops["d1"] = drop("d1")
+        let store = InboxStore(api: api)
+        await store.load()
+        let m = InboxDetailModel(id: "d1", store: store, api: api)
+        XCTAssertEqual(m.kind, .command)
+    }
+
+    /// 60,000 blank lines and one letter: the load ends at once and the kind is text.
+    func testAHostileTextGivesItsKindQuickly() async {
+        let api = API()
+        var d = drop("d6")
+        d.kind = .unknown; d.commands = nil
+        d.text = String(repeating: "\n", count: 60_000) + "x"
+        api.drops["d6"] = d
+        let m = InboxDetailModel(id: "d6", store: InboxStore(api: api), api: api)
+        let t = ContinuousClock.now
+        await m.load()
+        XCTAssertLessThan(ContinuousClock.now - t, .seconds(1))
+        XCTAssertEqual(m.kind, .text)
+    }
 }
