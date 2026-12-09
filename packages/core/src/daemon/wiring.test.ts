@@ -103,6 +103,46 @@ describe('the order of the request gate (auth: gate)', () => {
   });
 });
 
+describe('POST /api/access/prove through the build (security review S1)', () => {
+  const NONCE = 'ab'.repeat(32);
+  for (const profile of ['developer', 'business'] as const) {
+    test(`${profile}: no credential and no Origin from another computer; a thread, chat or plugin key gets the answer of no credential`, async () => {
+      const env = { ...process.env, DISPATCH_PROFILE: profile };
+      for (const n of ['OS_BASE_URL', 'OS_BOX_TOKEN', 'DISPATCH_BOX_TOKEN', 'OS_PUBLIC_URL']) delete env[n];
+      const k = kit({ auth: 'gate', env });
+      const server = await k.server();
+      // A device, signed in from this computer with the token.
+      const login = await request(server).post('/api/access/login').set('Host', 'localhost:3456').send({ token: createTokenSource(k.dir)() });
+      expect(login.status).toBe(200);
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      const deviceId = /^dispatch_access=v2\.([A-Za-z0-9_-]+)\./.exec(cookie)![1];
+      lan(k);
+      const ask = (id: string, auth?: string) => {
+        const r = request(server).post('/api/access/prove').set('Host', LAN_HOST);
+        return (auth ? r.set('Authorization', `Bearer ${auth}`) : r).send({ deviceId: id, nonce: NONCE });
+      };
+      const keys = [
+        k.daemon.services.keys.mint({ kind: 'thread', terminalId: 't1' }).key,
+        k.daemon.services.keys.mint({ kind: 'chat', startedBy: 'user' }).key,
+        k.daemon.services.keys.mint({ kind: 'plugin', pluginId: 'previews' }).key,
+      ];
+      for (const id of [deviceId, 'unknown-device-1']) {
+        const plain = await ask(id);
+        expect(plain.status, id).toBe(200);
+        expect(plain.body.proof).toMatch(/^[0-9a-f]{64}$/);
+        expect(plain.headers['set-cookie']).toBeUndefined();
+        for (const key of keys) {
+          const r = await ask(id, key);
+          expect(r.status, id).toBe(200);
+          expect(r.body).toEqual(plain.body);
+        }
+      }
+      // Another route still needs a credential from that computer.
+      expect((await request(server).get('/api/sessions').set('Host', LAN_HOST)).status).toBe(401);
+    });
+  }
+});
+
 describe('Cloudflare Access through the build (W1-C)', () => {
   const TEAM = 'acme.cloudflareaccess.com';
   const AUD = 'c'.repeat(64);

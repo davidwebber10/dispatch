@@ -15,7 +15,7 @@
 - Core imports need explicit `.js` extensions (ESM); the build and tests pass without them but the daemon will not start.
 - Run core tests from inside a Dispatch thread with `env -u DISPATCH_API -u DISPATCH_AUTH` in front, or about 93 MCP tests fail for an unrelated reason.
 - Test runs: run the affected test files while you work, then the full suite once at the end. Do not pipe a test run through `head` or `tail`; write the output to a file, then read the file. Never kill a process that you did not start.
-- Never build in the main checkout `/Users/davidwebber/Sites/dispatch` (the live daemon serves from it). All work happens in the worktree `/Users/davidwebber/Sites/dispatch-worktrees/release-4.22.0` (branch `release/4.22.0`).
+- Never build in the main checkout `~/Sites/dispatch` (the live daemon serves from it). All work happens in the worktree `~/Sites/dispatch-worktrees/release-4.22.0` (branch `release/4.22.0`).
 - Never start a second daemon against the real `~/.dispatch`. To run a daemon for a check, use a fake HOME and its own port.
 - Git: commit after each task. Never use `git stash`, `git reset --hard`, `git checkout -- .` or `git clean`. Never push. Never tag. Never run `dispatch release`.
 - UI: no emoji as icons; controls use Phosphor icons. Fixed-width icon buttons need `padding: 0`.

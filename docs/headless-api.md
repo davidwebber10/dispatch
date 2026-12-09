@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","access-prove-v1","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
 ```
 
 | Capability | Meaning |
@@ -53,6 +53,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `notify-v1` | The `notify` thread tool and `POST /api/terminals/:terminalId/notify` (section 14). |
 | `chat-client-id` | `POST /api/endless/send` takes `clientId`, and a second send with the same id inside 10 minutes starts no turn (section 14). |
 | `chat-after-page` | `GET /api/endless/messages` takes `after=<i>`: the rows after row i, oldest first, with `hasMoreAfter` (the newer page of a window that `around` opened). |
+| `access-prove-v1` | `POST /api/access/prove` (section 14): with no credential, the daemon proves that it knows a device's cookie, so a native app checks an address before it sends the cookie over plain http. |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 | `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
@@ -641,6 +642,40 @@ app) checks for each one before it uses its part. The app signs in like a phone 
 token or a pairing code on `POST /api/access/login`) and sends the device cookie it gets on every call.
 No route, event, log line or error holds the APNs key or a device token.
 
+### Check the address before the cookie (capability `access-prove-v1`)
+
+Over plain http (a LAN address) anyone on the path can see a cookie. So before the app sends its
+cookie to an address, it asks that address to prove that it knows the cookie, without the cookie.
+
+`POST /api/access/prove` `{"deviceId":"<the device id of the cookie>","nonce":"<64 lowercase hex characters>"}`
+
+- No credential: the route passes the access gate as `POST /api/access/login` does, under each profile,
+  with or without `Origin` (a web page's `Origin` must still be allowed, as on the sign-in route). It
+  reads no cookie and sets none. A key (a thread's, Chat's, a plugin's) is not looked at: it gets the
+  answer of a caller with nothing.
+- `nonce`: `^[0-9a-f]{64}$` (the app makes 32 new random bytes for each check). `deviceId`:
+  `^[A-Za-z0-9_-]{8,64}$`, the id part of the cookie `v2.<deviceId>.<mac>`. Else `400 {"error":"bad_request"}`.
+- `200 {"proof":"<64 lowercase hex characters>"}`, where
+  `proof = hex(HMAC-SHA256(key, UTF-8("dispatch-prove-v1|" + nonce + "|" + deviceId)))` and
+  `key = SHA-256(UTF-8(cookie value))`, the 32 raw bytes. The cookie value is the whole value of the
+  `dispatch_access` cookie (`v2.<deviceId>.<mac>`). The app computes the same from its own cookie and
+  compares in constant time; it sends the cookie only on a match.
+- A device id that is not in the device list (never made, revoked, or of a token before
+  `dispatch access rotate`) gets the same `200` shape, made with a random key of this daemon run. It
+  is stable for one run and does not verify, so the answer says nothing about which ids exist.
+- Limit: the rule of the sign-in route (10 requests a minute for each caller), with its own counters.
+  Each request counts. Then `429 {"error":"too_many_tries"}`.
+
+Worked example (the daemon's test and the app's test use it):
+
+| | |
+| --- | --- |
+| access token | `vector-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` |
+| `deviceId` | `iphone-vector-01` |
+| cookie value | `v2.iphone-vector-01.YgzFTxpAreVjrIqZ-yHLbHEwZwlCXqyTHErrG34eVM0` |
+| `nonce` | `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` |
+| `proof` | `8e02da6afa759815eda7d1137d1aa900b989052d1dec3a6a3c582232292302df` |
+
 ### The APNs key (owner)
 
 The owner pastes the key from the Apple developer account (Keys, Apple Push Notifications service) in
@@ -649,13 +684,16 @@ route answers it, and the file routes do not serve it.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /api/push/apns` | | `{"configured":false}`, or `{"configured":true,"keyId":"…","teamId":"…","bundleId":"…"}`. Never the key. |
+| `GET /api/push/apns` (owner-strict) | | `{"configured":false}`, or `{"configured":true,"keyId":"…","teamId":"…","bundleId":"…"}`. Never the key. |
 | `PUT /api/push/apns` (owner-strict) | `{"keyId":"ABC1234DEF","teamId":"TEAM123456","bundleId":"com.example.dispatch","key":"-----BEGIN PRIVATE KEY-----…"}` (`key`: the text of the `.p8` file) | `200 {"configured":true,"keyId","teamId","bundleId"}`. A refused key: `400 {"error":"bad_apns_key","message":"…"}`, with one of the messages `keyId must be 10 capital letters or digits.`, `teamId must be 10 capital letters or digits.`, `bundleId is not a valid bundle identifier.`, `key is not an APNs .p8 key (an EC P-256 private key in PEM text).` The message never repeats the input. |
 | `DELETE /api/push/apns` (owner-strict) | | `204`. |
 | `POST /api/push/apns/test` (owner-strict) | | One test notification ("Dispatch", "Test notification") to every registered iPhone, presence ignored, not to Web Push: `200 {"sent":1,"failed":[{"deviceId":"…","reason":"BadDeviceToken"}]}`. `reason` is Apple's reason, or `error` when the send did not reach Apple. No key saved: `409 {"error":"apns_not_configured"}`. |
 
 Owner-strict: a local call with no credential must look like the web page. The business profile
-refuses the six APNs routes (a hosted box has no signed-in devices).
+refuses the six APNs routes (a hosted box has no signed-in devices). This check is not a lock: a
+process on the Mac with no credential that sends an `Origin` header (or `Sec-Fetch-Site: same-origin`)
+passes it, as the web page does (rule SEC-05). So any program that runs as the owner on the Mac can
+read and replace the APNs key and report presence; a key (a thread's, Chat's, a plugin's) cannot.
 
 ### A device token
 
@@ -700,14 +738,25 @@ refuses the six APNs routes (a hosted box has no signed-in devices).
   SHA-256 hex. A payload over 4096 bytes gets a shorter body.
 - The senders: Chat replied (title `Chat`, the first 140 characters of the reply; a failed turn says
   `Chat stopped with an error`; a stopped turn sends nothing), a thread's notice (`notify`), a new Inbox
-  item (title `Inbox`, the item's title only, or `New item`), and the senders that existed before: the
-  thread bell, the usage warning, roles, plugins and share requests.
+  item (the body: the item's title only, or `New item`; the title: `<project> · <thread label>` for an item
+  of a thread, `Inbox` for an item of a plugin), and the senders that existed before: the thread bell, the
+  usage warning, roles, plugins and share requests.
+- An Inbox item that a thread key writes names the key's thread and project: the daemon sets its
+  `terminalId` and `sessionId` from the key, whatever the body says (a body that names another thread
+  also loses its `terminalLabel` and `sessionName`). A thread's Inbox notifications and its notices
+  share one budget: 6 in a rolling hour. A plugin has 12 Inbox notifications in a rolling hour.
 
 ### Presence
 
 `POST /api/push/presence` `{"deviceId":"…","foreground":true,"activeTerminalId":null,"view":"chat"}`.
 `view` is `"chat"` while Chat is on the screen; leave it out (or `null`) for any other view. Any other
 value answers `400`. The app sends the `deviceId` of its register answer.
+
+- Owner-strict. A caller with a device cookie reports for its own device: the daemon takes the id from
+  the cookie, and a body `deviceId` that differs is ignored (a signed-in browser's body id still counts
+  as the id of that browser's Web Push subscription, for the thread rule below). A caller with no
+  device cookie (the web page on the Mac, a browser that `tailscale serve` admits, a bearer token)
+  reports under the `deviceId` of its body.
 
 - An entry is good for 90 seconds, so a client sends it again inside that time.
 - While some device reported Chat in the foreground in the last 90 seconds, a Chat reply rings no
@@ -727,6 +776,15 @@ value answers `400`. The app sends the `deviceId` of its register answer.
 - The same `clientId` again inside 10 minutes (a daemon restart included) starts no turn and answers
   `200 {"ok":true,"duplicate":true}`.
 
+### The newer page of Chat (capability `chat-after-page`)
+
+`GET /api/endless/messages?after=<i>[&limit=<n>][&project=<id>]`: the rows with an index above `i`,
+oldest first. `limit`: 1 to 200, default 50. `project`: only the rows of that project.
+Answer: `{"messages":[…],"hasMore":<a row at or below i exists>,"hasMoreAfter":<more rows after this page>}`.
+A view that opened a window with `around=<i>` reads the newer pages with `after=` (the index of the
+last row it has) until `hasMoreAfter` is `false`. Without `after`, `around` or `before` the answer is
+the newest page.
+
 ### The `notify` thread tool
 
 A thread tells the owner one short thing: the tool `notify`, input `{"text":"…"}`. Its route:
@@ -736,17 +794,70 @@ A thread tells the owner one short thing: the tool `notify`, input `{"text":"…
   credential and no sign of the web page is refused.
 - The text: 1 to 500 characters after the daemon makes it one clean line (line breaks, control
   characters and direction marks become one space). Else `400 {"error":"bad_text","message":"text must be 1 to 500 characters."}`.
-- Limit: 6 notices for one thread in a rolling hour. The seventh answers
-  `429 {"error":"rate_limited","message":"This thread sent 6 notices in the last hour. That is the limit. Try again later."}`.
-  An unknown thread answers `404 {"error":"not_found","message":"thread not found"}`.
+- Limit: 6 for one thread in a rolling hour, its notices and its Inbox notifications together (one
+  counter). The seventh notice answers
+  `429 {"error":"rate_limited","message":"This thread sent 6 notices in the last hour. That is the limit. Try again later."}`,
+  and a seventh Inbox item is saved but rings nothing. A refused notice counts nothing.
+- The daemon-wide limit: 60 notifications in a rolling hour, notices and Inbox notifications of every
+  thread and plugin together. Over it a notice answers
+  `429 {"error":"rate_limited","message":"Dispatch sent 60 notifications in the last hour. That is the limit. Try again later."}`
+  and does not use a place of the thread's own limit. The limits are kept in memory: a restart starts
+  them again.
+- An unknown thread answers `404 {"error":"not_found","message":"thread not found"}`.
 - `200 {"ok":true}`: one notification, title `<project> · <thread label>` (the daemon sets it; a thread
   cannot), body the text, kind `notify`, group `thread:<terminalId>`; and one line in Chat's log, which
   starts no Chat turn. The tool's result text is `Sent.` or the refusal's message.
+- No APNs device and no Web Push subscription: `200 {"ok":true,"noDevice":true,"message":"No device is set up for notifications. The notice is in Chat's log."}`.
+  The notice is still in Chat's log and counts in the limit. The tool's result text is that message.
 
 ### The text switch
 
 `GET`/`PUT /api/settings/usage-limits` has `notificationText` (a boolean, default `true`). `PUT
 {"notificationText":false}` turns the text off: a Chat reply then says `Chat replied` and a notice
-says `Sent you a notice`. Each other notification keeps its text. Any value that is not a boolean
+says `Sent you a notice`, and a new Inbox item says `New item`. Each other notification keeps its text. Any value that is not a boolean
 answers `400 {"error":"notificationText must be a boolean"}`. With the text on, the text passes through
 Apple's push servers and the browser's push servers.
+
+The same route has two switches for browsers: `browserChatReplies` and `browserInboxItems` (booleans,
+default `true`). Off: Web Push subscriptions (a browser, the installed web app) get no Chat reply, or no
+new Inbox item. The iPhone app (APNs) still gets both, and thread bells and notices still reach every
+browser. Any value that is not a boolean answers `400 {"error":"browserChatReplies must be a boolean"}`
+(or `browserInboxItems`). The owner only: a key gets `403`.
+
+## 15. Accounts of Grok and Antigravity (4.22.0)
+
+Owner only (a key gets `403`). An account id `cli` is the CLI's own login on the computer.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/accounts` | | Every account of `claude`, `codex`, `grok` and `agy`, with `defaults` and `addable` (the providers that take a new account). An added Grok account has `signedIn`. An added Antigravity account has `signedIn` once a check answered (the check runs after the answer, at most one time in 30 seconds for an account). `threadCount`: the threads pinned to the account. No token. |
+| `POST /api/accounts/:provider` | `{"label":"…"}` | `201 {"id","label"}`: a new account folder, not signed in yet. Only a provider in `addable` (`codex`, `grok`, and `agy` except under privilege separation or the business profile); else `404 {"error":"unknown provider"}`. |
+| `PATCH /api/accounts/:provider/:id` | `{"label":"…"}` | The new account list. `404` for an unknown account. |
+| `PUT /api/accounts/:provider/default` | `{"id":"…"}` | The defaults. |
+| `DELETE /api/accounts/:provider/:id` | | `{unpinned, kept?}`: the threads pinned to it use the default at their next start. For Antigravity, `kept: {dir, count}` names the folder that keeps what its threads wrote in the account's home. |
+
+Grok sign-in: there is no route of its own. The client makes a shell thread with
+`config: {"signIn":"grok","accountId":"<id>"}` (`POST /api/sessions/:id/terminals`); it runs `grok login`
+with that account's environment, so the login lands in the account's folder. A Grok thread of the
+account starts with `GROK_AUTH_PATH` set to that account's `auth.json` and `GROK_HOME` set to a
+folder of the account (the CLI's own config, plugins, memory and sessions, without its login).
+
+Antigravity sign-in of an added account (the Google link and a code; strictly the owner's, even the read):
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /api/accounts/agy/:id/login` | | The sign-in session: `{id, status, url, error, createdAt, accountId}`; `url` is the Google link once `status` is `awaiting_code`. |
+| `POST /api/accounts/agy/:id/login/code` | `{"code":"…","id":"<session id>"}` (`id` optional) | The session. A session that does not wait for a code: `400 {"error":"This sign-in ended. Start it again."}`. |
+| `GET /api/accounts/agy/:id/login` | | `{"session": …}`, or `{"session": null}`. |
+| `DELETE /api/accounts/agy/:id/login` | | `204`. |
+
+The four answer `cli` with `400` (the CLI login signs in under Settings → Setup), an unknown id `404`,
+and `501` when this daemon cannot sign Antigravity accounts in.
+
+Usage: `GET /api/usage-limits/summary` (and the `usage-limits` event) has one entry for each account of
+each tool: `{provider, accountId, label, plan?, asOf, windows, groups?}`. `groups`
+(`[{name, window, usedPercent, resetsAt}]`) is for an Antigravity account with more than one model
+group. Grok has no usage figure. `POST /api/usage-limits/refresh` takes `{"harness":"<terminal type>"}`
+to read only that tool's accounts (an unknown one: `400 {"error":"unknown harness"}`).
+`GET /api/usage-limits?terminalId=<id>` answers `{provider, accountId, supported, snapshot, paused}`
+for that thread's account.

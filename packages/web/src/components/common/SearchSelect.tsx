@@ -13,7 +13,15 @@ export interface SearchSelectOption {
   meta?: string;
   /** The colour of `meta`. */
   metaTone?: 'normal' | 'warn' | 'danger';
+  /**
+   * A short form of `meta` for the closed control (a usage figure that must not be cut). It shows
+   * whole and the label truncates; `meta` is then the control's tooltip and its description.
+   */
+  triggerMeta?: string;
 }
+
+/** Text for screen readers only (the main app has no sr-only class). */
+const srOnly: React.CSSProperties = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
 
 export const META_COLOR = {
   normal: 'var(--color-text-secondary)',
@@ -66,8 +74,11 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
   const focusSearchRef = useRef(true);
   const typed = useRef({ text: '', at: 0 });
   const listId = useId();
+  const descId = useId();
 
   const current = options.find((o) => o.value === value);
+  // Final review W1 (4.22.0): the closed control shows the short form whole; the full text is the tooltip.
+  const short = current?.meta && current.triggerMeta ? current.triggerMeta : null;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
@@ -185,6 +196,7 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
   return (
     <>
       <button ref={triggerRef} id={id} type="button" role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-controls={listId} aria-label={ariaLabel}
+        title={short ? current?.meta : undefined} aria-describedby={short ? descId : undefined}
         disabled={disabled} onClick={() => (open ? setOpen(false) : show(!lg && !window.matchMedia?.('(pointer: coarse)').matches))}
         onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); show(); } }}
         style={{
@@ -192,13 +204,15 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
           fontSize: fontVar(lg ? 14 : 12.5), fontWeight: 500, cursor: disabled ? 'default' : 'pointer', textAlign: 'left',
           position: 'relative', display: 'flex', alignItems: 'center', opacity: disabled ? 0.5 : 1, ...style,
         }}>
-        {/* The name keeps at least 8 characters; a long meta shrinks first (review A9). */}
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: '8ch', color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
+        {/* The name keeps at least 8 characters; a long meta shrinks first (review A9). With a short form
+            the name truncates first, down to 6 characters; only then does the short form (final review W1). */}
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: short ? '6ch' : '8ch', color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
           {current?.label ?? (options.length ? placeholder : '—')}
         </span>
         {current?.meta && (
-          <span data-testid="trigger-meta" style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{current.meta}</span>
+          <span data-testid="trigger-meta" style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{short ?? current.meta}</span>
         )}
+        {short && <span id={descId} style={srOnly}>{`${current?.label}, ${current?.meta}`}</span>}
         <span aria-hidden="true" style={{ position: 'absolute', right: lg ? 13 : 10, top: lg ? 14 : 11, width: 7, height: 7, borderRight: '1.5px solid var(--color-text-secondary)', borderBottom: '1.5px solid var(--color-text-secondary)', transform: 'rotate(45deg)', pointerEvents: 'none' }} />
       </button>
 

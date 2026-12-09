@@ -1109,6 +1109,8 @@ async function notifyOwner(args: { text?: unknown }): Promise<string> {
     try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
     throw new Error(data?.message || data?.error || `POST ${url} -> ${res.status} ${res.statusText}`);
   }
+  // No device can get it (final review D2): the daemon's own sentence, not "Sent.".
+  try { const data = raw ? JSON.parse(raw) : null; if (data?.noDevice && typeof data.message === 'string') return data.message; } catch { /* a plain answer */ }
   return 'Sent.';
 }
 

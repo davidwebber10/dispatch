@@ -56,6 +56,7 @@ export async function checkForUpdateOnce(
   try {
     eligible = await loadEligibleReleases(git, { fetchImpl: opts?.fetchImpl, repo: opts?.repo });
   } catch (err) {
+    if (!db.open) return; // the daemon stopped while the check waited (final review D4)
     // The rule already logged the detail. Keep what is stored, but say that this check could not tell: Settings
     // must not read "up to date" when the check never saw GitHub or origin.
     let message = 'The update check failed.';
@@ -65,6 +66,9 @@ export async function checkForUpdateOnce(
     tellIfChanged();
     return;
   }
+  // The daemon stopped while the check waited for GitHub or git (final review D4): the database is closed,
+  // and this answer has no one to tell.
+  if (!db.open) return;
   appState.set(db, 'last_check_error', '');
 
   appState.set(db, 'last_checked_ts', new Date().toISOString());

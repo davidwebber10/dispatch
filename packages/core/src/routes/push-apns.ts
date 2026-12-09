@@ -1,8 +1,10 @@
 /**
  * `/api/push/apns` (design 6.1, the Contract of the 4.22.0 plan): the APNs key of the iPhone app.
  *
- * GET answers the key's ids, never the key. PUT and DELETE are owner-strict (D16): a local call with no
- * credential must look like the web page. No answer, log line or error holds the key.
+ * GET answers the key's ids, never the key. GET, PUT and DELETE are owner-strict (D16, security review S8):
+ * a key gets 403, and a call with no credential passes only with an `Origin` header or `Sec-Fetch-Site:
+ * same-origin` (SEC-05: a drift check, not a lock; a process on this computer that sets the header passes).
+ * No answer, log line or error holds the key.
  */
 import type { Request, Router } from 'express';
 import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
@@ -24,7 +26,7 @@ export function normalizeApnsToken(raw: unknown): string | null {
  * The signed-in device of the request: only an owner that the device cookie admitted. A bearer token, the
  * old shared cookie, a tailnet or local admission with no credential, and a key give null.
  */
-function cookieDeviceOf(req: Request): string | null {
+export function cookieDeviceOf(req: Request): string | null {
   try {
     const p = principalOf(req);
     return p.kind === 'owner' && p.via === 'cookie' && p.deviceId ? p.deviceId : null;
@@ -37,7 +39,8 @@ export function createApnsRouter(deps: { keys: ApnsKeyStore; push: PushService; 
   const { keys, push } = deps;
   const deviceOf = deps.deviceOf ?? cookieDeviceOf;
   const router = policyRouter();
-  router.get('/', (_req, res) => {
+  // Owner-strict as PUT and DELETE (security review S8): a key gets 403, and a local call with no credential must look like the web page.
+  router.get('/', ownerOnlyStrict, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(keys.info());
   });
