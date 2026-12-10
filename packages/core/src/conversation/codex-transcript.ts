@@ -26,7 +26,7 @@
  */
 
 import type { ConvItem } from './transcript.js';
-import { isHarnessContext, CONTEXT_NOTICE } from './task-notification.js';
+import { isHarnessContext, CONTEXT_NOTICE, taskNotificationSummary } from './task-notification.js';
 
 export function parseCodexRollout(text: string): ConvItem[] {
   const items: ConvItem[] = [];
@@ -77,6 +77,7 @@ function message(payload: Record<string, unknown>, ts?: string): ConvItem[] {
   const out: ConvItem[] = [];
   const texts: string[] = [];
   let context = false;
+  const notices: ConvItem[] = [];
   for (const raw of content) {
     if (!raw || typeof raw !== 'object') continue;
     const block = raw as Record<string, unknown>;
@@ -86,6 +87,10 @@ function message(payload: Record<string, unknown>, ts?: string): ConvItem[] {
       // Codex puts its own context in user-role items (<environment_context>, <user_instructions>, the
       // AGENTS.md injection, <turn_aborted>): never the person's message, so a muted line, not a bubble.
       if (t && role === 'user' && isHarnessContext(t)) { context = true; continue; }
+      // A subagent hand-back (<task-notification>, written by the daemon) is an event, not the
+      // person: the muted summary line the Claude path shows, in the message's place.
+      const summary = t && role === 'user' ? taskNotificationSummary(t) : undefined;
+      if (summary) { notices.push({ kind: 'notice', text: summary, ts }); continue; }
       if (t) texts.push(t);
     } else if (block.type === 'input_image') {
       const url = str(block.image_url) ?? str(block.url);
@@ -94,6 +99,7 @@ function message(payload: Record<string, unknown>, ts?: string): ConvItem[] {
   }
   // One item per turn, not one per block — a turn split across blocks is still one bubble.
   if (texts.length) out.unshift({ kind: role, text: texts.join('\n'), ts });
+  out.unshift(...notices);
   if (context) out.unshift({ kind: 'notice', text: CONTEXT_NOTICE, ts });
   return out;
 }

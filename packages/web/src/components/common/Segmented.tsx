@@ -4,8 +4,10 @@ import { fontVar } from '../../lib/fontSize';
 export interface SegmentedOption {
   value: string;
   label: string;
-  /** One short line that shows under the control while this option is picked. */
-  hint?: string;
+  /** One short line that shows under the control while this option is picked (text, or text with a mono value). */
+  hint?: React.ReactNode;
+  /** Shown, but not pickable (dimmed). Say why in the caller's own text. */
+  disabled?: boolean;
 }
 
 /**
@@ -32,9 +34,9 @@ export function Segmented({ value, options, onChange, ariaLabel, size, style }: 
         {options.map((o) => {
           const on = o.value === value;
           return (
-            <button key={o.value} type="button" role="radio" aria-checked={on} onClick={() => { if (!on) onChange(o.value); }}
+            <button key={o.value} type="button" role="radio" aria-checked={on} disabled={o.disabled} onClick={() => { if (!on && !o.disabled) onChange(o.value); }}
               style={{
-                flex: 1, minWidth: 0, height: lg ? 34 : 28, padding: '0 6px', border: 'none', cursor: 'pointer', borderRadius: 'var(--radius-sm)',
+                flex: 1, minWidth: 0, height: lg ? 34 : 28, padding: '0 6px', border: 'none', cursor: o.disabled ? 'not-allowed' : 'pointer', borderRadius: 'var(--radius-sm)', opacity: o.disabled ? 0.45 : 1,
                 fontSize: fontVar(lg ? 13.5 : 12.5), fontWeight: on ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                 background: on ? 'var(--color-elevated)' : 'transparent', color: on ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
                 boxShadow: on ? '0 1px 2px var(--color-shadow-strong)' : 'none',

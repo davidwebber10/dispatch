@@ -1644,3 +1644,71 @@ describe('opening a CLI tab on the desktop', () => {
     expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBeNull();
   });
 });
+
+// ---- 4.18: Talk on a CLI thread ----
+import { useVoice, loadVoice, resetVoiceForTest } from '../voice/store';
+import { voiceEngine } from '../voice/useVoiceSession';
+import { useViewing } from '../../stores/viewing';
+
+async function voiceReady() {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  vi.spyOn(voiceEngine, 'readStatus').mockResolvedValue(null);
+  for (const k of ['start', 'retarget', 'end'] as const) vi.spyOn(voiceEngine, k).mockImplementation((() => Promise.resolve()) as never);
+  await act(async () => { await loadVoice(); });
+}
+const cliThread = () => vi.spyOn(api, 'getTerminal').mockResolvedValue({ id: 't1', sessionId: 's1', type: 'claude-code', label: 'Release 4.18', workingDir: '/p/x', pid: 4242, status: 'working' } as any);
+
+test('a CLI thread on a phone has the Talk key before the mic; a tap starts voice for the thread', async () => {
+  isMobileMock.mockReturnValue(true);
+  await voiceReady();
+  cliThread();
+  const { factory } = makeSocketFactory();
+  render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
+  const talk = await screen.findByRole('button', { name: 'Talk' });
+  expect(talk.nextElementSibling).toBe(screen.getByRole('button', { name: 'Dictate' }));
+  fireEvent.click(talk);
+  expect(voiceEngine.start).toHaveBeenCalledWith({ kind: 'thread', id: 't1' });
+  resetVoiceForTest();
+});
+
+test('a shell terminal has no Talk key', async () => {
+  isMobileMock.mockReturnValue(true);
+  vi.spyOn(api, 'getTerminal').mockResolvedValue({ id: 't1', sessionId: 's1', type: 'shell', workingDir: '/p/x', pid: 1, status: 'working' } as any);
+  const { factory } = makeSocketFactory();
+  render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
+  await screen.findByRole('button', { name: 'Dictate' });
+  await act(async () => { await tick(); });
+  expect(screen.queryByRole('button', { name: 'Talk' })).toBeNull();
+});
+
+test('a session that talks to this CLI thread: the bar replaces the phone composer, and sits under the terminal on a desktop', async () => {
+  await voiceReady();
+  cliThread();
+  act(() => { useVoice.setState({ owner: 't1', state: 'listening', live: true, target: { kind: 'thread', id: 't1', label: 'Release 4.18' } }); });
+  isMobileMock.mockReturnValue(true);
+  const { factory } = makeSocketFactory();
+  const phone = render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
+  expect(await screen.findByTestId('voice-bar')).toBeInTheDocument();
+  expect(screen.getByTestId('voice-target')).toHaveTextContent('Talking to: Release 4.18');
+  expect(screen.queryByPlaceholderText('Message or /command')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  phone.unmount();
+  isMobileMock.mockReturnValue(false);
+  render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
+  const bar = await screen.findByTestId('voice-bar');
+  // Under the terminal, above the footer.
+  expect(screen.getByTestId('term-frame').compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(bar.compareDocumentPosition(screen.getByTestId('turn-footer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  resetVoiceForTest();
+});
+
+test('opening a CLI thread while a session is live elsewhere moves the session to it (DV-8)', async () => {
+  await voiceReady();
+  cliThread();
+  act(() => { useVoice.setState({ owner: 'chat', state: 'listening', live: true }); useViewing.getState().set('t1'); });
+  const { factory } = makeSocketFactory();
+  render(<TerminalTab terminalId="t1" socketFactory={factory as any} />);
+  await waitFor(() => expect(voiceEngine.retarget).toHaveBeenCalledWith({ kind: 'thread', id: 't1' }));
+  act(() => { useViewing.getState().set(null); });
+  resetVoiceForTest();
+});

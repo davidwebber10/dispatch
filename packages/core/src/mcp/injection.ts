@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishToAgent } from '../privsep/paths.js';
+import { OS_HARNESS_TOOL_TIMEOUT_MS } from '../os/os-servers.js';
 
 export interface McpServerSpec {
   name: string;
@@ -30,10 +31,31 @@ export interface McpServerSpec {
   bundled?: boolean;
   /** Set on a server the platform attaches itself (integrations/os-provider.ts, `servers` of its answer). */
   platform?: boolean;
+  /** Set on an integration's server: the integration's name. */
+  integration?: string;
+  /**
+   * Set on an integration served by the daemon's shared copy (integrations/shared-proxy.ts): the
+   * per-thread server to use instead when the thread has no key of its own. Null: leave the server out
+   * for such a thread (an OAuth row with no sign-in, which would open a browser tab).
+   */
+  sharedFallback?: McpServerSpec | null;
+}
+
+/** The servers of a thread that has no key: a shared integration becomes its per-thread fallback, or is left out. */
+export function unkeyedSpecs(specs: readonly McpServerSpec[]): McpServerSpec[] {
+  const out: McpServerSpec[] = [];
+  for (const s of specs) {
+    if (s.sharedFallback === undefined) out.push(s);
+    else if (s.sharedFallback) out.push(s.sharedFallback);
+  }
+  return out;
 }
 
 /** The variable that carries the key into a server; the Codex CLI view carries a key-file path. */
 export type AuthVar = 'DISPATCH_AUTH' | 'DISPATCH_AUTH_FILE';
+
+/** The longest developer_instructions put on a Codex CLI command line (argv is limited by the OS). */
+export const CODEX_CLI_INSTRUCTIONS_MAX = 192 * 1024;
 
 export function composeInjection(
   specs: McpServerSpec[],
@@ -63,7 +85,8 @@ export function composeInjection(
       // A reference, never the key itself, in the file that Claude reads.
       // A loopback HTTP entry when the key travels as a variable (not a key file): no process.
       if (s.http && s.authEnv && authVar === 'DISPATCH_AUTH') {
-        mcpServers[s.name] = { type: 'http', url: s.http.url, headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' } };
+        // A company-system server (hosted boxes only): Claude Code waits longer than the box's own wait for OS.
+        mcpServers[s.name] = { type: 'http', url: s.http.url, headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, ...(s.osSystem ? { timeout: OS_HARNESS_TOOL_TIMEOUT_MS } : {}) };
         codexArgs.push('-c', `mcp_servers.${s.name}.url=${JSON.stringify(s.http.url)}`);
         codexArgs.push('-c', `mcp_servers.${s.name}.bearer_token_env_var="DISPATCH_AUTH"`);
         // Codex Pretty: the thread config goes over a pipe, so it may carry the literal (as below).
@@ -110,8 +133,13 @@ export function composeInjection(
   }
 
   const note = opts.developerNote?.trim() ? opts.developerNote.trim() : null;
-  if (note) codexArgs.push('-c', `developer_instructions=${JSON.stringify(note)}`);
-
   const sysParts = [...opts.prompts.filter(Boolean), ...(note ? [note] : [])];
+  // The Codex CLI gets the same text as every other harness, as its developer instructions (it used to get
+  // only the note, so the peer prompt, skills and the memory block never reached a Codex terminal thread).
+  // It rides on the command line: past CODEX_CLI_INSTRUCTIONS_MAX, the first parts are dropped until it fits.
+  const codexParts = [...sysParts];
+  while (codexParts.length > 1 && codexParts.join('\n\n').length > CODEX_CLI_INSTRUCTIONS_MAX) codexParts.shift();
+  if (codexParts.length) codexArgs.push('-c', `developer_instructions=${JSON.stringify(codexParts.join('\n\n'))}`);
+
   return { claudeConfigPath, codexArgs, systemPrompt: sysParts.length ? sysParts.join('\n\n') : null, codexThreadConfig };
 }

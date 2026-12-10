@@ -77,6 +77,10 @@ describe('export names and paths', () => {
     expect(savedNote('exports/x.csv', EXPORT)).toBe('Saved to exports/x.csv (2 rows; columns: a, b). Read it with code; do not paste it into the reply.');
     expect(savedNote('exports/x.csv', { row_count: null, columns: [] })).toBe('Saved to exports/x.csv (row count unknown). Read it with code; do not paste it into the reply.');
     expect(savedNote('exports/x.csv', { row_count: 300, truncated: true, cap: 300, columns: ['a'] })).toContain('the export stopped at its cap of 300 rows');
+    // A file that is not a table: its size, and no rows or columns.
+    expect(savedNote('exports/quote.pdf', { kind: 'file' }, 3_355_443)).toBe('Saved to exports/quote.pdf (3.2 MB). It is a file, not a table: open it with a tool or with code that reads this kind of file.');
+    expect(savedNote('exports/a.png', { kind: 'file' }, 900)).toContain('(900 bytes)');
+    expect(savedNote('exports/a.png', { kind: 'file' })).toBe('Saved to exports/a.png. It is a file, not a table: open it with a tool or with code that reads this kind of file.');
   });
 });
 

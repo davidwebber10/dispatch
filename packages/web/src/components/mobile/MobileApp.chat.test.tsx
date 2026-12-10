@@ -107,4 +107,29 @@ describe('MobileApp Chat-paused banner', () => {
     await screen.findByTestId('chat-mode');
     await waitFor(() => expect(slider().style.transform).toBe('translateX(-0%)'));
   });
+
+  // Owner, 2026-11-28: "fix the gradient at the top". iOS 26 draws a soft dark scroll-edge band over
+  // the header unless a sticky or fixed element with an opaque fill sits at the top edge.
+  it('pins the app header as a sticky, opaque bar so iOS draws a solid edge, not its gradient', async () => {
+    render(<MobileApp />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    await screen.findByTestId('chat-mode');
+    const header = screen.getByTestId('phone-app-header');
+    expect(header).toContainElement(screen.getByTestId('chat-header-slot'));
+    expect(header.style.position).toBe('sticky');
+    expect(header.style.top).toBe('0px');
+    expect(header.style.background).toBe('var(--color-pane)');
+    expect(header.getAttribute('style')).toContain('safe-area-inset-top'); // jsdom drops env() from style.paddingTop
+    expect(header.getAttribute('style')).not.toMatch(/gradient|mask|backdrop|transparent/);
+  });
+
+  it('pins the desktop Chat toolbar the same way, with its hairline', () => {
+    render(<ChatMode />);
+    const bar = screen.getByTestId('chat-toolbar');
+    expect(bar.style.position).toBe('sticky');
+    expect(bar.style.top).toBe('0px');
+    expect(bar.style.background).toBe('var(--color-pane)');
+    expect(bar.style.borderBottom).toBe('1px solid var(--color-border)');
+    expect(bar.getAttribute('style')).not.toMatch(/gradient|mask|backdrop|transparent/);
+  });
 });

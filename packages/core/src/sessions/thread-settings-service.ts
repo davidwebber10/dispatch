@@ -4,11 +4,19 @@ import * as terminalsDb from '../db/terminals.js';
 import { PTYManager } from '../pty/manager.js';
 import { parseSlash, resolveEffortArg, resolveModelArg, catalogModelChoices, validateEffort } from '../providers/slash-commands.js';
 import { codexEffortsFor, codexDefaultEffortFor, CODEX_ALL_EFFORTS } from '../providers/codex-efforts.js';
+import { codexModelSource } from '../providers/codex-models.js';
 import { autoArchivePatch, DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
 import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
+import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
+
+/** `live` over `cached`, key by key; null when both are empty. */
+function withCached<T>(cached: Record<string, T>, live: Record<string, T> | null): Record<string, T> | null {
+  const out = { ...cached, ...(live ?? {}) };
+  return Object.keys(out).length ? out : null;
+}
 
 /** Build an Error carrying an HTTP `status` so a route can map it to a response code. */
 export function transportError(status: number, message: string): Error & { status: number } {
@@ -175,7 +183,8 @@ export class ThreadSettings {
   }
 
   /**
-   * Move a Claude Code or Codex thread to another account (2026-11-06): pin `config.accountId`
+   * Move a thread to another account (2026-11-06; Grok and Antigravity since 2026-12-08, the
+   * provider table says which types have accounts): pin `config.accountId`
    * and, when the thread is running, restart it so the new login's env applies. The spawn env is
    * the only place an account acts, so a stopped or queued thread just takes the new pin.
    * A Codex login's sessions live in its own folder, so a Codex thread that changes account
@@ -186,9 +195,8 @@ export class ThreadSettings {
   async switchAccount(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<terminalsDb.Terminal> {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw transportError(404, 'Terminal not found');
-    if (terminal.type !== 'claude-code' && terminal.type !== 'codex') {
-      throw transportError(409, 'Only a Claude Code or Codex thread runs on an account');
-    }
+    const provider = accountProviderOfType(terminal.type);
+    if (provider === null) throw transportError(409, 'This thread type has no accounts');
     if (typeof accountId !== 'string' || !accountId) throw transportError(400, 'accountId is required');
     if (this.accountDirectory && !this.accountDirectory.has(terminal.type, accountId)) throw transportError(404, 'Unknown account');
 
@@ -214,7 +222,7 @@ export class ThreadSettings {
 
     // Only `accountId` is written (the config read at the top is older than the awaits above).
     this.configStore.patch(terminalId, { accountId });
-    if (terminal.type === 'codex' && previous !== accountId && terminal.external_id) terminalsDb.updateExternalId(this.db, terminalId, null);
+    if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && previous !== accountId && terminal.external_id) terminalsDb.updateExternalId(this.db, terminalId, null);
 
     if (alive) {
       terminalsDb.updatePid(this.db, terminalId, null);
@@ -274,19 +282,24 @@ export class ThreadSettings {
     return next;
   }
 
-  /** The efforts each Codex model takes according to the running app-server, or null when none is running. */
+  /**
+   * The efforts each Codex model takes: the running app-server's answer, over the installed CLI's model cache
+   * (providers/codex-models.ts), so a model newer than the built-in table still gets its own list. null when neither
+   * has one.
+   */
   async codexModelEfforts(): Promise<Record<string, string[]> | null> {
-    return (await this.structuredManagerFor('codex')?.loadModelEfforts?.().catch(() => null)) ?? null;
+    const live = (await this.structuredManagerFor('codex')?.loadModelEfforts?.().catch(() => null)) ?? null;
+    return withCached(codexModelSource.efforts(), live);
   }
 
-  /** The effort each Codex model runs at by default, as the app-server reports it (call after codexModelEfforts), or null. */
+  /** The effort each Codex model runs at by default: the app-server's, over the model cache's (call after codexModelEfforts), or null. */
   codexModelDefaults(): Record<string, string> | null {
-    return this.structuredManagerFor('codex')?.modelDefaultEfforts?.() ?? null;
+    return withCached(codexModelSource.defaultEfforts(), this.structuredManagerFor('codex')?.modelDefaultEfforts?.() ?? null);
   }
 
-  /** The efforts a Codex model takes: the app-server's own list when it has answered, else the table. */
+  /** The efforts a Codex model takes: the app-server's own list when it has answered, else the model cache's, else the table. */
   private codexEffortsFor(model: string | null | undefined): readonly string[] {
-    return codexEffortsFor(model, this.structuredManagerFor('codex')?.modelEfforts?.() ?? null);
+    return codexEffortsFor(model, withCached(codexModelSource.efforts(), this.structuredManagerFor('codex')?.modelEfforts?.() ?? null));
   }
 
   /** The saved Codex effort, if the thread's model still takes it. */
@@ -315,14 +328,14 @@ export class ThreadSettings {
   private settingsTarget(terminalId: string, what: 'model' | 'effort') {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw transportError(404, 'Terminal not found');
-    if (!['claude-code', 'codex', 'grok', 'opencode'].includes(terminal.type)) throw transportError(409, `This thread has no ${what} to switch`);
+    if (!['claude-code', 'codex', 'grok', 'opencode', 'antigravity'].includes(terminal.type)) throw transportError(409, `This thread has no ${what} to switch`);
     let config: Record<string, any> = {};
     try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     if (config.agentType || (config.role && config.role !== 'coordinator')) throw transportError(409, 'An agent thread runs on its policy model');
     // A turn parked on a question (needs_input) is still a turn: the question is answered inside it, so the change waits like the chip does.
     if (terminal.status === 'working') throw transportError(409, `This thread is busy — change the ${what} when the turn ends`);
     if (terminal.status === 'needs_input') throw transportError(409, `This thread is busy, waiting for your answer — change the ${what} when the turn ends`);
-    const structured = config.transport === 'structured' || terminal.type === 'grok' || terminal.type === 'opencode';
+    const structured = config.transport === 'structured' || terminal.type === 'grok' || terminal.type === 'opencode' || terminal.type === 'antigravity';
     if (!structured && this.ptyManager.isAlive(terminalId)) throw transportError(409, `This thread runs in the CLI — use /${what} there`);
     return { terminal, config, structured, manager: this.structuredManagerFor(terminal.type) };
   }
@@ -390,7 +403,10 @@ export class ThreadSettings {
       const kept = typeof config.effort === 'string' && this.codexEffortsFor(model).includes(config.effort);
       if (!kept && model !== was) {
         if (typeof config.effort === 'string') clearedEffort = config.effort;
-        effortNow = codexDefaultEffortFor(model, manager?.modelDefaultEfforts?.() ?? null);
+        effortNow = codexDefaultEffortFor(model, withCached(codexModelSource.defaultEfforts(), manager?.modelDefaultEfforts?.() ?? null));
+        // A model that does not take the default named (a new one with its own levels) runs at its first level instead.
+        const levels = this.codexEffortsFor(model);
+        if (!levels.includes(effortNow)) effortNow = levels[0];
       }
     }
 

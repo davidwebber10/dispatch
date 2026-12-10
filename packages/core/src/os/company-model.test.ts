@@ -156,10 +156,10 @@ describe('GET /api/chats', () => {
     const Database = (await import('better-sqlite3')).default;
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE sessions (id TEXT, name TEXT, archived_at TEXT);
-      CREATE TABLE terminals (id TEXT, session_id TEXT, label TEXT, type TEXT, status TEXT, config TEXT, created_at TEXT, last_activity_at TEXT, archived_at TEXT);
+      CREATE TABLE terminals (id TEXT, session_id TEXT, label TEXT, type TEXT, status TEXT, config TEXT, created_at TEXT, last_activity_at TEXT, archived_at TEXT, origin TEXT);
       INSERT INTO sessions VALUES ('s', 'Chats', NULL);
-      INSERT INTO terminals VALUES ('a', 's', 'A', 'claude-code', 'idle', '{"transport":"structured","model":"claude-opus-5-5","modelSource":"company"}', '2026-11-12T00:00:00Z', NULL, NULL);
-      INSERT INTO terminals VALUES ('b', 's', 'B', 'claude-code', 'idle', '{"transport":"structured"}', '2026-11-11T00:00:00Z', NULL, NULL);`);
+      INSERT INTO terminals VALUES ('a', 's', 'A', 'claude-code', 'idle', '{"transport":"structured","model":"claude-opus-5-5","modelSource":"company"}', '2026-11-12T00:00:00Z', NULL, NULL, NULL);
+      INSERT INTO terminals VALUES ('b', 's', 'B', 'claude-code', 'idle', '{"transport":"structured"}', '2026-11-11T00:00:00Z', NULL, NULL, NULL);`);
     const chats = listChats(db);
     expect(chats.map((c) => [c.id, c.modelSource])).toEqual([['a', 'company'], ['b', null]]);
   });

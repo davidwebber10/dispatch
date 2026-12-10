@@ -27,8 +27,11 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
     // appended system prompt in a private file or as command-line text (claude-prompt-file.ts).
     void warmClaudeVersion().then(() => prunePromptFiles());
     // Prime the brokered-tool cache so the FIRST spawn after boot already has tools
-    // (getServerSpecs is sync, so it can only ever serve a cached answer).
-    void s.osConnections.refresh().then((r) => {
+    // (getServerSpecs is sync, so it can only ever serve a cached answer). Asked again after 1, 2, 4 …
+    // 32 s until the answer is settled (os-provider.ts startBootRefresh): on a hosted box, until the
+    // company login decision is in (daemon/build.ts osBootSettled), not at the next minute's poll.
+    void s.osConnections.startBootRefresh(s.osBootSettled).then(() => {
+      const r = s.osConnections.snapshot();
       if (s.osConnections.enabled) console.log(`OS tools: ${r.servers.length} server(s), reachable=${r.reachable}`);
     });
     // Then keep it current (the live profile among it, os/profile.ts) without waiting for a spawn.
@@ -84,6 +87,15 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
     // The messages that waited through the restart (W2-C). After the kickstart, so a thread that runs again takes its own.
     const flushed = flushOutboxAtBoot(outbox);
     if (flushed.delivered) console.log(`Delivered ${flushed.delivered} message(s) that waited in the outbox`);
+    // Memory layer 1: the words that threads wrote while this daemon was stopped. In the background,
+    // one thread at a time; a thread that settles meanwhile joins the same queue.
+    void s.memoryTurns.catchUp().catch((err) => console.warn('[memory] conversation catch-up failed:', err));
+    // The mirror of the harnesses' own memory (memory/providers). It asks git for each project's folder,
+    // so it runs after the start, not in it. Nothing while memory is off.
+    setTimeout(() => {
+      if (!db.open) return;
+      try { s.memory.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); }
+    }, 1000).unref();
   } finally {
     setTimeout(() => endless.endBoot(), 1000).unref();
   }

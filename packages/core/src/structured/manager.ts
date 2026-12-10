@@ -1,10 +1,11 @@
 // packages/core/src/structured/manager.ts
+import { viewerNameOf } from '../share/viewer-prefix.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as readline from 'readline';
 import { looksLikeQuestion } from '../status/question.js';
-import { broadKillDenial } from './broad-kill-guard.js';
+import { autonomousRule } from './shared/autonomous-rule.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { redactKeys } from '../auth/redact-keys.js';
 import { detectClaudeLimit, pauseLabel, type UsageLimit } from '../limits/detect.js';
@@ -18,9 +19,12 @@ import { blockedEvent, blockedResolvedEvent, approvalTitle, allowedOnceMessage, 
 import { boxLog } from '../os/box-log.js';
 import { logThreadModel } from './model-log.js';
 import { SENT_MARK } from '../conversation/task-notification.js';
+import { readSidechainEvents } from '../sessions/cc-sessions.js';
 import { isHostedBox } from '../os/hosted-mode.js';
-import { failedInitServers, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
-import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
+import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
+import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
+import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
+import { approvalAnswer, approvalForm, elicitationTool, formStructure, googleApprovalForm, googleServer, mcpServerPrefix, stableJson, type ApprovalForm } from './elicitation.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
 /**
@@ -28,6 +32,7 @@ import { StructuredEmitter, type AnyStructuredListener, type StructuredListener,
  * For an AskUserQuestion tool the `questions` array carries the prompt(s); for a
  * plain gated tool it's undefined and `input` holds the tool's arguments.
  */
+
 export interface PendingPermission {
   requestId: string;
   toolName: string;
@@ -36,6 +41,13 @@ export interface PendingPermission {
   questions?: any[];
   /** subagents-v1: the subagent that asks (its id: Claude the Agent call id, Codex the sub-thread id). Absent: the main agent. */
   agentId?: string;
+  /** An MCP server's approval form for this tool call (structured/elicitation.ts): the answer is the form's allow or deny value. */
+  elicitation?: ApprovalForm;
+  /**
+   * The form may be about two or more open calls of its server (input.calls lists them). Only the person
+   * answers it: never auto-answered, also not when the thread turns autonomous (owner decision 2026-12-07).
+   */
+  overlap?: true;
 }
 
 /**
@@ -48,8 +60,11 @@ export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } };
 
-/** Who actually sent a turn: the human directly, or the coordinator via its agency tools. */
-export type MessageSource = 'user' | 'coordinator';
+/** Who actually sent a turn: the human directly, the coordinator via its agency tools, or a shared viewer (share/pipeline.ts). */
+export type MessageSource = 'user' | 'coordinator' | 'viewer' | 'mcp';
+
+/** What the agent journal route knows of a thread and one subagent, for a harness that reads its history from disk. */
+export interface SubagentHistoryContext { externalId: string | null; workingDir: string | null; nativeId?: string }
 
 /** What an agent declared about how its turn ended, via the report_status tool. */
 export interface StatusDeclaration {
@@ -94,6 +109,8 @@ interface Session {
   /** Messages sent since the last turn that ended without an error. A resume that Claude refuses
    *  ("No conversation found") never answered them, so they are handed back to be sent again. */
   unanswered?: { content: string | ContentBlock[]; source?: MessageSource }[];
+  /** Messages written to stdin minus the results seen since (share review 2, H1). Never below 0. */
+  inFlight?: number;
   /**
    * name+input of the most recent can_use_tool request seen in the CURRENT turn, reset
    * after each `result` boundary. Lets the `result` handler tell a turn that ended because
@@ -103,6 +120,13 @@ interface Session {
    */
   lastToolUse?: { name: string; input: unknown };
   /**
+   * MCP tool calls in flight (tool_use id -> call), from the tool_use until its tool_result. A server's
+   * approval form names only the tool, so it is matched to these. `perm`: its can_use_tool waits for an
+   * answer, or was allowed (absent: none came, the CLI's own rules let it run); `allowed`: the person
+   * allowed it (its form is not asked again); `formAnswered`: a form already used that consent.
+   */
+  mcpOpen?: Map<string, { name: string; input: unknown; perm?: 'waiting' | 'granted'; allowed?: boolean; formAnswered?: boolean }>;
+  /**
    * The `source` of the turn most recently sent to this session, awaiting resolution to a
    * real transcript uuid once its `result` boundary fires (see the `result` handler below
    * and sessions/service.ts's 'message-source' listener). Set on every sendMessage call
@@ -110,6 +134,8 @@ interface Session {
    * against a stale value; consumed (cleared) at the next `result`.
    */
   pendingSource?: MessageSource;
+  /** The viewer's name of a pending `viewer` source (persisted with it). */
+  pendingViewerName?: string;
   /**
    * A turn is in flight: set by sendMessage (and by an unprompted assistant frame), cleared at
    * `result`. The CLI also starts turns ITSELF (a background sub-agent or task finishing wakes
@@ -165,6 +191,8 @@ interface Session {
   mcpWarned?: Set<string>;
   /** MCP servers already named in a "did not connect" notice (once per name per process). */
   mcpFailedNoted?: Set<string>;
+  /** When the CLI process was started (ms): the start of the window an MCP failure is measured in. */
+  spawnedAt?: number;
 }
 
 /**
@@ -228,6 +256,11 @@ export interface StructuredSpawnOpts {
   /** Codex only: the effort the owner picked earlier (config.effort), sent with each turn. Claude carries it in argv. */
   effort?: string;
   /**
+   * Codex only: the service tier this thread asks for on thread/start and thread/resume (Chat's fast mode:
+   * `priority`). Unset: the hosted-box rule of codex-fast.ts. A refused tier falls back to standard speed.
+   */
+  serviceTier?: string;
+  /**
    * Persona/system prompt for harnesses that inject it out-of-band rather than via argv, e.g.
    * Codex's `thread/start` `developerInstructions` param. Argv-based harnesses (Claude
    * `--append-system-prompt`, Grok `--rules`, OpenCode's config file) already receive the
@@ -258,6 +291,26 @@ export interface StructuredSpawnOpts {
    * config wins over an app-server `-c`, and thread/resume applies it. Ignored by other managers.
    */
   threadConfig?: Record<string, unknown>;
+  /**
+   * Codex only: start the thread with `ephemeral: true` (no rollout on disk, like Claude's
+   * `--no-session-persistence`). Used by Chat turns: every turn is a new thread. Such a thread
+   * cannot be resumed after an app-server crash; the turn then fails. Ignored by other managers.
+   */
+  ephemeral?: boolean;
+  /**
+   * Codex only, fail closed: the thread may have MCP tools from these servers ONLY. Before
+   * thread/start the manager reads the effective config (`config/read`) and turns every other
+   * configured server off (`mcp_servers.<name>.enabled = false`); after the start it lists the
+   * thread's servers (`mcpServerStatus/list`) and fails the start when any other server has a tool.
+   * A config that cannot be read also fails the start. Chat's report turns use it (SEC-07).
+   */
+  onlyMcpServers?: readonly string[];
+  /**
+   * Codex only: pin `approvalsReviewer: 'user'` on thread/start, so a config.toml `approvals_reviewer`
+   * (Codex's own auto-reviewer) can never answer a request in place of Dispatch. A thread with a
+   * toolPolicy is always pinned; this pins a thread with none (Chat's user turns). Ignored by other managers.
+   */
+  approvalsReviewer?: 'user';
   /**
    * The account the thread runs on (config.accountId, else the harness default). Only stamped on a
    * `system/auth_required` event, so the chat can name the signed-out account. Absent for Grok/OpenCode.
@@ -351,6 +404,11 @@ export interface IStructuredManager extends EventEmitter {
   answerPermission(terminalId: string, requestId: string, decision: PermissionDecision): boolean;
   setEscalate(terminalId: string, escalate: boolean): boolean;
   interrupt(terminalId: string): boolean;
+  /**
+   * One stream-json control request of the daemon's own (`mcp_status`, `mcp_call`), answered with the
+   * CLI's `control_response`. Claude Code only; other managers have none. Voice tools (4.17.0) use it.
+   */
+  controlRequest?(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any>;
   compact(terminalId: string): void;
   noteDeclaredStatus(terminalId: string, decl: StatusDeclaration): void;
   getPending(terminalId: string): PendingPermission | null;
@@ -411,14 +469,22 @@ export interface IStructuredManager extends EventEmitter {
   /** Codex: ask the app-server for them now (cached for a while). null when no app-server is running. */
   loadModelEfforts?(): Promise<Record<string, string[]> | null>;
   isAlive(terminalId: string): boolean;
+  /**
+   * subagents-v1: what this harness can do with its subagents (its adapter behind the one subagent
+   * interface). Absent: the harness reports no subagents.
+   */
+  readonly subagentSupport?: SubagentSupport;
   /** subagents-v1: the subagents of a live thread, oldest first; null when it has no live session. */
   listSubagents?(terminalId: string): SubagentInfo[] | null;
   /** subagents-v1: stop one subagent (Claude `stop_task`, Codex `turn/interrupt` of its sub-thread). */
   stopSubagent?(terminalId: string, agentId: string): Promise<StopAgentResult>;
   /** subagents-v1: stop every running subagent, and the main turn when it runs. */
   stopAllSubagents?(terminalId: string): Promise<{ stopped: string[]; unsupported: string[]; mainInterrupted: boolean }>;
-  /** subagents-v1: a subagent's history from the harness (Codex `thread/read` of its sub-thread), tagged with its id. */
-  readSubagentHistory?(terminalId: string, agentId: string): Promise<unknown[] | null>;
+  /**
+   * subagents-v1: a subagent's history from the harness, tagged with its id (Claude: its sidechain transcript,
+   * read from the thread's row, so also with no live session; Codex: `thread/read` of its sub-thread).
+   */
+  readSubagentHistory?(terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null>;
   /** subagents-v1: a request waits behind the one in front of the person (an answer must name its request id). */
   hasWaitingPermission?(terminalId: string): boolean;
   /**
@@ -507,6 +573,18 @@ function wakeActivity(toolName: string, input: unknown): string {
  * xterm/runner data path. Permissions are auto-allowed (parity with today).
  */
 export class ClaudeStructuredSessionManager extends StructuredEmitter implements IStructuredManager {
+  /** Share a thread live: a deny message for a tool a shared viewer's turn may not use, else null (share/service.ts canUseTool). */
+  viewerGate?: (terminalId: string, toolName: string, input: unknown) => string | null;
+  /**
+   * Share a thread live: the owner's message waits while a shared viewer's turn runs (share/service.ts
+   * holdStructuredInput). True = held; `send` delivers it later.
+   */
+  inputHold?: (terminalId: string, source: MessageSource | undefined, send: () => void) => boolean;
+  /**
+   * Share a thread live (review 2, H3): a daemon note to put before this message on the wire (never in the
+   * echo), or null. share/service.ts messageNote: the reminder after a shared viewer's turn.
+   */
+  inputNote?: (terminalId: string, source: MessageSource | undefined) => string | null;
   readonly repliesToQuestions = true;
   private sessions = new Map<string, Session>();
   /** Messages of a thread whose resume was refused, kept past the exit of its process (see takeUnanswered). */
@@ -539,8 +617,13 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     child.stdin.on('error', () => {}); // Fix 2: suppress EPIPE if child closes stdin while alive
 
     const counterScope = randomUUID(); // Claude result counters restart with each CLI invocation.
+    // A resumed CLI (`-r <session>`, also a fork) reports its whole session lifetime in its first
+    // result: the usage normalizer (analytics/normalize.ts) must take that frame as a baseline, so
+    // the frame carries a mark. A new conversation starts at zero and its first result is true.
+    const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
+    let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
-    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null };
+    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
     // subagents-v1: each state change of a subagent is one frame in the thread. The CLI wakes its main
     // agent by itself when a background agent ends; the release delay gives that turn time to start.
     session.subagents = new SubagentTracker('claude-code', {
@@ -612,6 +695,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // here (this membrane fires even when auto-allowing), so it's a reliable "last tool
         // called this turn" signal for the result-boundary wake check further down.
         if (typeof r?.tool_name === 'string') session.lastToolUse = { name: r.tool_name, input: r?.input };
+        if (typeof r?.tool_name === 'string' && r.tool_name.startsWith('mcp__') && typeof r?.tool_use_id === 'string') {
+          const open = session.mcpOpen?.get(r.tool_use_id);
+          (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting' });
+        }
         const questions = Array.isArray(r?.input?.questions) ? r.input.questions : undefined;
         // AskUserQuestion can't be auto-allowed — it needs a real `answers` map written back —
         // so it ALWAYS surfaces as pending, even on an otherwise-autonomous thread. (For an
@@ -620,12 +707,20 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // supervised membrane); otherwise it's auto-allowed.
         const isAsk = r?.tool_name === 'AskUserQuestion' || questions !== undefined;
         const toolName = typeof r?.tool_name === 'string' ? r.tool_name : '';
-        // Every thread first refuses a kill by name or pattern (see broad-kill-guard.ts), then
-        // applies its own policy, if any.
+        // Every thread first applies the autonomous rule (shared/autonomous-rule.ts: a kill by name or
+        // pattern is refused), then its own policy, if any. Chat's Codex user turns use the same rule.
+        const rule = isAsk ? null : autonomousRule(toolName, r?.input);
         const denied = isAsk
           ? null
-          : broadKillDenial(toolName, r?.input) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
-        if (denied && !denied.allow) {
+          : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
+        // A shared viewer's turn (share/tool-gate.ts): a tool outside the share's allowlist is denied first.
+        const viewerDeny = this.viewerGate?.(terminalId, toolName, r?.input) ?? null;
+        if (viewerDeny) {
+          this.write(terminalId, {
+            type: 'control_response',
+            response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'deny', message: viewerDeny } },
+          });
+        } else if (denied && !denied.allow) {
           // Policy deny: answer the CLI immediately with the instructive message — the model
           // sees it as the tool result and can redirect (spawn an agent) within the same turn.
           this.write(terminalId, {
@@ -634,6 +729,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           });
         } else if (!isAsk && session.allowOnce?.known && sameToolCall(session.allowOnce, { toolName, input: r?.input })) {
           // The ONE call the person allowed ("Allow this", see allowOnce()): answered by the daemon, once.
+          this.markAllowed(session, r?.tool_use_id, true);
           this.write(terminalId, {
             type: 'control_response',
             response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'allow', updatedInput: r?.input } },
@@ -663,12 +759,16 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           }
         } else {
           // Auto-allow tool permission requests — parity with --dangerously-skip-permissions.
+          this.markAllowed(session, r?.tool_use_id, false);
           this.write(terminalId, {
             type: 'control_response',
             response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'allow', updatedInput: event.request.input } },
           });
         }
       }
+      // An MCP server's elicitation (structured/elicitation.ts): the CLI waits for it like a can_use_tool.
+      if (event?.type === 'control_request' && event?.request?.subtype === 'elicitation') this.onElicitation(terminalId, session, event);
+      this.trackMcpCalls(session, event);
       // The CLI dropped the request it was blocked on. Claude Code 2.1.296 sends this on an
       // interrupt while a question is up, in the same millisecond as the interrupt's reply.
       if (event?.type === 'control_cancel_request' && session.pending && event.request_id === session.pending.requestId) {
@@ -690,7 +790,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         this.fire('busy', terminalId);
       }
       // Deliver the final frame before settle listeners close analytics or start another turn.
-      this.fire('event', terminalId, { ...event, telemetry: { counterScope } });
+      const firstResult = resumed && event?.type === 'result' && !resultSeen;
+      if (event?.type === 'result') resultSeen = true;
+      this.fire('event', terminalId, { ...event, telemetry: firstResult ? { counterScope, firstResult } : { counterScope } });
       // A signed-out or expired login: say so as a typed event right after the error frame, so the
       // chat shows a sign-in card instead of the raw error (auth/auth-failure.ts).
       const auth = authRequiredFrame(event, 'claude', session.accountId);
@@ -726,12 +828,29 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       }
       if (event?.type === 'result') {
         session.turnOpen = false;
+        session.inFlight = Math.max(0, (session.inFlight ?? 0) - 1);
         if (event.is_error !== true) session.unanswered = [];
         // Backstop: a CLI blocked on a request cannot end a turn, so a pending still set here is
         // stale. Cleared before the settle emits below, so the status sees it while the turn is open.
         // A background subagent's request is not: it outlives the main turn (subagents-v1).
-        if (session.pendingQueue?.length) session.pendingQueue = session.pendingQueue.filter((p) => p.agentId && session.subagents?.isRunning(p.agentId));
-        if (session.pending && !(session.pending.agentId && session.subagents?.isRunning(session.pending.agentId))) this.clearPending(terminalId, session);
+        const keep = (p: PendingPermission) => !!(p.agentId && session.subagents?.isRunning(p.agentId));
+        // Only the main turn's result ends its calls and forms (a subagent's result carries its parent id).
+        if (event?.parent_tool_use_id == null) {
+          // A call with no tool_result by now (an interrupt) is over, unless a running subagent owns it.
+          for (const id of [...(session.mcpOpen?.keys() ?? [])]) {
+            const owner = session.toolOwner?.get(id);
+            if (!(owner && session.subagents?.isRunning(owner))) session.mcpOpen?.delete(id);
+          }
+          // A server's form may come from a background call whose owner is not known: it is answered
+          // ("Don't allow") before its card goes, never left for the CLI to wait on.
+          for (const p of [...(session.pendingQueue ?? []), ...(session.pending ? [session.pending] : [])]) {
+            if (p.elicitation && !keep(p)) this.answerForm(terminalId, p.requestId, approvalAnswer(p.elicitation, false), `${p.toolName}: answered ${p.elicitation.deny} (its card was still open when the turn ended)`);
+          }
+        }
+        // A subagent's result never drops a form card: nothing would answer the form then.
+        const stays = (p: PendingPermission) => keep(p) || (!!p.elicitation && event?.parent_tool_use_id != null);
+        if (session.pendingQueue?.length) session.pendingQueue = session.pendingQueue.filter(stays);
+        if (session.pending && !stays(session.pending)) this.clearPending(terminalId, session);
         // A subagent that was not sent to the background ends with its call; one still running at the
         // main turn's end was cut off with it.
         session.subagents?.stopAll(undefined, (a) => a.background !== true && a.parentId === null && event.is_error === true);
@@ -787,8 +906,13 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         // the LAST thing the CLI writes for a turn) — so if it was sent with a source tag,
         // this is the earliest safe moment to resolve it to a real disk uuid (see
         // sessions/service.ts's 'message-source' listener, which does the disk read + persist).
-        if (session.pendingSource) this.fire('message-source', terminalId, session.pendingSource);
+        if (session.pendingSource) {
+          // The viewer's name rides only with a viewer's message (the event shape of every other source is unchanged).
+          if (session.pendingViewerName) this.fire('message-source', terminalId, session.pendingSource, session.pendingViewerName);
+          else this.fire('message-source', terminalId, session.pendingSource);
+        }
         session.pendingSource = undefined;
+        session.pendingViewerName = undefined;
       }
     });
 
@@ -843,6 +967,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
 
   // verified: persistent multi-turn over stdin on claude 2.1.195 — second user turn accepted and returned result on same process
   sendMessage(terminalId: string, content: string | ContentBlock[], source?: MessageSource): void {
+    if (this.inputHold?.(terminalId, source, () => this.sendMessage(terminalId, content, source))) return;
     // Wire shape: a plain string is sent as `content: <string>` (the CLI's simplest
     // accepted shape, byte-identical to before); a block array is sent verbatim as
     // `content: [...blocks]` so a real image block reaches the model — it SEES the
@@ -851,7 +976,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // only for the synthetic echo below (live UI) and, via `pendingSource`, for the durable
     // persist a caller does once this turn's `result` resolves it to a real uuid (see the
     // `result` handler above and sessions/service.ts's 'message-source' listener).
-    this.write(terminalId, { type: 'user', message: { role: 'user', content } });
+    let note: string | null = null;
+    try { note = this.inputNote?.(terminalId, source) ?? null; } catch { /* a note never blocks a send */ }
+    const wire: string | ContentBlock[] = !note ? content : typeof content === 'string' ? `${note}\n\n${content}` : [{ type: 'text', text: note }, ...content];
+    this.write(terminalId, { type: 'user', message: { role: 'user', content: wire } });
     // P0a: the CLI does NOT echo the user's turn back as an event, so buffer a
     // synthetic `user` event into the ring and emit it. Replay on ws reconnect then
     // restores the user's bubbles instead of leaving an assistant-only transcript.
@@ -859,16 +987,20 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // unchanged (so an image block re-renders inline via the chat's image parser).
     const echoContent: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     // SENT_MARK: a sent message, never classified as harness context (journal/recorder.ts).
-    const ev: { type: 'user'; message: { role: 'user'; content: ContentBlock[] }; meta?: { source: MessageSource }; [SENT_MARK]: true } =
+    const ev: { type: 'user'; message: { role: 'user'; content: ContentBlock[] }; meta?: { source: MessageSource; viewerName?: string }; [SENT_MARK]: true } =
       { type: 'user', message: { role: 'user', content: echoContent }, [SENT_MARK]: true };
-    if (source) ev.meta = { source };
+    // A shared viewer's message (share/pipeline.ts) carries the viewer's name for the bubble's label.
+    const viewerName = source === 'viewer' ? viewerNameOf(content) ?? undefined : undefined;
+    if (source) ev.meta = viewerName ? { source, viewerName } : { source };
     const s = this.sessions.get(terminalId);
     if (s) {
       (s.unanswered ??= []).push({ content, source });
+      if (s.child.stdin.writable) s.inFlight = (s.inFlight ?? 0) + 1;
       s.ring.push(ev, { quiet: true });
       // Always overwritten (even to undefined for an untagged send) so a stale tag from a
       // prior turn can never leak onto this one's `result` resolution.
       s.pendingSource = source;
+      s.pendingViewerName = viewerName;
     }
     this.fire('event', terminalId, ev);
     // Turn start: delivering a message kicks off work → the thread is busy.
@@ -897,6 +1029,16 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (s) s.declared = decl;
   }
 
+  /**
+   * The messages this thread's CLI holds that no `result` has answered yet (share a thread live, review 2, H1):
+   * a shared viewer's message goes in only at 0. A process that is gone holds none.
+   */
+  inFlight(terminalId: string): number {
+    const s = this.sessions.get(terminalId);
+    if (!s || s.exitCode !== undefined) return 0;
+    return s.inFlight ?? 0;
+  }
+
   /** The in-flight permission/question awaiting a human decision, or null. */
   getPending(terminalId: string): PendingPermission | null {
     return this.sessions.get(terminalId)?.pending ?? null;
@@ -920,16 +1062,168 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // been shown, and the caller built `updatedInput` from the one in front.
     if (requestId && s.pending.requestId !== requestId) return false;
     const rid = s.pending.requestId;
-    const response =
-      decision.behavior === 'allow'
+    const allowed = decision.behavior === 'allow';
+    if (allowed && !s.pending.questions && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
+    const response = s.pending.elicitation
+      ? approvalAnswer(s.pending.elicitation, allowed)
+      : allowed
         ? { behavior: 'allow', updatedInput: decision.updatedInput ?? s.pending.input }
         : { behavior: 'deny', message: decision.message ?? 'Denied' };
+    if (s.pending.elicitation) this.noteElicitation(terminalId, `${s.pending.toolName}: the person answered ${allowed ? s.pending.elicitation.allow : s.pending.elicitation.deny}`);
     this.write(terminalId, {
       type: 'control_response',
       response: { subtype: 'success', request_id: rid, response },
     });
     this.clearPending(terminalId, s);
     return true;
+  }
+
+  /**
+   * An MCP server's elicitation (structured/elicitation.ts). A tool approval form is answered by the
+   * thread's own rule for the tool call it is about: a policy refusal answers "deny"; a call the person
+   * allowed, a thread that runs tools without asking, or a smart-approvals thread (its classifier let the
+   * call run) answers "allow once"; a thread that asks first (escalate) shows it as a card. Never an
+   * "always" value.
+   *
+   * Which form is an approval: from a Google row or claude.ai Google connector (googleServer()), any form
+   * whose one field is a choice with "allow once" and a refusing value, whatever its wording; it is about
+   * the open call of that server. With two or more open calls of that server, the form is never answered
+   * by Dispatch: the person gets one card that lists them. From any other server, only one whose title
+   * asks to allow a named tool (#208). Any other form is declined at once, with a notice in the thread:
+   * Dispatch cannot fill it in, and an unanswered one holds the call forever. The log holds the form's
+   * structure, never its text.
+   */
+  private onElicitation(terminalId: string, session: Session, event: any): void {
+    const r = event.request ?? {};
+    const rid = event.request_id;
+    const server = typeof r.mcp_server_name === 'string' ? r.mcp_server_name : 'an MCP server';
+    const google = googleServer(r.mcp_server_name);
+    const prefix = mcpServerPrefix(r.mcp_server_name);
+    const form = google ? googleApprovalForm(r) : approvalForm(r);
+    const named = google ? null : elicitationTool(r);
+    this.noteElicitation(terminalId, `${server} sent a form: ${formStructure(r)}`);
+    if (!form || !prefix || (!google && !named)) {
+      this.answerForm(terminalId, rid, { action: 'decline' }, `${server}: declined (not a tool approval; Dispatch cannot fill it in)`);
+      // Not silent: the person sees in the thread why the call may fail. The model sees only the server's
+      // reply (for Google: "Action canceled. The user declined the confirmation request.").
+      this.postEvent(terminalId, {
+        type: 'system', subtype: 'dispatch_notice', level: 'warning',
+        message: `${server} asked a question that Dispatch cannot answer (${formStructure(r)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app, or tell the thread to use another tool.`,
+      });
+      return;
+    }
+    // The calls the form may be about: the open calls of that server (Google) or of the tool its title names
+    // (other servers). A call whose can_use_tool still waits has not run, so it cannot have sent the form.
+    const open = [...(session.mcpOpen ?? new Map()).entries()]
+      .filter(([, c]) => c.perm !== 'waiting' && (named ? c.name === named : c.name.startsWith(prefix)))
+      .map(([id, c]) => ({ id, call: c, input: c.input }));
+    const names = [...new Set(open.map((c) => c.call.name))];
+    const toolName = named ?? (names.length === 1 ? names[0] : `${prefix}*`);
+    if (!open.length) {
+      // The server name only: with no running call, a tool name could come only from the form's own text.
+      this.answerForm(terminalId, rid, approvalAnswer(form, false), `${server}: answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
+      return;
+    }
+    // The policy sees every call the form can be about, also one that runs with no can_use_tool. A shared
+    // viewer's turn (share/tool-gate.ts) refuses a tool outside the share's allowlist first, as can_use_tool does.
+    const viewerDeny = open.some((c) => this.viewerGate?.(terminalId, c.call.name, c.input));
+    const refusal = viewerDeny || open.map((c) => {
+      const rule = autonomousRule(c.call.name, c.input);
+      return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(c.call.name, c.input) : null);
+    }).find((v) => v && !v.allow);
+    if (refusal) {
+      this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${viewerDeny ? "a shared viewer's turn may not use this tool" : "the thread's policy refuses this tool"})`);
+      return;
+    }
+    // A Google form with two or more open calls of its server: the form does not say which call it is about,
+    // so Dispatch never answers it. The person sees every open call on one card and decides (owner decision
+    // 2026-12-07). In every thread, also one that runs tools without asking.
+    if (google && open.length > 1) {
+      const owners = new Set(open.map((c) => session.toolOwner?.get(c.id)));
+      const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
+      const pending: PendingPermission = { requestId: rid, toolName, input: { calls: open.map((c) => ({ tool: c.call.name, input: c.input })) }, elicitation: form, overlap: true, ...(agentId ? { agentId } : {}) };
+      this.noteElicitation(terminalId, `${toolName}: shown to the person (${open.length} calls of the server are open and the form does not say which one it is about)`);
+      this.surfaceForm(terminalId, session, pending);
+      return;
+    }
+    // One open call (Google), or the calls of the one tool the title names (other servers, #208). A call with no
+    // can_use_tool may wait its turn behind an allowed call (Claude Code runs a tool's write calls one after another).
+    const runningOf = (list: typeof open) => { const granted = list.filter((c) => c.call.perm === 'granted'); return granted.length ? granted : list; };
+    const calls = runningOf(open);
+    // Every call it can be about was allowed by the person: that consent covers one form, once.
+    const consentCalls = calls;
+    const unused = consentCalls.find((c) => c.call.allowed && !c.call.formAnswered);
+    const allowedByPerson = consentCalls.every((c) => c.call.allowed) && !!unused;
+    const allowedOnce = !!session.allowOnce?.known && consentCalls.every((c) => sameToolCall(session.allowOnce!, { toolName: c.call.name, input: c.input }));
+    if (allowedByPerson || allowedOnce) {
+      if (unused) unused.call.formAnswered = true;
+      // "Allow this" covers one use, as in the can_use_tool path.
+      else if (allowedOnce) void this.endAllowOnce(terminalId, session);
+      this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (the person allowed this call)`);
+      return;
+    }
+    // A thread that asks before a call shows the form. Smart approvals do not: the classifier already let
+    // this call run (a call it holds back comes to Dispatch as can_use_tool, and the person's yes covers it).
+    // A smart thread whose model has no auto mode (the fallback) asks, and so does an "Allow this" window.
+    const smartRuns = session.smart && !session.smartFallback;
+    if ((session.escalate && !smartRuns) || session.allowOnce) {
+      // A card must show the call it allows. Two different calls of the named tool (another server than
+      // Google, #208): no way to tell which one the form is about.
+      const distinct = new Set(calls.map((c) => stableJson({ name: c.call.name, input: c.input })));
+      if (distinct.size > 1) {
+        this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${calls.length} calls are running and the form does not say which one it is about)`);
+        return;
+      }
+      const owners = new Set(calls.map((c) => session.toolOwner?.get(c.id)));
+      const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
+      const pending: PendingPermission = { requestId: rid, toolName: calls[0].call.name, input: calls[0].input, elicitation: form, toolUseId: calls[0].id, ...(agentId ? { agentId } : {}) };
+      this.noteElicitation(terminalId, `${toolName}: shown to the person`);
+      this.surfaceForm(terminalId, session, pending);
+      return;
+    }
+    this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (the thread runs tools without asking)`);
+  }
+
+  /** Show a form's card, or queue it behind the card in front of the person. */
+  private surfaceForm(terminalId: string, session: Session, pending: PendingPermission): void {
+    if (pending.agentId) session.subagents?.update(pending.agentId, { state: 'needs_input' });
+    if (session.pending) (session.pendingQueue ??= []).push(pending);
+    else {
+      session.pending = pending;
+      this.fire('permission', terminalId, pending);
+    }
+  }
+
+  /** Answer a server's form and log the answer. */
+  private answerForm(terminalId: string, requestId: string, response: Record<string, unknown>, logText: string): void {
+    this.write(terminalId, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+    this.noteElicitation(terminalId, logText);
+  }
+
+  /** One daemon log line per approval form, with the time (the logs have no timestamps of their own). */
+  private noteElicitation(terminalId: string, text: string): void {
+    console.log(`[structured] ${new Date().toISOString()} thread ${terminalId}: approval form from an MCP server: ${text}`);
+  }
+
+  /** MCP calls in flight: added at their tool_use, removed at their tool_result. */
+  private trackMcpCalls(s: Session, event: any): void {
+    if (!Array.isArray(event?.message?.content)) return;
+    for (const b of event.message.content) {
+      if (event.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string' && b.name.startsWith('mcp__')) {
+        const had = s.mcpOpen?.get(b.id);
+        (s.mcpOpen ??= new Map()).set(b.id, { ...had, name: b.name, input: b.input });
+      } else if (event.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+        s.mcpOpen?.delete(b.tool_use_id);
+      }
+    }
+  }
+
+  /** This MCP call's can_use_tool was allowed (`byPerson`: by the person, so its server's form is answered the same). */
+  private markAllowed(s: Session, toolUseId: unknown, byPerson: boolean): void {
+    const c = typeof toolUseId === 'string' ? s.mcpOpen?.get(toolUseId) : undefined;
+    if (!c) return;
+    c.perm = 'granted';
+    if (byPerson) c.allowed = true;
   }
 
   /**
@@ -965,19 +1259,23 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (!s) return false;
     s.escalate = escalate;
     if (!escalate && s.pendingQueue?.length) {
-      for (const p of s.pendingQueue.filter((q) => !q.questions)) {
-        this.write(terminalId, { type: 'control_response', response: { subtype: 'success', request_id: p.requestId, response: { behavior: 'allow', updatedInput: p.input } } });
+      for (const p of s.pendingQueue.filter((q) => !q.questions && !q.overlap)) {
+        this.write(terminalId, { type: 'control_response', response: { subtype: 'success', request_id: p.requestId, response: p.elicitation ? approvalAnswer(p.elicitation, true) : { behavior: 'allow', updatedInput: p.input } } });
+        if (p.elicitation) this.noteElicitation(terminalId, `${p.toolName}: answered ${p.elicitation.allow} (the thread now runs tools without asking)`);
+        else this.markAllowed(s, p.toolUseId, false);
         if (p.agentId) s.subagents?.update(p.agentId, { state: 'working' });
       }
-      s.pendingQueue = s.pendingQueue.filter((q) => !!q.questions);
+      s.pendingQueue = s.pendingQueue.filter((q) => !!q.questions || !!q.overlap);
     }
-    if (!escalate && s.pending && !s.pending.questions) {
+    if (!escalate && s.pending && !s.pending.questions && !s.pending.overlap) {
       const rid = s.pending.requestId;
       const updatedInput = s.pending.input;
       this.write(terminalId, {
         type: 'control_response',
-        response: { subtype: 'success', request_id: rid, response: { behavior: 'allow', updatedInput } },
+        response: { subtype: 'success', request_id: rid, response: s.pending.elicitation ? approvalAnswer(s.pending.elicitation, true) : { behavior: 'allow', updatedInput } },
       });
+      if (s.pending.elicitation) this.noteElicitation(terminalId, `${s.pending.toolName}: answered ${s.pending.elicitation.allow} (the thread now runs tools without asking)`);
+      else this.markAllowed(s, s.pending.toolUseId, false);
       this.clearPending(terminalId, s);
     }
     return true;
@@ -1045,7 +1343,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (fresh.length === 0) return;
     for (const f of fresh) noted.add(f.name);
     const names = fresh.map((f) => (f.status === 'needs-auth' ? `${f.name} (needs sign-in)` : f.name)).join(', ');
-    boxLog('thread.mcp.failed', { thread: terminalId, harness: 'claude-code', servers: fresh.map((f) => f.name) }, 'warn');
+    const failures = mcpFailures(fresh, Date.now() - (session.spawnedAt ?? Date.now()), mcpStartupTimeoutMs());
+    boxLog('thread.mcp.failed', { thread: terminalId, harness: 'claude-code', servers: fresh.map((f) => f.name), failures }, 'warn');
+    // One machine-readable event per server, for a client that shows its own state (the OS Ask UI).
+    // It travels the same way as the notice: the live 'event' stream, the ring, and the journal.
+    for (const f of failures) this.postEvent(terminalId, { type: 'system', subtype: 'mcp_failed', event: 'thread.mcp.failed', harness: 'claude-code', ...f });
     this.postEvent(terminalId, {
       type: 'system', subtype: 'dispatch_notice', level: 'warning',
       message: `${fresh.length === 1 ? 'This tool server' : 'These tool servers'} did not connect: ${names}. The thread carries on without ${fresh.length === 1 ? 'it' : 'them'}. Fix or turn off the integration if you need ${fresh.length === 1 ? 'it' : 'them'}.`,
@@ -1147,16 +1449,23 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   /** `system/task_*` frames of a subagent (a `local_agent` task, or one whose tool_use_id is a known Agent call). */
   private observeTask(s: Session, e: any): void {
     const t = s.subagents!;
-    const callId = typeof e.tool_use_id === 'string' ? e.tool_use_id : (typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined);
+    const byCall = typeof e.tool_use_id === 'string' ? e.tool_use_id : undefined;
+    const byTask = typeof e.task_id === 'string' ? s.taskToAgent?.get(e.task_id) : undefined;
+    // SendMessage continues an agent (Claude Code 2.1.340, tests/fixtures/subagents/claude-subagent-sendmessage-resume.jsonl):
+    // its task_* frames keep the agent's task_id under the SendMessage call's tool_use_id. It is the agent it was,
+    // never a new one.
+    const callId = byCall && t.has(byCall) ? byCall : byTask && t.has(byTask) ? byTask : byCall ?? byTask;
     if (callId && t.has(callId)) t.touch(callId);
     switch (e.subtype) {
       case 'task_started': {
         if (!callId || (e.task_type && e.task_type !== 'local_agent' && !t.has(callId))) return;
         if (typeof e.task_id === 'string') s.taskToAgent?.set(e.task_id, callId);
+        const resumed = t.has(callId) && !t.isRunning(callId);
         t.ensure(callId, { title: str(e.description), kind: str(e.subagent_type), prompt: str(e.prompt), nativeId: str(e.task_id) });
         const a = t.get(callId)!;
         if (!a.nativeId && typeof e.task_id === 'string') a.nativeId = e.task_id;
         if (e.is_backgrounded === true) a.background = true;
+        if (resumed) t.update(callId, { state: 'working' }, { revive: true });
         return;
       }
       case 'task_progress': {
@@ -1223,8 +1532,27 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     return typeof r?.tool_use_id === 'string' ? s.toolOwner?.get(r.tool_use_id) : undefined;
   }
 
+  /**
+   * Claude Code's adapter behind the subagent interface. A stop is the CLI's `stop_task`. A message: the
+   * CLI takes no text of the person's into a subagent over stream-json, so the main agent passes it on
+   * with `SendMessage` to the agent's own id (the one its Agent result names), which also continues a
+   * finished agent. With no CLI id known yet, the agent cannot be named.
+   */
+  readonly subagentSupport: SubagentSupport = {
+    subagents: true,
+    stop: true,
+    message: 'via-parent',
+    relayMessage: (a, text) => (a.nativeId ? relayToSubagentText(a, `SendMessage (to: "${a.nativeId}")`, text) : null),
+  };
+
   listSubagents(terminalId: string): SubagentInfo[] | null {
     return this.sessions.get(terminalId)?.subagents?.list() ?? null;
+  }
+
+  /** A subagent's steps from its sidechain transcript (`<session>/subagents/agent-<id>.jsonl`), from the thread's row. */
+  async readSubagentHistory(_terminalId: string, agentId: string, ctx?: SubagentHistoryContext): Promise<unknown[] | null> {
+    if (!ctx?.externalId || !ctx.workingDir) return null;
+    return readSidechainEvents(ctx.workingDir, ctx.externalId, agentId, ctx.nativeId);
   }
 
   /** True while a request waits behind the one in front of the person (an answer must then name its request). */
@@ -1424,14 +1752,18 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     this.fire('event', terminalId, ev);
   }
 
+  controlRequest(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs?: number): Promise<any> {
+    return this.control(terminalId, request, what, timeoutMs);
+  }
+
   /** One of our own control requests, answered through `controls` (see the control_response branch in spawn()). */
-  private control(terminalId: string, request: Record<string, unknown>, what: string): Promise<any> {
+  private control(terminalId: string, request: Record<string, unknown>, what: string, timeoutMs = CONTROL_TIMEOUT_MS): Promise<any> {
     const s = this.sessions.get(terminalId);
     if (!s || s.exitCode !== undefined || !s.child.stdin.writable) return Promise.reject(new Error('This thread is not running'));
     const requestId = `ctl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     s.controls ??= new Map();
     const answer = new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, CONTROL_TIMEOUT_MS);
+      const timer = setTimeout(() => { s.controls?.delete(requestId); reject(new Error(`The CLI did not answer the ${what} in time. It may still take it: check the model and effort shown.`)); }, timeoutMs);
       s.controls!.set(requestId, { resolve, reject, timer });
     });
     this.write(terminalId, { type: 'control_request', request_id: requestId, request });

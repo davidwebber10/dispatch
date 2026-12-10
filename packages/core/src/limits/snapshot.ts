@@ -9,12 +9,19 @@ import { CLI_ACCOUNT_ID } from '../auth/accounts.js';
 export interface LimitWindow { usedPercent: number | null; resetsAt: number | null }
 /** Windows keyed by the provider's own limit type (`five_hour`, `seven_day`, `seven_day_overage_included`, ...). Unknown types are kept under their raw name. */
 export type LimitWindows = Record<string, LimitWindow>;
-/** Money and credit figures that ride with a snapshot: Claude's extra-usage spend, Codex's credit balance. */
+/**
+ * One model group of a provider that reports its limits by group (Antigravity, `agy usage --json`):
+ * its name, its own window name (`weekly`), the percent used (0 to 100) and its reset (ms, or null).
+ */
+export interface UsageGroup { name: string; window: string; usedPercent: number; resetsAt: number | null }
+/** Money and credit figures that ride with a snapshot: Claude's extra-usage spend, Codex's credit balance, Antigravity's model groups. */
 export interface ProviderExtras {
   /** Extra usage this month, in minor units of `currency` (cents): what is spent, and the monthly cap when there is one. */
   spend?: { usedMinor: number; limitMinor: number | null; currency: string };
   /** A prepaid credit balance (Codex), in the provider's own units. */
   creditBalance?: { balance: number; unlimited: boolean };
+  /** Each model group with its own figure (Antigravity); `seven_day` is the group with the most used. */
+  groups?: UsageGroup[];
 }
 export interface ProviderLimits extends ProviderExtras {
   account: string;
@@ -149,6 +156,7 @@ export class LimitSnapshots {
       // Extras carry forward until a report brings new ones (a stream event has none; the usage read has them).
       ...((extras?.spend ?? prior?.spend) ? { spend: extras?.spend ?? prior?.spend } : {}),
       ...((extras?.creditBalance ?? prior?.creditBalance) ? { creditBalance: extras?.creditBalance ?? prior?.creditBalance } : {}),
+      ...((extras?.groups ?? prior?.groups) ? { groups: extras?.groups ?? prior?.groups } : {}),
     };
     try { appState.set(this.db, KEY, JSON.stringify(this.byProvider)); } catch (err) { console.warn('[usage-limit] could not save the snapshot:', err); }
     this.historyByProvider[key] = addSamples(this.historyByProvider[key], account, windows, now);

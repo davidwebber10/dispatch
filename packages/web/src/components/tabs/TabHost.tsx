@@ -11,11 +11,14 @@ import { useTabs } from '../../stores/tabs';
 import { TransportToggle } from '../layout/TransportToggle';
 import { AlertBell } from '../layout/AlertBell';
 import { ApprovalsControl } from './chat/ApprovalsControl';
+import { ShareBar } from '../share/ShareBar';
+import { SharePromptCards } from '../share/SharePromptCards';
 import { usesOsLook } from '../../lib/hostContext';
 import { Slot } from '../../plugins/PluginView';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { isImage, isSvg } from '../../lib/fileType';
 import { Spinner } from '../common/Spinner';
+import { TalkKey } from '../voice/TalkKey';
 
 // The notes editor (Tiptap) and the file editor (CodeMirror) are a third of the app's code and
 // only needed once a note or a file is open, so they load then, not at launch (2026-11-05).
@@ -68,7 +71,12 @@ function AiThread({ tab }: { tab: Terminal }) {
       {structured ? <ChatView terminalId={tab.id} /> : (
         <>
           <CliPrettyHint tab={tab} reserveRight={hintReserve} />
+          {/* A viewer's message on its way (share, 2026-12-01): a CLI thread has no timeline, so the
+              cards stack right above the terminal. */}
+          <SharePromptCards terminalId={tab.id} stack />
           <TerminalTab terminalId={tab.id} footer={<CliStatusCard key={tab.id} tab={tab} />} />
+          {/* The share bar: under the terminal on the desktop, under the phone's composer (2026-12-01). */}
+          <ShareBar terminalId={tab.id} />
         </>
       )}
       {/* Desktop: the CLI⇄Pretty transport switch floats over the top-right (the only render
@@ -76,6 +84,8 @@ function AiThread({ tab }: { tab: Terminal }) {
       {!isMobile && (
         <div ref={floatingRef} data-testid="thread-floating-controls" style={{ position: 'absolute', top: 4, right: FLOATING_RIGHT, zIndex: 12, display: 'flex', gap: 6 }}>
           <Slot name="thread.header.actions" terminal={tab} floating />
+          {/* Talk (4.18): a CLI thread has no composer on a desktop, so its key is here. A Pretty thread has it in its composer. */}
+          {!structured && <TalkKey target={{ kind: 'thread', id: tab.id }} size={28} />}
           {/* The OS look puts the bell in the top bar, next to the theme switch (OsTopBarActions). */}
           {!usesOsLook() && <AlertBell terminalId={tab.id} floating />}
           <ApprovalsControl terminalId={tab.id} floating />

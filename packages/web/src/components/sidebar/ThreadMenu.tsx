@@ -9,35 +9,38 @@ import { useHint } from '../../stores/hint';
 import { useSecrets } from '../../stores/secrets';
 import { canReceiveAlerts, ensurePushEnrolled } from '../../lib/push';
 import { copyText } from '../../lib/clipboard';
-import { THREAD_TYPES } from '../../lib/harnesses';
+import { THREAD_TYPES, AGENT_TYPES } from '../../lib/harnesses';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { RenameThreadModal } from './RenameThreadModal';
 import { AutoArchiveModal } from './AutoArchiveModal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type Density } from './menuParts';
 import { AccountSwitchModal } from '../common/AccountSwitchModal';
+import { useAccounts, accountProviderOf } from '../../stores/accounts';
+import { NewThreadModal } from './NewThreadModal';
 import { Modal } from '../common/Modal';
 import { DetailsPane } from '../inspector/DetailsPane';
 import { WhyPanel } from '../inspector/WhyPanel';
+import { ShareThreadModal } from '../share/ShareThreadModal';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { pluginIcon } from '../../plugins/sdk';
 import {
-  PencilSimple, GitBranch, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
-  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple,
+  PencilSimple, GitBranch, ArrowsLeftRight, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
+  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork, EyeSlash,
 } from '@phosphor-icons/react';
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
 import { fontVar } from '../../lib/fontSize';
+import { ToolCallsRender, usePreloadToolCallsToggle } from '../tabs/chat/ToolCallsToggleLazy';
+import { featuresOf, isAgentType } from '../../lib/harnessFeatures';
 
-/** Harnesses whose CLI can fork a session (core providers' buildBranchCommand). OpenCode
- *  runs only over ACP, which has no fork, so it is left out. */
-const BRANCHABLE: string[] = ['claude-code', 'codex', 'grok'];
 
 export type ThreadMenuAt = { tab: Terminal; x: number; y: number };
 /** A plugin row the caller adds (the phone's thread header: plugins' right-column tabs). */
 export type ThreadMenuPluginRow = { key: string; label: string; icon: Icon; onPick: (tab: Terminal) => void; badge?: MenuBadge<InspectorTabCtx> };
 
-/** The thread types with a conversation to download (a shell has none). */
-const EXPORTABLE = ['claude-code', 'codex', 'grok', 'opencode'];
+// Every agent thread has a conversation to download, to hand off ("Hand off to", 2026-11-28) and to
+// share live (Pretty and CLI); a shell has none. What else a row needs is its harness's features
+// (lib/harnessFeatures.ts), never its name: Branch, Account, the Doppler token.
 
 /**
  * A thread row's options menu (the ⋯ button, right-click, long-press) and the dialogs it
@@ -63,8 +66,11 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const [autoArchiveTarget, setAutoArchiveTarget] = useState<Terminal | null>(null);
   const [detailsTarget, setDetailsTarget] = useState<Terminal | null>(null);
   const [accountTarget, setAccountTarget] = useState<Terminal | null>(null);
+  const [handoffTarget, setHandoffTarget] = useState<Terminal | null>(null);
   // The "Why is this thread in this state?" panel (W2-G).
   const [whyTarget, setWhyTarget] = useState<Terminal | null>(null);
+  // "Share…": a live link to this thread (share a thread live, spec 2026-12-01).
+  const [shareTarget, setShareTarget] = useState<Terminal | null>(null);
   const isMobile = useIsMobile();
   // Items plugins added (docs/superpowers/specs/2026-11-07-plugins-design.md, section 2.3).
   const pluginItems = useContributions('threadMenu');
@@ -73,6 +79,31 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   const menuOpen = !!at;
   // No secrets call where Doppler is hidden (lib/profile.ts): the business workspace has none.
   useEffect(() => { if (menuOpen && can('settings.secrets')) void useSecrets.getState().loadScope(); }, [menuOpen]);
+  // A Grok or Antigravity thread needs the account lists to know whether "Switch account…" applies.
+  const menuProvider = at ? accountProviderOf(at.tab.type) : null;
+  useEffect(() => { if (menuProvider === 'grok' || menuProvider === 'agy') void useAccounts.getState().load(); }, [menuProvider]);
+  // Off the record (memory spec 2026-11-17, 5.3): the thread saves nothing to memory, and its words stay
+  // out of conversation search. Read when the menu opens for an agent thread.
+  const [offRecord, setOffRecordState] = useState<{ id: string; on: boolean; logEvents: number } | null>(null);
+  // Going off the record erases what the log kept of the thread: asked first when there is something to erase.
+  const [offRecordConfirm, setOffRecordConfirm] = useState<{ tab: Terminal; events: number } | null>(null);
+  const memoryThread = at && can('memory') && AGENT_TYPES.includes(at.tab.type) ? at.tab.id : null;
+  useEffect(() => {
+    if (!memoryThread) return;
+    let live = true;
+    Promise.resolve().then(() => api.memoryThread(memoryThread)).then((r) => { if (live) setOffRecordState({ id: memoryThread, on: r.offRecord, logEvents: r.logEvents ?? 0 }); }).catch(() => {});
+    return () => { live = false; };
+  }, [memoryThread]);
+  function toggleOffRecord(tab: Terminal) {
+    const on = !(offRecord?.id === tab.id && offRecord.on);
+    const events = offRecord?.id === tab.id ? offRecord.logEvents : 0;
+    if (on && events > 0) { setOffRecordConfirm({ tab, events }); return; }
+    void setOffRecord(tab, on);
+  }
+  async function setOffRecord(tab: Terminal, on: boolean) {
+    try { await api.memorySetOffRecord(tab.id, on); setOffRecordState({ id: tab.id, on, logEvents: on ? 0 : (offRecord?.id === tab.id ? offRecord.logEvents : 0) }); }
+    catch { useHint.getState().show('Could not change "Off the record". Try again.'); }
+  }
 
   async function archive(tab: Terminal) {
     setArchiveTarget(null);
@@ -86,6 +117,12 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
       useTabs.getState().markLoading(t.id);
       onBranched(t);
     } catch { /* e.g. 422 if the thread hasn't started a session yet */ }
+  }
+
+  /** The handoff made its new thread (the dialog loaded the tabs already): show it, the way Branch does. */
+  async function handedOff(id: string) {
+    setHandoffTarget(null);
+    try { onBranched(await api.getTerminal(id)); } catch { /* the thread is in the list; nothing to open */ }
   }
 
   async function toggleAlerts(tab: Terminal) {
@@ -126,13 +163,23 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     } catch { useHint.getState().show('Could not change the Doppler token switch'); }
   }
 
+  usePreloadToolCallsToggle();
   const pick = (fn: (tab: Terminal) => void) => () => { if (!at) return; const t = at.tab; onClose(); fn(t); };
 
   const isThread = (t: Terminal) => THREAD_TYPES.includes(t.type);
-  const hasAccount = (t: Terminal) => t.type === 'claude-code' || t.type === 'codex';
+  // "Switch account…" reads the provider table (plan 2026-12-08). Claude Code and Codex keep it as
+  // before; a Grok or Antigravity thread shows it when the daemon sent that provider's list and the
+  // list holds an added account (an older daemon sends none; with only the CLI login there is no switch).
+  const accountsView = useAccounts((s) => s.view);
+  const hasAccount = (t: Terminal) => {
+    if (!featuresOf(t.type).accounts) return false;
+    const p = accountProviderOf(t.type);
+    if (p === 'claude' || p === 'codex') return true;
+    return !!p && (accountsView?.[p]?.length ?? 0) > 1;
+  };
   const secretsEnvOn = (t: Terminal) => (t.config as { secretsEnv?: boolean })?.secretsEnv === true;
-  // Every Codex Pretty thread shares one app-server process, so no per-thread environment reaches it.
-  const canTakeToken = (t: Terminal) => !(t.type === 'codex' && (t.config as { transport?: string })?.transport === 'structured');
+  // A harness whose Pretty threads share one process (Codex's app-server) has no per-thread environment there.
+  const canTakeToken = (t: Terminal) => !(featuresOf(t.type).sharedPrettyProcess && (t.config as { transport?: string })?.transport === 'structured');
   const alertsOn = (t: Terminal) => !!(t.config as { alertsEnabled?: boolean })?.alertsEnabled;
 
   const density: Density = isMobile ? 'sheet' : 'popover';
@@ -150,9 +197,10 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     // limit), Alerts (on/off at a glance, also from the Threads list, where no bell shows).
     const tiles: { key: string; Glyph: Icon; label: string; name: string; onClick: () => void; pressed?: boolean }[] = [
       { key: 'rename', Glyph: PencilSimple, label: 'Rename', name: t.type === 'file' ? 'Rename file' : 'Rename thread', onClick: pick(setRenameTarget) },
-      ...(BRANCHABLE.includes(t.type) && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
+      ...(featuresOf(t.type).branch && can('threads.git') ? [{ key: 'branch', Glyph: GitBranch, label: 'Branch', name: 'Branch thread', onClick: pick((x) => void branch(x)) }] : []),
+      ...(isAgentType(t.type) && can('threads.git') ? [{ key: 'handoff', Glyph: ArrowsLeftRight, label: 'Hand off', name: 'Hand off to…', onClick: pick(setHandoffTarget) }] : []),
       ...(hasAccount(t) ? [{ key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch account…', onClick: pick(setAccountTarget) }] : []),
-      ...(hasAccount(t) && canReceiveAlerts()
+      ...(isAgentType(t.type) && canReceiveAlerts()
         ? [{ key: 'alerts', Glyph: alertsOn(t) ? Bell : BellSlash, label: 'Alerts', name: alertsOn(t) ? 'Disable alerts' : 'Enable alerts', pressed: alertsOn(t), onClick: pick((x) => void toggleAlerts(x)) }]
         : []),
     ];
@@ -164,9 +212,14 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
     // Desktop shows Thread details in its right-hand panel; a phone has no panel.
     // Not in place: that menu is inside Thread details already (the right column, the phone's details sheet).
     const details = isMobile && isThread(t) && !inline;
-    const hasView = !!leadView || details;
+    // A Pretty thread's tool calls: shown or hidden for this thread (lib/toolCallsMode.ts).
+    const toolCalls = isThread(t) && (t.config as { transport?: string })?.transport === 'structured'
+      ? <ToolCallsRender key="tool-calls" threadId={t.id}>{(a) => <MenuRow z={z} id="thread-menu-hint-tool-calls" Glyph={a.Icon} label={a.label} hint={a.hint} onClick={() => { a.toggle(); if (!inline) onClose(); }} />}</ToolCallsRender>
+      : null;
+    const hasView = !!leadView || details || !!toolCalls;
     const caption = { ...captionBase, ...z.caption };
-    const tilesNode = <MenuTiles z={z} tiles={tiles} />;
+    // Up to five tiles in one row (Hand off made the fifth, 2026-11-28); fewer keep four columns.
+    const tilesNode = <MenuTiles z={z} tiles={tiles} columns={Math.min(5, Math.max(4, tiles.length))} />;
     const listNode = (
       <>
         {/* On a phone the caller's rows and Thread details are the first rows of the list, not a section
@@ -175,12 +228,14 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
           <>
             {leadView?.(onClose, z.row)}
             {details && row('details', Info, 'Thread details', pick(setDetailsTarget))}
+            {toolCalls}
           </>
         ) : (
           <div role="group" aria-label="View" style={{ display: 'flex', flexDirection: 'column' }}>
             <div aria-hidden style={caption}>View</div>
             {leadView?.(onClose, z.row)}
             {details && row('details', Info, 'Thread details', pick(setDetailsTarget))}
+            {toolCalls}
           </div>
         ))}
         {plugins.length > 0 && can('settings.plugins') && (
@@ -194,12 +249,24 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
             {/* No More fold (owner, 2026-11-13: "it should just show the options"). */}
             {rule}
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {EXPORTABLE.includes(t.type) && row('download', DownloadSimple, 'Download thread', pick((x) => void downloadThread(x)), 'The whole conversation as a Markdown file')}
+                {isAgentType(t.type) && can('share') && row('share', ShareNetwork, 'Share…', pick(setShareTarget), 'A live link someone else can watch')}
+                {isAgentType(t.type) && row('download', DownloadSimple, 'Download thread', pick((x) => void downloadThread(x)), 'The whole conversation as a Markdown file')}
                 {row('copy', Copy, 'Copy thread ID', pick((x) => void copyId(x)), 'Lets another thread read or message this one')}
                 {row('reload', ArrowClockwise, 'Reload thread', pick(reload), 'Reconnect to the thread')}
                 {row('reset', ArrowCounterClockwise, 'Reset status', pick((x) => void resetStatus(x)), 'Clear a stuck Working or Needs-you state')}
                 {row('why', Question, 'Why is this thread in this state?', pick(setWhyTarget), 'Explains the status and lists the last events')}
                 {row('auto-archive', Timer, 'Auto-archive…', pick(setAutoArchiveTarget), 'Archive the thread on its own after a set time')}
+                {offRecord?.id === t.id && (
+                  <button key="off-record" type="button" role="switch" aria-checked={offRecord.on} aria-label="Off the record"
+                    onClick={pick((x) => toggleOffRecord(x))} style={{ ...z.row, alignItems: 'flex-start' }}>
+                    <EyeSlash size={z.icon} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                      <span>Off the record</span>
+                      <span style={{ fontSize: fontVar(z.hint), color: 'var(--color-text-tertiary)' }}>This thread saves nothing to memory. Turning it on erases what memory kept of this thread.</span>
+                    </span>
+                    <span style={{ flexShrink: 0, fontSize: fontVar(z.hint), fontWeight: 600, color: offRecord.on ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}>{offRecord.on ? 'On' : 'Off'}</span>
+                  </button>
+                )}
                 {tokenOptIn && canTakeToken(t) && can('settings.secrets') && (
                   <button key="secrets-env" type="button" role="switch" aria-checked={secretsEnvOn(t)} aria-label="Doppler token in this thread's shell"
                     onClick={pick((x) => void toggleSecretsEnv(x))} style={{ ...z.row, alignItems: 'flex-start' }}>
@@ -255,6 +322,16 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
         onCancel={() => setArchiveTarget(null)}
       />
 
+      <ConfirmModal
+        open={!!offRecordConfirm}
+        title="Go off the record?"
+        message={offRecordConfirm ? `Memory kept ${offRecordConfirm.events} ${offRecordConfirm.events === 1 ? 'event' : 'events'} of “${offRecordConfirm.tab.label}”. Off the record erases what memory kept of this thread. You cannot undo this.` : ''}
+        confirmLabel="Erase and go off the record"
+        danger
+        onConfirm={() => { const c = offRecordConfirm; setOffRecordConfirm(null); if (c) void setOffRecord(c.tab, true); }}
+        onCancel={() => setOffRecordConfirm(null)}
+      />
+
       {renameTarget && (
         <RenameThreadModal terminalId={renameTarget.id} sessionId={renameTarget.sessionId} current={renameTarget.label} onClose={() => setRenameTarget(null)} />
       )}
@@ -270,6 +347,11 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
       {autoArchiveTarget && (
         <AutoArchiveModal tab={autoArchiveTarget} onClose={() => setAutoArchiveTarget(null)} />
       )}
+      {handoffTarget && (
+        // The New Thread dialog itself, in handoff mode (owner, 2026-11-28: pick the model, not only the harness).
+        <NewThreadModal sessionId={handoffTarget.sessionId} handoff={handoffTarget} onClose={() => setHandoffTarget(null)} onCreated={(id) => void handedOff(id)} />
+      )}
+      {shareTarget && <ShareThreadModal tab={shareTarget} onClose={() => setShareTarget(null)} />}
       {accountTarget && (
         <AccountSwitchModal tab={accountTarget} onClose={() => setAccountTarget(null)} />
       )}

@@ -83,6 +83,8 @@ export type UpdateCheckedEvent = { type: 'update:checked' };
 export type UpdateFailedEvent = { type: 'update:failed'; reason?: string };
 export type AnalyticsDirtyEvent = { type: 'analytics-dirty' };
 export type LedgerChangedEvent = { type: 'ledger:changed'; sessionId: string };
+/** Memory changed in one scope ('you' or 'project:<id>'): pages, notes or settings. */
+export type MemoryChangedEvent = { type: 'memory:changed'; scope: string };
 export type UsageLimitsEvent = {
   type: 'usage-limits';
   warnPercent: number;
@@ -97,8 +99,25 @@ export type UsageLimitsEvent = {
 // ── Chat (the endless conversation) ──────────────────────────────────────────
 export type EndlessMessageEvent = { type: 'endless:message'; message: ServerEventPayload };
 export type EndlessDeltaEvent = { type: 'endless:delta'; kind: string; text: string };
-export type EndlessSettingsEvent = { type: 'endless:settings'; model?: string | null; effort?: string | null; defaultModel?: string; accountId?: string | null };
+export type EndlessSettingsEvent = { type: 'endless:settings'; harness?: 'claude' | 'codex'; harnesses?: ('claude' | 'codex')[]; model?: string | null; effort?: string | null; defaultModel?: string; accountId?: string | null };
 export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: string };
+/** The accounts signed out for Chat, the whole list (endless/signed-out.ts SignedOutEntry). */
+export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unknown[] };
+
+// ── Chat voice mode ──────────────────────────────────────────────────────────
+/** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
+export type VoiceStateEvent = { type: 'voice:state'; id: string; state: string; reason?: string; error?: string };
+/** Voice sends (4.17.0): an item that the voice put on the owner's screen. It is also an Inbox item (`plugin:data`). */
+/** 4.18.0: the target of the open voice session (after a start and each retarget). */
+export type VoiceTargetEvent = { type: 'voice:target'; id: string; target: { kind: 'chat' | 'thread'; id: string; label: string } | null };
+export type VoiceSendEvent = { type: 'voice:send'; sessionId: string; item: { id: string; kind: string; title: string; url?: string; body?: string; fields?: { label: string; value: string }[]; at: number } };
+
+// ── Share a thread live (spec 2026-12-01) ───────────────────────────────────
+/**
+ * One of a thread's shares changed (created, viewers, pending prompts, host online, ended): refetch
+ * GET /api/terminals/:tid/share. A thread has at most one share per mode (owner decision 2026-12-01).
+ */
+export type ShareChangedEvent = { type: 'share:changed'; terminalId: string; mode: 'view' | 'interact' };
 
 // ── Plugins (the three that the app itself reads) ────────────────────────────
 export type PluginChangedEvent = { type: 'plugin:changed'; id: string; plugin?: ServerEventPayload | null };
@@ -125,8 +144,12 @@ export type KnownServerEvent =
   | AgentRunCreatedEvent | AgentRunUpdatedEvent | AgentRunStepEvent
   | AuthRequestEvent | AuthUpdatedEvent
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
-  | AnalyticsDirtyEvent | LedgerChangedEvent | UsageLimitsEvent
-  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent
+  | AnalyticsDirtyEvent | LedgerChangedEvent | MemoryChangedEvent | UsageLimitsEvent
+  | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
+  | VoiceStateEvent
+  | VoiceSendEvent
+  | ShareChangedEvent
+  | VoiceTargetEvent
   | PluginChangedEvent | PluginDataEvent | PluginUpdatesEvent;
 
 /**

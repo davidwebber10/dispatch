@@ -118,7 +118,8 @@ describe('wireLedger — both LedgerService instances broadcast ledger:changed',
     // One ledger: Chat (EndlessService) gets it, and mountApiRoutes mounts the one ledger router on it.
     expect(src.match(/const ledgerService = wireLedger\(db, sessionService, broadcaster\)/g)).toHaveLength(1);
     expect(src).toMatch(/ledger: ledgerService,/);
-    expect(src).toMatch(/pushService, ledgerService,/);
+    // The one ledger goes to mountApiRoutes (4.22.0 added apnsKeys and notifier before it in the same list).
+    expect(src).toMatch(/mountApiRoutes\(app, \{[^}]*\bledgerService,/);
     expect(fs.readFileSync(new URL('../../src/server.ts', import.meta.url), 'utf8')).not.toMatch(/new LedgerService\(/);
   });
 });

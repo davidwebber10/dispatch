@@ -1,12 +1,14 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
-import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise } from '@phosphor-icons/react';
+import { memo, useContext, useEffect, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
+import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRight, ArrowClockwise, Microphone } from '@phosphor-icons/react';
+import { voiceLineText } from '../../../voice/voiceText';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
 import { ClaudeLogin } from '../../../endless/ClaudeLogin';
 import { useDispatchName } from '../../../../stores/settings';
 import { InsightText } from '../../../InsightText';
 import type { LedgerChips } from '../../../../lib/ledgerRefs';
-import { useThreadDocs } from '../../../threadDocs';
+import { useThreadDocs } from '../../../threadDocsContext';
 import { Spinner } from '../../../common/Spinner';
 import { ToolCall, editDiffStat } from '../../ToolCall';
 import { useToolExpanded, useToolGroupExpanded, useThoughtExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -15,6 +17,11 @@ import { hostCopy } from '../../../../lib/hostCopy';
 import { rowKey } from './stableId';
 import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
+import { toolLook } from './toolLook';
+import { LookGroupHeader, LookStrip, groupFrameStyle } from './toolLookViews';
+import { useToolCallsView } from '../../../../lib/toolCallsMode';
+import { ShareNameRows, ViewerBubble, ViewerSender, humanMessageBox } from '../../../../share/ViewerBubble';
+import { useViewerColorByName } from '../../../share/useViewerColor';
 
 // The leaf rows are memoized (W1-F): renderTimeline builds new elements on every walk, and a walk
 // happens for each streamed delta. A row whose props are equal (the same text, the same item) is
@@ -28,6 +35,15 @@ import { askLook } from '../askLook';
  * output-file) is bookkeeping the reader has no use for.
  */
 export const TaskNotice = memo(function TaskNotice({ text }: { text: string }) {
+  // A look direction (toolLook.ts) marks a warning notice ("did not connect") as a warning, still quiet.
+  if (toolLook() !== 'current' && /did not connect|not reachable/i.test(text)) {
+    return (
+      <div data-testid="task-notice-warn" style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '4px 6px', minWidth: 0 }}>
+        <WarningCircle size={13} weight="bold" color="var(--color-status-amber)" style={{ flexShrink: 0, marginTop: 1 }} />
+        <span style={{ minWidth: 0, fontSize: fontVar(11.5), lineHeight: 1.45, color: 'var(--color-text-tertiary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={text}>{text}</span>
+      </div>
+    );
+  }
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '4px 6px', minWidth: 0 }}>
       <CheckCircle size={13} weight="bold" color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />
@@ -54,6 +70,8 @@ export function AssistantTurn({ children }: { children: React.ReactNode }) {
  * borders or background, so it stays quieter than a card.
  */
 export function MachineryBlock({ nodes, bare = false }: { nodes: React.ReactNode[]; bare?: boolean }) {
+  const look = toolLook();
+  if (look !== 'current') return <LookStrip look={look} nodes={nodes} bare={bare} />;
   return (
     // Full-bleed (David's call): the -20px margins cancel MessageScroller.Content's side
     // padding so row hover backgrounds run edge to edge; each row re-adds the 20px as its
@@ -102,16 +120,18 @@ export type ToolPair = { tool: ConvItem; result?: ConvItem };
  * groups within one settled parallel-tool turn would otherwise collide on the same
  * `group:<uuid>` key and share one expansion toggle. `toolId` is unique per tool_use.
  */
-export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile: (p: string) => void }) {
+export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile?: (p: string) => void }) {
   const firstId = uiKeyOf(pairs[0].tool);
   const running = pairs.some((p) => !p.result);
-  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined);
+  // Shown (lib/toolCallsMode.ts): an untouched group is open, settled or not.
+  const mode = useToolCallsView();
+  const [manualOpen, setManualOpen] = useToolGroupExpanded(firstId ? `group:${firstId}` : undefined, undefined, mode.epoch);
   const single = pairs.length === 1;
   // The reader opened a call of this run and never touched the group header: keep the run
   // open for good (stored as a manual expand below), or the open call closes when the run settles.
-  const memberOpen = !single && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool)) === true);
+  const memberOpen = !single && !mode.shown && manualOpen === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManualOpen(true); });
-  const expanded = single || (manualOpen === undefined ? running || memberOpen : manualOpen);
+  const expanded = single || (manualOpen === undefined ? mode.shown || running || memberOpen : manualOpen);
   const toolName = pairs[0].tool.toolName ?? 'tool';
   const lines = pairs.reduce((n, p) => n + (p.result?.text?.split('\n').length ?? 0), 0);
   // Aggregate edit stat across the run (the redesign's `+33 −9`): only shown when EVERY
@@ -121,6 +141,21 @@ export function ToolGroup({ pairs, onViewFile }: { pairs: ToolPair[]; onViewFile
     ? stats.reduce((a, s) => ({ add: a.add + s.add, del: a.del + s.del }), { add: 0, del: 0 })
     : null;
 
+  const look = toolLook();
+  if (look !== 'current') {
+    // A look direction (toolLook.ts): the same tree shape as below (header slot, then the calls).
+    const frame = groupFrameStyle(look);
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', ...(single ? {} : frame) }}>
+        {!single && <LookGroupHeader look={look} pairs={pairs} open={expanded} running={running} onClick={() => setManualOpen(!expanded)} />}
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: expanded && !single ? 4 : 0, gap: look === 'cards' && single ? 0 : 0 }}>
+          {expanded && pairs.map(({ tool: t, result }) => (
+            <ToolCall key={rowKey(t)} tool={t} result={result} onViewFile={onViewFile} />
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (expanded) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -146,6 +181,7 @@ function GroupHeader({ toolName, count, lines, diff, running, open, onClick }: {
       type="button"
       aria-expanded={open}
       onClick={onClick}
+      {...{ [TOGGLE_ATTR]: '' }}
       style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', height: 30, display: 'flex', gap: 10, alignItems: 'center' }}
       onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
@@ -175,11 +211,12 @@ export function ReconnectingState() {
   );
 }
 
-export function EmptyState({ model }: { model?: string }) {
+/** `text`: the line under the icon (the share viewer cannot send, so it says "No messages yet."). */
+export function EmptyState({ model, text = 'Send a message to start the conversation.' }: { model?: string; text?: string }) {
   return (
     <div style={{ color: 'var(--color-text-tertiary)', fontSize: fontVar(13.5), textAlign: 'center', padding: '48px 0' }}>
       <Sparkle size={28} weight="duotone" color="var(--color-accent)" style={{ marginBottom: 10 }} />
-      <div style={{ color: 'var(--color-text-secondary)' }}>Send a message to start the conversation.</div>
+      <div style={{ color: 'var(--color-text-secondary)' }}>{text}</div>
       {model && <div style={{ marginTop: 6, fontSize: fontVar(11.5), fontFamily: 'var(--font-mono)', color: 'var(--color-text-tertiary)' }}>{friendlyModelName(model) ?? model}</div>}
     </div>
   );
@@ -194,27 +231,45 @@ export function EmptyState({ model }: { model?: string }) {
 // `relayName` overrides the Dispatch name: a thread Chat started reads "via Chat".
 // `sendState` (W2-I): the bubble was added at Send, before the daemon's echo. 'sending' dims it;
 // 'failed' adds a "Not sent" line and, when the surface can send again, a Retry button.
-export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, renderText, sendState, onRetry }: { text: string; source?: 'user' | 'coordinator'; grouped?: boolean; relayName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void }) {
+// A shared viewer's prompt (`source === 'viewer'`, 2026-12-01) is another person's message: the
+// ViewerBubble (accent tint and border, the sender's name and initials dot in their pointer color),
+// also inside a run, since a run may mix the owner and viewers.
+// `voice` (4.18): the owner said it by voice. A small Voice mark under the bubble says so.
+export const UserBubble = memo(function UserBubble({ text, source, grouped = false, relayName, viewerName, renderText, sendState, onRetry, voice = false }: { text: string; source?: 'user' | 'coordinator' | 'viewer'; grouped?: boolean; relayName?: string; viewerName?: string; renderText?: (text: string) => ReactNode; sendState?: 'sending' | 'failed'; onRetry?: () => void; voice?: boolean }) {
   const dispatchName = useDispatchName();
+  const fromViewer = source === 'viewer';
+  // Not the owner's own words: the muted bubble and a label above it.
   const viaCoordinator = source === 'coordinator';
   const ask = askLook();
+  const viewerColor = useViewerColorByName(fromViewer ? viewerName : undefined);
+  // A shared thread: a name row on every message ("You" on my own), one box for every sender (ViewerBubble.tsx).
+  const nameRows = useContext(ShareNameRows);
+  const named = !!nameRows && !viaCoordinator;
+  if (fromViewer) {
+    return (
+      <div data-human-message="" style={humanMessageBox(grouped)}>
+        <ViewerBubble name={viewerName ?? 'A viewer'} color={viewerColor} compact={ask}>{renderText ? renderText(text) : text}</ViewerBubble>
+      </div>
+    );
+  }
   return (
-    <div style={{ alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
-      {/* Turn meta (redesign): a small mono label above the bubble instead of an anonymous
-          blob — YOU for the human, the relay attribution for a coordinator-sent turn. A
-          `grouped` bubble (back-to-back sends with no agent response between) omits the
-          label: one YOU covers the whole run. No timestamp yet: ConvItems carry no
-          wall-clock time, and a fabricated one would lie on every replayed/paged item. */}
-      {grouped ? null : viaCoordinator ? (
+    <div data-human-message="" style={named ? humanMessageBox(grouped) : { alignSelf: 'flex-end', maxWidth: '82%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, padding: grouped ? '0 0 4px' : '8px 0 4px' }}>
+      {named && <ViewerSender name="You" color={nameRows.youColor} />}
+      {/* Turn meta: the relay attribution above a coordinator-sent turn. The owner's own bubble
+          has no label (owner 2026-11-29: no "YOU" above their own messages); its accent colour
+          and right alignment already say whose it is. A `grouped` bubble (back-to-back sends with
+          no agent response between) omits the label: one covers the whole run. No timestamp yet:
+          ConvItems carry no wall-clock time, and a fabricated one would lie on every replayed item. */}
+      {grouped || !viaCoordinator ? null : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>
           <ArrowBendDownRight size={11} weight="bold" />
-          VIA {(relayName ?? dispatchName).toUpperCase()}
+          {`VIA ${(relayName ?? dispatchName).toUpperCase()}`}
         </div>
-      ) : (
-        <span style={{ font: `500 ${fontVar(9.5)} var(--font-mono)`, letterSpacing: '1.3px', color: 'var(--color-accent)' }}>YOU</span>
       )}
       <div
         data-testid="user-bubble"
+        // An accent-filled bubble needs its own selection colour (theme.css): the global one is accent-tinted.
+        className={viaCoordinator ? undefined : 'on-accent-select'}
         data-send-state={sendState}
         aria-busy={sendState === 'sending' || undefined}
         style={ask ? {
@@ -243,6 +298,11 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
       >
         {renderText ? renderText(text) : text}
       </div>
+      {voice && (
+        <span data-testid="thread-voice-mark" title="Sent by voice" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, font: `500 ${fontVar(11)} var(--font-sans)`, color: 'var(--color-text-tertiary)' }}>
+          <Microphone size={12} weight="bold" />Voice
+        </span>
+      )}
       {sendState === 'failed' && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, font: `500 ${fontVar(12)} var(--font-sans)`, color: 'var(--color-status-red)' }}>
           <WarningCircle size={14} weight="fill" />
@@ -259,6 +319,16 @@ export const UserBubble = memo(function UserBubble({ text, source, grouped = fal
           )}
         </div>
       )}
+    </div>
+  );
+});
+
+/** One line of a voice talk with the thread (4.18): small and muted, not a bubble. */
+export const VoiceLine = memo(function VoiceLine({ who, text, failed }: { who: 'owner' | 'voice' | 'tool'; text: string; failed?: boolean }) {
+  return (
+    <div data-testid="voice-line" style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '2px 6px', minWidth: 0, fontSize: fontVar(12), lineHeight: 1.45, color: failed ? 'var(--color-status-red)' : 'var(--color-text-tertiary)' }}>
+      <Microphone size={13} weight="bold" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden />
+      <span style={{ minWidth: 0, wordBreak: 'break-word' }}>{voiceLineText(who, text)}</span>
     </div>
   );
 });

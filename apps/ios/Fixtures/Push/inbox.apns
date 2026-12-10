@@ -1,0 +1,16 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Inbox",
+      "body": "Install the app on your iPhone"
+    },
+    "sound": "default",
+    "thread-id": "inbox",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "inbox",
+    "dropId": "d-install"
+  }
+}

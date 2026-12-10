@@ -1,12 +1,14 @@
 import { harnessCapabilities } from '../providers/capabilities.js';
 import type { Router } from 'express';
-import { policyRouter } from '../auth/route-policy.js';
+import { ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
+import { ownerOnlyStrictRead } from '../auth/owner-read-proof.js';
+import { AgyLogin } from '../auth/agy-login.js';
 import type Database from 'better-sqlite3';
 import * as appState from '../db/app-state.js';
 import type { SecretsService } from '../secrets/service.js';
 import { detectAllProviders, detectTailscale, type ProviderStatus } from '../setup/detect.js';
 import { claudeSignedIn } from '../auth/claude-login-sources.js';
-import { installProvider, isProviderName, type ShellRunner } from '../setup/install.js';
+import { installProgress, installProvider, isProviderName, type NativeInstaller, type ShellRunner } from '../setup/install.js';
 import { clientMessage } from '../http/client-message.js';
 
 const SETUP_KEY = 'setup_completed_at';
@@ -31,7 +33,16 @@ async function providersForApp(list: ProviderStatus[]): Promise<AppProviderStatu
   return list.map((p) => (p === claude ? { ...p, signedIn, machineSignedIn: p.signedIn } : p));
 }
 
-export function createSetupRouter(db: Database.Database, secrets: SecretsService, runInstall?: ShellRunner): Router {
+export interface SetupRouterDeps {
+  /** Test seam for the installs Dispatch does itself (setup/agy-install.ts). */
+  nativeInstall?: NativeInstaller;
+  agyLogin?: Pick<AgyLogin, 'start' | 'status' | 'submit' | 'cancel'>;
+  /** Called after an Antigravity sign-in finishes so cached `agy models` refreshes on the next ask. */
+  onAgyAuthChanged?: () => void;
+}
+
+export function createSetupRouter(db: Database.Database, secrets: SecretsService, runInstall?: ShellRunner, deps: SetupRouterDeps = {}): Router {
+  const agyLogin = deps.agyLogin ?? new AgyLogin();
   const router = policyRouter();
   router.get('/harnesses', (_req, res) => res.json(harnessCapabilities()));
 
@@ -54,21 +65,61 @@ export function createSetupRouter(db: Database.Database, secrets: SecretsService
   router.get('/tailscale', async (_req, res) => res.json(await detectTailscale(port())));
   router.post('/complete', (_req, res) => { appState.set(db, SETUP_KEY, new Date().toISOString()); res.json({ ok: true }); });
 
-  // POST /api/setup/install/:provider — run that CLI's own documented install one-liner,
-  // then re-detect. The provider name is validated against the known set BEFORE it is used
-  // to look up a constant command, so no request can influence what runs in the shell.
+  // POST /api/setup/install/:provider: install that CLI on this computer, then re-detect. The
+  // provider name is validated against the known set BEFORE it is used to look up what to run, so
+  // no request can influence it. Antigravity is not a shell command at all (setup/agy-install.ts).
   //
-  // This can take minutes (Grok ships a ~130MB binary), so the client shows progress and
-  // waits. Installing never signs the CLI in — the response carries the login command for
-  // the user to run in a real terminal, because those flows are interactive.
-  router.post('/install/:provider', async (req, res) => {
+  // This can take minutes (Grok ships a ~130MB binary). GET on the same path says what it is doing,
+  // so a screen can show progress and find the result again after a reload or a dropped request.
+  //
+  // OWNER ONLY, strictly: no thread, Chat or plugin key, and no credential-free script. Only the
+  // owner's credential or the Dispatch page may install software.
+  router.post('/install/:provider', ownerOnlyStrict, async (req, res) => {
     const name = String(req.params.provider);
     if (!isProviderName(name)) return res.status(400).json({ error: `Unknown provider: ${name}` });
     try {
-      res.json(await installProvider(name, runInstall));
+      res.json(await installProvider(name, runInstall, name === 'agy' ? deps.nativeInstall : undefined));
     } catch (err) {
       res.status(500).json({ error: clientMessage(err) });
     }
+  });
+
+  router.get('/install/:provider', ownerOnlyStrictRead, (req, res) => {
+    const name = String(req.params.provider);
+    if (!isProviderName(name)) return res.status(400).json({ error: `Unknown provider: ${name}` });
+    res.json(installProgress(name));
+  });
+
+  // Sign in from the app, for the CLIs that Dispatch can drive over pipes (auth/agy-login.ts).
+  // The answers carry a sign-in link, so even the read is strictly the owner's.
+  const inApp = (name: unknown) => name === 'agy';
+  const NO_FLOW = { error: 'This CLI has no sign-in inside the app.' };
+
+  router.get('/signin/:provider', ownerOnlyStrictRead, (req, res) => {
+    if (!inApp(req.params.provider)) return res.status(404).json(NO_FLOW);
+    res.json({ session: agyLogin.status() });
+  });
+
+  router.post('/signin/:provider', ownerOnlyStrict, async (req, res) => {
+    if (!inApp(req.params.provider)) return res.status(404).json(NO_FLOW);
+    try { res.json(await agyLogin.start()); } catch (err) { res.status(500).json({ error: clientMessage(err) }); }
+  });
+
+  router.post('/signin/:provider/code', ownerOnlyStrict, async (req, res) => {
+    if (!inApp(req.params.provider)) return res.status(404).json(NO_FLOW);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const id = typeof req.body?.id === 'string' && req.body.id ? req.body.id : undefined;
+    try {
+      const s = await agyLogin.submit(code, id);
+      deps.onAgyAuthChanged?.();
+      res.json(s);
+    } catch (err) { res.status(400).json({ error: (err as Error).message }); }
+  });
+
+  router.delete('/signin/:provider', ownerOnlyStrict, (req, res) => {
+    if (!inApp(req.params.provider)) return res.status(404).json(NO_FLOW);
+    agyLogin.cancel();
+    res.status(204).end();
   });
 
   return router;

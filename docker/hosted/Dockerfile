@@ -48,6 +48,13 @@ RUN NODE_ENV=development pnpm install --frozen-lockfile \
 # The harness policy files as installed: the Claude Code ones get the POLYWOOD spinner words, read from
 # the web client's word-set file (packages/core/src/os/hosted-claude-policy.ts). Fails when the set is missing.
 RUN node packages/core/dist/os/hosted-claude-policy-cli.js docker/hosted/policy /out/policy
+# The workload program (docker/hosted/workload-exec.c): every workload starts through its seccomp filter
+# (no ptrace, process_vm_readv/writev or pidfd_getfd between workloads of the agent user).
+# It also preloads dispatch-nodump.so (docker/hosted/workload-nodump.c) into every workload program, which
+# makes the process non-dumpable (no other workload opens its /proc/<pid>/mem, environ or fd/) and keeps
+# the thread key out of every program that would start dumpable (docker/hosted/workload-keys.h).
+RUN mkdir -p /out/libexec && cc -O2 -Wall -Werror -o /out/libexec/dispatch-workload docker/hosted/workload-exec.c \
+    && cc -O2 -Wall -Werror -shared -fPIC -o /out/libexec/dispatch-nodump.so docker/hosted/workload-nodump.c
 # The daemon runs from dist: the core sources, tests and stand-in harness programs are not shipped (the
 # proof mounts its stand-in from the repository). The web sources stay: the daemon reads the spinner word
 # set from packages/web/src/lib/spinnerWords.ts (settings/word-sets.ts).
@@ -90,7 +97,12 @@ RUN cd /out/agent-clis/node_modules && rm -rf opencode-linux-*-musl \
     && ./.bin/opencode --version
 # Every user may read the CLIs and enter their folders. Set HERE, not after the copy into the runtime: a
 # `chmod -R` there wrote a second full copy of the CLIs into a new layer (about 400 MB more to pull).
-RUN chmod -R a+rX /out/agent-clis /out/claude
+# Codex's own programs are statically linked, so the non-dumpable library (workload-nodump.c) cannot load
+# into them. Execute-only (0711): the kernel starts a program its user cannot read as non-dumpable, so no
+# other workload reads its environment (the thread's key) or writes into its memory. They never read
+# themselves. (workload-keys.h keeps the key out of any OTHER static program a thread runs.)
+RUN chmod -R a+rX /out/agent-clis /out/claude \
+    && find /out/agent-clis/node_modules/@openai -path '*/vendor/*' -type f -perm -u+x -exec chmod 0711 {} +
 
 # ── pytools: the Python document libraries, each file checked against its pinned hash ───────────────
 # The same base as the runtime, so the same Python (3.13). pip and the compilers stay in this stage: the
@@ -169,6 +181,8 @@ ENV SHELL=/bin/bash \
 # /app: root-owned and read-only to the runtime user. A thread must not be able to change the daemon
 # it runs under.
 COPY --from=build --chown=root:root /app /app
+COPY --from=build --chown=root:root --chmod=0755 /out/libexec/dispatch-workload /usr/local/libexec/dispatch-workload
+COPY --from=build --chown=root:root --chmod=0644 /out/libexec/dispatch-nodump.so /usr/local/libexec/dispatch-nodump.so
 
 # The agent CLIs, root-owned, outside $HOME ($HOME is the EFS mount in production and would shadow them).
 # Claude Code keeps the layout its own installer makes (versions/<v> and a link in .local/bin).
@@ -195,11 +209,16 @@ COPY --from=build --chown=root:root /out/policy/ /opt/dispatch/policy/
 # (packages/core/src/os/hosted-mcp-policy.ts); nobody else can write it. A missing target is no policy.
 # The forced Claude login (`forceLoginMethod`) is a drop-in there too, baked in below and written again
 # by the entrypoint; the daemon lifts it only for a company-billed person (packages/core/src/os/login-policy.ts).
+# .claude/skills: Claude Code's MANAGED skills folder, a link to a root-owned folder on the run volume. The
+# daemon (root, with privilege separation) writes the platform's connection skills there
+# (packages/core/src/os/os-skills.ts); the agent user can read them and cannot change them.
 RUN install -d -m 755 /etc/claude-code /etc/codex \
     && install -m 644 /opt/dispatch/policy/claude-managed-settings.json /etc/claude-code/managed-settings.json \
     && install -m 644 /opt/dispatch/policy/codex-requirements.toml /etc/codex/requirements.toml \
     && install -m 644 /opt/dispatch/policy/codex-config.toml /etc/codex/config.toml \
     && ln -s /run/dispatch/claude-policy /etc/claude-code/managed-settings.d \
+    && install -d -m 755 /etc/claude-code/.claude \
+    && ln -s /run/dispatch/claude-skills /etc/claude-code/.claude/skills \
     && chmod -R a-w /opt/dispatch/policy
 
 COPY --chown=root:root docker/hosted/entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -212,6 +231,12 @@ RUN chmod 755 /usr/local/bin/entrypoint.sh
 RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && test -z "$(find / -xdev -type f -perm /6000 2>/dev/null)"
 
+# No exec window (docs/hosted-privilege-separation.md, section 6): the system loader is 0711, so the kernel
+# starts every dynamically linked program non-dumpable at exec (docker/hosted/exec-window.sh, which also
+# checks it as the agent user). runtime-dev runs it again after its packages.
+COPY --chown=root:root --chmod=0755 docker/hosted/exec-window.sh /usr/local/libexec/dispatch-exec-window
+RUN /usr/local/libexec/dispatch-exec-window
+
 # ── Privilege separation (docs/hosted-privilege-separation.md) ───────────────────
 #   /var/lib/dispatch          root, 0700: the lock. The volume for the daemon's state is mounted at
 #                              /var/lib/dispatch/state; no other user can walk through the parent.
@@ -220,7 +245,7 @@ RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
 # /run/dispatch is declared a volume so that a platform volume mounted there (a read-only root file
 # system) takes these folders' owner and mode.
 RUN install -d -o root -g root -m 0700 /var/lib/dispatch /var/lib/dispatch/state \
-    && install -d -o root -g root -m 0755 /run/dispatch /run/dispatch/agent /run/dispatch/claude-policy \
+    && install -d -o root -g root -m 0755 /run/dispatch /run/dispatch/agent /run/dispatch/claude-policy /run/dispatch/claude-skills \
     && install -d -o root -g root -m 0700 /run/dispatch/private \
     && install -m 644 /opt/dispatch/policy/claude-login-dropin.json /run/dispatch/claude-policy/10-dispatch-login.json
 VOLUME ["/run/dispatch"]
@@ -271,6 +296,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
     && rm -rf /var/lib/apt/lists/* \
     && install -m 644 /opt/dispatch/policy/claude-managed-settings.developer.json /etc/claude-code/managed-settings.json \
     && install -m 644 /opt/dispatch/policy/codex-requirements.developer.toml /etc/codex/requirements.toml \
-    && find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && /usr/local/libexec/dispatch-exec-window --toolchain
 ENV DISPATCH_IMAGE_VARIANT=developer
 USER dispatch

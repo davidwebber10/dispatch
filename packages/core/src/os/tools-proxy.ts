@@ -11,7 +11,7 @@
 // A thread sees each company system as its own MCP server (os/os-servers.ts): one route per system,
 //
 //   thread CLI --HTTP+dtk_ key (or the stdio bridge os-mcp-bridge.js)--> POST /api/os/mcp/<system>
-//              --box token, owner, thread id, x-dispatch-systems: <system>, real tool name--> OS
+//              --box token, owner, thread id, turn source, x-dispatch-systems: <system>, real tool name--> OS
 //
 // The route renames the tools (`acumatica_get_customer` <-> `get_customer`) so OS needs no change.
 // OsToolCatalog keeps OS's tool list (one fetch per change) to decide which servers a spawn gets and
@@ -30,6 +30,8 @@
 // server in that thread: servers are fixed at spawn, so it reaches new threads only.
 import { fileURLToPath } from 'node:url';
 import { PLATFORM_NAME } from './platform-name.js';
+import { boxLog } from './box-log.js';
+import { TURN_SOURCE_HEADER } from '../sessions/turn-source.js';
 import type { Request, Response, Router } from 'express';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { boxCapabilities } from '../platform/capabilities.js';
@@ -57,6 +59,11 @@ export interface OsToolsProxyDeps {
   workspaceFor?: (terminalId: string) => string | null;
   /** A private folder of the daemon for an export's temporary file (default: the OS temp folder). */
   exportScratchDir?: string;
+  /**
+   * Who started the turn the thread runs now (sessions/turn-source.ts), sent as `x-dispatch-turn-source`
+   * on every call to the platform. Absent: `system` (the host then grants nothing without asking).
+   */
+  turnSourceFor?: (terminalId: string) => string;
 }
 
 /** The gateway's one tool of a system the person has not connected yet (`<system>_connect`, thread name `connect`). */
@@ -95,9 +102,48 @@ export function connectFollowUp(system: string, live: boolean | null = null): st
     + 'If they still do not appear, ask the person to send the request again in a new thread.';
 }
 
+/**
+ * How long the box waits for OS to answer one request to its MCP endpoint (a tool call above all).
+ * The chain behind one call: OS's own call to the vendor system takes up to 70 s (a Databricks SQL
+ * statement waits 50 s on the server under a 70 s HTTP timeout; an Acumatica read has 60 s; a file
+ * download has 120 s), and before it starts a call can wait up to 30 s in OS's queue (4 calls at a time
+ * for each person). OS sends one JSON body (no stream, no keep-alive), so the connection is silent
+ * the whole time. The load balancer between the box and OS closes a connection that is idle for 120 s.
+ * So 110 s: longer than the queue wait and the vendor call together (100 s), and it MUST stay below
+ * the load balancer's 120 s, so that the box (not the load balancer) ends a slow call and can say
+ * that it was slow. A harness's own MCP tool timeout must not be shorter (os/os-servers.ts).
+ */
+export const OS_TOOL_CALL_TIMEOUT_MS = 110_000;
+
+/** OS did not answer one request within the wait (`OS_TOOL_CALL_TIMEOUT_MS`): Dispatch stopped waiting. */
+export class OsCallTimeoutError extends Error {
+  constructor(readonly ms: number) {
+    super(`no answer from ${PLATFORM_NAME} in ${Math.round(ms / 1000)} s`);
+    this.name = 'OsCallTimeoutError';
+  }
+}
+
+/**
+ * The HTTP statuses a load balancer gives when OS itself is not there (no healthy target, a target
+ * that did not answer). Only these make a tool call "OS unreachable"; any other 5xx is a failure of
+ * that one call.
+ */
+export const OS_AWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/**
+ * The tool error of ONE company tool call that OS did not answer in time. It is not an outage: the
+ * provider stays reachable and the thread gets no "not reachable" notice.
+ */
+export function toolTimeoutMessage(server: string, tool: string, ms: number): string {
+  return `This one company tool (\`${server}.${tool}\`) did not answer in ${Math.round(ms / 1000)} seconds, and Dispatch stopped waiting. `
+    + `${PLATFORM_NAME} and the other company tools still work. The work may still finish on the ${PLATFORM_NAME} side. `
+    + 'For a change: read the record before you try again, so the change is not made twice. '
+    + 'For a read: ask for less (a narrower query, fewer rows, a smaller range) and try again.';
+}
+
 /** The plain sentence a person reads when the company tools cannot be reached. */
 export const OS_UNREACHABLE_NOTICE =
-  `Company tools are not reachable right now. Dispatch keeps trying in the background; the tools come back by themselves when ${PLATFORM_NAME} answers again.`;
+  `Company tools are not reachable right now. It keeps trying in the background; the tools come back by themselves when ${PLATFORM_NAME} answers again.`;
 
 /** One JSON-RPC body from an SSE stream (`data:` lines), or the plain JSON body. Null when there is nothing. */
 export function parseMcpBody(contentType: string | null, text: string): unknown {
@@ -126,7 +172,8 @@ export async function forwardToOs(
   const url = deps.provider.osToolsUrl();
   if (!url) return { status: 404, body: { error: 'os_tools_disabled', message: `Company tools are turned off for you in ${PLATFORM_NAME}.` } };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 60_000);
+  const ms = deps.timeoutMs ?? OS_TOOL_CALL_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), ms);
   try {
     const res = await (deps.fetchImpl ?? fetch)(url, {
       method: 'POST',
@@ -143,6 +190,10 @@ export async function forwardToOs(
     let body: unknown = null;
     try { body = parseMcpBody(res.headers.get('content-type'), text); } catch { body = { error: 'bad_response', message: `${PLATFORM_NAME} answered ${res.status} with a body that is not JSON.` }; }
     return { status: res.status, body };
+  } catch (err) {
+    // Our own timer ended the request: say so, apart from a refused or broken connection.
+    if (controller.signal.aborted) throw new OsCallTimeoutError(ms);
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -239,18 +290,26 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
 
   /** OS could not be reached: flag it, and tell the thread once (per outage) in plain words. */
   const unreachable = (ctx: CallCtx, err: unknown) => {
-    const msg = (err as Error)?.name === 'AbortError' ? `no answer from ${PLATFORM_NAME} in time` : (err as Error)?.message || 'request failed';
+    const msg = err instanceof OsCallTimeoutError || (err as Error)?.name === 'AbortError' ? `no answer from ${PLATFORM_NAME} in time` : (err as Error)?.message || 'request failed';
     deps.provider.markUnreachable(msg);
     if (!warned.has(ctx.terminalId)) {
       warned.add(ctx.terminalId);
       try { deps.onUnreachable?.(ctx.terminalId, OS_UNREACHABLE_NOTICE); } catch { /* a notice is best effort */ }
     }
   };
-  const toOs = async (ctx: CallCtx, payload: unknown): Promise<ForwardResult> => {
-    const extra: Record<string, string> = { 'x-dispatch-thread-id': ctx.terminalId, 'x-dispatch-systems': ctx.system };
+  // The thread id comes from the key, the turn source from the daemon's own record: the caller sets neither.
+  const threadHeaders = (terminalId: string): Record<string, string> => {
+    let turn = 'system';
+    try { turn = deps.turnSourceFor?.(terminalId) ?? 'system'; } catch { turn = 'system'; }
+    return { 'x-dispatch-thread-id': terminalId, [TURN_SOURCE_HEADER]: turn };
+  };
+  // `oneCall`: a tools call. Then only a load balancer's "OS is not there" status (OS_AWAY_STATUSES)
+  // counts as unreachable; another 5xx is that call's own failure and comes back as its answer.
+  const toOs = async (ctx: CallCtx, payload: unknown, oneCall = false): Promise<ForwardResult> => {
+    const extra: Record<string, string> = { ...threadHeaders(ctx.terminalId), 'x-dispatch-systems': ctx.system };
     if (ctx.proto) extra['mcp-protocol-version'] = ctx.proto;
     const r = await forwardToOs(deps, payload, extra);
-    if (r.status >= 500) throw new Error(`${PLATFORM_NAME} answered ${r.status}`);
+    if (r.status >= 500 && (!oneCall || OS_AWAY_STATUSES.has(r.status))) throw new Error(`${PLATFORM_NAME} answered ${r.status}`);
     return r;
   };
   const answerOf = (body: unknown, id: unknown): Json | null => {
@@ -322,7 +381,7 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
       }
       const real = realToolName(ctx.system, local, realNames);
       try {
-        const r = await toOs(ctx, { ...msg, params: { ...(msg.params ?? {}), name: real } });
+        const r = await toOs(ctx, { ...msg, params: { ...(msg.params ?? {}), name: real } }, true);
         const a = answerOf(r.body, id);
         if (a && local === CONNECT_TOOL && real === `${ctx.system}_${CONNECT_TOOL}`) {
           // The person gets a Connect card now: watch this system closely for a while, and tell the agent what comes next.
@@ -341,11 +400,16 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
             boxHeaders: () => deps.provider.boxHeaders(),
             fetchImpl: deps.fetchImpl,
             scratchDir: deps.exportScratchDir,
-          }, a, workspace, { 'x-dispatch-thread-id': ctx.terminalId });
+          }, a, workspace, threadHeaders(ctx.terminalId));
         }
         if (a) return a;
         return errorResult(id, r.status === 404 ? 'not_permitted' : 'tool_failed', (r.body as Json | null)?.message ?? `Company tools failed (HTTP ${r.status}).`);
       } catch (err) {
+        // One slow call is not an outage: no unreachable flag, no notice; the agent learns what to do next.
+        if (err instanceof OsCallTimeoutError) {
+          boxLog('os.tool-timeout', { system: ctx.system, tool: local, seconds: Math.round(err.ms / 1000) }, 'warn');
+          return errorResult(id, 'tool_timeout', toolTimeoutMessage(server, local, err.ms));
+        }
         unreachable(ctx, err);
         return errorResult(id, 'os_unreachable', OS_UNREACHABLE_NOTICE);
       }

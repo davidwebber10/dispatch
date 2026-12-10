@@ -9,6 +9,12 @@ import { useOverseer } from './store';
 import { useProjects } from '../../stores/projects';
 import { ConversationStream } from './components/Stream';
 import { setFoldsOpenForTest } from '../tabs/chat/timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from '../tabs/chat/timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }
@@ -60,9 +66,10 @@ describe('message attribution', () => {
     expect(el.closest('[style*="align-self: flex-end"]')).toBeNull();
   });
 
-  it('user text is the human\'s bubble (YOU) and assistant text is the coordinator\'s prose, with no speaker label', () => {
+  it('user text is the human\'s bubble (no label) and assistant text is the coordinator\'s prose, with no speaker label', () => {
     show([{ kind: 'user', text: 'do the thing' }, { kind: 'assistant', text: 'on it' }]);
-    expect(screen.getByText('YOU')).toBeInTheDocument();
+    expect(screen.getByTestId('user-bubble').textContent).toBe('do the thing');
+    expect(screen.queryByText('YOU')).not.toBeInTheDocument();
     expect(screen.getByText('do the thing')).toBeInTheDocument();
     expect(screen.getByText('on it')).toBeInTheDocument();
     expect(screen.queryByText('Control Plane')).not.toBeInTheDocument();

@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
@@ -40,6 +43,70 @@ describe('harness settings store', () => {
 });
 
 describe('/api/settings/harnesses', () => {
+  describe('the Codex models', () => {
+    let dir: string;
+    const prior = process.env.CODEX_HOME;
+    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-')); process.env.CODEX_HOME = dir; });
+    afterEach(() => {
+      if (prior === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prior;
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('GET lists what the installed Codex offers, and the model Default runs', async () => {
+      fs.writeFileSync(path.join(dir, 'models_cache.json'), JSON.stringify({ models: [
+        { slug: 'gpt-9.2-nova', display_name: 'GPT-9.2-Nova', visibility: 'list' },
+        { slug: 'gpt-secret', display_name: 'Secret', visibility: 'hide' },
+        { slug: 'gpt-9-dust', display_name: 'GPT-9 Dust', visibility: 'list' },
+      ] }));
+      fs.writeFileSync(path.join(dir, 'config.toml'), 'model = "gpt-9.2-nova"\n');
+      const res = await request(makeApp().app).get('/api/settings/harnesses');
+      expect(res.body.codexModels).toEqual([{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }]);
+      expect(res.body.codexDefaultModel).toEqual({ model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' });
+      expect(res.body.cliModels.codex).toEqual([{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }]);
+      expect(res.body.cliDefaultModels.codex).toEqual({ model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' });
+    });
+
+    it('GET falls back to the built-in list when Codex left no cache', async () => {
+      const res = await request(makeApp().app).get('/api/settings/harnesses');
+      expect(res.body.codexModels.map((m: { model: string }) => m.model)).toContain('gpt-6.1-sol');
+      expect(res.body.codexDefaultModel).toBeNull();
+    });
+  });
+
+  describe('the Antigravity models', () => {
+    it('GET serves the live models from agyModels under cliModels.antigravity', async () => {
+      const db = new Database(':memory:');
+      initSchema(db);
+      const app = express();
+      app.use('/api/settings/harnesses', createHarnessSettingsRouter(db, undefined, undefined, {
+        agyModels: {
+          list: async () => [
+            { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+            { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+          ],
+        },
+      }));
+      const res = await request(app).get('/api/settings/harnesses');
+      expect(res.status).toBe(200);
+      expect(res.body.cliModels.antigravity).toEqual([
+        { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+        { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+      ]);
+    });
+
+    it('GET omits cliModels.antigravity when agyModels is empty or fails', async () => {
+      const db = new Database(':memory:');
+      initSchema(db);
+      const app = express();
+      app.use('/api/settings/harnesses', createHarnessSettingsRouter(db, undefined, undefined, {
+        agyModels: { list: async () => { throw new Error('agy not signed in'); } },
+      }));
+      const res = await request(app).get('/api/settings/harnesses');
+      expect(res.status).toBe(200);
+      expect(res.body.cliModels.antigravity).toBeUndefined();
+    });
+  });
+
   it('GET reports settings plus whether the opencode key secret RESOLVES (never its value)', async () => {
     const { app } = makeApp('sk-or-real-key');
     const res = await request(app).get('/api/settings/harnesses');

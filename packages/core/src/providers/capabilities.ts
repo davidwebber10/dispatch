@@ -11,18 +11,35 @@ import { getProvider } from './registry.js';
 // Claude Code (stream-json can_use_tool) and Codex (app-server handleApproval). Grok/OpenCode (ACP)
 // do NOT consume toolPolicy, so a coordinator on them would run ungoverned — spawnTerminal fails
 // closed for any coordinator whose harness is not in this set (see service.ts).
-export const COORDINATOR_CAPABLE_HARNESSES = new Set(['claude-code', 'codex']);
+// The set is the catalog's `features.coordinator` column (one table, read by the web's seed too).
+export const COORDINATOR_CAPABLE_HARNESSES: ReadonlySet<string> = new Set(HARNESSES.filter(h => h.features.coordinator).map(h => h.type));
+
+/** True when a structured transport is enabled (not turned off by its env switch). */
+export function structuredEnabled(provider: { structured: { disabledBy?: string } }, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !provider.structured.disabledBy || env[provider.structured.disabledBy] !== '0';
+}
+
+/**
+ * True when a thread of this harness has its key bound to that thread alone (providers: `keyBound`).
+ * A shell counts as bound (its key is in its own process). A missing or unknown type, or a provider
+ * that throws, does not: a turn that cannot be shown to be bound is never trusted as the person's.
+ */
+export function keyBoundFor(type: string | undefined): boolean {
+  if (type === 'shell') return true;
+  if (!type) return false;
+  try { return getProvider(type).keyBound !== false; } catch { return false; }
+}
 
 /** Describe what this daemon can run; UI choices and server validation use this together. */
 export function harnessCapabilities() {
   return HARNESSES.map(h => {
     if (h.type === 'shell') return { ...h, capabilities: { resume: false, branch: false, permissions: false, telemetry: { structured: false, pty: false }, coordinator: false } };
     const provider = getProvider(h.type);
-    const structured = !provider.structured.disabledBy || process.env[provider.structured.disabledBy] !== '0';
+    const structured = structuredEnabled(provider);
     const modes = h.modes.filter(mode => mode !== 'pretty' || structured);
     return { ...h, modes, defaultMode: h.defaultMode && modes.includes(h.defaultMode) ? h.defaultMode : modes[0],
       capabilities: {
-        resume: h.type === 'claude-code' || h.type === 'codex',
+        resume: h.features.resume,
         branch: !!provider.buildBranchCommand,
         permissions: structured,
         telemetry: { structured, pty: provider.telemetry.ptyCapture !== null },

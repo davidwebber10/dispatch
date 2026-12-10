@@ -41,8 +41,8 @@ const KEY_FILE = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/;
 
 /**
  * Delete the key-related files that a thread left behind: named files only, never a folder, never a
- * recursive delete. The files: the Grok MCP file and hooks file of a thread's plugin, the OpenCode
- * config, and the per-handle key files. A thread that is alive, and any file younger than a minute,
+ * recursive delete. The files: the Grok MCP file and hooks file of a thread's plugin, the Antigravity
+ * MCP file, the OpenCode config, and the per-handle key files. A thread that is alive, and any file younger than a minute,
  * stay. Returns how many files it removed. Never throws.
  *
  * A Grok home links everything except `plugins` back to the real Grok home, and `lstat` checks only the
@@ -78,6 +78,10 @@ export function sweepThreadKeyFiles(
     if (isAlive(id)) continue;
     removeIfSafe(['hooks', 'grok-homes', id, 'plugins', 'dispatch'], '.mcp.json');
     removeIfSafe(['hooks', 'grok-homes', id, 'plugins', 'dispatch', 'hooks'], 'hooks.json');
+  }
+  for (const id of idsIn('hooks', 'antigravity-homes')) {
+    if (isAlive(id)) continue;
+    removeIfSafe(['hooks', 'antigravity-homes', id, '.agents'], 'mcp_config.json');
   }
   for (const id of idsIn('hooks', 'opencode-homes')) {
     if (isAlive(id)) continue;

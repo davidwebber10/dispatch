@@ -670,6 +670,35 @@ it('names an MCP server that failed to connect, once, whether or not the hosted 
   expect(notices()).toHaveLength(1);
 });
 
+// thread.mcp.failed: one machine-readable event per failed server, live and in the ring, once per server.
+it('emits a thread.mcp.failed event per failed server: server, reason, duration; once', async () => {
+  const m = new StructuredSessionManager();
+  const live: any[] = [];
+  m.on('event', (id: string, e: any) => { if (id === 'tE' && e?.subtype === 'mcp_failed') live.push(e); });
+  const failedEvents = (): any[] => m.getEvents('tE').filter((e: any) => e.subtype === 'mcp_failed');
+  m.spawn('tE', { command: process.execPath, args: [fake], workDir: process.cwd() });
+  await waitForEvent(m, 'tE', (e) => e.type === 'system' && e.subtype === 'init');
+  const frame = JSON.stringify({ mcp_servers: [
+    { name: 'dispatch', status: 'connected' },
+    { name: 'slow', status: 'failed', error: 'Connection to MCP server "slow" timed out after 30000ms' },
+    { name: 'broken', status: 'failed' },
+    { name: 'login', status: 'needs-auth' },
+  ] });
+  m.sendMessage('tE', `TRIGGER_INIT:${frame}`);
+  await waitForEvent(m, 'tE', () => failedEvents().length === 3);
+  const byName = Object.fromEntries(failedEvents().map((e) => [e.server, e]));
+  expect(byName.slow).toMatchObject({ type: 'system', event: 'thread.mcp.failed', harness: 'claude-code', reason: 'timeout', status: 'failed', timeoutMs: 30_000 });
+  expect(byName.broken).toMatchObject({ reason: 'error', status: 'failed' });
+  expect(byName.login).toMatchObject({ reason: 'error', status: 'needs-auth' });
+  for (const e of failedEvents()) { expect(typeof e.durationMs).toBe('number'); expect(e.durationMs).toBeGreaterThanOrEqual(0); }
+  expect(byName.dispatch).toBeUndefined();
+  expect(live.map((e) => e.server).sort()).toEqual(['broken', 'login', 'slow']);
+  m.sendMessage('tE', `TRIGGER_INIT:${frame}`);
+  await waitForEvent(m, 'tE', () => m.getEvents('tE').filter((x: any) => x.type === 'result').length >= 2);
+  await new Promise((r) => setTimeout(r, 30));
+  expect(failedEvents()).toHaveLength(3);
+});
+
 // A refused resume never answered the message sent to it. The manager hands that message back, once,
 // so the daemon can send it to a new conversation instead of dropping it.
 it('a refused resume hands back the message it never answered, once', async () => {
@@ -1009,4 +1038,48 @@ it('mcpExpected: every init frame is checked; a later connector, a connector too
     setBoxLogForTest();
     m.kill('t3');
   }
+});
+
+// A resumed CLI reports its whole session lifetime in the first result. The mark lets the
+// usage normalizer treat that frame as a baseline (analytics/normalize.ts). A NEW conversation
+// starts at zero: its first result is a true figure and gets no mark.
+it('marks the first result frame of a resumed CLI process as firstResult, and no frame of a new one', async () => {
+  const results: any[] = [];
+  m.on('event', (id, ev) => { if (id === 't1' && ev.type === 'result') results.push(ev); });
+  const turn = async () => { const settled = waitForManagerEvent(m, 'idle', 't1'); m.sendMessage('t1', 'hello'); await settled; };
+  spawnFake(m, 't1'); // a new conversation
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  await turn(); await turn();
+  expect(results.map((r) => r.telemetry?.firstResult === true)).toEqual([false, false]);
+  expect(results[0].telemetry.counterScope).toBe(results[1].telemetry.counterScope);
+  m.spawn('t1', { command: process.execPath, args: [fake, '-r', 'sess-fake'], workDir: process.cwd() }); // a restart that resumes
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  await turn(); await turn();
+  expect(results).toHaveLength(4);
+  expect(results.slice(2).map((r) => r.telemetry?.firstResult === true)).toEqual([true, false]);
+  expect(results[2].telemetry.counterScope).not.toBe(results[0].telemetry.counterScope);
+});
+
+it('inFlight counts the messages in the CLI that no result has answered yet (share review 2, H1)', async () => {
+  spawnFake(m, 't1');
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  expect(m.inFlight('t1')).toBe(0);
+  m.sendMessage('t1', 'one');
+  m.sendMessage('t1', 'two');
+  expect(m.inFlight('t1')).toBe(2);
+  await waitFor(() => m.inFlight('t1') === 0);
+  expect(m.inFlight('nobody')).toBe(0);
+});
+
+it('inputNote puts a daemon note before the message on the wire only (share review 2, H3)', async () => {
+  const notes: (string | undefined)[] = [];
+  (m as any).inputNote = (_id: string, source?: string) => { notes.push(source); return source === 'user' ? 'NOTE-1' : null; };
+  spawnFake(m, 't1');
+  await waitForEvent(m, 't1', (e) => e.type === 'system');
+  m.sendMessage('t1', 'hello', 'user');
+  const a = await waitForEvent(m, 't1', (e) => e.type === 'assistant');
+  expect(JSON.stringify(a)).toContain('NOTE-1');
+  const echo = m.getEvents('t1').find((e: any) => e.type === 'user');
+  expect(JSON.stringify(echo)).not.toContain('NOTE-1');
+  expect(notes).toEqual(['user']);
 });

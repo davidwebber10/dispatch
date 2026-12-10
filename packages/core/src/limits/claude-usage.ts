@@ -150,16 +150,34 @@ export async function readClaudeToken(opts: TokenSourceOpts = {}): Promise<strin
   return live[0]?.token ?? file?.token ?? kc?.token ?? null;
 }
 
+const ORG_PLANS: Record<string, string> = { claude_team: 'Team', claude_enterprise: 'Enterprise', claude_max: 'Max', claude_pro: 'Pro' };
+
+/**
+ * The plan name of a `/api/oauth/profile` body: `organization.plan_display_name`, else the organization
+ * type, else the person's own flags. A Team seat's profile has no `plan_display_name` (2026-12-01:
+ * `organization_type: "claude_team"`, `seat_tier: "team_tier_1"`), so without the fallback the card kept
+ * the name of the login before it. Undefined when the body names no plan.
+ */
+export function planOfProfile(body: any): string | undefined {
+  const org = body?.organization ?? {};
+  if (typeof org.plan_display_name === 'string' && org.plan_display_name) return org.plan_display_name;
+  if (typeof org.organization_type === 'string' && ORG_PLANS[org.organization_type]) return ORG_PLANS[org.organization_type];
+  const acct = body?.account ?? {};
+  if (acct.has_claude_max === true) return 'Max';
+  if (acct.has_claude_pro === true) return 'Pro';
+  return undefined;
+}
+
 /** Who a Claude token belongs to (`/api/oauth/profile`): email, account id and plan name. Null when it cannot be asked. */
 export async function fetchClaudeProfile(token: string, f: typeof fetch = fetch): Promise<{ email?: string; accountUuid?: string; plan?: string } | null> {
   const r = await getJson(f, PROFILE_URL, token);
   if (!r || r.status !== 200 || !r.body) return null;
   const acct = r.body.account ?? {};
-  const org = r.body.organization ?? {};
+  const plan = planOfProfile(r.body);
   return {
     ...(typeof acct.email === 'string' ? { email: acct.email } : {}),
     ...(typeof acct.uuid === 'string' ? { accountUuid: acct.uuid } : {}),
-    ...(typeof org.plan_display_name === 'string' ? { plan: org.plan_display_name } : {}),
+    ...(plan ? { plan } : {}),
   };
 }
 
@@ -303,7 +321,7 @@ export function createClaudeUsageReader(d: ClaudeUsageDeps): ClaudeUsageReader {
     let profile = profiles.get(key);
     if (!profile || t - profile.at > PROFILE_TTL_MS) {
       const p = await getJson(f, PROFILE_URL, token);
-      const plan = typeof p?.body?.organization?.plan_display_name === 'string' ? p.body.organization.plan_display_name : undefined;
+      const plan = p?.status === 200 ? planOfProfile(p.body) : undefined;
       profile = { at: t, plan: plan ?? profile?.plan };
       profiles.set(key, profile);
     }

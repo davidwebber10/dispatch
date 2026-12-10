@@ -1,5 +1,6 @@
 import { api } from '../api/client';
 import { useViewing } from '../stores/viewing';
+import type { PresenceReport } from './presence';
 
 const DEVICE_KEY = 'dispatch:deviceId';
 export function deviceId(): string {
@@ -83,7 +84,8 @@ async function runEnable(): Promise<EnableResult> {
     if (e instanceof StepTimeout) return 'timeout';
     throw e;
   }
-  reportPresence(true, useViewing.getState().id);
+  const v = useViewing.getState();
+  void reportPresence({ foreground: true, activeTerminalId: v.id, ...(v.chat ? { view: 'chat' as const } : {}) });
   return 'ok';
 }
 
@@ -106,8 +108,9 @@ async function runDisable(): Promise<boolean> {
   try { await step(api.pushUnsubscribe(deviceId())); } catch (e) { if (e instanceof StepTimeout) return false; }
   return true;
 }
-export function reportPresence(foreground: boolean, activeTerminalId: string | null = null): void {
-  void api.pushPresence(deviceId(), foreground, activeTerminalId).catch(() => {});
+/** Send one presence report (lib/presence.ts makes it) for this browser's device id. Never rejects. */
+export async function reportPresence(r: PresenceReport): Promise<void> {
+  try { await api.pushPresence(deviceId(), r.foreground, r.activeTerminalId, r.view); } catch { /* best effort */ }
 }
 
 /** Can THIS context receive web push? Gates every piece of alert UI (design:

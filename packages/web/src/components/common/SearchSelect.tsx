@@ -9,7 +9,25 @@ export interface SearchSelectOption {
   hint?: string;
   /** Shown, muted, and not pickable (a provider that is coming soon). */
   disabled?: boolean;
+  /** A short text at the right of the label (a usage figure). Not searched. */
+  meta?: string;
+  /** The colour of `meta`. */
+  metaTone?: 'normal' | 'warn' | 'danger';
+  /**
+   * A short form of `meta` for the closed control (a usage figure that must not be cut). It shows
+   * whole and the label truncates; `meta` is then the control's tooltip and its description.
+   */
+  triggerMeta?: string;
 }
+
+/** Text for screen readers only (the main app has no sr-only class). */
+const srOnly: React.CSSProperties = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
+
+export const META_COLOR = {
+  normal: 'var(--color-text-secondary)',
+  warn: 'var(--color-status-yellow)',
+  danger: 'var(--color-status-red)',
+} as const;
 
 /**
  * A select with a search box: the trigger reads like a native `<select>`, the popover
@@ -56,8 +74,11 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
   const focusSearchRef = useRef(true);
   const typed = useRef({ text: '', at: 0 });
   const listId = useId();
+  const descId = useId();
 
   const current = options.find((o) => o.value === value);
+  // Final review W1 (4.22.0): the closed control shows the short form whole; the full text is the tooltip.
+  const short = current?.meta && current.triggerMeta ? current.triggerMeta : null;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
@@ -175,6 +196,7 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
   return (
     <>
       <button ref={triggerRef} id={id} type="button" role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-controls={listId} aria-label={ariaLabel}
+        title={short ? current?.meta : undefined} aria-describedby={short ? descId : undefined}
         disabled={disabled} onClick={() => (open ? setOpen(false) : show(!lg && !window.matchMedia?.('(pointer: coarse)').matches))}
         onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); show(); } }}
         style={{
@@ -182,9 +204,15 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
           fontSize: fontVar(lg ? 14 : 12.5), fontWeight: 500, cursor: disabled ? 'default' : 'pointer', textAlign: 'left',
           position: 'relative', display: 'flex', alignItems: 'center', opacity: disabled ? 0.5 : 1, ...style,
         }}>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
+        {/* The name keeps at least 8 characters; a long meta shrinks first (review A9). With a short form
+            the name truncates first, down to 6 characters; only then does the short form (final review W1). */}
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: short ? '6ch' : '8ch', color: current ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }}>
           {current?.label ?? (options.length ? placeholder : '—')}
         </span>
+        {current?.meta && (
+          <span data-testid="trigger-meta" style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 8, whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[current.metaTone ?? 'normal'] }}>{short ?? current.meta}</span>
+        )}
+        {short && <span id={descId} style={srOnly}>{`${current?.label}, ${current?.meta}`}</span>}
         <span aria-hidden="true" style={{ position: 'absolute', right: lg ? 13 : 10, top: lg ? 14 : 11, width: 7, height: 7, borderRight: '1.5px solid var(--color-text-secondary)', borderBottom: '1.5px solid var(--color-text-secondary)', transform: 'rotate(45deg)', pointerEvents: 'none' }} />
       </button>
 
@@ -215,7 +243,10 @@ export function SearchSelect({ value, options, onChange, ariaLabel, id, searchab
                     background: hot && !o.disabled ? 'color-mix(in srgb, var(--color-accent) 12%, var(--color-elevated))' : 'transparent',
                     color: selected ? 'var(--color-accent)' : 'var(--color-text-primary)',
                   }}>
-                  <span style={{ fontSize: fontVar(lg ? 14 : 12.5), fontWeight: selected ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.label}</span>
+                  <span style={{ display: 'flex', flexWrap: 'wrap', columnGap: 8, alignItems: 'baseline', minWidth: 0 }}>
+                    <span style={{ flex: '1 1 8ch', minWidth: '8ch', fontSize: fontVar(lg ? 14 : 12.5), fontWeight: selected ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.label}</span>
+                    {o.meta && <span data-testid="option-meta" style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 'auto', whiteSpace: 'nowrap', font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: META_COLOR[o.metaTone ?? 'normal'] }}>{o.meta}</span>}
+                  </span>
                   {o.hint && <span style={{ font: `400 ${fontVar(lg ? 11 : 10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.hint}</span>}
                 </li>
               );

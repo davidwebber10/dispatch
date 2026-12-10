@@ -28,6 +28,8 @@ describe('plugin keys: read:usage, read:analytics, notify:push (coach plan, Task
     db = new Database(':memory:'); initSchema(db);
     plugin('coach', ['read:usage', 'read:analytics', 'notify:push']);
     plugin('bare', []);
+    plugin('reader', ['read:analytics', 'read:threads']);
+    plugin('lister', ['read:threads']);
     const mgr = new KeysManager();
     app = createApp({ db, skipPty: true, pluginsDir: path.join(tmp, 'plugins'), secretsDir: tmp, managers: new Map([['claude-code', mgr.asManager()]]),
       usageLimits: { snapshots: new LimitSnapshots(db), accountFor: () => 'acct', summary: () => summary } });
@@ -53,6 +55,45 @@ describe('plugin keys: read:usage, read:analytics, notify:push (coach plan, Task
       expect(no.status, p).toBe(403);
       expect(no.body.message).toContain('"read:analytics"');
     }
+  });
+
+  /*
+   * Review B1. The two threads routes of analytics list each thread and project with its label,
+   * and the turn times of a thread: what `read:threads` guards on the other routes
+   * (routes/terminals.ts). A plugin key needs BOTH permissions for them. `read:analytics` alone
+   * still reads the totals: the Overview and the Usage payloads.
+   */
+  it('the per-thread analytics routes need read:analytics AND read:threads; read:analytics alone still reads the Overview and Usage payloads', async () => {
+    db.prepare(`INSERT INTO usage_turns (id, terminal_id, project_id, provider, model, started_at, ended_at, outcome, telemetry_version, duration_ms)
+      VALUES ('u1', 't1', 'proj1', 'claude-code', 'claude-opus-5', '2026-11-20T10:00:00.000Z', '2026-11-20T10:01:00.000Z', 'idle', 1, 60000)`).run();
+    // One server, bound to the loopback address: another program of this machine cannot answer its requests.
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    const client = request(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    try {
+      for (const route of ['/api/analytics/threads', '/api/analytics/threads/t1']) {
+        // read:analytics alone (the coach): refused, and the answer names the permission that is missing.
+        const alone = await client.get(route).set(asPlugin('coach'));
+        expect(alone.status, route).toBe(403);
+        expect(alone.body.message, route).toContain('"read:threads"');
+        expect(JSON.stringify(alone.body), route).not.toContain('t1');
+        // read:threads alone, and no permission: refused for read:analytics.
+        for (const id of ['lister', 'bare']) {
+          const no = await client.get(route).set(asPlugin(id));
+          expect(no.status, `${id} ${route}`).toBe(403);
+          expect(no.body.message, `${id} ${route}`).toContain('"read:analytics"');
+        }
+        // The two permissions: the payload. The owner (no key) is as before.
+        expect((await client.get(route).set(asPlugin('reader'))).status, route).toBe(200);
+        expect((await client.get(route)).status, route).toBe(200);
+      }
+      expect((await client.get('/api/analytics/threads').set(asPlugin('reader'))).body.rows.map((row: { terminalId: string }) => row.terminalId)).toEqual(['t1']);
+      // The payloads with no row for each thread: read:analytics is enough.
+      for (const route of ['/api/analytics/overview', '/api/analytics/usage', '/api/analytics/summary', '/api/analytics/series', '/api/analytics/top', '/api/analytics/control-plane']) {
+        expect((await client.get(route).set(asPlugin('coach'))).status, route).toBe(200);
+        expect((await client.get(route).set(asPlugin('lister'))).status, route).toBe(403);
+      }
+    } finally { server.close(); }
   });
 
   it('notify sends through the push sender once and refuses the second within an hour', async () => {

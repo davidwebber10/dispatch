@@ -5,7 +5,7 @@ import { KeyRegistry } from '../auth/principals.js';
 import { createPrincipalMiddleware } from '../auth/request-principal.js';
 import { nullKeyScope, type CallerFacts, type KeyScope } from '../auth/key-scope.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
-import { createOsToolsRouter, osSystemServerSpecs, OsToolCatalog, systemsForSpawn, parseMcpBody, OS_UNREACHABLE_NOTICE, connectFollowUp, REFRESH_TOOL_DEF } from './tools-proxy.js';
+import { createOsToolsRouter, osSystemServerSpecs, OsToolCatalog, systemsForSpawn, parseMcpBody, OS_UNREACHABLE_NOTICE, OS_TOOL_CALL_TIMEOUT_MS, OsCallTimeoutError, forwardToOs, toolTimeoutMessage, connectFollowUp, REFRESH_TOOL_DEF } from './tools-proxy.js';
 import { createBridge, takeSseMessages } from './os-mcp-bridge.js';
 import { composeInjection } from '../mcp/injection.js';
 import fs from 'node:fs';
@@ -140,6 +140,79 @@ describe('company-system proxy (one route per system)', () => {
     // initialize is answered locally, so a thread that starts now still gets its server.
     const init = await (await post(base, 'zendesk', key, { jsonrpc: '2.0', id: 9, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     expect(init.result.serverInfo.name).toBe('zendesk');
+    expect(provider.snapshot().reachable).toBe(false);
+    expect(notices).toEqual([['t-1', OS_UNREACHABLE_NOTICE]]);
+    provider.stop();
+  });
+
+  test('one slow tool call: its own tool_timeout error; the provider stays reachable and the thread gets no notice', async () => {
+    // A fetch that answers only when the box's own timer aborts it.
+    const slow = vi.fn((_url: string, init: any) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })));
+    }));
+    const connFetch = vi.fn(async (url: string, init: any) => (String(url).endsWith('/api/dispatch/connections')
+      ? { ok: true, status: 200, json: async () => CONNECTIONS }
+      : slow(url, init)));
+    const provider = new OsConnectionsProvider({ baseUrl: 'https://os.internal', boxToken: 'os-box-token', fetchImpl: connFetch as any, retryMinMs: 60_000 });
+    await provider.refresh();
+    const registry = new KeyRegistry();
+    const notices: Array<[string, string]> = [];
+    const app = express();
+    app.use(express.json());
+    app.use(createPrincipalMiddleware({ registry, scope }));
+    app.use('/api', createOsToolsRouter({ provider, fetchImpl: connFetch as any, timeoutMs: 50, onUnreachable: (t, m) => notices.push([t, m]) }));
+    const server = http.createServer(app); servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as any).port}`;
+    const { key } = registry.mint({ kind: 'thread', terminalId: 't-1' });
+    const body = await (await post(base, 'databricks', key, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_sql', arguments: { sql: 'select 1' } } })).json();
+    expect(body.result.isError).toBe(true);
+    const err = JSON.parse(body.result.content[0].text);
+    expect(err.error).toBe('tool_timeout');
+    expect(err.message).toBe(toolTimeoutMessage('databricks', 'run_sql', 50));
+    expect(err.message).toContain('`databricks.run_sql`');
+    expect(err.message).toContain('stopped waiting');
+    expect(err.message).toContain('other company tools still work');
+    expect(err.message).toContain('read the record before you try again');
+    expect(err.message).toContain('ask for less');
+    expect(provider.snapshot().reachable).toBe(true);
+    expect(notices).toEqual([]);
+    provider.stop();
+  });
+
+  test('the default wait for OS is 110 s: one named constant below the load balancer idle limit (120 s)', async () => {
+    expect(OS_TOOL_CALL_TIMEOUT_MS).toBe(110_000);
+    expect(OS_TOOL_CALL_TIMEOUT_MS).toBeLessThan(120_000);
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | null = null;
+      const provider = { osToolsUrl: () => 'https://os.internal/api/dispatch/mcp', boxHeaders: () => ({}) } as any;
+      const fetchImpl = vi.fn((_u: string, init: any) => { signal = init.signal; return new Promise((_r, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))); });
+      const p = forwardToOs({ provider, fetchImpl: fetchImpl as any }, { jsonrpc: '2.0', id: 1, method: 'tools/call' }, {});
+      const settled = p.catch((e) => e);
+      await vi.advanceTimersByTimeAsync(OS_TOOL_CALL_TIMEOUT_MS - 1);
+      expect(signal!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal!.aborted).toBe(true);
+      const e = await settled;
+      expect(e).toBeInstanceOf(OsCallTimeoutError);
+      expect(e.ms).toBe(OS_TOOL_CALL_TIMEOUT_MS);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('an OS 500 for one call is that call\'s failure; a 502/503/504 (OS not there) is unreachable', async () => {
+    let status = 500;
+    const osFetch = vi.fn(async () => ({ status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify({ message: 'The query failed.' }) }));
+    const { registry, base, provider, notices } = await setup(osFetch);
+    const { key } = registry.mint({ kind: 'thread', terminalId: 't-1' });
+    const call = async (id: number) => JSON.parse((await (await post(base, 'zendesk', key, { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'x' } })).json()).result.content[0].text);
+    expect(await call(1)).toEqual({ error: 'tool_failed', message: 'The query failed.' });
+    expect(provider.snapshot().reachable).toBe(true);
+    expect(notices).toEqual([]);
+    for (const s of [502, 503, 504]) {
+      status = s;
+      expect((await call(s)).error).toBe('os_unreachable');
+    }
     expect(provider.snapshot().reachable).toBe(false);
     expect(notices).toEqual([['t-1', OS_UNREACHABLE_NOTICE]]);
     provider.stop();
@@ -507,7 +580,9 @@ describe('company-system injection', () => {
     const raw = fs.readFileSync(inj.claudeConfigPath!, 'utf8');
     const file = JSON.parse(raw);
     expect(Object.keys(file.mcpServers)).toEqual(['acumatica', 'google-drive', 'connections']);
-    expect(file.mcpServers['google-drive']).toEqual({ type: 'http', url: 'http://127.0.0.1:3999/dispatch/api/os/mcp/google_drive', headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' } });
+    // `timeout`: Claude Code's own limit for one call stays above the box's wait for OS (110 s).
+    expect(file.mcpServers['google-drive']).toEqual({ type: 'http', url: 'http://127.0.0.1:3999/dispatch/api/os/mcp/google_drive', headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, timeout: 120_000 });
+    expect(file.mcpServers['google-drive'].timeout).toBeGreaterThan(OS_TOOL_CALL_TIMEOUT_MS);
     expect(inj.codexArgs).toContain('mcp_servers.acumatica.bearer_token_env_var="DISPATCH_AUTH"');
     expect(raw).not.toMatch(/dtk_|os-box-token|os-tools/);
     // The Codex CLI view (key file): one stdio bridge per system.
@@ -515,6 +590,16 @@ describe('company-system injection', () => {
     expect(viaFile.codexArgs).toContain('mcp_servers.acumatica.env_vars=["DISPATCH_AUTH_FILE"]');
     expect(viaFile.codexArgs).toContain('mcp_servers.acumatica.env.DISPATCH_OS_SYSTEM="acumatica"');
     expect(viaFile.codexArgs.join(' ')).toMatch(/os-mcp-bridge\.js/);
+    // The Codex flags carry no timeout: Codex's own default (300 s) is above the box's wait.
+    expect(inj.codexArgs.join(' ')).not.toMatch(/timeout/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a loopback HTTP server that is not a company system gets no timeout of its own', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-sys-inj-'));
+    const inj = composeInjection([{ name: 'mine', command: 'node', args: ['x.js'], authEnv: true, http: { url: 'http://127.0.0.1:3999/api/integrations/mcp/mine' } }], { configPath: path.join(dir, 'thread-v.mcp.json'), prompts: [] });
+    const file = JSON.parse(fs.readFileSync(inj.claudeConfigPath!, 'utf8'));
+    expect(file.mcpServers.mine).toEqual({ type: 'http', url: 'http://127.0.0.1:3999/api/integrations/mcp/mine', headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' } });
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

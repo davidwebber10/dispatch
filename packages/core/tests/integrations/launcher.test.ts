@@ -122,6 +122,13 @@ describe('buildLaunch (templates + resolved values → child)', () => {
     expect(JSON.stringify(plan.args)).not.toContain(DOPPLER_VALUE);
   });
 
+  it('remote: the sign-in flags go to mcp-remote, the client secret as a template; its value goes only to the child env', () => {
+    const plan = buildLaunch({ name: 'g', type: 'remote', url: 'https://mcp.example.com/mcp', headers: {}, env: {}, auth: { clientId: 'id', clientSecret: '${CLIENT_SECRET}', callbackPort: 41000, hiddenTools: ['send*'] } }, { CLIENT_SECRET: DOPPLER_VALUE });
+    expect(plan.args).toEqual(['-y', 'mcp-remote@0.14.3', 'https://mcp.example.com/mcp', '41000', '--static-oauth-client-info', '{"client_id":"id","client_secret":"${CLIENT_SECRET}"}', '--ignore-tool', 'send*']);
+    expect(plan.env).toEqual({ CLIENT_SECRET: DOPPLER_VALUE });
+    expect(JSON.stringify(plan.args)).not.toContain(DOPPLER_VALUE);
+  });
+
   it('remote: refs inside env values are substituted too', () => {
     const plan = buildLaunch({ ...REMOTE, env: { HTTPS_PROXY: 'http://u:${PROXY_PASS}@proxy' } }, { LINEAR_TOKEN: 'a', PROXY_PASS: 'b' });
     expect(plan.env).toEqual({ HTTPS_PROXY: 'http://u:b@proxy', LINEAR_TOKEN: 'a' });
@@ -476,6 +483,17 @@ describe('runLauncher never writes a resolved value to stderr', () => {
     expect(fake.spawn).not.toHaveBeenCalled();
     expect(stderr).toHaveLength(1);
     expect(stderr[0]).toContain('${LINEAR_TOKEN}');
+    expect(stderr.join('\n')).not.toContain(SENSITIVE);
+  });
+
+  it.each([['a quote', '"'], ['a backslash', '\\'], ['a control character', '\t']])('refuses a client secret with %s (mcp-remote puts it into JSON text), naming only the ref', async (_label, ch) => {
+    const { source } = doppler({ secrets: { CLIENT_SECRET: `${SENSITIVE}${ch}x` } });
+    const fake = fakeSpawn(0);
+    const spec = { name: 'g', type: 'remote' as const, url: 'https://mcp.example.com/mcp', headers: {}, env: {}, auth: { clientId: 'id', clientSecret: '${CLIENT_SECRET}' } };
+    const res = await runLauncher(argvFor(spec), { secrets: () => source, env: {}, stderr: write, spawn: fake.spawn as never });
+    expect(res.code).toBe(1);
+    expect(fake.spawn).not.toHaveBeenCalled();
+    expect(stderr[0]).toContain('${CLIENT_SECRET}');
     expect(stderr.join('\n')).not.toContain(SENSITIVE);
   });
 

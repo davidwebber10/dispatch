@@ -610,3 +610,49 @@ describe('thread reports', () => {
     await endTurn(b);
   });
 });
+
+// 4.22.0 plan, task 8: the `notify` tool logs one line in Chat and starts no turn.
+describe('logNotice', () => {
+  it('logNotice writes a work row with the thread as ref and starts no turn', async () => {
+    const { svc, fake } = make(); await settle();
+    const i = svc.logNotice('t1', 'Build is done');
+    expect(typeof i).toBe('number');
+    expect(works()).toEqual([{ i, text: '[Fix login] notice: Build is done', project: 's1', ref: 't1' }]);
+    await flush(); await settle(); expect(fake.spawned).toHaveLength(0);
+  });
+
+  it('the thread label is one clean line, clipped to 40 code points (security review S7)', async () => {
+    const { svc } = make(); await settle();
+    db.prepare('UPDATE terminals SET label = ? WHERE id = ?').run(`Fix\nlogin‮\u0007 now ${'\u{1F600}'.repeat(60)}`, 't1');
+    svc.logNotice('t1', 'Build is done');
+    const text = works()[0].text;
+    const label = /^\[([^]*)\] notice: Build is done$/u.exec(text)![1];
+    expect(label.startsWith('Fix login now ')).toBe(true);
+    expect(Array.from(label)).toHaveLength(40);
+    expect(text).not.toMatch(/[\u0000-\u001F‪-‮]/);
+  });
+
+  it('a label with nothing usable falls back to the thread id', async () => {
+    const { svc } = make(); await settle();
+    db.prepare('UPDATE terminals SET label = ? WHERE id = ?').run('‮\n​', 't1');
+    svc.logNotice('t1', 'x');
+    expect(works()[0].text).toBe('[t1] notice: x');
+  });
+
+  it('an unknown thread logs nothing and answers null', async () => {
+    const { svc } = make(); await settle();
+    expect(svc.logNotice('nope', 'x')).toBeNull();
+    expect(works()).toEqual([]);
+  });
+
+  it('answers null when Chat is not ready', () => {
+    const fake = new FakeManager();
+    const svc = new EndlessService({
+      db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(),
+      chatDir: path.join(root, 'chat2'), home: path.join(root, 'home'), summarizer: new FakeSummarizer(), timeZone: 'UTC',
+    });
+    expect(svc.logNotice('t1', 'x')).toBeNull();
+    expect(works()).toEqual([]);
+    svc.stop();
+  });
+});

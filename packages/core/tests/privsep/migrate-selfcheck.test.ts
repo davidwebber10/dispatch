@@ -31,6 +31,9 @@ function oldBox(): void {
 describe('entries of the old data directory', () => {
   test('harness folders stay, generated files go, everything else is state (a new name is private)', () => {
     for (const n of ['claude-accounts', 'codex-accounts', 'chat', 'tools', 'grok-homes']) expect(classifyEntry(n)).toBe('agent');
+    // The Grok and Antigravity account folders (plan 2026-12-08): the CLI writes its login there, as
+    // Codex does in codex-accounts, and accounts.json names them at their place in the home.
+    for (const n of ['grok-accounts', 'agy-accounts']) expect(classifyEntry(n)).toBe('agent');
     for (const n of ['keys', 'prompts', 'bin', 'hooks', 'access-token', 'thread-abc.mcp.json']) expect(classifyEntry(n)).toBe('regenerated');
     for (const n of ['dispatch.db', 'accounts.json', 'plugins', 'mcp.json', 'something-new']) expect(classifyEntry(n)).toBe('private');
   });
@@ -173,6 +176,6 @@ describe('the start-up self-check', () => {
     expect(r.ok).toBe(false);
     const seen: string[][] = [];
     await runSelfCheck(cfg, { pid: 42, run: async (_s, args) => { seen.push(args); return allPass; } });
-    expect(seen[0]).toEqual(['42', '/s/state', '/s', '/r', '1000']);
+    expect(seen[0]).toEqual(['42', '/s/state', '/s', '/r', '1000', '0']);
   });
 });

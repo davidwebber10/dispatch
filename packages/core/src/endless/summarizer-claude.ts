@@ -6,8 +6,9 @@
  * fails the call.
  */
 import type { IStructuredManager } from '../structured/manager.js';
-import type { Summarizer, SummarizerOpenOptions, SummarizerSession, Usage } from './summarizer.js';
+import type { Summarizer, SummarizerOpenOptions, SummarizerSession, Usage, UsageMeta } from './summarizer.js';
 import { usageOf } from './summarizer.js';
+import { SYNTHETIC_MODEL } from '../analytics/frames.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { endlessClaudeArgs, COMPACTION_ENV, SUMMARY_EFFORT, SUMMARY_MODEL } from './claude-args.js';
 
@@ -18,7 +19,7 @@ export interface ClaudeSummarizerOptions {
   model?: string;
   effort?: string;
   askTimeoutMs?: number;
-  onUsage?: (u: Usage) => void;
+  onUsage?: (u: Usage, meta?: UsageMeta) => void;
   /** Tests run a fake CLI: `command` + `commandArgs` go before the real arguments. */
   command?: string;
   commandArgs?: string[];
@@ -38,6 +39,9 @@ export class ClaudeSummarizer implements Summarizer {
     let first = false;
     let text = '';
     let failed: string | null = null;
+    /** For the usage ledger: the model of the reply, and when the ask began. */
+    let model: string | undefined;
+    let askedAt = Date.now();
     let waiting: { resolve: (s: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout } | null = null;
 
     const keys = this.o.keys?.();
@@ -52,6 +56,7 @@ export class ClaudeSummarizer implements Summarizer {
     const onEvent = (tid: string, ev: any) => {
       if (tid !== id) return;
       if (!first && (ev?.type === 'stream_event' || ev?.type === 'assistant')) { first = true; opts.onFirstToken(); }
+      if (ev?.type === 'assistant' && ev.parent_tool_use_id == null && typeof ev.message?.model === 'string' && ev.message.model && ev.message.model !== SYNTHETIC_MODEL) model = ev.message.model;
       if (ev?.type === 'assistant' && ev.parent_tool_use_id == null && Array.isArray(ev.message?.content)) {
         for (const b of ev.message.content) {
           if (b?.type === 'tool_use') { fail(`a compaction called a tool (${b.name})`); return; }
@@ -60,7 +65,7 @@ export class ClaudeSummarizer implements Summarizer {
       }
       if (ev?.type === 'result') {
         const u = usageOf(ev.usage);
-        if (u) this.o.onUsage?.(u);
+        if (u) this.o.onUsage?.(u, { ...(typeof ev.uuid === 'string' && ev.uuid ? { id: ev.uuid } : {}), ...(model ? { model } : {}), durationMs: Math.max(0, Date.now() - askedAt), ...(ev.is_error ? { error: true } : {}) });
         if (!waiting) return;
         clearTimeout(waiting.timer);
         const w = waiting;
@@ -103,6 +108,7 @@ export class ClaudeSummarizer implements Summarizer {
         if (failed) { reject(new Error(failed)); return; }
         const timer = setTimeout(() => fail('the compaction timed out'), this.o.askTimeoutMs ?? 120_000);
         waiting = { resolve, reject, timer };
+        askedAt = Date.now();
         manager.sendMessage(id, msg);
       }),
       close: () => {

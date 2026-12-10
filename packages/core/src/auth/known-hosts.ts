@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { parseTailscaleMode, type TailscaleMode } from './tailscale-mode.js';
 import path from 'node:path';
 import { hostnameOf } from '../files/reveal.js';
 import { parseCloudflareAccess, type CloudflareAccessConfig } from './cf-access.js';
@@ -41,9 +42,12 @@ export interface AccessConfig {
   cloudflareAccess(): CloudflareAccessConfig | null;
   /** Save the check, or remove it with null. Throws on a value that is not a team domain and an aud tag. */
   setCloudflareAccess(value: { teamDomain: string; aud: string } | null): void;
+  /** The credential-free Tailscale path (auth/tailscale-mode.ts). `off` when nothing (or junk) is saved. */
+  tailscaleMode(): TailscaleMode;
+  setTailscaleMode(mode: TailscaleMode): void;
 }
 
-interface AccessFile { allowedHosts?: unknown; allowedOrigins?: unknown; cloudflareAccess?: unknown }
+interface AccessFile { allowedHosts?: unknown; allowedOrigins?: unknown; cloudflareAccess?: unknown; tailscaleMode?: unknown }
 
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
@@ -111,6 +115,12 @@ export function createAccessConfig(dataDir: string): AccessConfig {
           : 'not a team domain: it has the form <name>.cloudflareaccess.com');
       }
       save((f) => ({ ...f, cloudflareAccess: parsed }));
+    },
+    tailscaleMode: () => parseTailscaleMode(load().tailscaleMode) ?? 'off',
+    setTailscaleMode(mode) {
+      const m = parseTailscaleMode(mode);
+      if (!m) throw new Error(`not a Tailscale mode: ${String(mode)}`);
+      save((f) => ({ ...f, tailscaleMode: m }));
     },
   };
 }

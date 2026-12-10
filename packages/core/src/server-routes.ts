@@ -27,6 +27,11 @@ import type { DeviceStore } from './auth/devices.js';
 import type { Reachable } from './auth/reachable-addresses.js';
 import { COOKIE_NAME } from './auth/access-token.js';
 import { principalOf } from './auth/request-principal.js';
+import { parseTailscaleMode, WidenRefused, type TailscaleModeService, type TailscaleModeCaller } from './auth/tailscale-mode.js';
+import { GATE_TAILSCALE_PATH } from './auth/access-gate.js';
+import { isLoopbackName, normalizeHostHeader } from './auth/known-hosts.js';
+import { directLoopback } from './routes/integrations.js';
+import { platform } from './platform/index.js';
 import { noCredentialStatsHandler, whoamiHandler } from './auth/request-principal.js';
 import { ownerOnly, ownerOnlyStrict, policyRouter, publicRoute } from './auth/route-policy.js';
 import { mountRouter } from './http/route-registry.js';
@@ -47,7 +52,8 @@ import { createServersRouter } from './routes/servers.js';
 import { createSecretsRouter } from './routes/secrets.js';
 import { createHarnessSettingsRouter } from './routes/harness-settings.js';
 import { createTelemetrySettingsRouter } from './routes/telemetry-settings.js';
-import { createDictationSettingsRouter, createCoordinatorSettingsRouter } from './routes/shared-settings.js';
+import { createInboxSettingsRouter } from './routes/inbox-settings.js';
+import { createDictationSettingsRouter, createCoordinatorSettingsRouter, createToolCallSettingsRouter } from './routes/shared-settings.js';
 import { fillerCleanupEnabled } from './settings/shared-settings.js';
 import { createUsageLimitSettingsRouter } from './routes/usage-limit-settings.js';
 import { createTranscribeRouter } from './routes/transcribe.js';
@@ -57,12 +63,16 @@ import { createGitRouter, createWorktreesRouter } from './routes/git.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createClaudeAuthRouter } from './routes/claude-auth.js';
 import { createAccountsRouter } from './routes/accounts.js';
-import type { AccountsStore, AccountProvider } from './auth/accounts.js';
+import type { AccountsStore } from './auth/accounts.js';
+import type { AgyLogin } from './auth/agy-login.js';
+import type { AgyModelSource } from './providers/agy-models.js';
+import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './providers/account-providers.js';
 import * as terminalsDb from './db/terminals.js';
 import { ThreadConfigStore } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
 import { createStateRouter } from './routes/state.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
+import type { SharedIntegrations } from './integrations/shared-proxy.js';
 import { createPushRouter } from './routes/push.js';
 import { createToolsRouter } from './routes/tools.js';
 import { createUpdateRouter } from './routes/update.js';
@@ -73,11 +83,21 @@ import { createJournalRouter } from './routes/journal.js';
 import { createSubagentsRouter } from './routes/subagents.js';
 import { createAnalyticsRouter } from './routes/analytics.js';
 import { createEndlessRouter } from './routes/endless.js';
+import { createVoiceRouter } from './routes/voice.js';
+import type { VoiceService } from './voice/service.js';
+import { createMemoryRouter } from './routes/memory.js';
+import type { MemoryService } from './memory/service.js';
 import { createUsageLimitsRouter } from './routes/usage-limits.js';
 import { createBootstrapRouter } from './routes/bootstrap.js';
 import { hostContextResponse, type HostContext } from './profile/host-context.js';
 import { createChatsRouter } from './routes/chats.js';
+import { createShareRouter } from './share/routes.js';
+import type { ShareService } from './share/service.js';
 import { signOutCodexCli } from './auth/codex-signout.js';
+import { createApnsRouter } from './routes/push-apns.js';
+import { createNotifyRouter } from './routes/notify.js';
+import type { ThreadNotifier } from './push/thread-notify.js';
+import type { ApnsKeyStore } from './push/apns-key.js';
 
 /** Everything the `/api` routes need. `createApp` (tests) and `startServer` (daemon) both build one. */
 export interface ApiRouteDeps {
@@ -90,13 +110,30 @@ export interface ApiRouteDeps {
   claudeLogin: ClaudeLoginService;
   /** The device-code sign-in for added Codex accounts. Absent: one is built on the daemon's own env. */
   codexLogin?: CodexLoginService;
+  /**
+   * Antigravity's in-app sign-in, one for the daemon: the Setup screen and Settings → Accounts share it
+   * (plan 2026-12-08 Task 13). Absent: the Setup router makes its own, and an account cannot sign in.
+   */
+  agyLogin?: AgyLogin;
+  /** The environment of an added Antigravity account (its home folder made first). */
+  agyEnv?: (accountId: string) => Record<string, string>;
+  /** Whether an added Antigravity account is signed in. */
+  agySignedIn?: (accountId: string) => Promise<boolean | 'unknown'>;
+  /** Live Antigravity models (`agy models`, cached). Absent in bare unit tests. */
+  agyModels?: Pick<AgyModelSource, 'list' | 'invalidate'>;
   /** Accounts per harness (multi-account spec). Absent in a bare createApp: the routes are not mounted. */
   accounts?: AccountsStore;
   /** The accounts the plugin assist route knows (test seam); defaults to `accounts`. */
   assistAccounts?: Pick<AccountsStore, 'has' | 'defaultId'>;
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
+  /** The daemon's shared copy of remote integrations (integrations/shared-proxy.ts); absent in a bare app. */
+  sharedIntegrations?: SharedIntegrations | null;
   pushService: PushService;
+  /** The APNs key of the iPhone app (push/apns-key.ts). Absent: the `/api/push/apns` routes are not mounted. */
+  apnsKeys?: ApnsKeyStore;
+  /** The `notify` thread tool (push/thread-notify.ts). Absent (a bare createApp): its route is not mounted. */
+  notifier?: ThreadNotifier;
   ledgerService: LedgerService;
   toolsBase: string;
   toolsAuth: ToolAuthProber;
@@ -118,13 +155,19 @@ export interface ApiRouteDeps {
   /** Signed-in devices (Settings → Devices & access). Absent in `createApp` and on a hosted box: the device routes then answer 404. */
   devices?: DeviceStore;
   /** Addresses a phone could use to reach this computer (Settings > Devices & access). Absent in `createApp`: the route then answers empty lists. */
-  reachableAddresses?: () => Promise<Reachable>;
+  reachableAddresses?: (port?: number) => Promise<Reachable>;
+  /** The owner's switch for the credential-free Tailscale path. Absent in `createApp` and on a hosted box: its routes answer 404. */
+  tailscaleMode?: TailscaleModeService;
   /** Cookie Path, for clearing a device's own cookie when it revokes itself. */
   cookiePath?: string;
   /** Re-reads the spawn env after a secrets or harness-settings write (daemon only). */
   refreshPtyEnv?: () => void;
   /** Absent in `createApp` unless a test passes a stub: `/api/endless` then answers 503. */
   endless?: EndlessService;
+  /** Chat voice mode. Absent (a test app with no Chat): `/api/voice` answers 503. */
+  voice?: VoiceService;
+  /** Memory (spec 2026-11-17-memory-design.md). Absent in a bare createApp: `/api/memory` is not mounted. */
+  memory?: MemoryService;
   /** Daemon only: the account limit figures behind `/api/usage-limits`. `createApp` leaves it unset, as main does. */
   /** Catches a watch up with a target that already settled; absent in tests that do not need it. */
   watchCatchUp?: (watchId: string) => string | null;
@@ -142,9 +185,11 @@ export interface ApiRouteDeps {
    * profile change from OS applies without a restart. Absent (a bare createApp): developer, not hosted.
    */
   hostContext?: HostContext | (() => HostContext);
+  /** Share a thread live (share/service.ts). Absent in a bare app: the share routes are not mounted. */
+  share?: ShareService;
   usageLimits?: {
     /** The Refresh button of the usage window (2026-11-09): read every account now. */
-    refresh?: () => Promise<void>;
+    refresh?: (harness?: string) => Promise<void>;
     snapshots: LimitSnapshots;
     accountFor: (provider: string) => string;
     /** The gauge's summary and the shared Codex refresher (#127). */
@@ -191,24 +236,34 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mountDeviceRoutes(top, d);
 
   // Owner only: the lists name this computer's network addresses. A browser on this computer only knows `localhost`.
-  top.get('/api/access/addresses', ownerOnly, (_req, res) => {
+  // The request's local port is the port this daemon listens on, also for a request that `tailscale serve` relayed.
+  top.get('/api/access/addresses', ownerOnly, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    (d.reachableAddresses?.() ?? Promise.resolve({ tailscale: [], lan: [] }))
+    const none = { tailscale: [], lan: [], tailscaleHttps: [], tailscaleFunnel: [], tailscaleTcpForward: [] };
+    (d.reachableAddresses?.(req.socket.localPort) ?? Promise.resolve(none))
       .then((r) => res.json(r))
-      .catch(() => res.json({ tailscale: [], lan: [] }));
+      .catch(() => res.json(none));
   });
+
+  mountTailscaleModeRoutes(top, d);
 
   mount('', top);
   for (const r of d.osRouters ?? []) mount('/api', r);
   mount('/api', createChatsRouter(d.db)); // docs/headless-api.md
-  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
+  if (d.share) mount('/api', createShareRouter(d.share)); // share a thread live (spec 2026-12-01)
+  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db, { onDeleted: d.memory ? (id) => d.memory!.projectDeleted(id) : undefined }));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
+  if (d.notifier) mount('/api', createNotifyRouter(d.notifier)); // 4.22.0: the notify thread tool
   // subagents-v1: the subagents of a thread (list, one subagent's journal, stop).
   mount('/api', createSubagentsRouter({
     journal: d.journal,
     thread: (id) => d.sessionService.getTerminal(id),
     manager: (id) => d.sessionService.structuredManagerForTerminal(id),
+    send: (id, text, turnSource) => {
+      d.sessionService.sendThreadMessage(id, text, 'user', undefined, undefined, turnSource);
+      d.sessionService.noteUserPrompt(id, text, 'user');
+    },
   }));
   mount('/api', createThreadSecretsRouter(d.db, { broadcast: (e) => d.terminalsBroadcaster?.broadcast(e) }));
   mount('/api', createLedgerRouter(d.ledgerService));
@@ -224,24 +279,32 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     defaultAccount: accountsForAssist ? (h) => accountsForAssist.defaultId(h) : undefined,
     hasAccount: accountsForAssist ? (h, id) => accountsForAssist.has(h, id) : undefined,
     push: d.pushService,
+    // A new Inbox item rings each device (4.22.0, design 6.2 rule 4), inside its limits (push/notice-limits.ts).
+    // A voice send writes its doc directly and sends none (D10).
+    onInboxDrop: (drop) => { void d.pushService.notifyInbox(drop); },
     secretRoots: defaultSecretRoots(d.dataDir),
     dataDir: d.dataDir,
   }));
   // The Inbox for a view outside this web client (docs/headless-api.md section 11).
   mount('/api', createInboxRouter(d.db, { broadcast: (e) => d.plugins.broadcast(e), secretRoots: defaultSecretRoots(d.dataDir), dataDir: d.dataDir }));
-  mount('/api/events', createEventsRouter(d.statusService));
+  mount('/api/events', createEventsRouter(d.statusService, d.share ? (tid, payload, gateOnly) => d.share!.hookEvent(tid, payload, gateOnly) : undefined));
   mount('/api/agents', createAgentsRouter(d.agentService));
   mount('/api/roles', createRolesRouter(d.rolesService));
   mount('/api/providers', createProvidersRouter());
   mount('/api/servers', createServersRouter(d.db));
   mount('/api/secrets', createSecretsRouter(d.secretsService, d.refreshPtyEnv));
-  mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv));
+  mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv, d.agyModels ? { agyModels: d.agyModels } : {}));
   mount('/api/settings/telemetry', createTelemetrySettingsRouter(d.db));
+  mount('/api/settings/inbox', createInboxSettingsRouter(d.db));
   mount('/api/settings/dictation', createDictationSettingsRouter(d.db));
   mount('/api/settings/coordinator', createCoordinatorSettingsRouter(d.db));
+  mount('/api/settings/tool-calls', createToolCallSettingsRouter(d.db));
   mount('/api/settings/usage-limits', createUsageLimitSettingsRouter(d.db, { onChange: () => d.usageLimits?.onSettingsChange?.() }));
   mount('/api/transcribe', createTranscribeRouter(new TranscriptionService(d.secretsService), { cleanFillers: () => fillerCleanupEnabled(d.db) }));
-  mount('/api/setup', createSetupRouter(d.db, d.secretsService));
+  mount('/api/setup', createSetupRouter(d.db, d.secretsService, undefined, {
+    ...(d.agyLogin ? { agyLogin: d.agyLogin } : {}),
+    ...(d.agyModels ? { onAgyAuthChanged: () => d.agyModels!.invalidate() } : {}),
+  }));
   mount('/api/sessions/:id/files', createFilesRouter(d.db));
   mount('/api/sessions/:id/git', createGitRouter(d.db));
   mount('/api/sessions/:id/worktrees', createWorktreesRouter(d.db)); // W3-G
@@ -249,7 +312,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/claude-auth', createClaudeAuthRouter(d.claudeLogin));
   if (d.accounts) {
     const accounts = d.accounts;
-    const typeOf = (provider: AccountProvider) => (provider === 'claude' ? 'claude-code' : 'codex');
+    const typeOf = (provider: AccountProvider) => ACCOUNT_PROVIDER_SPECS[provider].type;
     mount('/api/accounts', createAccountsRouter(accounts, d.claudeLogin, {
       // The CLI login's profile comes from its own token (keychain or credentials file) and is
       // only shown; an added account's is written back so the next list needs no call.
@@ -277,6 +340,9 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
           return rows.length;
         },
       },
+      ...(d.agyLogin && d.agyEnv ? { agyLogin: d.agyLogin, agyEnv: d.agyEnv } : {}),
+      ...(d.agySignedIn ? { agySignedIn: d.agySignedIn } : {}),
+      ...(d.agyModels ? { onAgyAuthChanged: () => d.agyModels!.invalidate() } : {}),
       codexLogin: d.codexLogin ?? new CodexLoginService({ env: () => process.env, isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')) }),
       // codex-signout-v1: the person signs the box's own Codex login out (auth/codex-signout.ts).
       codexSignOut: () => signOutCodexCli({
@@ -289,8 +355,9 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     }));
   }
   mount('/api/state', createStateRouter(d.db));
-  mount('/api/integrations', createIntegrationsRouter(d.integrationsService));
+  mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null));
   mount('/api/push', createPushRouter(d.pushService));
+  if (d.apnsKeys) mount('/api/push/apns', createApnsRouter({ keys: d.apnsKeys, push: d.pushService }));
   mount('/api/tools', createToolsRouter({ base: d.toolsBase, prober: d.toolsAuth }));
   mount('/api/update', createUpdateRouter(d.broadcaster, d.repoRoot, d.db));
   mount('/api/appearance', createAppearanceRouter(d.dataDir));
@@ -300,6 +367,9 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   if (d.usageLimits) mount('/api', createUsageLimitsRouter(d.db, d.usageLimits.snapshots, { accountFor: d.usageLimits.accountFor, refreshCodex: d.usageLimits.refreshCodex, summary: d.usageLimits.summary, refresh: d.usageLimits.refresh, useResetCredit: d.usageLimits.useResetCredit }));
   if (d.endless) mount('/api/endless', createEndlessRouter(d.endless));
   else app.use('/api/endless', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Chat is unavailable' }); });
+  if (d.memory) mount('/api/memory', createMemoryRouter(d.memory));
+  if (d.voice) mount('/api/voice', createVoiceRouter(d.voice));
+  else app.use('/api/voice', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Voice is unavailable' }); });
   mount('/api/bootstrap', createBootstrapRouter(app)); // W2-H: the launch calls in one answer, each part read through its own route
 }
 
@@ -308,6 +378,69 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
  * `ownerOnly` before any handler runs. A device cookie is the owner's, so a signed-in phone can
  * list and revoke the others, and itself.
  */
+/**
+ * Settings > Devices & access > Tailscale: the owner's switch for the credential-free Tailscale path
+ * (auth/tailscale-mode.ts). GET: owner only, so a device that got in by the path can see it. PUT: owner only and
+ * strict; widening it needs a real credential (a paired device, the token) or a true local caller. A caller that
+ * got in only by a Tailscale rule may narrow it. This is a rule of the page, NOT a security boundary (security
+ * review 2, finding 3): such a caller has owner power, so it can make a sign-in code, sign in with it, and widen.
+ */
+/** Relay headers that a proxy on this machine adds: with any of them the caller is not this machine itself. */
+const RELAY_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'via', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'];
+
+/**
+ * May this request widen the Tailscale switch? A real owner credential (a paired device's cookie, the access token,
+ * the box header) or a true local caller: loopback (or, on WSL, the Windows host), no relay header, a loopback Host.
+ * Never a caller that got in only by a Tailscale rule, nor a thread key (ownerOnlyStrict refuses keys first).
+ */
+export function mayWidenTailscale(req: Request): boolean {
+  let p: ReturnType<typeof principalOf> | null = null;
+  try { p = principalOf(req); } catch { return false; }
+  if (p.kind === 'owner') return true;
+  if (p.kind !== 'none' || p.via !== 'local') return false;
+  if (directLoopback(req)) return true;
+  if (RELAY_HEADERS.some((n) => req.headers[n] !== undefined)) return false;
+  return platform.isLocalClient({ remoteAddress: req.socket?.remoteAddress, host: req.headers.host, proxied: false });
+}
+
+/** The kind of caller for the switch's log line. No address, no secret. */
+export function tailscaleModeCaller(req: Request): TailscaleModeCaller {
+  let p: ReturnType<typeof principalOf> | null = null;
+  try { p = principalOf(req); } catch { return 'allowed host'; }
+  if (p.kind === 'owner') return 'credential';
+  const path = (req as unknown as Record<symbol, unknown>)[GATE_TAILSCALE_PATH];
+  if (path === 'serve') return 'tailscale serve path';
+  if (path === 'direct') return 'tailscale direct path';
+  if (mayWidenTailscale(req)) return 'local';
+  // A loopback Host with a relay header (X-Forwarded-Proto, Via, …): a proxy on this machine, not a vouched name.
+  return isLoopbackName(normalizeHostHeader(req.headers.host)) ? 'local proxy' : 'allowed host';
+}
+
+export function mountTailscaleModeRoutes(app: Router, d: Pick<ApiRouteDeps, 'tailscaleMode'>): void {
+  app.get('/api/access/tailscale', ownerOnly, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const svc = d.tailscaleMode;
+    if (!svc) return void res.status(404).json({ error: 'not_available' });
+    void svc.facts().then((f) => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), ...f }))
+      .catch(() => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running: false, userspace: false, allowedTailnetHosts: [] }));
+  });
+  app.put('/api/access/tailscale', ownerOnlyStrict, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const svc = d.tailscaleMode;
+    if (!svc) return void res.status(404).json({ error: 'not_available' });
+    const mode = parseTailscaleMode((req.body as { mode?: unknown } | undefined)?.mode);
+    if (!mode) return void res.status(400).json({ error: 'bad_request', message: 'mode is off, serve or direct' });
+    try {
+      res.json({ mode: svc.set(mode, { mayWiden: mayWidenTailscale(req), by: tailscaleModeCaller(req) }), mayWiden: mayWidenTailscale(req) });
+    } catch (e) {
+      if (e instanceof WidenRefused) {
+        return void res.status(403).json({ error: 'widen_refused', message: 'Change this on the Mac, or on a device that signed in with a code.' });
+      }
+      res.status(500).json({ error: 'save_failed' });
+    }
+  });
+}
+
 function mountDeviceRoutes(app: Router, d: ApiRouteDeps): void {
   const devices = d.devices;
   const currentDevice = (req: Request): string | null => {

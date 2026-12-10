@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { privsep } from '../privsep/config.js';
+import { linkEntries } from './link-entries.js';
 
 /**
  * Builds the per-thread GROK_HOME a Grok thread runs under.
@@ -45,6 +46,12 @@ export interface GrokHomeSpec {
   hookHelperPath?: string;
   /** Node binary the hook runs under. Defaults to the daemon's own. */
   nodePath?: string;
+  /**
+   * A thread on an added Grok account (review A2, 4.22.0): `auth.json` is NOT linked, and a link to it
+   * that an earlier start made is removed. GROK_AUTH_PATH names the account's login; if Grok ignored
+   * it, the thread finds no login ("not signed in") instead of running on the first one.
+   */
+  omitAuth?: boolean;
 }
 
 /**
@@ -65,11 +72,13 @@ const TOOL_EVENTS = ['PreToolUse', 'PostToolUse'] as const;
  * keeps the user's own settings, and one `sessions` store means an assigned session id still
  * resolves on resume. Only `plugins` is genuinely per-thread.
  */
-function linkRealHome(dir: string, realHome: string): void {
+function linkRealHome(dir: string, realHome: string, omitAuth = false): void {
+  if (omitAuth) removeAuthLink(dir);
   let entries: string[];
   try { entries = fs.readdirSync(realHome); } catch { return; }
   for (const name of entries) {
     if (name === 'plugins') continue;
+    if (omitAuth && name === GROK_AUTH_FILE) continue;
     const link = path.join(dir, name);
     const target = path.join(realHome, name);
     try {
@@ -82,6 +91,33 @@ function linkRealHome(dir: string, realHome: string): void {
     } catch { /* not present yet — fall through and create it */ }
     try { fs.symlinkSync(target, link); } catch { /* best-effort: a missing link is not fatal */ }
   }
+}
+
+/** The login file of a Grok home. */
+const GROK_AUTH_FILE = 'auth.json';
+
+/** Remove a symlink at `<dir>/auth.json` (never a real file: a login that Grok wrote there is this home's own). */
+function removeAuthLink(dir: string): void {
+  const p = path.join(dir, GROK_AUTH_FILE);
+  try { if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p); } catch { /* absent */ }
+}
+
+/**
+ * The Grok home of an added account (review A2, 4.22.0): `<account folder>/grok-home`, a mirror of the
+ * real `~/.grok` with NO `auth.json`. The account's sign-in thread and its Pretty threads run with
+ * GROK_HOME set to it, beside GROK_AUTH_PATH. Grok that obeys GROK_AUTH_PATH is not changed by it
+ * (config, plugins and sessions are links to the real ones); Grok that ignores it finds no login here,
+ * and a `grok login` that ignores it writes its file here, never over `~/.grok/auth.json`.
+ * Never throws; writes nothing below the real `~/.grok`.
+ */
+export function writeGrokAccountHome(dir: string, realGrokHome: string): void {
+  try {
+    const st = (() => { try { return fs.lstatSync(dir); } catch { return null; } })();
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) return; // never written through
+    if (!st) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    linkEntries(realGrokHome, dir, [GROK_AUTH_FILE]);
+    removeAuthLink(dir);
+  } catch { /* best effort: the thread then says what it misses */ }
 }
 
 /** Quote a path for embedding in a hook's single `command` string. */
@@ -130,7 +166,7 @@ function writeGrokHomeFiles(spec: GrokHomeSpec): string | null {
   if (!hasMcp && !hasHooks) return null;
 
   fs.mkdirSync(spec.dir, { recursive: true });
-  linkRealHome(spec.dir, spec.realHome);
+  linkRealHome(spec.dir, spec.realHome, spec.omitAuth);
 
   const pluginDir = path.join(spec.dir, 'plugins', 'dispatch');
   fs.mkdirSync(pluginDir, { recursive: true });

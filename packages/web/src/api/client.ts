@@ -3,11 +3,13 @@ import type { harnessCapabilities } from '../../../core/src/providers/capabiliti
 import { apiPath, BASE } from '../lib/basePath';
 import type { AccountsView, AccountThread, AccountProvider, ClaudeLoginSession as ClaudeLoginSessionT, CodexLoginSession, PluginRow, PluginDoc, PluginDocMeta, WorkerStats, Marketplace, CatalogEntry, PluginUpdate, MarketVersion, SkillRow } from './types';
 import { reloadForSignIn } from '../lib/signInReload';
-import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
+import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, IntegrationAuth, IntegrationStatus, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, InstallProgress, CliSignInSession, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OverviewAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { EndlessPage, EndlessState, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings } from './types';
+import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryLogProject, MemoryLogThread, MemoryLogRead, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessSendOptions, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
+import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
 /**
  * A content block for a structured `user` turn (mirrors the daemon's wire shape). A
@@ -55,18 +57,37 @@ export interface PushSubscriptionInfo {
   lastSentAt: string | null;
 }
 
+/** Settings > Devices & access > Tailscale: off, https through `tailscale serve` only, or every tailnet address. */
+export type TailscaleMode = 'off' | 'serve' | 'direct';
+export interface TailscaleAccessState {
+  mode: TailscaleMode; mayWiden: boolean; running: boolean;
+  /** tailscaled uses userspace networking: a tailnet peer reaches Dispatch over loopback. Absent on an older daemon. */
+  userspace?: boolean;
+  /** Allowed hosts that are this computer's tailnet names: they let in every switch position. */
+  allowedTailnetHosts?: string[];
+}
+
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  /**
+   * `code`: the server's machine-readable `{ code }`, when its answer had one. `serverMessage`: the server's
+   * `{ message }` for a person, when its answer had one.
+   */
+  constructor(message: string, readonly status: number, readonly code?: string, readonly serverMessage?: string) { super(message); }
 }
 
 export interface DictationSettings { provider?: string; model?: string; secretName?: string; /** Missing means on. */ cleanFillers?: boolean; saved: boolean }
 export interface CoordinatorSettings { name?: string; saved: boolean }
+/** Tool calls in the Pretty views: the Settings default (missing = hidden) and each thread's own choice. */
+export type ToolCallsMode = 'hidden' | 'shown';
+export interface ToolCallSettings { default?: ToolCallsMode; threads?: Record<string, ToolCallsMode>; saved: boolean }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiPath(path), {
     method: init?.method ?? 'GET',
     headers: init?.body || init?.headers ? { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(init?.headers as Record<string, string> | undefined) } : undefined,
     body: init?.body,
+    // Only a caller that passes a signal gets one (the Tailscale switch's time limit); every other call is unchanged.
+    ...(init?.signal ? { signal: init.signal } : {}),
   });
   // A hosted box restarting: the router's 503/redirect/launcher page is not data and not an error
   // to show. Quietly reconnect (lib/boxRestart.ts); the caller gets a 503 it can treat as "later".
@@ -85,13 +106,23 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     // Carry the server's { error } text when there is one: a bare "failed: 404" cannot tell
     // a deleted file from a directory or a refused path.
     let detail = '';
-    try { const b = await res.json(); if (typeof b?.error === 'string') detail = b.error; } catch { /* not JSON */ }
+    let code: string | undefined;
+    let serverMessage: string | undefined;
+    try {
+      const b = await res.json();
+      if (typeof b?.error === 'string') detail = b.error;
+      if (typeof b?.code === 'string') code = b.code;
+      if (typeof b?.message === 'string') serverMessage = b.message;
+    } catch { /* not JSON */ }
     if (res.status === 401 && detail === 'auth_required') reloadForSignIn();
-    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status);
+    throw new ApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status}${detail ? ` — ${detail}` : ''}`, res.status, code, serverMessage);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+/** The one request helper, for a view that loads on demand and keeps its own calls (voice mode: api/voice.ts). */
+export { req as apiRequest };
 
 const body = (data: unknown) => JSON.stringify(data);
 
@@ -201,6 +232,9 @@ const qs = (o: QueryParams): string => {
 
 /** A saved Endless Chat image (`EndlessMessage.media` holds file names). */
 export const endlessMediaUrl = (name: string): string => apiPath(`/api/endless/media/${encodeURIComponent(name)}`);
+/** Settings > Inbox (GET/PUT /api/settings/inbox). Off by default; the period is 30 days until changed. */
+export interface InboxSettings { autoDelete: { enabled: boolean; days: number; includeUnread: boolean }; periods: number[] }
+
 export const api = {
   // Endless Chat (spec 2026-10-13).
   endlessMessages: (p: { before?: number; around?: number; limit?: number; project?: string | null } = {}) => {
@@ -209,8 +243,8 @@ export const api = {
     const s = q.toString();
     return req<EndlessPage>(`/api/endless/messages${s ? `?${s}` : ''}`);
   },
-  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = []) =>
-    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files }) }),
+  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = [], opts: EndlessSendOptions = {}) =>
+    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files, ...(opts.purpose ? { purpose: opts.purpose } : {}) }) }),
   endlessRetry: () => req<{ ok: true }>('/api/endless/retry', { method: 'POST' }),
   endlessStop: () => req<{ ok: true }>('/api/endless/stop', { method: 'POST' }),
   claudeAuthStatus: () => req<{ authenticated: boolean; session: ClaudeLoginSession | null; method?: 'claude-auth-login'; account?: { email: string | null; plan: string | null; orgName: string | null } | null }>('/api/claude-auth'),
@@ -220,6 +254,12 @@ export const api = {
   /** `id`: the attempt the screen shows, so a code from a stale screen reaches no other sign-in. */
   claudeLoginCode: (code: string, id?: string) => req<ClaudeLoginSession>('/api/claude-auth/login/code', { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   endlessState: () => req<EndlessState>('/api/endless/state'),
+  /** Chat's sign-in pill: a sign-in flow of the page finished for this account. */
+  endlessSignedOutSignedIn: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/signed-in', { method: 'POST', body: body({ provider, accountId }) }),
+  /** Chat's sign-in pill: the X (until the next failure). */
+  endlessSignedOutDismiss: (provider: 'claude' | 'codex', accountId: string) =>
+    req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/dismiss', { method: 'POST', body: body({ provider, accountId }) }),
   endlessSearch: (q: string, project: string | null) =>
     req<{ results: EndlessSearchHit[] }>(`/api/endless/search?q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
   endlessView: () => req<EndlessView>('/api/endless/view'),
@@ -256,16 +296,19 @@ export const api = {
   /** The plan section a ledger item comes from, its file's outline, or only its path (read-only). `heading`: a click in the outline. */
   getLedgerSource: (sessionId: string, seq: number, heading: string | undefined) =>
     req<LedgerSource>(`/api/sessions/${sessionId}/ledger/N${seq}/source${heading ? `?heading=${encodeURIComponent(heading)}` : ''}`),
-  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown> }) =>
+  createTerminal: (sessionId: string, input: { type: string; label?: string; workingDir?: string; externalId?: string; config?: Record<string, unknown>; handoffFrom?: string }) =>
     req<Terminal>(`/api/sessions/${sessionId}/terminals`, { method: 'POST', body: body(input) }),
   recentCcSessions: (sessionId: string) => req<CcRecentSession[]>(`/api/sessions/${sessionId}/cc-recent`),
   recentCodexSessions: (sessionId: string) => req<CodexRecentSession[]>(`/api/sessions/${sessionId}/codex-recent`),
   branchTerminal: (terminalId: string) => req<Terminal>(`/api/terminals/${terminalId}/branch`, { method: 'POST' }),
+  /** "Hand off to": a new thread on another harness, seeded with a budgeted replay of this one's history. */
+  handoffTerminal: (terminalId: string, type: string) =>
+    req<Terminal & { handoff?: { included: number; omitted: number; estTokens: number } }>(`/api/terminals/${terminalId}/handoff`, { method: 'POST', body: body({ type }) }),
   getTerminal: (id: string) => req<Terminal>(`/api/terminals/${id}`),
   getUsageLimits: (terminalId: string) => req<ThreadUsageLimits>(`/api/usage-limits?terminalId=${encodeURIComponent(terminalId)}`),
   getUsageSummary: () => req<UsageSummary>('/api/usage-limits/summary'),
-  /** The Refresh button (2026-11-09): the daemon reads every account now and answers the new summary. */
-  refreshUsage: () => req<UsageSummary & { partial?: boolean }>('/api/usage-limits/refresh', { method: 'POST' }),
+  /** The Refresh button (2026-11-09): the daemon reads every account now and answers the new summary. With a harness (a terminal type), only that harness's accounts. */
+  refreshUsage: (harness?: string) => req<UsageSummary & { partial?: boolean }>('/api/usage-limits/refresh', { method: 'POST', ...(harness ? { body: body({ harness }) } : {}) }),
   getUsageLimitSettings: () => req<UsageLimitSettings>('/api/settings/usage-limits'),
   setUsageLimitSettings: (patch: Partial<UsageLimitSettings>) => req<UsageLimitSettings>('/api/settings/usage-limits', { method: 'PUT', body: body(patch) }),
   getConversation: (id: string, params: { since?: number; before?: number; beforeUuid?: string; limit?: number } = {}) => {
@@ -339,7 +382,7 @@ export const api = {
   codexModelEfforts: () => req<{ live: Record<string, string[]> | null; defaults?: Record<string, string> | null }>('/api/codex/model-efforts'),
   // Chat-wide model and effort (slash menu). null = the default. A change applies from the next turn.
   endlessSettings: () => req<ChatSettings>('/api/endless/settings'),
-  setEndlessSettings: (change: { model?: string | null; effort?: string | null; accountId?: string | null }) =>
+  setEndlessSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) =>
     req<ChatSettings>('/api/endless/settings', { method: 'PUT', body: body(change) }),
   // Move a Claude Code / Codex thread to another signed-in account (multi-account): pins
   // config.accountId server-side and restarts a running thread. 404 unknown account, 409 when the
@@ -365,6 +408,12 @@ export const api = {
   getCoordinatorSettings: () => req<CoordinatorSettings>('/api/settings/coordinator'),
   putCoordinatorSettings: (patch: { name: string | null }) =>
     req<CoordinatorSettings>('/api/settings/coordinator', { method: 'PUT', body: body(patch) }),
+  getToolCallSettings: () => req<ToolCallSettings>('/api/settings/tool-calls'),
+  putToolCallSettings: (patch: { default?: ToolCallsMode | null; thread?: { id: string; mode: ToolCallsMode | null } }) =>
+    req<ToolCallSettings>('/api/settings/tool-calls', { method: 'PUT', body: body(patch) }),
+  getInboxSettings: () => req<InboxSettings>('/api/settings/inbox'),
+  putInboxSettings: (autoDelete: { enabled?: boolean; days?: number; includeUnread?: boolean }) =>
+    req<InboxSettings>('/api/settings/inbox', { method: 'PUT', body: body({ autoDelete }) }),
   getTelemetrySetting: () => req<{ enabled: boolean }>('/api/settings/telemetry'),
   setTelemetrySetting: (enabled: boolean) => req<{ enabled: boolean }>('/api/settings/telemetry', { method: 'PUT', body: body({ enabled }) }),
   putHarnessSettings: (patch: Record<string, Partial<Record<'defaultModel' | 'defaultMode' | 'keySecret', string | null>> & { models?: OpencodeModel[] | null; skipAgentSummaries?: boolean | null; autoArchiveMs?: number | null; spinnerVerbs?: SpinnerVerbs | null; spinnerSets?: SpinnerSet[] | null }>) =>
@@ -376,6 +425,18 @@ export const api = {
   completeSetup: () => req<{ ok: true }>(`/api/setup/complete`, { method: 'POST' }),
   /** Runs that CLI's own install one-liner on the daemon host. Slow — minutes, not seconds. */
   installProvider: (name: ProviderName) => req<InstallResult>(`/api/setup/install/${name}`, { method: 'POST' }),
+  installProgress: (name: ProviderName) => req<InstallProgress>(`/api/setup/install/${name}`),
+  // Sign-in inside the app (Antigravity): start gives a link, then the person pastes the code.
+  cliSignInStatus: (name: ProviderName) => req<{ session: CliSignInSession | null }>(`/api/setup/signin/${name}`),
+  cliSignInStart: (name: ProviderName) => req<CliSignInSession>(`/api/setup/signin/${name}`, { method: 'POST' }),
+  cliSignInCode: (name: ProviderName, code: string, id?: string) => req<CliSignInSession>(`/api/setup/signin/${name}/code`, { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
+  cliSignInCancel: (name: ProviderName) => req<void>(`/api/setup/signin/${name}`, { method: 'DELETE' }),
+  // The in-app sign-in of an added Antigravity account (plan 2026-12-08 Task 13): the same attempt as
+  // cliSignIn*, run with that account's HOME, so the login lands in its folder.
+  accountsAgyLogin: (id: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'POST' }),
+  accountsAgyLoginCode: (id: string, code: string, sessionId?: string) => req<CliSignInSession>(`/api/accounts/agy/${encodeURIComponent(id)}/login/code`, { method: 'POST', body: body({ code, ...(sessionId ? { id: sessionId } : {}) }) }),
+  accountsAgyLoginStatus: (id: string) => req<{ session: CliSignInSession | null }>(`/api/accounts/agy/${encodeURIComponent(id)}/login`),
+  accountsAgyLoginCancel: (id: string) => req<void>(`/api/accounts/agy/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
   updateTerminal: (id: string, fields: { label?: string; config?: Record<string, unknown> }) =>
     req<Terminal>(`/api/terminals/${id}`, { method: 'PATCH', body: body(fields) }),
   /** Spend one banked limit reset (Codex). Owner only. */
@@ -440,6 +501,10 @@ export const api = {
     req<{ ok: true; path: string }>(`/api/sessions/${sessionId}/files/mkdir?path=${encodeURIComponent(p)}`, { method: 'POST' }),
   renameFile: (sessionId: string, from: string, to: string) =>
     req<{ ok: true; path: string }>(`/api/sessions/${sessionId}/files/rename`, { method: 'POST', body: body({ from, to }) }),
+  // 409 (code 'exists') when `to` exists; `overwrite` replaces an existing FILE only.
+  copyFile: (sessionId: string, from: string, to: string, overwrite = false) =>
+    req<{ ok: true; path: string; entry: { name: string; isDirectory: boolean; path: string; size: number | null } }>(
+      `/api/sessions/${sessionId}/files/copy`, { method: 'POST', body: body({ from, to, overwrite }) }),
   deleteFile: (sessionId: string, p: string) =>
     req<{ ok: true }>(`/api/sessions/${sessionId}/files?path=${encodeURIComponent(p)}`, { method: 'DELETE' }),
   uploadInbox: async (sessionId: string, file: File): Promise<InboxUpload> => {
@@ -531,11 +596,16 @@ export const api = {
   },
   // Accounts per harness (multi-account spec 2026-11-06).
   // The CLI login's stock name reads as "Your Claude account" on a hosted workspace (lib/hostCopy.ts).
-  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => (v && Array.isArray(v.claude) && Array.isArray(v.codex) ? {
-    ...v,
-    claude: v.claude.map((a) => ({ ...a, label: accountDisplayLabel('claude', a.label, a.isCli) })),
-    codex: v.codex.map((a) => ({ ...a, label: accountDisplayLabel('codex', a.label, a.isCli) })),
-  } : v)),
+  // Each list the daemon sent is mapped; `grok` and `agy` stay absent when an older daemon sent none.
+  getAccounts: () => req<AccountsView>('/api/accounts').then((v) => {
+    if (!v || !Array.isArray(v.claude) || !Array.isArray(v.codex)) return v;
+    const out: AccountsView = { ...v };
+    for (const p of ACCOUNT_PROVIDERS) {
+      const list = v[p];
+      if (Array.isArray(list)) out[p] = list.map((a) => ({ ...a, label: accountDisplayLabel(p, a.label, a.isCli) }));
+    }
+    return out;
+  }),
   // Company connections on a hosted box (core os/tools-proxy.ts). A local daemon answers hosted:false.
   getOsConnections: () => req<OsConnections>('/api/os/connections'),
   refreshOsConnections: () => req<OsConnections>('/api/os/connections/refresh', { method: 'POST' }),
@@ -545,12 +615,14 @@ export const api = {
   accountsClaudeLogin: (label: string, accountId?: string, kind?: 'folder') => req<ClaudeLoginSessionT>('/api/accounts/claude/login', { method: 'POST', body: body({ label, ...(accountId ? { accountId } : {}), ...(kind ? { kind } : {}) }) }),
   /** "Check again": the daemon reads that Claude account's usage and profile now, whatever its wait. */
   accountsCheckUsage: (id: string) => req<{ ok: boolean }>(`/api/accounts/claude/${encodeURIComponent(id)}/check`, { method: 'POST' }),
-  accountsAddCodex: (label: string) => req<{ id: string; label: string }>('/api/accounts/codex', { method: 'POST', body: body({ label }) }),
+  /** A new account folder (not signed in yet) for a provider that the daemon calls addable (plan 2026-12-08 Task 9). */
+  accountsAdd: (provider: 'codex' | 'grok' | 'agy', label: string) => req<{ id: string; label: string }>(`/api/accounts/${provider}`, { method: 'POST', body: body({ label }) }),
+  accountsAddCodex: (label: string) => api.accountsAdd('codex', label),
   accountsCodexLogin: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'POST' }),
   accountsCodexLoginStatus: (id: string) => req<CodexLoginSession>(`/api/accounts/codex/${encodeURIComponent(id)}/login`),
   accountsCodexLoginCancel: (id: string) => req<void>(`/api/accounts/codex/${encodeURIComponent(id)}/login`, { method: 'DELETE' }),
-  accountsSetDefault: (provider: AccountProvider, id: string) => req<Record<AccountProvider, string>>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
-  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  accountsSetDefault: (provider: AccountProvider, id: string) => req<AccountsView['defaults']>(`/api/accounts/${provider}/default`, { method: 'PUT', body: body({ id }) }),
+  accountsRemove: (provider: AccountProvider, id: string) => req<{ unpinned: number; kept?: { dir: string; count: number } } | void>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   accountsRename: (provider: AccountProvider, id: string, label: string) => req<AccountsView>(`/api/accounts/${provider}/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ label }) }),
   accountsThreads: (provider: AccountProvider, id: string) => req<AccountThread[]>(`/api/accounts/${provider}/${encodeURIComponent(id)}/threads`),
   // Previews: what threads handed the user to look at or copy.
@@ -626,6 +698,39 @@ export const api = {
   rollbackPlugin: (id: string) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/rollback`, { method: 'POST' }),
   pinPlugin: (id: string, version: string | null) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/pin`, { method: 'POST', body: JSON.stringify({ version }) }),
   setPluginAutoUpdate: (id: string, on: boolean) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/auto-update`, { method: 'POST', body: JSON.stringify({ on }) }),
+  // Memory (docs/superpowers/specs/2026-11-17-memory-design.md, part 6).
+  memoryScopes: () => req<{ scopes: MemoryScopeInfo[] }>('/api/memory/scopes'),
+  memoryPages: (scope: string) => req<{ pages: MemoryPageSummary[] }>(`/api/memory/pages?scope=${encodeURIComponent(scope)}`),
+  memoryPage: (id: number) => req<{ page: MemoryPage; notes: MemoryNote[] }>(`/api/memory/pages/${id}`),
+  memoryCreatePage: (p: { scope: string; slug: string; description?: string; body?: string }) => req<MemoryPage>('/api/memory/pages', { method: 'POST', body: body(p) }),
+  memoryUpdatePage: (id: number, p: { description?: string; body?: string; expectedSha?: string; pinned?: boolean }) => req<MemoryPage>(`/api/memory/pages/${id}`, { method: 'PUT', body: body(p) }),
+  memoryDeletePage: (id: number) => req<MemoryPage>(`/api/memory/pages/${id}`, { method: 'DELETE' }),
+  memoryVersions: (id: number) => req<{ versions: MemoryVersion[] }>(`/api/memory/pages/${id}/versions`),
+  memoryRestore: (id: number, versionId: number) => req<MemoryPage>(`/api/memory/pages/${id}/restore`, { method: 'POST', body: body({ versionId }) }),
+  memoryNotes: (scope: string, status: 'new' | 'live' = 'live') => req<{ notes: MemoryNote[] }>(`/api/memory/notes?scope=${encodeURIComponent(scope)}&status=${status}`),
+  memoryAddNote: (p: { scope: string; text: string; about?: string }) => req<MemoryNote>('/api/memory/notes', { method: 'POST', body: body(p) }),
+  memoryDeleteNote: (id: number) => req<{ ok: true }>(`/api/memory/notes/${id}`, { method: 'DELETE' }),
+  memorySearch: (q: string, scope?: string) => req<{ results: MemorySearchHit[] }>(`/api/memory/search?q=${encodeURIComponent(q)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}`),
+  memorySearchLog: (q: string, project?: string | null) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+  /** Forget a project's event log (the file is deleted). */
+  memoryLogProjects: () => req<{ projects: MemoryLogProject[] }>('/api/memory/log/projects'),
+  memoryLogThreads: (project: string) => req<{ project: { id: string; name: string }; threads: MemoryLogThread[]; more: number; subagentThreads?: number }>(`/api/memory/log/threads?project=${encodeURIComponent(project)}`),
+  memoryLogRead: (project: string, thread: string, from: number, to: number) =>
+    req<MemoryLogRead>(`/api/memory/log/read?project=${encodeURIComponent(project)}&thread=${encodeURIComponent(thread)}&from=${from}&to=${to}`),
+  memoryForgetLog: (project: string) => req<{ erased: string[] }>(`/api/memory/log?project=${encodeURIComponent(project)}`, { method: 'DELETE' }),
+  memoryBlock: (project: string | null) => req<{ text: string; chars: number; cap: number }>(`/api/memory/block${project ? `?project=${encodeURIComponent(project)}` : ''}`),
+  memoryProviders: (project: string | null) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers${project ? `?project=${encodeURIComponent(project)}` : ''}`),
+  memorySetProviderRead: (id: string, reading: boolean) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers/${encodeURIComponent(id)}`, { method: 'PUT', body: body({ reading }) }),
+  memoryEntries: (scope: string) => req<{ entries: MemoryEntry[] }>(`/api/memory/entries?scope=${encodeURIComponent(scope)}`),
+  /** Write-through. A 409 means the file changed: the error carries no text; call memoryEntryConflict to read it. */
+  memoryAddEntry: (provider: string, p: { scope: string; title?: string; description?: string; text: string }) =>
+    req<{ ok: true; entry: MemoryEntry | null }>(`/api/memory/providers/${encodeURIComponent(provider)}/entries`, { method: 'POST', body: body(p) }),
+  memoryUpdateEntry: (id: number, text: string, expectedSha: string) => req<{ ok: true; entry: MemoryEntry | null }>(`/api/memory/entries/${id}`, { method: 'PUT', body: body({ text, expectedSha }) }),
+  memoryDeleteEntry: (id: number, expectedSha: string) => req<{ ok: true }>(`/api/memory/entries/${id}?expectedSha=${encodeURIComponent(expectedSha)}`, { method: 'DELETE' }),
+  memorySettings: () => req<MemorySettings>('/api/memory/settings'),
+  memoryUpdateSettings: (p: Partial<Omit<MemorySettings, 'available'>>) => req<MemorySettings>('/api/memory/settings', { method: 'PUT', body: body(p) }),
+  memoryThread: (terminalId: string) => req<{ offRecord: boolean; logEvents?: number }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`),
+  memorySetOffRecord: (terminalId: string, offRecord: boolean) => req<{ offRecord: boolean }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`, { method: 'PUT', body: body({ offRecord }) }),
   listSkills: (project?: string) => req<{ skills: SkillRow[] }>(`/api/skills${project ? `?project=${encodeURIComponent(project)}` : ''}`),
   installSkill: (marketplace: string, id: string) => req<SkillRow>('/api/skills/install', { method: 'POST', body: JSON.stringify({ marketplace, id }) }),
   /** A new skill from a draft (coach spec section 4.8): written and enabled; 409 for an id that exists. */
@@ -651,7 +756,23 @@ export const api = {
   makePairCode: () => req<{ code: string; expiresAt: number }>('/api/access/pair-code', { method: 'POST' }),
   // Signed-in devices (Settings → Devices & access). 404 on a hosted box.
   // Addresses a phone could use to reach this computer (a browser on it only knows `localhost`). Owner only.
-  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[] }>('/api/access/addresses'),
+  /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.24.0). */
+  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[]; tailscaleServeClash?: number[] }>('/api/access/addresses'),
+  /** The switch for the credential-free Tailscale path (4.24.0). 404 before it, and on a hosted box. */
+  /** `timeoutMs`: a time limit (the re-read after a failed change, review 4 E-5). None: no limit, as before. */
+  getTailscaleAccess: (timeoutMs?: number) => {
+    if (!timeoutMs) return req<TailscaleAccessState>('/api/access/tailscale');
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    return req<TailscaleAccessState>('/api/access/tailscale', { signal: ctl.signal }).finally(() => clearTimeout(t));
+  },
+  /** With a time limit (default 10 s): after it, the request is dropped and the caller reads the daemon's value again. */
+  setTailscaleAccess: (mode: TailscaleMode, timeoutMs = 10_000) => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    return req<{ mode: TailscaleMode; mayWiden: boolean }>('/api/access/tailscale', { method: 'PUT', body: body({ mode }), signal: ctl.signal })
+      .finally(() => clearTimeout(t));
+  },
   getDevices: () => req<DeviceList>('/api/access/devices'),
   renameDevice: (id: string, name: string) =>
     req<void>(`/api/access/devices/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ name }) }),
@@ -670,6 +791,8 @@ export const api = {
   listIntegrations: () => req<{ integrations: Integration[] }>('/api/integrations'),
   addIntegration: (input: AddIntegrationInput) => req<Integration>('/api/integrations', { method: 'POST', body: body(input) }),
   setIntegrationEnabled: (id: string, enabled: boolean) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ enabled }) }),
+  setIntegrationAuth: (id: string, auth: IntegrationAuth | null) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ auth }) }),
+  signInIntegration: (id: string) => req<{ status: IntegrationStatus | null }>(`/api/integrations/${encodeURIComponent(id)}/sign-in`, { method: 'POST' }),
   removeIntegration: (id: string) => req<{ removed: boolean }>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   exportIntegrations: () => req<IntegrationsExport>('/api/integrations/export'),
   importIntegrations: (doc: IntegrationsExport) => req<{ added: string[]; skipped: string[]; reasons?: { name: string; reason: string }[] }>('/api/integrations/import', { method: 'POST', body: body(doc) }),
@@ -681,8 +804,13 @@ export const api = {
   getPushSubscriptions: () => req<{ subscriptions: PushSubscriptionInfo[] }>('/api/push/subscriptions'),
   revokePushSubscription: (deviceId: string) => req<{ ok: true }>(`/api/push/subscriptions/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
   pushUnsubscribe: (deviceId: string) => req<{ ok: true }>('/api/push/unsubscribe', { method: 'POST', body: body({ deviceId }) }),
-  pushPresence: (deviceId: string, foreground: boolean, activeTerminalId: string | null = null) =>
-    req<{ ok: true }>('/api/push/presence', { method: 'POST', body: body({ deviceId, foreground, activeTerminalId }) }),
+  pushPresence: (deviceId: string, foreground: boolean, activeTerminalId: string | null = null, view?: 'chat') =>
+    req<{ ok: true }>('/api/push/presence', { method: 'POST', body: body({ deviceId, foreground, activeTerminalId, ...(view ? { view } : {}) }) }),
+  // The iPhone app (4.22.0): the APNs key (owner; never returned) and the test notification.
+  getApnsKey: () => req<ApnsKeyInfo>('/api/push/apns'),
+  setApnsKey: (k: { keyId: string; teamId: string; bundleId: string; key: string }) => req<ApnsKeyInfo>('/api/push/apns', { method: 'PUT', body: body(k) }),
+  deleteApnsKey: () => req<void>('/api/push/apns', { method: 'DELETE' }),
+  testApns: () => req<ApnsTestResult>('/api/push/apns/test', { method: 'POST' }),
   setTerminalAlerts: (id: string, enabled: boolean) =>
     req<Terminal>(`/api/terminals/${id}/alerts`, { method: 'PATCH', body: body({ enabled }) }),
 
@@ -733,6 +861,7 @@ export const api = {
   analyticsRecords: () => req<AnalyticsRecords>('/api/analytics/records'),
   analyticsTracking: () => req<AnalyticsTracking>('/api/analytics/tracking'),
   analyticsControlPlane: (r: AnalyticsRange) => req<ControlPlaneAnalytics>(`/api/analytics/control-plane${qs(r)}`),
+  analyticsOverview: (r: AnalyticsRange) => req<OverviewAnalytics>(`/api/analytics/overview${qs(r)}`),
 
   // The status snapshot of a thread (W3-C): what the `system/status` frame of the structured socket carries.
   getTerminalStatus: (id: string) => req<import('./types').StatusSnapshot>(`/api/terminals/${encodeURIComponent(id)}/status`),
@@ -748,6 +877,15 @@ export const api = {
     const query = q.toString();
     return req<import('./types').JournalPage>(`/api/terminals/${encodeURIComponent(id)}/journal${query ? `?${query}` : ''}`);
   },
+  // A thread's subagents (subagents-v1), one harness-neutral interface: the list (with the harness's flags),
+  // one subagent's steps, a person's message for one (the main agent passes it on), and a stop.
+  listSubagents: (id: string) => req<import('./types').ThreadSubagentList>(`/api/terminals/${encodeURIComponent(id)}/agents`),
+  getSubagentJournal: (id: string, agentId: string) =>
+    req<import('./types').ThreadSubagentJournal>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/journal?limit=500`),
+  messageSubagent: (id: string, agentId: string, text: string) =>
+    req<{ delivered: 'via-parent' }>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/message`, { method: 'POST', body: JSON.stringify({ text }) }),
+  stopSubagent: (id: string, agentId: string) =>
+    req<{ result: string }>(`/api/terminals/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/stop`, { method: 'POST' }),
   // Diff review and thread worktrees (W3-G). `terminalId` null reviews the project directory.
   getThreadDiff: (sessionId: string, terminalId: string | null, path?: string) =>
     req<ThreadDiff>(`/api/sessions/${sessionId}/git/diff?${new URLSearchParams({ ...(terminalId ? { terminalId } : {}), ...(path ? { path } : {}) }).toString()}`),
@@ -763,6 +901,11 @@ export const api = {
   // Refused by the daemon when the worktree has uncommitted work or a live thread. The branch stays.
   removeWorktree: (sessionId: string, path: string) =>
     req<{ removed: true; path: string; branch: string }>(`/api/sessions/${sessionId}/worktrees/remove`, { method: 'POST', body: body({ path }) }),
+
+  // The Threads view of Analytics (core analytics/threads.ts): the threads of a range, and one thread.
+  analyticsThreads: (o: AnalyticsThreadsQuery) => req<import('./types').ThreadsAnalytics>(`/api/analytics/threads${qs(o)}`),
+  analyticsThread: (terminalId: string, r: AnalyticsRange) =>
+    req<import('./types').ThreadAnalytics>(`/api/analytics/threads/${encodeURIComponent(terminalId)}${qs(r)}`),
 };
 
 /** What OS last said about the person's company connections (GET /api/os/connections). No secrets. */
@@ -790,3 +933,14 @@ export interface OsToolsList {
 /** An action the harness blocked by itself (Claude's classifier, Codex's reviewer). */
 export interface BlockedAction { id: string; toolName: string; title: string; detail: string | null; reason: string | null; riskLevel?: string | null; at: number }
 export interface ThreadApprovals { mode: 'auto' | 'ask' | 'smart'; blocked: BlockedAction[]; pending: import('./types').PendingPermission | null }
+
+/**
+ * The payload of the Usage view of Analytics (GET /api/analytics/usage): what the summary, the
+ * series and the top lists do not give. It takes the filters and the surface of those routes.
+ */
+export const usageApi = {
+  analyticsUsage: (r: AnalyticsRange) => req<import('./types').UsageView>(`/api/analytics/usage${qs(r)}`),
+};
+
+/** The request of the Threads list: the shared filters, an order and a page (the daemon gives 50 rows by default, 200 at most). */
+export type AnalyticsThreadsQuery = AnalyticsRange & { sort?: import('./types').ThreadsSort; limit?: number; offset?: number };

@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.5.0
+
+Dispatch 4.20.0.
+
+The Inbox can show on a shared thread. In the Share dialog, turn on **Show Inbox** for a link. The people
+with the link then get an Inbox tab next to the thread. The tab shows the items that this thread put in
+your Inbox, newest first. Secret items never show. With **Include earlier messages** off, only items made
+after the link started show. Turn the switch off and the tab leaves the viewers at once.
+
+A viewer's message cannot drop files into your Inbox: the share gate refuses a preview with `paths` in a
+viewer's turn.
+
+## 1.4.0
+
+Dispatch 4.19.0.
+
+**Unread only.** Filters has a third choice beside Project and Thread: Show **Unread** or **All**. When it is
+on, its pill shows under the top row, like the other filters. The Inbox keeps the choice when you leave and
+come back, also on your other devices. An item that you tap while the filter is on stays in place until you
+leave the Inbox or change the filter.
+
+**Mark all as read.** Above the list, "Mark all N as read" marks the unread items of the list on the screen,
+with its filters (all pages, not only the first 20). Items in other projects or threads stay unread. A notice
+with **Undo** stays for 10 seconds; Undo makes exactly those items unread again. The project's sheet and the
+thread's tab have the same button for their own items.
+
+## 1.3.1
+
+An item is marked read only when you tap it. Before, opening and then leaving the Inbox, the project's
+sheet or the thread's tab marked every item in it read.
+
+Settings > Plugins > Inbox has the auto-delete switches: delete old items after 7, 14, 30, 60 or 90 days,
+and, as a separate switch, unread items too. Both are off by default. While the plugin is off, nothing is
+deleted and your choices stay.
+
 ## 1.3.0
 
 Dispatch 4.15.0. The Inbox is compact, so several items fit on a phone screen.

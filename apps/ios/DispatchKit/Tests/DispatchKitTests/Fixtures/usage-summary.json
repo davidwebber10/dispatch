@@ -1,0 +1,10 @@
+{
+ "type": "usage-limits",
+ "at": 1796824737496,
+ "epoch": "bd54a2ef-c6af-47cc-8742-b526af6b9e29",
+ "rev": 1796824737496,
+ "warnPercent": 80,
+ "pushOnWarn": true,
+ "providers": [],
+ "paused": []
+}

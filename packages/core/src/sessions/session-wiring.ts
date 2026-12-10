@@ -10,6 +10,12 @@ export interface StatusContext {
   codexHelperPath: string;
   /** Absolute path to the Grok hook helper script. */
   grokHelperPath?: string;
+  /**
+   * The share tool gate's PreToolUse command hook (share/gate-hook.ts): its script, the marker folder,
+   * and the threads whose running process has the hook (a share lets viewers type only into those).
+   */
+  /** `ready.mark`: a Pretty process with the gate (ready now); `ready.expect`: a CLI one (ready at its first hook call). */
+  shareGate?: { script: string; dir: string; ready: { mark(terminalId: string): void; expect?(terminalId: string): void } };
 }
 
 /**
@@ -22,10 +28,19 @@ export interface StatusContext {
 export interface SessionWiring {
   /** Supplies the Doppler MCP spec for spawned CLIs; set by the server wiring. */
   secretsServerSpec: (() => { spec: McpServerSpec | null; prompt: string | null }) | null;
+  /**
+   * OS's standing instruction for every thread (the systemPrompt of /api/dispatch/connections), or
+   * null. Its own wire, not part of the Doppler one: a box with no Doppler connection still gets it.
+   */
+  osPrompt: (() => string | null) | null;
   /** Supplies the catalog MCP specs for spawned CLIs; set by the server wiring. */
   integrationsSpecs: (() => McpServerSpec[]) | null;
-  /** Plugins' MCP servers and instruction blocks per harness (docs/superpowers/specs/2026-11-07-plugins-design.md, section 3). */
-  pluginInjection: ((harness: string, sessionId: string | null) => { specs: McpServerSpec[]; prompts: string[]; toolNames: string[] }) | null;
+  /**
+   * Plugins' MCP servers and instruction blocks per harness (docs/superpowers/specs/2026-11-07-plugins-design.md, section 3),
+   * the skills, and the memory block. `memoryTools`: memory is on, so the agency server lists the memory tools
+   * (spec 2026-11-17-memory-design.md).
+   */
+  pluginInjection: ((harness: string, sessionId: string | null) => { specs: McpServerSpec[]; prompts: string[]; toolNames: string[]; memoryTools?: boolean }) | null;
   usageLimits?: UsageLimitService;
   statusContext: StatusContext | null;
   /** Supplies a tools-awareness note injected into the developer instructions; set by server wiring. */
@@ -64,5 +79,5 @@ export interface SessionWiring {
 
 /** The wiring of a service that nothing was handed to yet. */
 export function emptySessionWiring(): SessionWiring {
-  return { secretsServerSpec: null, integrationsSpecs: null, pluginInjection: null, statusContext: null, overseerMemoryHome: null, daemonPort: null, daemonApi: null, threadKeys: null, onSpawned: null };
+  return { secretsServerSpec: null, osPrompt: null, integrationsSpecs: null, pluginInjection: null, statusContext: null, overseerMemoryHome: null, daemonPort: null, daemonApi: null, threadKeys: null, onSpawned: null };
 }

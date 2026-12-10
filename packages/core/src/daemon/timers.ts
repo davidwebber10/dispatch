@@ -1,5 +1,6 @@
 import { startPtyTimingLoop } from '../sessions/status.js';
 import { startAutoArchiveLoop } from '../sessions/auto-archive.js';
+import { startInboxAutoDeleteLoop, inboxPluginOn } from '../inbox/auto-delete.js';
 import { startInterimRecapLoop } from '../sessions/interim-recap.js';
 import { startUpdateCheckLoop } from '../update/checker.js';
 import { isHostedBox } from '../os/hosted-mode.js';
@@ -52,6 +53,8 @@ export function daemonTimers(s: DaemonServices, opts: { network: boolean }): Dae
     // Per-box state projection for the OS control plane (design §4.4.5). Deliberately
     // not load-bearing for lifecycle — boxes are always-on, so a bad reading here
     // cannot stop a box mid-run.
+    // The platform's connection skills (os/os-skills.ts): one ask at start, then every 15 minutes. Hosted only.
+    { name: 'os-skills', network: true, start: () => s.osSkills.start() },
     { name: 'box-heartbeat', network: true, start: () => { s.boxHeartbeat.start(); return () => s.boxHeartbeat.stop(); } },
     // PTY timing loop for Codex-style providers.
     { name: 'pty-timing', start: () => { const t = startPtyTimingLoop(s.db, s.ptyManager, s.broadcaster, undefined, s.statusService); return () => clearInterval(t); } },
@@ -88,6 +91,9 @@ export function daemonTimers(s: DaemonServices, opts: { network: boolean }): Dae
     // deadline. Cheap: a full scan of a small table (terminals) once a minute — no
     // index backs this, but the table stays small enough that it doesn't matter.
     { name: 'auto-archive', start: () => { const t = startAutoArchiveLoop(s.db, s.sessionService, s.broadcaster); return () => clearInterval(t); } },
+    // Inbox auto-delete (Settings > Inbox, off by default): old drops past the period, hourly. Only
+    // while the Inbox plugin is on; its saved settings stay while it is off.
+    { name: 'inbox-auto-delete', start: () => startInboxAutoDeleteLoop(s.db, { dataDir: s.dataDir, inboxOn: () => inboxPluginOn(s.plugins), broadcast: (e) => s.plugins.broadcast(e) }) },
     // Interim recap sweep (structured-recap spec, Unit 5): one notice to an overseer whose
     // agents still work 20 minutes after a busy Finished notice. The due time is in the DB.
     { name: 'interim-recap', start: () => { const t = startInterimRecapLoop(s.db, s.sessionService); return () => clearInterval(t); } },

@@ -84,6 +84,8 @@ async function replayFile(tid, file) {
   }
 }
 
+/** The `config` of the last thread/start (mcpServerStatus/list reads which servers it turned off). */
+let lastStartConfig = null;
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   let msg;
@@ -110,6 +112,25 @@ rl.on('line', (line) => {
         const accepted = msg.result?.action === 'accept';
         notify('item/completed', { threadId: SUB, turnId: SUB_TURN, item: { type: 'mcpToolCall', id: meta.itemId, server: meta.server, tool: meta.tool, status: accepted ? 'completed' : 'failed', arguments: {}, result: accepted ? { content: [{ type: 'text', text: 'found' }] } : null, error: accepted ? null : { message: 'user rejected MCP tool call' } } });
         endSubTurn(accepted ? 'The lookup found it.' : 'The lookup was refused.');
+        return;
+      }
+      case 'gnative2': {
+        // Codex's own approval for call A was answered; A ends, then Google's form comes for call B.
+        if (msg.result?.action !== 'accept') break;
+        notify('item/completed', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server: meta.server, tool: meta.tool, status: 'completed', arguments: { documentId: 'd1' }, result: { content: [] }, error: null }, completedAtMs: 4 });
+        const reqId = serverReqId++;
+        pendingApprovalThreadIds.set(reqId, tid);
+        pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g2', server: meta.server, tool: meta.tool });
+        send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: meta.server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+        return;
+      }
+      case 'gnative': {
+        // Codex's own approval for a Google call was answered: on accept, Google's server sends its own form for the call.
+        if (msg.result?.action !== 'accept') break;
+        const reqId = serverReqId++;
+        pendingApprovalThreadIds.set(reqId, tid);
+        pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: meta.itemId, server: meta.server, tool: meta.tool });
+        send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: meta.server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${meta.tool} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
         return;
       }
       case 'mcpToolCall': {
@@ -143,6 +164,7 @@ rl.on('line', (line) => {
 
   if (msg.method === 'thread/start') {
     logRequest('thread/start', msg.params);
+    lastStartConfig = msg.params?.config ?? null;
     // CODEX_FAKE_START_HANG_ONCE=<marker file>: same as the resume variant below, for a fresh start.
     const startMarker = process.env.CODEX_FAKE_START_HANG_ONCE;
     if (startMarker && !fs.existsSync(startMarker)) { fs.writeFileSync(startMarker, '1'); return; }
@@ -213,7 +235,9 @@ rl.on('line', (line) => {
       return;
     }
     respond(msg.id, { turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
-    const text = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text).join(' ');
+    const texts = (msg.params?.input ?? []).filter((i) => i.type === 'text').map((i) => i.text);
+    // CODEX_FAKE_CHAT_LINE=1: a Chat turn (view, status, then `user: <message>`): the trigger is the message of the last line.
+    const text = process.env.CODEX_FAKE_CHAT_LINE ? String(texts.at(-1) ?? '').replace(/^\w+(?: \([^)]*\))?: /, '') : texts.join(' ');
     logRequest('turn/start:text', { threadId: tid, text });
     notify('turn/started', { threadId: tid, turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'inProgress' } });
     // `hang` — a turn that starts and never ends: the thread stays `working` until it is killed
@@ -283,7 +307,77 @@ rl.on('line', (line) => {
     const mcpMatch = text.match(/^mcp (\S+) (\S+)$/i);
     // `elicit` — a REAL MCP elicitation (a form asking the user for data), not a tool approval.
     const elicitMatch = /^elicit$/i.test(text);
-    if (mcpMatch) {
+    // `gform <server> <tool>` — a Google row's own approval form (no codex_approval_kind) for a running
+    // call, as Google's Docs server sent it on 2026-12-03. `gtext <server> <tool>`: a free-text form instead.
+    // `tform <server> <tool>`: the form with the #208 title ("Allow claude-code to use <tool>?").
+    // `ttwo <server> <tool>`: the #208 title, with a second call of the tool on another document.
+    const gformMatch = text.match(/^(gform|gtext|gtwo|gstale|tform|ttwo) (\S+) (\S+)$/i);
+    // `gwait <server> <tool>`: call A (d1) runs; call B (d2) waits on Codex's own approval; then A's server sends its form.
+    const gwaitMatch = text.match(/^gwait (\S+) (\S+)$/i);
+    // `gnative <server> <tool>`: Codex's own approval for the call first, then (on accept) Google's form.
+    const gnativeMatch = text.match(/^gnative (\S+) (\S+)$/i);
+    // `gnative2 <server> <tool>`: two calls of the tool on d1 and d2; Codex's own approval names d1 but pairs to the newest item.
+    const gnative2Match = text.match(/^gnative2 (\S+) (\S+)$/i);
+    // `gnull <server> <tool>`: a Google form whose turnId is null (the app-server could not tie it to a turn).
+    const gnullMatch = text.match(/^gnull (\S+) (\S+)$/i);
+    // `gnocall <server>`: Google's approval form with no call of that server running.
+    const gnocallMatch = text.match(/^gnocall (\S+)$/i);
+    if (gwaitMatch) {
+      const [, server, tool] = gwaitMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      const nativeId = serverReqId++;
+      pendingApprovalThreadIds.set(nativeId, tid);
+      pendingApprovalMeta.set(nativeId, { method: 'native', itemType: 'elicitation' });
+      send({ jsonrpc: '2.0', id: nativeId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd2' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+      const formId = serverReqId++;
+      pendingApprovalThreadIds.set(formId, tid);
+      pendingApprovalMeta.set(formId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: formId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+    } else if (gnative2Match) {
+      const [, server, tool] = gnative2Match;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'gnative2', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+    } else if (gnullMatch) {
+      const [, server, tool] = gnullMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: null, serverName: server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+    } else if (gnativeMatch) {
+      const [, server, tool] = gnativeMatch;
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'gnative', itemId: 'mcp-g1', server, tool });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+    } else if (gnocallMatch) {
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'elicitation' });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: gnocallMatch[1], mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
+    } else if (gformMatch) {
+      const [, kindRaw, server, tool] = gformMatch;
+      const kind = kindRaw.toLowerCase();
+      // gstale: a call of an earlier turn that never ended (an interrupt) is still "inProgress".
+      if (kind === 'gstale') notify('item/started', { threadId: tid, turnId: 'turn-old', item: { type: 'mcpToolCall', id: 'mcp-old', server, tool, status: 'inProgress', arguments: { documentId: 'dOld' } }, startedAtMs: 1 });
+      notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
+      // gtwo: a second call of the same tool on another document, in the same turn.
+      if (kind === 'gtwo' || kind === 'ttwo') notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      const title = kind === 'tform' || kind === 'ttwo' ? `Allow claude-code to use ${tool}?` : `Allow this app to use ${tool} for this file?`;
+      const requestedSchema = kind !== 'gtext'
+        ? { type: 'object', properties: { approval_choice: { type: 'string', title, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
+        : { type: 'object', properties: { reason: { type: 'string', title: 'Why?' } }, required: ['reason'] };
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
+    } else if (mcpMatch) {
       const [, server, tool] = mcpMatch;
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-1', server, tool, status: 'inProgress', arguments: {} }, startedAtMs: 3 });
       const reqId = serverReqId++;
@@ -380,6 +474,26 @@ rl.on('line', (line) => {
       { model: 'gpt-6.1-sol', id: 'gpt-6.1-sol', defaultReasoningEffort: 'low', supportedReasoningEfforts: eff(['low', 'medium', 'high']),
         serviceTiers: process.env.CODEX_FAKE_NO_FAST_TIER ? [] : [{ id: 'priority', name: 'Fast', description: '' }] },
     ], nextCursor: null });
+    return;
+  }
+  // CODEX_FAKE_MCP_SERVERS=a,b: the servers config.toml names (config/read). Absent: config/read answers {} (no config).
+  if (msg.method === 'config/read' && process.env.CODEX_FAKE_MCP_SERVERS !== undefined) {
+    logRequest('config/read', msg.params);
+    const names = process.env.CODEX_FAKE_MCP_SERVERS.split(',').filter(Boolean);
+    respond(msg.id, { config: { mcp_servers: Object.fromEntries(names.map((n) => [n, { command: 'x' }])) }, origins: {}, layers: null });
+    return;
+  }
+  // CODEX_FAKE_MCP_TOOLS=memory:2,google:3: the tools each server of the thread offers. A server the last thread/start
+  // config turned off (`mcp_servers.<name>.enabled: false`) offers none, as codex-cli 0.170.0 does (live probe).
+  if (msg.method === 'mcpServerStatus/list' && process.env.CODEX_FAKE_MCP_TOOLS !== undefined) {
+    logRequest('mcpServerStatus/list', msg.params);
+    const cfg = lastStartConfig ?? {};
+    const data = process.env.CODEX_FAKE_MCP_TOOLS.split(',').filter(Boolean).map((pair) => {
+      const [name, n] = pair.split(':');
+      const off = cfg[`mcp_servers.${name}.enabled`] === false;
+      return { name, tools: Object.fromEntries(Array.from({ length: off ? 0 : Number(n) }, (_, k) => [`t${k}`, { name: `t${k}` }])), resources: [], resourceTemplates: [], authStatus: 'unsupported' };
+    });
+    respond(msg.id, { data, nextCursor: null });
     return;
   }
   // Unknown requests still need a response so the client's pending map drains (logged for the tests).

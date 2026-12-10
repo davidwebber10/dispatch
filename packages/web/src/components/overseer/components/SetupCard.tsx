@@ -30,7 +30,7 @@ const BORDER = 'var(--color-border-strong)';
  * (`claude-code`/`codex`/`grok`/`opencode`). Map on selection; the strip's own `value` is
  * derived by the reverse lookup below.
  */
-const WIRE: Record<string, string> = { claude: 'claude-code', codex: 'codex', grok: 'grok', opencode: 'opencode' };
+const WIRE: Record<string, string> = { claude: 'claude-code', codex: 'codex', grok: 'grok', opencode: 'opencode', antigravity: 'antigravity' };
 const CATALOG_ID: Record<string, string> = Object.fromEntries(Object.entries(WIRE).map(([id, wire]) => [wire, id]));
 
 // The pills the strip always offers — every agent harness, never the plain shell (a
@@ -38,12 +38,12 @@ const CATALOG_ID: Record<string, string> = Object.fromEntries(Object.entries(WIR
 const AGENT_HARNESSES = HARNESSES.filter((h) => h.id !== 'terminal').map((h) => ({ id: h.id, label: h.label }));
 
 // Seed for `enabled` before the real capability probe answers — every pill selectable (see
-// that effect's doc comment), with `coordinator` guessed from today's fixed allowlist
-// (providers/capabilities.ts's COORDINATOR_CAPABLE_HARNESSES) so the Coordinator strip never
-// flashes all four harnesses before narrowing to Claude + Codex.
+// that effect's doc comment), with `coordinator` from the catalog's `features.coordinator` (which
+// COORDINATOR_CAPABLE_HARNESSES is made from), so the Coordinator strip never flashes every harness
+// before it narrows to the coordinator-capable ones.
 const SEED_CAPABILITIES: HarnessCapability[] = HARNESSES.map((h) => ({
   ...h,
-  capabilities: { resume: false, branch: false, permissions: false, telemetry: { structured: false, pty: false }, coordinator: h.id === 'claude' || h.id === 'codex' },
+  capabilities: { resume: false, branch: false, permissions: false, telemetry: { structured: false, pty: false }, coordinator: h.features.coordinator },
 }));
 
 // Per-coordinator-harness default model, applied when the user switches the Coordinator strip:

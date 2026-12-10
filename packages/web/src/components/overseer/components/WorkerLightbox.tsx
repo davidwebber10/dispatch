@@ -21,17 +21,75 @@ import { AgentDetailHeader } from './AgentDetailHeader';
 import { InterruptButton, StopButton, ArchiveButton } from './AutonomyControls';
 import { useOverseer } from '../store';
 import { fontVar } from '../../../lib/fontSize';
+import { lazy, Suspense, type ReactNode } from 'react';
+// The tool-call toggle's own chunk (ToolCallsToggleLazy.tsx says why).
+const ToolCallsButton = lazy(() => import('../../tabs/chat/ToolCallsToggle').then((m) => ({ default: m.ToolCallsButton })));
 
-export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: string) => void } = {}) {
-  const workerLightboxId = useOverseer((s) => s.workerLightboxId);
-  const close = useOverseer((s) => s.closeWorkerLightbox);
+/**
+ * Another thing to show in this same window (a thread's subagent, opened from its Pretty view's
+ * subagents pill): its title block, its controls and its body, and how it closes. When given, the
+ * window shows it in place of the store's thread.
+ */
+export interface LightboxContent {
+  /** The title block; `nameSize` is the phone's larger name. */
+  detail: (nameSize?: number) => ReactNode;
+  actions: ReactNode;
+  body: ReactNode;
+  onClose: () => void;
+}
+
+export function WorkerLightbox({ onOpenFull, content }: { onOpenFull?: (terminalId: string) => void; content?: LightboxContent | null } = {}) {
+  const storeId = useOverseer((s) => s.workerLightboxId);
+  const storeClose = useOverseer((s) => s.closeWorkerLightbox);
+  // A window with its own content ignores the store (another window may show the store's thread).
+  const workerLightboxId = content === undefined ? storeId : null;
   const isMobile = useIsMobile();
   // Which surface this thread actually renders as. Hooks must run unconditionally, so
   // resolve before the early return below.
   const tab = useTabs((s) => (workerLightboxId ? findTerminal(s.byProject, workerLightboxId) : undefined));
 
+  if (content) return <LightboxFrame isMobile={isMobile} close={content.onClose} detail={content.detail} actions={content.actions} body={content.body} />;
   if (!workerLightboxId) return null;
+  const close = storeClose;
 
+  // Per-agent controls — graceful interrupt, stop, archive. (The Supervised/Auto autonomy dial
+  // was dropped: agents run fine without it and it only crowded the header.) Shared verbatim by
+  // both header layouts (only one renders at a time).
+  const actions = (
+    <>
+      {onOpenFull && (
+        <button type="button" onClick={() => onOpenFull(workerLightboxId)}
+          style={{ height: 26, padding: '0 9px', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border)', color: 'var(--ts)', font: `500 ${fontVar(11.5)} var(--font-sans)`, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+          Open in Threads
+        </button>
+      )}
+      {(!tab || isStructured(tab)) && <Suspense fallback={null}><ToolCallsButton threadId={workerLightboxId} style={{ borderColor: 'var(--border)', color: 'var(--ts)' }} /></Suspense>}
+      <InterruptButton terminalId={workerLightboxId} scheme="scoped" />
+      <StopButton terminalId={workerLightboxId} scheme="scoped" />
+      <ArchiveButton terminalId={workerLightboxId} scheme="scoped" onArchived={close} />
+    </>
+  );
+
+  return (
+    <LightboxFrame
+      isMobile={isMobile}
+      close={close}
+      detail={(nameSize) => <AgentDetailHeader terminalId={workerLightboxId} nameSize={nameSize} />}
+      actions={actions}
+      body={/* Render the thread on ITS OWN surface, mirroring TabHost. This lightbox was built
+            for Overseer agents, which are always structured — so it hard-rendered ChatView.
+            The board opens ANY thread through it, including PTY/CLI ones, which render as the
+            real terminal (a PTY thread has no structured session behind ChatView — it would
+            open to an empty chat). Switch to Pretty for a rendered chat. */
+        !tab || isStructured(tab)
+          ? <ChatView terminalId={workerLightboxId} />
+          : <TerminalTab terminalId={workerLightboxId} />}
+    />
+  );
+}
+
+/** The window itself: the dimmed backdrop, the card, the header (one row on the desktop, stacked on a phone) and the body. */
+function LightboxFrame({ isMobile, close, detail, actions, body }: { isMobile: boolean; close: () => void; detail: (nameSize?: number) => ReactNode; actions: ReactNode; body: ReactNode }) {
   const closeBtn = (
     <button
       onClick={close}
@@ -53,23 +111,6 @@ export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: strin
     >
       <Icon name="ph-x" size={14} color="var(--ts)" />
     </button>
-  );
-
-  // Per-agent controls — graceful interrupt, stop, archive. (The Supervised/Auto autonomy dial
-  // was dropped: agents run fine without it and it only crowded the header.) Shared verbatim by
-  // both header layouts (only one renders at a time).
-  const actions = (
-    <>
-      {onOpenFull && (
-        <button type="button" onClick={() => onOpenFull(workerLightboxId)}
-          style={{ height: 26, padding: '0 9px', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border)', color: 'var(--ts)', font: `500 ${fontVar(11.5)} var(--font-sans)`, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-          Open in Threads
-        </button>
-      )}
-      <InterruptButton terminalId={workerLightboxId} scheme="scoped" />
-      <StopButton terminalId={workerLightboxId} scheme="scoped" />
-      <ArchiveButton terminalId={workerLightboxId} scheme="scoped" onArchived={close} />
-    </>
   );
 
   return (
@@ -120,13 +161,15 @@ export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: strin
           >
             {/* name (bumped for prominence) + summary + meta, full width; close top-right */}
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
-              <AgentDetailHeader terminalId={workerLightboxId} nameSize={15} />
+              {detail(15)}
               {closeBtn}
             </div>
             {/* actions — wrap onto as many rows as needed rather than overflow */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
-              {actions}
-            </div>
+            {actions && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
+                {actions}
+              </div>
+            )}
           </div>
         ) : (
           <div
@@ -140,21 +183,14 @@ export function WorkerLightbox({ onOpenFull }: { onOpenFull?: (terminalId: strin
               background: 'var(--pane)',
             }}
           >
-            <AgentDetailHeader terminalId={workerLightboxId} />
+            {detail()}
             {actions}
             {closeBtn}
           </div>
         )}
 
-        {/* Render the thread on ITS OWN surface, mirroring TabHost. This lightbox was built
-            for Overseer agents, which are always structured — so it hard-rendered ChatView.
-            The board opens ANY thread through it, including PTY/CLI ones, which render as the
-            real terminal (a PTY thread has no structured session behind ChatView — it would
-            open to an empty chat). Switch to Pretty for a rendered chat. */}
         <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-          {!tab || isStructured(tab)
-            ? <ChatView terminalId={workerLightboxId} />
-            : <TerminalTab terminalId={workerLightboxId} />}
+          {body}
         </div>
       </div>
     </div>

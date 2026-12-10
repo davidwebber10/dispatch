@@ -131,6 +131,44 @@ describe('POST /api/sessions/:id/terminals — OpenCode tool support', () => {
   });
 });
 
+describe('POST /api/sessions/:id/terminals — origin (host identity)', () => {
+  const HOST = { kind: 'host', hostName: 'Acme Hub', assistantName: 'Ask' };
+  const created = () => ({ id: 't-new', session_id: 's1', type: 'opencode', config: '{}' });
+
+  it('passes a host origin to the new thread', async () => {
+    const createTerminal = vi.fn(created);
+    const res = await request(app({ createTerminal: createTerminal as never }))
+      .post('/api/sessions/s1/terminals')
+      .send({ type: 'opencode', config: { transport: 'structured' }, origin: HOST });
+    expect(res.status).toBe(201);
+    expect((createTerminal.mock.calls[0] as unknown[])[7]).toEqual(HOST);
+  });
+
+  it('no origin: a normal thread (null)', async () => {
+    const createTerminal = vi.fn(created);
+    await request(app({ createTerminal: createTerminal as never }))
+      .post('/api/sessions/s1/terminals')
+      .send({ type: 'opencode', config: { transport: 'structured' } });
+    expect((createTerminal.mock.calls[0] as unknown[])[7]).toBeNull();
+  });
+
+  it.each([
+    ['a bad shape', { type: 'opencode', origin: { kind: 'host', hostName: 'Acme Hub' } }],
+    ['null', { type: 'opencode', origin: null }],
+    ['a tab', { type: 'notes', origin: HOST }],
+    ['a queued thread', { type: 'opencode', queued: true, task: 'x', origin: HOST }],
+  ])('refuses %s with 400 and makes nothing', async (_name, body) => {
+    const createTerminal = vi.fn(created);
+    const createQueuedTerminal = vi.fn(created);
+    const res = await request(app({ createTerminal: createTerminal as never, createQueuedTerminal: createQueuedTerminal as never }))
+      .post('/api/sessions/s1/terminals')
+      .send(body);
+    expect(res.status).toBe(400);
+    expect(createTerminal).not.toHaveBeenCalled();
+    expect(createQueuedTerminal).not.toHaveBeenCalled();
+  });
+});
+
 // W1-D item 3: a message POST with an `Idempotency-Key` header is delivered once.
 describe('POST /api/terminals/:id/message — Idempotency-Key', () => {
   const stubs = (over: Partial<Record<string, unknown>> = {}) => {

@@ -15,6 +15,7 @@ const cap = (w: string) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : w);
  * tier alias, a Codex slug, an OpenRouter path):
  *   claude-opus-5-5 → "Opus 5.5", claude-opus-5-5[1m] → "Opus 5.5 (1M)", opus → "Opus",
  *   gpt-5.6-sol → "GPT-5.6 Sol", grok-4.7-build-fast → "Grok 4.7 Build Fast",
+ *   a listed Gemini slug → its catalog label,
  *   an OpenCode id → its label from the user's list, else the last path segment.
  */
 export function friendlyModelName(model: string | undefined | null, opencodeModels: NamedModel[] = []): string | undefined {
@@ -33,6 +34,10 @@ export function friendlyModelName(model: string | undefined | null, opencodeMode
   const gpt = /^gpt-([\d.]+)(?:-(.+))?$/.exec(model);
   if (gpt) return `GPT-${gpt[1]}${gpt[2] ? ' ' + gpt[2].split('-').map(cap).join(' ') : ''}`;
   if (model.startsWith('grok-')) return model.split('-').map(cap).join(' ');
+  if (model.startsWith('gemini-')) {
+    const listed = HARNESSES.find((h) => h.type === 'antigravity')?.models.find((m) => m.model === model);
+    return listed?.label ?? model.split('-').map(cap).join(' ');
+  }
   if (model.includes('/')) return model.slice(model.lastIndexOf('/') + 1);
   return model;
 }
@@ -60,18 +65,21 @@ export interface ModelOption { value: string; label: string; hint?: string }
 
 /**
  * The switcher's list for a thread type: the same models the New Thread modal offers (HARNESSES,
- * or the user's OpenCode list), minus "Default" — a live switch needs a concrete model. A model
+ * the user's OpenCode list, or for Codex the installed CLI's list when the daemon sent one), minus
+ * "Default": a live switch needs a concrete model. A model
  * the thread runs that the list lacks (a newer Grok, an OpenRouter id since removed) is kept on
  * top, so the current pick is always visible; a full Claude id whose family alias is listed is not.
  */
 export function modelOptionsFor(type: string | undefined, opencodeModels: NamedModel[] = [], running?: string): ModelOption[] {
   const harness = HARNESSES.find((h) => h.type === type);
-  const list: NamedModel[] = type === 'opencode'
-    ? opencodeModels
-    : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
+  // `opencodeModels` is the daemon's list for the harness: OpenCode's always, Codex's when it sent one.
+  // A curated list always comes from the daemon; a CLI's list when the daemon sent one (else the catalog's).
+  const source = harness?.features.models;
+  const fromDaemon = source === 'curated' || (source === 'cli' && opencodeModels.length > 0);
+  const list: NamedModel[] = fromDaemon ? opencodeModels : (harness?.models ?? []).filter((m): m is NamedModel => !!m.model);
   const opts: ModelOption[] = list.map((m) => ({
     value: m.model,
-    label: type === 'opencode' ? m.label : friendlyModelName(m.model) ?? m.label,
+    label: fromDaemon ? m.label : friendlyModelName(m.model) ?? m.label,
     hint: m.model,
   }));
   if (running && !opts.some((o) => o.value === running)) {

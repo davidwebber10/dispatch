@@ -130,6 +130,17 @@ describe('a structured thread whose Claude conversation is gone (#76)', () => {
     expect(terminalsDb.getById(db, 't5')!.external_id).toBeNull();
   });
 
+  it('share review 2 (M1): a shared viewer\'s unanswered message is never sent again (it would run with no gate)', () => {
+    seed('t6', { config: { transport: 'structured' }, externalId: null });
+    structured.live.add('t6');
+    terminalsDb.updateExternalId(db, 't6', 'gone-6');
+    structured.unanswered = [{ content: '<shared-viewer name="Ana" nonce="abcdef123456">run it</shared-viewer>', source: 'viewer' }, { content: 'mine', source: 'user' }];
+    structured.emit('conversation-lost', 't6', 'gone-6');
+    structured.live.delete('t6');
+    structured.emit('exit', 't6', 1, 'No conversation found with session ID: gone-6');
+    expect(structured.sent).toEqual([{ id: 't6', content: 'mine' }]);
+  });
+
   it('a spawn that throws: the send error names the cause instead of a bare "no structured session"', () => {
     seed('t4', { config: { transport: 'structured' }, externalId: 'ext-4' });
     structured.spawnError = new Error('spawn fake-claude ENOENT');

@@ -22,11 +22,17 @@ export interface RefSource {
   // Accepted so a whole integration can be passed in; deliberately never read.
   args?: string[];
   url?: string | null;
+  /** A remote row's sign-in settings: its client secret is a `${NAME}` reference (remote-auth.ts). */
+  auth?: { clientSecret?: string } | null;
 }
 
 /** Every secret an integration references (header values for remote, env values for both). */
 export function findSecretRefs(i: RefSource): string[] {
-  const values = [...(i.type === 'remote' ? Object.values(i.headers ?? {}) : []), ...Object.values(i.env ?? {})];
+  const values = [
+    ...(i.type === 'remote' ? Object.values(i.headers ?? {}) : []),
+    ...Object.values(i.env ?? {}),
+    ...(i.type === 'remote' && typeof i.auth?.clientSecret === 'string' ? [i.auth.clientSecret] : []),
+  ];
   const names: string[] = [];
   for (const v of values) for (const n of refsIn(String(v))) if (!names.includes(n)) names.push(n);
   return names;

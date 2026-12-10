@@ -23,7 +23,7 @@ const BOOT: BootstrapData = {
   authRequests: [{ id: 'a1', url: 'https://x.example' }],
   update: UPDATE,
   usageSummary: SUMMARY,
-  sharedSettings: { dictation: { saved: true, provider: 'groq', model: 'whisper-x', secretName: 'K' }, coordinator: { saved: true, name: 'Ops' } },
+  sharedSettings: { dictation: { saved: true, provider: 'groq', model: 'whisper-x', secretName: 'K' }, coordinator: { saved: true, name: 'Ops' }, toolCalls: { saved: true, default: 'shown', threads: { t2: 'hidden' } } },
   plugins: null,
   schedules: [],
 };
@@ -40,6 +40,7 @@ const OLD: Record<string, unknown> = {
   '/api/usage-limits/summary': { ...SUMMARY, epoch: 'old', rev: 1 },
   '/api/settings/dictation': { saved: true, provider: 'openai', model: 'old-model', secretName: '' },
   '/api/settings/coordinator': { saved: true, name: 'OldName' },
+  '/api/settings/tool-calls': { saved: true },
   '/api/agents/schedules': [],
   '/api/plugins/updates': { updates: [] },
 };
@@ -116,6 +117,8 @@ describe('loadBootstrap (W2-H)', () => {
     expect(useSettings.getState().sttProvider).toBe('groq');
     expect(useSettings.getState().sttModel).toBe('whisper-x');
     expect(useSettings.getState().coordinatorName).toBe('Ops');
+    expect(useSettings.getState().toolCallsDefault).toBe('shown');
+    expect(useSettings.getState().toolCallsThreads).toEqual({ t2: 'hidden' });
   });
 
   test('a 404 uses the old calls', async () => {
@@ -125,7 +128,7 @@ describe('loadBootstrap (W2-H)', () => {
     expect(await done).toBe(false);
     expect([...calls].sort()).toEqual([
       '/api/agents/schedules', '/api/auth-requests', '/api/bootstrap', '/api/plugins/updates', '/api/sessions', '/api/sessions/o1/terminals',
-      '/api/settings/coordinator', '/api/settings/dictation', '/api/state/update', '/api/terminals/stalls', '/api/usage-limits/summary',
+      '/api/settings/coordinator', '/api/settings/dictation', '/api/settings/tool-calls', '/api/state/update', '/api/terminals/stalls', '/api/usage-limits/summary',
     ]);
     expect(useProjects.getState().sessions.map((s) => s.id)).toEqual(['o1']);
     expect(useTabs.getState().byProject.o1.map((t) => t.id)).toEqual(['ot1']);
@@ -150,7 +153,7 @@ describe('loadBootstrap (W2-H)', () => {
   });
 
   test('a part that the daemon left out (null) uses its own call; the other parts do not', async () => {
-    network({ ...BOOT, authRequests: null, terminalsByProject: { p2: BOOT.terminalsByProject!.p2 }, sharedSettings: { dictation: null, coordinator: BOOT.sharedSettings!.coordinator } });
+    network({ ...BOOT, authRequests: null, terminalsByProject: { p2: BOOT.terminalsByProject!.p2 }, sharedSettings: { dictation: null, coordinator: BOOT.sharedSettings!.coordinator, toolCalls: BOOT.sharedSettings!.toolCalls } });
     void loadBootstrap();
     await launchLoads(['p1']);
     expect([...calls].filter((u) => u !== '/api/plugins/updates').sort()).toEqual(['/api/auth-requests', '/api/bootstrap', '/api/sessions/p1/terminals', '/api/settings/dictation']);

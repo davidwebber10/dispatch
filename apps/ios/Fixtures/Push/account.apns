@@ -1,0 +1,15 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Usage warning",
+      "body": "You used 90% of your weekly limit."
+    },
+    "sound": "default",
+    "thread-id": "account",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "account"
+  }
+}

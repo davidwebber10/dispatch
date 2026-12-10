@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { test, expect, describe, it, beforeAll, beforeEach, vi } from 'vitest';
+import { test, expect, describe, it, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { MessageScroller } from '@shadcn/react/message-scroller';
 import type { ConvItem } from '../../../api/types';
 import { UserBubble, renderTimeline, LoadEarlierButton, ChatView, relayNameFor, loginItemFor, authProseToHide } from './ChatView';
@@ -7,6 +7,12 @@ import { api } from '../../../api/client';
 import * as sock from '../../../api/structured-socket';
 import { useTabs } from '../../../stores/tabs';
 import { setFoldsOpenForTest } from './timeline/activityFold';
+import { setToolLookForTest as pinToolLook } from './timeline/toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 // Counts every walk of the timeline (W1-F); the real walk still runs. A plain counter, not
 // vi.fn, so the vi.restoreAllMocks() below cannot strip the pass-through.
@@ -1224,5 +1230,49 @@ describe('ChatView — an enlarged photo stays open while new lines arrive', () 
     act(() => { onEvent({ type: 'assistant', uuid: 'a2', message: { content: [{ type: 'text', text: 'A new line.' }] } }); });
     await screen.findByText('A new line.');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+// Viewer messages (owner decision 2026-12-01, "the look of A but B"): the share cards sit in the
+// transcript at the bottom of the timeline, where the message will land, not in a tray above the composer.
+describe('ChatView — share cards at the bottom of the timeline', () => {
+  let onEvent: ((e: any) => void) | undefined;
+  beforeEach(async () => {
+    onEvent = undefined;
+    vi.spyOn(sock, 'openStructuredSocket').mockImplementation((h: any) => { onEvent = h.onEvent; return { close: () => {} } as any; });
+    vi.spyOn(api, 'getResumeAdvice').mockResolvedValue({ shouldPrompt: false, ageMinutes: 0, contextTokens: 0 });
+    useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', label: 'T', status: 'working', config: { transport: 'structured' } } as any] } } as never);
+    const { useShares } = await import('../../../stores/shares');
+    const { sharesFixture } = await import('../../../test/shareFixture');
+    useShares.setState({ live: { t1: sharesFixture({ interact: { viewers: [{ vid: 'v1', name: 'Ann' }], pending: [{ pid: 'p1', vid: 'v1', name: 'Ann', text: 'Run the share tests', reason: '', at: 1, rev: 1 }] } }) }, started: true });
+  });
+  afterEach(async () => {
+    const { useShares } = await import('../../../stores/shares');
+    useShares.setState({ live: {}, started: false });
+  });
+
+  it('the card is a timeline row after the last message and the Working row, and before the composer', async () => {
+    render(<ChatView terminalId="t1" />);
+    const box = await screen.findByPlaceholderText('Message…');
+    act(() => { onEvent!({ type: 'assistant', uuid: 'a1', message: { id: 'm-a1', role: 'assistant', content: [{ type: 'text', text: 'the last answer' }] } }); });
+    const card = await screen.findByTestId('share-prompt-card');
+    expect(card.closest('[data-message-id="__share-prompts"]')).toBeTruthy();
+    const last = screen.getByText('the last answer');
+    expect(last.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const working = document.querySelector('[data-message-id="__working"]');
+    if (working) expect(working.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The row is the last one in the transcript.
+    const rows = Array.from(document.querySelectorAll('[data-message-id]'));
+    expect(rows[rows.length - 1].getAttribute('data-message-id')).toBe('__share-prompts');
+  });
+
+  it('no message on its way: no share row in the timeline', async () => {
+    const { useShares } = await import('../../../stores/shares');
+    useShares.setState({ live: {}, started: true });
+    render(<ChatView terminalId="t1" />);
+    await screen.findByPlaceholderText('Message…');
+    expect(document.querySelector('[data-message-id="__share-prompts"]')).toBeNull();
+    expect(screen.queryByTestId('share-approval-cards')).toBeNull();
   });
 });

@@ -167,6 +167,79 @@ describe('dispatch status', () => {
   };
   const writeAccess = (v: unknown) => fs.writeFileSync(path.join(dataDir, 'access.json'), JSON.stringify(v));
 
+  test('the Tailscale switch line: off when nothing is saved, and each saved value', () => {
+    expect(status()).toContain('Tailscale devices without sign-in: off (each device signs in once)');
+    writeAccess({ tailscaleMode: 'serve' });
+    expect(status()).toContain('Tailscale devices without sign-in: on, https through tailscale serve only');
+    writeAccess({ tailscaleMode: 'direct' });
+    expect(status()).toContain('Tailscale devices without sign-in: on, all Tailscale addresses (plain http too)');
+    writeAccess({ tailscaleMode: 'yes' });
+    expect(status()).toContain('Tailscale devices without sign-in: off');
+  });
+
+  test('status asks the running daemon for the switch: its value, the userspace warning, an older daemon', async () => {
+    writeAccess({ tailscaleMode: 'off' });
+    const live = async (body: unknown, code = 200) => {
+      out.length = 0;
+      const apiFetch = vi.fn(async (url: string) => (String(url).endsWith('/api/access/tailscale')
+        ? new Response(JSON.stringify(body), { status: code }) : new Response('{}', { status: 404 })));
+      await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+      return out.join('\n');
+    };
+    const direct = await live({ mode: 'direct', userspace: false });
+    expect(direct).toContain('Tailscale devices without sign-in: on, all Tailscale addresses (plain http too)');
+    expect(direct).not.toContain('saved');
+    expect(direct).not.toContain('userspace');
+    expect(await live({ mode: 'off', userspace: true })).toContain('Warning: Tailscale uses userspace networking on this computer.');
+    const older = await live({ error: 'not_found' }, 404);
+    expect(older).toContain('The running daemon is older than this switch.');
+    expect(older).toContain('Run "dispatch restart" to apply the saved value: off (each device signs in once).');
+    expect(older).not.toContain('tok-x');
+  });
+
+  test('security review 3, F1: a time limit, no redirect, the base path, and not_available is not an older daemon', async () => {
+    writeAccess({ tailscaleMode: 'off' });
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const apiFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return String(url).endsWith('/api/access/tailscale')
+        ? new Response(JSON.stringify({ error: 'not_available' }), { status: 404 }) : new Response('{}', { status: 404 });
+    });
+    out.length = 0;
+    await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch,
+      env: { DISPATCH_BASE_PATH: 'u/x/dispatch/' }, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+    const text = out.join('\n');
+    expect(text).toContain('Tailscale devices without sign-in: not available here.');
+    expect(text).not.toContain('older');
+    const ts = calls.find((c) => c.url.endsWith('/api/access/tailscale'))!;
+    expect(ts.url).toBe('http://localhost:3456/u/x/dispatch/api/access/tailscale');
+    expect(ts.init?.redirect).toBe('error');
+    expect(ts.init?.signal).toBeInstanceOf(AbortSignal);
+    const stats = calls.find((c) => c.url.endsWith('/api/access/no-credential-stats'))!;
+    expect(stats.url).toBe('http://localhost:3456/u/x/dispatch/api/access/no-credential-stats');
+    expect(stats.init?.redirect).toBe('error');
+    expect(stats.init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test('a daemon that does not answer in time: the saved value', async () => {
+    writeAccess({ tailscaleMode: 'serve' });
+    const apiFetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_r, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+    }));
+    out.length = 0;
+    await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+    expect(out.join('\n')).toContain('Tailscale devices without sign-in: on, https through tailscale serve only (saved value)');
+  }, 15_000);
+
+  test('the saved value with no data folder is off, and nothing is read from the current folder', async () => {
+    const { readSavedTailscaleMode } = await import('../src/index.js');
+    const cwd = process.cwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-cwd-'));
+    fs.writeFileSync(path.join(tmp, 'access.json'), JSON.stringify({ tailscaleMode: 'direct' }));
+    process.chdir(tmp);
+    try { expect(readSavedTailscaleMode(undefined)).toBe('off'); } finally { process.chdir(cwd); fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
   test('Cloudflare Access check: off, with no advice while no host is allow-listed', () => {
     expect(status()).toContain('Cloudflare Access check: off');
     expect(status()).not.toMatch(/Advice/);

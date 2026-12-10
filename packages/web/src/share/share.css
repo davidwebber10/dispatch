@@ -1,0 +1,164 @@
+/* The share viewer page. Every colour is a theme.css token (the viewer writes Dispatch Dark or
+   Dispatch Light onto <html>, src/share/theme.ts). No left-edge accent lines. */
+html, body, #root { height: 100%; }
+body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+button { font-family: inherit; }
+
+@keyframes share-spin { to { transform: rotate(360deg); } }
+@media not (prefers-reduced-motion: reduce) { .share-spin { animation: share-spin .9s linear infinite; } }
+@keyframes share-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.share-shimmer { font: 500 var(--fs-13) var(--font-sans); background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; }
+@media not (prefers-reduced-motion: reduce) { .share-shimmer { animation: share-shimmer 2s linear infinite; } }
+
+/* ---- centred screens (loading, gate, ended) ---- */
+.share-center { display: flex; align-items: center; justify-content: center; min-height: 100%; padding: var(--space-4); background: var(--color-canvas); }
+.share-card { width: 100%; max-width: 380px; padding: var(--space-6); border-radius: var(--radius-xl); background: var(--color-pane); border: 1px solid var(--color-border); box-shadow: 0 12px 40px var(--color-shadow); }
+.share-gate { display: flex; flex-direction: column; gap: var(--space-3); }
+.share-gate__icon, .share-ended__icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-accent) 14%, transparent); color: var(--color-accent); }
+.share-ended { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); text-align: center; }
+.share-ended__icon { padding: 7px; color: var(--color-text-secondary); background: var(--color-elevated); }
+.share-gate__title { margin: 4px 0 0; font: 600 var(--fs-18)/1.3 var(--font-sans); color: var(--color-text-emphasis); overflow-wrap: anywhere; }
+.share-gate__lead { margin: 0; font: 400 var(--fs-13)/1.5 var(--font-sans); color: var(--color-text-secondary); }
+.share-field { display: flex; flex-direction: column; gap: 6px; }
+.share-field__label { font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
+.share-input { width: 100%; height: 40px; padding: 0 12px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-base); color: var(--color-text-primary); font: 400 var(--fs-15) var(--font-sans); outline: none; }
+.share-input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent); }
+.share-input[aria-invalid="true"], .share-input[aria-invalid="true"]:focus { border-color: var(--color-status-red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status-red) 20%, transparent); }
+.share-input:disabled { opacity: .55; }
+.share-pin { height: 52px; text-align: center; font: 500 var(--fs-22) var(--font-mono); letter-spacing: .22em; padding-left: .22em; text-transform: uppercase; }
+.share-gate__hint { font: 400 var(--fs-12-5)/1.45 var(--font-sans); color: var(--color-status-amber); }
+.share-pin::placeholder { color: var(--color-text-faint); }
+.share-gate__error { font: 500 var(--fs-12-5)/1.45 var(--font-sans); color: var(--color-status-red); }
+.share-gate__other { align-self: center; background: none; border: none; padding: 2px 0; font: 400 var(--fs-12-5)/1.45 var(--font-sans); color: var(--color-text-secondary); cursor: pointer; text-decoration: underline dashed; text-underline-offset: 3px; }
+.share-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 40px; padding: 0 16px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 600 var(--fs-14) var(--font-sans); cursor: pointer; }
+.share-btn--primary { border: none; background: var(--color-accent); color: var(--color-on-accent); }
+.share-btn:disabled { opacity: .5; cursor: default; }
+.share-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent; color: inherit; cursor: pointer; }
+.share-icon-btn:hover { background: var(--color-hover); }
+
+/* ---- the live share ---- */
+.share-app { display: flex; flex-direction: column; height: 100%; background: var(--color-canvas); }
+.share-header { display: flex; align-items: center; gap: var(--space-3); min-height: 52px; padding: 8px var(--space-4); padding-top: max(8px, env(safe-area-inset-top)); border-bottom: 1px solid var(--color-border); background: var(--color-base); }
+.share-header__title { flex: 1; min-width: 0; margin: 0; font: 600 var(--fs-15) var(--font-sans); color: var(--color-text-emphasis); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.share-header__meta { display: flex; align-items: center; gap: 10px; flex: none; }
+.share-header__left { display: inline-flex; align-items: center; gap: 5px; font: 400 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.share-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: var(--radius-pill); background: var(--color-elevated); border: 1px solid var(--color-border); font: 500 var(--fs-11-5) var(--font-sans); color: var(--color-text-primary); white-space: nowrap; }
+.share-offline { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px var(--space-4); background: color-mix(in srgb, var(--color-status-amber) 14%, var(--color-base)); color: var(--color-text-primary); font: 500 var(--fs-13) var(--font-sans); text-align: center; }
+.share-offline svg { flex: none; color: var(--color-status-amber); }
+.share-offline--quiet { background: var(--color-elevated); color: var(--color-text-secondary); }
+.share-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.share-bottom { flex: none; background: var(--color-base); }
+
+/* Pretty: the conversation. PrettyView draws the owner's own chat body (ChatBody: renderTimeline and its leaves,
+   inline-styled with theme.css tokens), so only the frame around it lives here. */
+.share-pretty { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--color-base); }
+.share-scroll { overscroll-behavior: contain; }
+/* The transcript's buttons keep the browser's own font, as in the owner's app (which has no button
+   reset): the page-wide `button { font-family: inherit }` above made the tool shelf's Input/Output
+   tabs 3px taller here, so a pointer in a tool output landed 3px off (pointer lab, 2026-12-01).
+   :where() keeps this below any class rule (the presence markers set their own font). */
+:where(.share-pretty) button { font-family: revert; }
+
+/* CLI: the terminal, at the host's size, scaled by font to the width */
+.share-cli { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); background: var(--color-canvas); display: flex; justify-content: safe center; align-items: flex-start; }
+.share-cli__frame { flex: none; }
+.share-cli__frame { display: inline-block; max-width: 100%; padding: 10px; border-radius: var(--radius-lg); background: var(--color-terminal); border: 1px solid var(--color-border); }
+.share-cli__term .xterm-viewport { background: transparent !important; }
+
+/* Interact: my prompts and the composer */
+.share-prompts { list-style: none; margin: 0 auto; padding: 8px var(--space-4) 0; max-width: 780px; max-height: 32vh; overflow-y: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.share-prompt { max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.share-prompt__text { padding: 8px 13px; border-radius: var(--radius-lg); background: var(--color-elevated); border: 1px dashed var(--color-border-hover); color: var(--color-text-primary); font: 400 var(--fs-14)/1.5 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.share-prompt__state { display: inline-flex; align-items: center; gap: 5px; font: 500 var(--fs-12) var(--font-sans); color: var(--color-text-secondary); }
+.share-prompt--waiting .share-prompt__state, .share-prompt--queued .share-prompt__state { color: var(--color-status-amber); }
+.share-prompt__line { display: inline-flex; align-items: center; gap: 6px; font: 400 var(--fs-12) var(--font-sans); color: var(--color-text-tertiary); }
+.share-prompt__dot { color: var(--color-text-tertiary); }
+.share-link-btn { padding: 0; border: 0; background: none; color: var(--color-text-secondary); font: 500 var(--fs-12) var(--font-sans); cursor: pointer; }
+.share-link-btn:hover { color: var(--color-text-primary); text-decoration: underline; }
+.share-prompt__note { font: 400 var(--fs-12)/1.4 var(--font-sans); color: var(--color-text-secondary); text-align: right; }
+.share-prompt__note--error { color: var(--color-status-red); }
+.share-prompt__actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.share-prompt__edit { display: flex; flex-direction: column; gap: 6px; width: min(560px, 100%); }
+.share-prompt__editbox { width: 100%; min-height: 64px; max-height: 30vh; resize: vertical; padding: 8px 12px; border-radius: var(--radius-lg); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 400 var(--fs-14)/1.5 var(--font-sans); }
+.share-chip-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-elevated); color: var(--color-text-primary); font: 500 var(--fs-12) var(--font-sans); cursor: pointer; }
+.share-chip-btn:hover { background: var(--color-hover); }
+.share-chip-btn:disabled { opacity: 0.5; cursor: default; }
+.share-chip-btn--primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
+.share-prompt--sent .share-prompt__state { color: var(--color-status-green); }
+.share-prompt--declined .share-prompt__state, .share-prompt--blocked .share-prompt__state, .share-prompt--failed .share-prompt__state { color: var(--color-status-red); }
+.share-composer { max-width: 780px; margin: 0 auto; padding: 10px var(--space-4) 10px; }
+.share-composer__box { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 14px; border-radius: var(--radius-xl); border: 1px solid var(--color-border-strong); background: var(--color-pane); }
+.share-composer__box:focus-within { border-color: var(--color-border-hover); }
+.share-composer__input { flex: 1; min-width: 0; min-height: 36px; max-height: 160px; padding: 8px 0; border: none; outline: none; resize: none; background: transparent; color: var(--color-text-primary); font: 400 var(--fs-15)/20px var(--font-sans); field-sizing: content; }
+.share-composer__input::placeholder { color: var(--color-text-tertiary); }
+.share-send { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-on-accent); cursor: pointer; }
+.share-send:disabled { background: var(--color-elevated); color: var(--color-text-faint); cursor: default; }
+/* Viewer images (spec 2026-12-01-share-viewer-images-design.md): one quiet icon button left of the text, and a small
+   thumbnail chip above the box. */
+.share-composer__box:has(.share-attach) { padding-left: 6px; }
+.share-attach { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--radius-lg); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.share-attach:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text-primary); }
+.share-attach:disabled { color: var(--color-text-faint); cursor: default; }
+.share-attach-chip { position: relative; display: inline-flex; align-items: flex-start; gap: 4px; margin: 0 0 8px 2px; padding: 4px; border-radius: var(--radius-md); border: 1px solid var(--color-border); background: var(--color-pane); }
+.share-attach-chip img { display: block; width: auto; height: 56px; max-width: 120px; object-fit: cover; border-radius: var(--radius-sm); }
+.share-prompt__image { display: block; max-width: min(220px, 100%); max-height: 160px; width: auto; height: auto; object-fit: contain; border-radius: var(--radius-lg); border: 1px dashed var(--color-border-hover); background: var(--color-elevated); }
+.share-composer__error { display: flex; align-items: center; gap: 6px; padding: 6px 4px 0; font: 500 var(--fs-12-5) var(--font-sans); color: var(--color-status-red); }
+.share-bottom .share-bar { max-width: none; }
+/* The bar's content lines up with the composer box (780 px column minus its 16 px sides); the top line stays full width. */
+@media (min-width: 601px) { .share-bottom .share-bar { padding-inline: max(var(--space-4), calc((100% - 748px) / 2)); } }
+
+@media (max-width: 600px) {
+  .share-header { flex-wrap: wrap; gap: 4px 10px; }
+  .share-header__title { flex-basis: 100%; }
+  .share-prompt { max-width: 92%; }
+  .share-composer { padding: 8px var(--space-3); }
+  .share-composer__input { font-size: var(--fs-16); }
+  .share-cli { padding: var(--space-2); }
+  .share-cli__frame { padding: 6px; }
+}
+
+/* ---- the home page (Splash.tsx): calm, one screen, the accent used once (the Go button) ---- */
+.splash { display: flex; flex-direction: column; height: 100%; min-height: 100%; overflow-x: hidden; overflow-y: auto; background: var(--color-canvas); color: var(--color-text-primary); }
+.splash-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(40px, 9vh, 96px); width: 100%; max-width: 1100px; margin: 0 auto; padding: clamp(48px, 10vh, 120px) var(--space-5) var(--space-6); }
+.splash-hero { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; width: 100%; }
+.splash-host { margin: 0; max-width: 100%; font: 600 clamp(2.5rem, 10vw, 9.375rem)/.98 var(--font-sans); letter-spacing: -.045em; color: var(--color-text-emphasis); overflow-wrap: anywhere; }
+.splash-lead { margin: clamp(16px, 2.4vh, 26px) 0 clamp(36px, 6vh, 56px); font: 400 clamp(1.05rem, 1.7vw, 1.35rem)/1.5 var(--font-sans); color: var(--color-text-secondary); }
+.splash-join { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; max-width: 420px; text-align: left; }
+.splash-join__label { font: 500 var(--fs-13) var(--font-sans); color: var(--color-text-secondary); text-align: center; }
+.splash-join__row { display: flex; gap: 8px; }
+.splash-join__input { flex: 1; min-width: 0; height: 48px; padding: 0 16px; border-radius: var(--radius-lg); border: 1px solid var(--color-border-strong); background: var(--color-base); color: var(--color-text-primary); font: 400 var(--fs-15) var(--font-sans); outline: none; }
+.splash-join__input::placeholder { color: var(--color-text-faint); }
+.splash-join__input:focus-visible { border-color: var(--color-text-tertiary); }
+.splash-join__input[aria-invalid] { border-color: var(--color-red); }
+.splash-join__go { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: var(--radius-lg); background: var(--color-accent); color: var(--color-on-accent); cursor: pointer; }
+.splash-join__go:focus-visible { outline: 2px solid var(--color-text-emphasis); outline-offset: 2px; }
+.splash-join__error { font: 500 var(--fs-12-5)/1.4 var(--font-sans); color: var(--color-red); text-align: center; }
+.splash-how { margin: 0; max-width: 54ch; text-align: center; font: 400 var(--fs-13-5)/1.6 var(--font-sans); color: var(--color-text-tertiary); }
+/* The one moving thing: a pointer that drifts slowly near the end of the host name. */
+.splash-title { position: relative; max-width: 100%; }
+/* Just past the last letter, a little below the middle of the line. */
+.splash-pointer { position: absolute; left: calc(100% + 10px); top: 58%; width: 0; height: 0; pointer-events: none; }
+.splash-pointer__drift { position: absolute; width: 0; height: 0; }
+@media not (prefers-reduced-motion: reduce) { .splash-pointer__drift { animation: splash-drift 26s ease-in-out infinite; } }
+@keyframes splash-drift {
+  0%, 100% { transform: translate(0, 0); }
+  22% { transform: translate(-46px, 18px); }
+  48% { transform: translate(-18px, 44px); }
+  74% { transform: translate(24px, 14px); }
+}
+.splash-footer { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: var(--space-5) var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom)); color: var(--color-text-tertiary); font: 400 var(--fs-12) var(--font-sans); text-align: center; }
+.splash-footer__own { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; max-width: 100%; }
+.splash-footer a { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); text-decoration: none; }
+.splash-footer a:hover { color: var(--color-text-primary); }
+.splash-cmd { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 7px; border-radius: var(--radius-sm); background: var(--color-elevated); }
+.splash-cmd code { min-width: 0; overflow-x: auto; white-space: nowrap; font: 400 var(--fs-11-5) var(--font-mono); color: var(--color-text-secondary); }
+.splash-cmd__copy { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--color-text-tertiary); cursor: pointer; }
+.splash-cmd__copy:hover { color: var(--color-text-primary); }
+@keyframes splash-drift-sm { 0%, 100% { transform: translate(0, 0); } 33% { transform: translate(-22px, 4px); } 66% { transform: translate(14px, -6px); } }
+@media (max-width: 600px) {
+  .splash-main { padding-left: var(--space-4); padding-right: var(--space-4); }
+  /* Above the host name on a phone, with a small drift: it never covers the text. */
+  .splash-pointer { left: auto; right: 20%; top: -40px; }
+  .splash-pointer__drift { animation-name: splash-drift-sm; }
+}

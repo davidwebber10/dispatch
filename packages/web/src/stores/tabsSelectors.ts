@@ -59,6 +59,11 @@ export function useTerminalLabel(id: string | null | undefined): string | undefi
   return useTabs((s) => lookupTerminal(s.byProject, id)?.label);
 }
 
+/** True when a host's automation run started the terminal (core sessions/thread-origin.ts). A status change does not notify. */
+export function useTerminalIsAutomation(id: string | null | undefined): boolean {
+  return useTabs((s) => lookupTerminal(s.byProject, id)?.origin?.kind === 'automation');
+}
+
 /** The labels of several terminals, in order (undefined for one that is not loaded). A status change does not notify. */
 export function useTerminalLabels(ids: string[]): (string | undefined)[] {
   return useTabs(useShallow((s) => ids.map((id) => lookupTerminal(s.byProject, id)?.label)));

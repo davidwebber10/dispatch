@@ -85,6 +85,11 @@ html.pwa-standalone, html.pwa-standalone body { height: 100%; }
 html.pwa-standalone #root { position: fixed; inset: 0; height: auto; }
 body { background: var(--color-canvas); color: var(--color-text-primary); font-family: var(--font-sans); }
 ::selection { background: var(--color-selection); }
+/* Text on an accent fill (the owner's chat bubble). The selection above is the accent at 25%,
+   so on an accent fill it does not show. Invert the fill instead: on-accent behind, accent text.
+   The doubled class outranks `.overseer-root ::selection`, whatever the load order. */
+.on-accent-select.on-accent-select::selection,
+.on-accent-select.on-accent-select ::selection { background: var(--color-on-accent); color: var(--color-accent); }
 /* xterm computes its scrollbar reservation as offsetWidth-scrollArea OR 15 when
    that's 0 — so a fully hidden/overlay scrollbar makes FitAddon reserve 15px and
    leave a dead gap on the right. A 1px transparent scrollbar measures 1, so the
@@ -125,6 +130,10 @@ body { background: var(--color-canvas); color: var(--color-text-primary); font-f
 @media not (prefers-reduced-motion: reduce) { .endless-spin { animation: dispatchSpin 0.8s linear infinite; } }
 @keyframes dispatchSlideUp { from { transform: translateY(100%) } to { transform: translateY(0) } }
 @keyframes dispatchWiggle { 0%,100% { transform: scale(1.2) rotate(-7deg) } 50% { transform: scale(1.2) rotate(7deg) } }
+/* The three typing dots of a person in the share bar (share typing, 2026-12-01). */
+@keyframes dispatchTypingDot { 0%,60%,100% { opacity: .35; transform: translateY(0) } 30% { opacity: 1; transform: translateY(-2px) } }
+.share-typing-dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; opacity: .6; }
+@media not (prefers-reduced-motion: reduce) { .share-typing-dot { animation: dispatchTypingDot 1.2s infinite; } .share-typing-dot:nth-child(2) { animation-delay: .15s; } .share-typing-dot:nth-child(3) { animation-delay: .3s; } }
 
 /* Rendered markdown (File editor → View) */
 .md-view { color: var(--color-text-primary); font-size: var(--fs-14); line-height: 1.65; }
@@ -227,3 +236,24 @@ code.hljs { padding: 3px 5px; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: bold; }
 .hljs-link { text-decoration: underline; }
+
+/* shadcn "shimmer" — a moving sheen for live status text ("Working…", "Thinking…").
+   (The shadcn registry ships this in shadcn/tailwind.css; kept here, not in tailwind.css,
+   so the share viewer page, which loads theme.css only, draws the same timeline.) */
+@keyframes chat-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.chat-shimmer {
+  background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: chat-shimmer 2s linear infinite;
+}
+
+/* The settings switch slides its knob in .15s; under reduced motion it changes at once. */
+@media (prefers-reduced-motion: reduce) {
+  [role="switch"], [role="switch"] > span { transition: none !important; }
+}

@@ -50,7 +50,7 @@ describe('ConversationStream — agency notices with the Batch block', () => {
       render(<ConversationStream />);
       expect(screen.getByText(summary)).toBeInTheDocument();
       expect(screen.queryByText(/Batch:/)).not.toBeInTheDocument();
-      expect(screen.queryByText('YOU')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('user-bubble')).not.toBeInTheDocument();
     });
   }
 
@@ -62,10 +62,10 @@ describe('ConversationStream — agency notices with the Batch block', () => {
     expect(screen.getByText('“use staging”')).toBeInTheDocument();
   });
 
-  it('a real user message that starts with one of the emoji stays a "You" bubble', () => {
+  it('a real user message that starts with one of the emoji stays the owner\'s bubble', () => {
     useOverseer.setState({ coordinatorItems: [{ kind: 'user', text: '⏸️ pause the deploy for now' }] });
     render(<ConversationStream />);
-    expect(screen.getByText('YOU')).toBeInTheDocument();
+    expect(screen.getByTestId('user-bubble')).toBeInTheDocument();
     expect(screen.getByText('⏸️ pause the deploy for now')).toBeInTheDocument();
   });
 });

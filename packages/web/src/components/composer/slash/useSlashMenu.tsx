@@ -5,12 +5,13 @@ import { isSameModel } from '../../../lib/modelName';
 import { inputMenuRow } from '../../dictation/InputActionsMenu';
 import { HARNESSES } from '../../../lib/harnesses';
 import {
-  EFFORT_LEVELS, parseSlash, resolveEffortArg, resolveModelArg, slashCommandsFor, type ModelChoice,
+  effortLevelsOf, parseSlash, resolveEffortArg, resolveModelArg, slashCommandsFor, type ModelChoice,
   type SlashHarness, type SlashSurface,
 } from '../../../lib/slash';
 import { can } from '../../../lib/profile';
 import { SlashList, type SlashItem } from './SlashList';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf, harnessLabel } from '../../../lib/harnessFeatures';
 
 /**
  * The "/" menu of Dispatch commands (slash menu, 2026-11-06). One hook per composer:
@@ -112,7 +113,7 @@ export function useSlashMenu(o: UseSlashMenuOptions): SlashMenu {
           .filter((m) => m.value.toLowerCase().startsWith(q) || m.label.toLowerCase().startsWith(q))
           .map((m) => ({ key: `m:${m.value}`, label: m.label, description: m.value, current: isSameModel(m.value, o.model ?? undefined), run: () => void exec('model', m.value), fill: () => setValue(`/model ${m.value}`) }));
       }
-      const levels = o.effortLevels ?? (harness === 'claude-code' || harness === 'codex' ? EFFORT_LEVELS[harness] : []);
+      const levels = o.effortLevels ?? effortLevelsOf(harness) ?? [];
       return levels.filter((l) => l.startsWith(q)).map((l) => ({ key: `e:${l}`, label: l, current: o.effort === l, run: () => void exec('effort', l), fill: () => setValue(`/effort ${l}`) }));
     }
     return [];
@@ -141,10 +142,11 @@ export function useSlashMenu(o: UseSlashMenuOptions): SlashMenu {
     const slash = parseSlash(value);
     if (!slash) { warnedFor.current = null; return false; }
     if (!slash.known) {
-      // Claude, Grok, OpenCode and Chat take it as text. Codex only passes it to the model: say so once.
-      if (harness === 'codex' && surface !== 'chat' && warnedFor.current !== value) {
+      // Most CLIs (and Chat) take it as text. A harness without `features.slashPassthrough` (Codex) only passes it
+      // to the model: say so once.
+      if (!featuresOf(harness).slashPassthrough && surface !== 'chat' && warnedFor.current !== value) {
         warnedFor.current = value;
-        say(`Codex has no /${slash.name} command, so it only reaches the model. Press Enter again to send it as text.`);
+        say(`${harnessLabel(harness)} has no /${slash.name} command, so it only reaches the model. Press Enter again to send it as text.`);
         return true;
       }
       return false;

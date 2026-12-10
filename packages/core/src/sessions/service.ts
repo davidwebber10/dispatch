@@ -10,11 +10,14 @@ import { SpawnInjection } from './spawn-injection.js';
 import { ThreadSpawner } from './thread-spawner.js';
 import { BootRecovery } from './boot-recovery.js';
 import { ThreadQuestions } from './thread-questions.js';
+import { isAutomationOrigin, UNATTENDED_ANSWER, type ThreadOrigin } from './thread-origin.js';
+import { TurnSources, type TurnSource } from './turn-source.js';
 import { HarnessRegistry } from './harness-registry.js';
 import { ThreadFiles } from './thread-files.js';
 import { ThreadMessages } from './thread-messages.js';
 import { emptySessionWiring, type SessionWiring, type StatusContext } from './session-wiring.js';
-import { ThreadSettings } from './thread-settings-service.js';
+import { ThreadSettings, transportError } from './thread-settings-service.js';
+import { carryClaudeTranscript } from './move-transcript.js';
 import { redactKeysDeep } from '../auth/redact-keys.js';
 import { clientMessage } from '../http/client-message.js';
 import fs from 'fs';
@@ -46,9 +49,17 @@ import { resumeAdvice as readResumeAdvice, type ResumeAdvice } from './cc-sessio
 import { DeliveryOutbox, type DeliverResult, type OutboxKind } from '../delivery/outbox.js';
 import { isAgentType, type AgentType } from '../providers/agent-types.js';
 import { findLiveCoordinator } from '../auth/key-scope.js';
-import { DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
+import { DEFAULT_AUTO_ARCHIVE_MS, withChatThreadAutoArchive } from './auto-archive.js';
 import { ThreadConfigStore, pickClientSettable } from './thread-config.js';
 import { agentMkdir } from '../privsep/agent-fs.js';
+import { MessageJournal } from '../journal/journal.js';
+import { HARNESSES } from '../providers/catalog.js';
+import { keyBoundFor } from '../providers/capabilities.js';
+import { buildHandoffPrompt, DEFAULT_HANDOFF_TOKENS } from '../handoff/builder.js';
+import { loadHandoffItems } from '../handoff/source.js';
+
+/** What a handoff replay holds: entries in it, entries left out for the budget, its size in tokens. */
+export type HandoffStats = { included: number; omitted: number; estTokens: number };
 
 export { disallowedToolsFor, type SpawnKey } from './thread-spawner.js';
 
@@ -73,6 +84,13 @@ function isWorktreeFolder(dir: string): boolean {
   return /(^|\/)(\.claude\/worktrees|\.worktrees)\/[^/]+(\/|$)/.test(dir.replace(/\\/g, '/'));
 }
 
+/**
+ * The harnesses whose conversation survives a change of folder, so a moved thread can follow its
+ * project's folder (SessionService.moveTab): Claude Code (its transcript is carried to the new
+ * folder's key) and Codex (it resumes by id, with the new folder). Other harnesses keep their folder.
+ */
+const FOLLOWS_PROJECT: ReadonlySet<string> = new Set(['claude-code', 'codex']);
+
 export class SessionService {
   /** How spawned CLIs phone home with lifecycle events; set by the server wiring. */
   private terminalStatusWriter?: (id: string, status: 'queued' | 'waiting' | 'error') => void;
@@ -86,6 +104,9 @@ export class SessionService {
   setUsageLimitService(svc: UsageLimitService): void { this.wiring.usageLimits = svc; }
   /** Send the usage-limit auto-resume text. Unlike every other send it keeps the park's attempt count. */
   resumeAfterUsageLimit(terminalId: string, text: string): 'pty' | 'structured' {
+    // Share a thread live (review 2, M2): when the last turn was a shared viewer's, the gate closes first, so
+    // the resume waits for the owner and never goes on with the viewer's work with every tool.
+    try { this.autoResumeGuard?.(terminalId); } catch (err) { console.warn('[share] the auto-resume guard failed:', err instanceof Error ? err.message : err); }
     this.resuming = terminalId;
     try {
       const sent = this.sendThreadMessage(terminalId, text, undefined, 'daemon');
@@ -97,6 +118,9 @@ export class SessionService {
       return sent.transport;
     } finally { this.resuming = null; }
   }
+  private autoResumeGuard?: (terminalId: string) => void;
+  /** Runs before each usage-limit auto-resume (share/service.ts beforeAutoResume); set by the server wiring. */
+  setAutoResumeGuard(fn: (terminalId: string) => void): void { this.autoResumeGuard = fn; }
   private wakeWorkingMarker?: (terminalId: string) => void;
   /** How a daemon wake into a CLI (PTY) thread marks it working; set by the server wiring. */
   setWakeWorkingMarker(fn: (terminalId: string) => void): void { this.wakeWorkingMarker = fn; }
@@ -115,6 +139,8 @@ export class SessionService {
     try { this.onUserPrompt?.(terminalId, text, source); } catch { /* naming must never prevent sending */ }
   }
   noteUserInput(terminalId: string, data: string): void {
+    // The owner typed into a CLI thread (its terminal socket, or POST …/input). A submitted line starts a turn.
+    if (data.includes('\r') && data !== '\x1b') this.turnSources.mark(terminalId, 'user');
     // Typing counts; a bare focus-in/out report from the terminal does not.
     if (/[\x20-\x7e\r]/.test(data.replace(/\x1b\[[IO]/g, ''))) this.wiring.usageLimits?.onUserMessage(terminalId);
     const terminal = terminalsDb.getById(this.db, terminalId);
@@ -161,7 +187,9 @@ export class SessionService {
             if (!this.ensureStructuredAlive(id)) throw new Error(this.spawner.lastSpawnError.get(id) ?? 'the thread did not start');
           } finally { this.spawner.recoveringMessages.delete(id); }
           const manager = this.structuredManagerForTerminal(id);
-          for (const m of messages) manager?.sendMessage(id, m.content, m.source);
+          // A shared viewer's message is never sent again: only the share pipeline puts one in, under its gate
+          // (share review 2, M1). The owner can ask the viewer to send it again.
+          for (const m of messages) if (m.source !== 'viewer') manager?.sendMessage(id, m.content, m.source);
         },
       },
     });
@@ -216,9 +244,10 @@ export class SessionService {
         structuredManagerForTerminal: (id) => this.structuredManagerForTerminal(id),
         ensureStructuredAlive: (id) => this.ensureStructuredAlive(id),
         isStructuredTerminal: (row) => this.isStructuredTerminal(row),
-        sendStructuredMessage: (id, content, source, logAs) => this.sendStructuredMessage(id, content, source, logAs),
+        sendStructuredMessage: (id, content, source, logAs, turnSource) => this.sendStructuredMessage(id, content, source, logAs, turnSource),
         noteThreadTouched: (id, source, logAs) => this.noteThreadTouched(id, source, logAs),
         stopTerminal: (id) => this.stopTerminal(id),
+        markTurn: (id, source) => this.turnSources.mark(id, source),
       },
     });
     this.bootRecovery = new BootRecovery({
@@ -286,7 +315,11 @@ export class SessionService {
     this.wiring.secretsServerSpec = fn;
   }
 
-  setPluginInjection(fn: (harness: string, sessionId: string | null) => { specs: McpServerSpec[]; prompts: string[]; toolNames: string[] }): void {
+  setOsPrompt(fn: () => string | null): void {
+    this.wiring.osPrompt = fn;
+  }
+
+  setPluginInjection(fn: (harness: string, sessionId: string | null) => { specs: McpServerSpec[]; prompts: string[]; toolNames: string[]; memoryTools?: boolean }): void {
     this.wiring.pluginInjection = fn;
   }
   setSpawnListener(fn: (terminalId: string, toolsAvailable: string[]) => void): void { this.wiring.onSpawned = fn; }
@@ -481,7 +514,7 @@ export class SessionService {
 
   private assertRoomForLiveThread(sessionId: string): void { return this.spawner.assertRoomForLiveThread(sessionId); }
 
-  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>): terminalsDb.Terminal {
+  createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>, origin?: ThreadOrigin | null): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
     if (!session) throw new Error('Session not found');
     this.assertRoomForLiveThread(sessionId);
@@ -506,9 +539,9 @@ export class SessionService {
     if (type === 'grok' && !config?.transport && this.structuredManagerFor('grok')) {
       config = { ...(config ?? {}), transport: 'structured' };
     }
-    // OpenCode is Pretty-ONLY — there is no PTY provider at all, so unlike Grok this is
-    // not conditional on a transport already being named: every opencode row is structured.
-    if (type === 'opencode') {
+    // OpenCode and Antigravity are Pretty-ONLY: there is no PTY provider at all, so unlike Grok
+    // this is not conditional on a transport already being named: every such row is structured.
+    if (type === 'opencode' || type === 'antigravity') {
       config = { ...(config ?? {}), transport: 'structured' };
     }
 
@@ -521,7 +554,8 @@ export class SessionService {
       skipPermissions,
       workingDir: resolvedDir,
       externalId,
-      config: withRootSpawnDepth(config),
+      config: withRootSpawnDepth(withChatThreadAutoArchive(config)),
+      origin: origin ?? null,
     });
 
     try {
@@ -560,7 +594,7 @@ export class SessionService {
       label: displayLabel,
       labelSource,
       workingDir: session.working_dir,
-      config: withRootSpawnDepth({ ...(config ?? {}), queued: true, queuedTask: task }),
+      config: withRootSpawnDepth({ ...(withChatThreadAutoArchive(config) ?? {}), queued: true, queuedTask: task }),
     });
     this.setTerminalStatus(terminalId, 'queued');
 
@@ -700,6 +734,66 @@ export class SessionService {
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!);
   }
 
+  private handoffJournal?: MessageJournal;
+
+  /**
+   * "Hand off to" (CH-1 = B, CH-2 = A, 2026-11-28): a NEW thread on another harness, in the same
+   * project and folder, whose system prompt carries a budgeted replay of the source's history
+   * (handoff/builder.ts). It starts no turn: it waits for the user's first message. The source thread
+   * stays as it is; the new one keeps a link to it in `config.handoffFrom`. The new thread runs Pretty.
+   * Throws with `.status` 404 / 409 / 422 for a missing source, a harness that cannot take it, or
+   * a source with no history.
+   */
+  async handoffTerminal(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number; config?: Record<string, unknown> } = {}): Promise<{ terminal: terminalsDb.Terminal; handoff: HandoffStats }> {
+    const prep = await this.prepareHandoff(sourceTerminalId, targetType, opts);
+    // No label: the thread gets the normal title of a new thread. Its only handoff marker is the link
+    // back to the source (config.handoffFrom), as the owner asked (2026-11-28: "just show link back").
+    const terminal = this.createTerminal(prep.sessionId, targetType as TerminalType, undefined, undefined, prep.workingDir, undefined, { ...(opts.config ?? {}), ...prep.config });
+    return { terminal, handoff: prep.stats };
+  }
+
+  /**
+   * The checks and the replay of a handoff, before any thread exists. The new-thread route uses it
+   * when its body names `handoffFrom` (the New Thread dialog in handoff mode, 2026-11-28), so a
+   * handoff takes the same model, account and harness checks as any new thread.
+   */
+  async prepareHandoff(sourceTerminalId: string, targetType: string, opts: { budgetTokens?: number } = {}): Promise<{
+    sessionId: string; workingDir: string; text: string; stats: HandoffStats;
+    /** The config keys the new thread must have: Pretty, the link to the source, and the replay (its system prompt). */
+    config: { transport: 'structured'; handoffFrom: { terminalId: string; type: string; label: string }; handoffReplay: string };
+  }> {
+    const fail = (status: number, message: string): never => { const e: any = new Error(message); e.status = status; throw e; };
+    const source = terminalsDb.getById(this.db, sourceTerminalId);
+    if (!source) return fail(404, 'Thread not found');
+    if (!isAgentType(source.type)) return fail(422, 'Only an agent thread can be handed off');
+    if (!isAgentType(targetType)) return fail(400, 'Unknown harness');
+    if (targetType === source.type) return fail(400, 'The thread runs on this harness already. Use Branch.');
+    if (!this.structuredManagerFor(targetType)) return fail(409, 'That harness has no Pretty transport on this server');
+    const dir = source.working_dir || sessionsDb.getById(this.db, source.session_id)?.working_dir;
+    if (!dir) return fail(404, 'Session not found');
+
+    const items = await loadHandoffItems({
+      getConversation: (id, o) => this.getConversation(id, o),
+      journalPage: (id, o) => (this.handoffJournal ??= new MessageJournal(this.db)).page(id, o),
+    }, sourceTerminalId, source.type);
+    if (!items.some((it) => it.kind === 'user' || it.kind === 'assistant')) return fail(422, 'The thread has no history to hand off yet');
+
+    const harnessName = (type: string) => HARNESSES.find((h) => h.type === type)?.label ?? type;
+    const built = buildHandoffPrompt(
+      { label: source.label, harness: harnessName(source.type), folder: dir, terminalId: source.id },
+      items, opts.budgetTokens ?? DEFAULT_HANDOFF_TOKENS,
+    );
+    return {
+      sessionId: source.session_id,
+      workingDir: dir,
+      text: built.text,
+      stats: { included: built.included, omitted: built.omitted, estTokens: built.estTokens },
+      // The replay is the new thread's context, not a message: it starts no turn, and the thread
+      // waits for the user's first message (owner, 2026-11-28). The spawner adds it to the system prompt.
+      config: { transport: 'structured', handoffFrom: { terminalId: source.id, type: source.type, label: source.label }, handoffReplay: built.text },
+    };
+  }
+
   // Create a non-PTY tab (browser, notes)
   createTab(sessionId: string, type: string, label?: string, config?: Record<string, any>): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
@@ -760,11 +854,69 @@ export class SessionService {
     }
   }
 
-  moveTab(tabId: string, toSessionId: string): terminalsDb.Terminal | null {
+  /**
+   * Move a thread to another project. A thread that works in its project's folder follows the project:
+   * its folder becomes the new project's folder, so what it writes from now on lands in the new
+   * project. Files it wrote before the move stay where they are (nothing is copied or moved). A thread
+   * with its own folder (a worktree, a folder picked at creation) keeps that folder.
+   *
+   * A Claude Code conversation is keyed by folder, so its transcript is copied to the new folder's
+   * key first (move-transcript.ts) and `--resume` finds it there. A Codex session resumes by id from
+   * any folder. A running thread is stopped and started again in the new folder, the same way an
+   * account switch restarts it. Refused with 409 while the thread works or waits for an answer.
+   * Other harnesses (and plain terminals) keep their folder: only the project changes.
+   */
+  async moveTab(tabId: string, toSessionId: string): Promise<terminalsDb.Terminal | null> {
     const row = terminalsDb.getById(this.db, tabId);
     if (!row) return null;
+    if (row.session_id === toSessionId) return terminalsDb.rowToTerminal(row);
+    const target = sessionsDb.getById(this.db, toSessionId);
+    if (!target) throw transportError(404, 'Project not found');
+    if (row.status === 'working' || row.status === 'needs_input') {
+      throw transportError(409, 'This thread is busy. Wait for it to finish, then move it.');
+    }
+
+    const source = sessionsDb.getById(this.db, row.session_id);
+    const norm = (dir: string | null | undefined) => (dir ? path.resolve(expandHome(dir)) : '');
+    const fromDir = norm(row.working_dir);
+    const toDir = norm(target.working_dir);
+    const follows = FOLLOWS_PROJECT.has(row.type)
+      && !!source && fromDir !== '' && fromDir === norm(source.working_dir)
+      && toDir !== '' && toDir !== fromDir && target.working_dir !== '~';
+
+    if (!follows) {
+      terminalsDb.updateSessionId(this.db, tabId, toSessionId);
+      return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, tabId)!);
+    }
+
+    const current = this.isStructuredTerminal(row) ? ('structured' as const) : ('pty' as const);
+    const alive = current === 'pty' ? this.ptyManager.isAlive(tabId) : !!this.structuredManagerFor(row.type)?.isAlive(tabId);
+    if (alive) {
+      await this.killCurrentTransport(row.type, tabId, current);
+      this.revokeAllKeys(tabId);
+    }
+
+    try {
+      if (row.type === 'claude-code' && row.external_id) carryClaudeTranscript(fromDir, toDir, row.external_id);
+    } catch (err) {
+      // The thread stays in its project and folder; a thread that was running starts again there.
+      if (alive) this.respawnAfterMove(tabId);
+      throw transportError(500, `Could not carry the conversation to the new project: ${clientMessage(err)}`);
+    }
+
     terminalsDb.updateSessionId(this.db, tabId, toSessionId);
+    terminalsDb.updateWorkingDir(this.db, tabId, toDir);
+    if (alive) this.respawnAfterMove(tabId);
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, tabId)!);
+  }
+
+  private respawnAfterMove(terminalId: string): void {
+    terminalsDb.updatePid(this.db, terminalId, null);
+    try {
+      this.spawnTerminal(terminalId);
+    } catch {
+      this.setTerminalStatus(terminalId, 'error');
+    }
   }
 
   listTerminals(sessionId: string): terminalsDb.Terminal[] {
@@ -787,7 +939,7 @@ export class SessionService {
 
   getConversation(terminalId: string, opts: ConvPageOptions = {}): Promise<ConvPage> { return this.transcripts.getConversation(terminalId, opts); }
 
-  private conversationTail(terminalId: string, limit: number): ConvItem[] { return this.transcripts.conversationTail(terminalId, limit); }
+  conversationTail(terminalId: string, limit: number): ConvItem[] { return this.transcripts.conversationTail(terminalId, limit); }
 
   searchConversation(terminalId: string, query: string, limit = 200): Promise<{ matches: SearchMatch[] }> { return this.transcripts.searchConversation(terminalId, query, limit); }
 
@@ -844,7 +996,8 @@ export class SessionService {
     content: string | import('../structured/manager.js').ContentBlock[],
     source?: import('../structured/manager.js').MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
-  ): void { return this.messages.sendStructuredMessage(terminalId, content, source, logAs); }
+    turnSource?: TurnSource,
+  ): void { return this.messages.sendStructuredMessage(terminalId, content, source, logAs, turnSource); }
 
   private logCoordinatorMessage(terminalId: string, content: string | import('../structured/manager.js').ContentBlock[], source: coordinatorMessagesDb.CoordinatorMessageSource): void { return this.messages.logCoordinatorMessage(terminalId, content, source); }
 
@@ -865,7 +1018,20 @@ export class SessionService {
     source?: import('../structured/manager.js').MessageSource,
     logAs?: coordinatorMessagesDb.CoordinatorMessageSource,
     fromProject?: import('../auth/key-rules.js').SenderFacts,
-  ): { transport: 'structured' | 'pty'; droppedNonText: boolean; delivered?: string | import('../structured/manager.js').ContentBlock[] } { return this.messages.sendThreadMessage(terminalId, content, source, logAs, fromProject); }
+    turnSource?: TurnSource,
+  ): { transport: 'structured' | 'pty'; droppedNonText: boolean; delivered?: string | import('../structured/manager.js').ContentBlock[] } { return this.messages.sendThreadMessage(terminalId, content, source, logAs, fromProject, turnSource); }
+
+  /**
+   * Who started the turn each thread runs now (sessions/turn-source.ts). The daemon sends it to the host
+   * on every company-tools and model-relay call (`x-dispatch-turn-source`).
+   */
+  readonly turnSources = new TurnSources({
+    isAutomation: (id) => isAutomationOrigin(terminalsDb.getById(this.db, id)?.origin),
+    isKeyBound: (id) => keyBoundFor(terminalsDb.getById(this.db, id)?.type),
+  });
+
+  /** The source of the turn a thread runs now: `user`, `thread:<id>`, `chat`, `viewer`, `automation` or `system`. */
+  turnSourceOf(terminalId: string): TurnSource { return this.turnSources.get(terminalId); }
 
   private outbox?: DeliveryOutbox;
   /** The daemon's delivery outbox (server wiring: delivery/wiring.ts). */
@@ -975,6 +1141,42 @@ export class SessionService {
   ): boolean { return this.questions.answerPermission(terminalId, requestId, opts); }
 
   answerQuestionInChat(terminalId: string, requestId: string, reply: string, imageCount = 0, from: 'user' | 'chat' = 'user'): 'delivered' | 'not-found' | 'unsupported' { return this.questions.answerQuestionInChat(terminalId, requestId, reply, imageCount, from); }
+
+  /**
+   * A request that waits for a person, in a thread that a host's automation run started
+   * (sessions/thread-origin.ts): nobody watches it, so the daemon answers at once instead of waiting
+   * until the host stops the run.
+   *   - a question card: answered with UNATTENDED_ANSWER;
+   *   - anything else (a gated tool, an MCP approval form): refused with UNATTENDED_REFUSAL and an
+   *     `automation_refused` notice, so the host can tell the person what the run skipped.
+   * Approvals the host gives are not box prompts (they pass through the host's own tools), so no
+   * request in such a thread can be approved here.
+   * Returns true when it takes the request (the caller keeps the thread working); false for any other
+   * thread, or when nothing is pending.
+   * The answer goes out on the next tick, after every other listener of the same 'permission' event has
+   * run (the saved-question row is written first, then removed by the answer).
+   */
+  answerUnattendedRequest(terminalId: string): boolean {
+    const row = terminalsDb.getById(this.db, terminalId);
+    if (!row || !isAutomationOrigin(row.origin)) return false;
+    const pending = this.getPendingPermission(terminalId);
+    if (!pending?.requestId) return false;
+    const requestId = pending.requestId;
+    const question = !!pending.questions?.length;
+    setImmediate(() => {
+      try {
+        if (!question) {
+          this.questions.refuseUnattended(terminalId, requestId);
+          return;
+        }
+        const result = this.questions.answerUnattended(terminalId, requestId);
+        if (result === 'unsupported') this.sendStructuredMessage(terminalId, UNATTENDED_ANSWER, 'coordinator');
+      } catch (err) {
+        console.warn(`[automation] thread ${terminalId}: the automatic answer failed:`, err instanceof Error ? err.message : String(err));
+      }
+    });
+    return true;
+  }
 
   setAutonomy(terminalId: string, mode: 'supervised' | 'autonomous'): boolean { return this.settings.setAutonomy(terminalId, mode); }
 
@@ -1097,8 +1299,9 @@ export class SessionService {
     );
   }
 
-  writeToTerminal(terminalId: string, data: string): void {
-    this.ptyManager.write(terminalId, data);
+  /** `source`: who sent a message the daemon types in (share gate input hold); absent for the owner's own input. */
+  writeToTerminal(terminalId: string, data: string, source?: string): void {
+    this.ptyManager.write(terminalId, data, source);
   }
 
   resolveTerminalFilePath(terminalId: string, requestedPath: string): string | null { return this.files.resolveTerminalFilePath(terminalId, requestedPath); }
@@ -1179,6 +1382,7 @@ export class SessionService {
       case 'codex': return sameType.length > 0 ? `Codex #${sameType.length + 1}` : 'Codex';
       case 'grok': return sameType.length > 0 ? `Grok #${sameType.length + 1}` : 'Grok';
       case 'opencode': return sameType.length > 0 ? `OpenCode #${sameType.length + 1}` : 'OpenCode';
+      case 'antigravity': return sameType.length > 0 ? `Antigravity #${sameType.length + 1}` : 'Antigravity';
       case 'shell': return sameType.length > 0 ? `Terminal #${sameType.length + 1}` : 'Terminal';
     }
   }

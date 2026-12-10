@@ -41,6 +41,20 @@ async function until(pred: () => boolean, ms = 8000): Promise<void> {
 const frames = (log: ReturnType<typeof record>) => log.filter((l) => l.edge === 'event' && l.event?.type === 'system' && l.event?.subtype === 'subagent').map((l) => l.event);
 
 describe('Claude Code subagents (recorded frames)', () => {
+  it('SendMessage resumes the same agent (Claude Code 2.1.340): one row, revived, its new answer; no second agent for the SendMessage call', async () => {
+    const log = record('t1');
+    spawnReplay('t1', 'sendmessage-resume');
+    m.sendMessage('t1', 'go');
+    await until(() => log.filter((l) => l.edge === 'idle').length > 0 && m.listSubagents('t1')!.every((a) => a.state === 'done'));
+    const agents = m.listSubagents('t1')!;
+    expect(agents.map((a) => [a.id, a.title])).toEqual([['toolu_01HPaSPtdgHGjih8ZaHYYfyn', 'Count ts files']]);
+    expect(agents[0].nativeId).toBe('a8ad517e59867bb81');
+    // It ran again after its first end: a working frame between the two done frames.
+    const states = frames(log).filter((f) => f.id === 'toolu_01HPaSPtdgHGjih8ZaHYYfyn').map((f) => f.state);
+    expect(states.lastIndexOf('working')).toBeGreaterThan(states.indexOf('done'));
+    expect(frames(log).some((f) => f.id === 'toolu_01GobnNGj4TGRxHiHDzUGj5r')).toBe(false);
+  });
+
   it('two parallel agents: listed with their titles, states and figures; a frame per state change; no frame of theirs is a main reply', async () => {
     const log = record('t1');
     spawnReplay('t1', 'parallel');

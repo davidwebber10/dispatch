@@ -22,10 +22,20 @@ function readId(file: string, pick: (json: any) => unknown): string {
   } catch { return ''; }
 }
 
-/** Claude Code: `oauthAccount.accountUuid` in `.claude.json`. '' when it cannot be told. */
+/**
+ * Claude Code: `oauthAccount.accountUuid` in `.claude.json`, with the `organizationUuid` when there is one.
+ * The account uuid is the person, the same in each organization they belong to: a person in a personal
+ * Ultra org and a Team org signs the CLI in to one of them, and the limits are the org's (2026-12-01:
+ * the CLI moved from personal Ultra to the POLYWOOD Team seat and the card kept "Ultra"). '' when it cannot be told.
+ */
 export function claudeAccountId(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
   const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(home, '.claude.json');
-  return readId(file, (j) => j?.oauthAccount?.accountUuid ?? j?.oauthAccount?.emailAddress);
+  return readId(file, (j) => {
+    const o = j?.oauthAccount;
+    const person = o?.accountUuid ?? o?.emailAddress;
+    if (typeof person !== 'string' || !person) return person;
+    return typeof o?.organizationUuid === 'string' && o.organizationUuid ? `${person}:${o.organizationUuid}` : person;
+  });
 }
 
 /** Codex: `tokens.account_id` in `auth.json`. '' when it cannot be told. */

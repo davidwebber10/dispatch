@@ -1,10 +1,11 @@
-// Composer favorites: a row of your own buttons above every composer, edited in Settings.
+// Composer favorites: a row of your own buttons above every composer, edited on the plugin's own
+// screen: Plugins → Composer favorites on a phone, the star in the desktop rail.
 // A button holds a message of any length and one of three actions: send it at once, add it to
 // what is typed, or replace what is typed. The row slides sideways when the buttons do not fit.
 // Shows a plugin changing an existing screen (the composer) through its actions row.
 //
-// Settings is one list: drag a row by its handle to move it, tap a row to open it and change it.
-// Each change is saved at once.
+// The screen is one list: drag a row by its handle to move it, tap a row to open it and change it.
+// Each change is saved at once. Nothing of this plugin is in Settings.
 // SDK version 2 (plugin.json says "sdk": 2): `d` is bound to this plugin, so no call names the plugin id.
 export default function activate(d) {
   const { h, hooks: { useState, useEffect, useRef, useDoc }, ui, icons, docs } = d;
@@ -31,7 +32,7 @@ export default function activate(d) {
     id: f.id || `fav-${i}`, label: String(f.label ?? ''), text: String(f.text ?? ''),
     mode: MODES.some((m) => m.value === f.mode) ? f.mode : 'insert',
   }));
-  // A button with no name or no message stays in Settings and does not show above the composer.
+  // A button with no name or no message stays in the list and does not show above the composer.
   const complete = (f) => !!(f.label.trim() && f.text.trim());
   const blank = (f) => !f.label.trim() && !f.text.trim();
   const missing = (f) => (!f.label.trim() ? 'Needs a name' : !f.text.trim() ? 'Needs a message' : '');
@@ -57,7 +58,7 @@ export default function activate(d) {
       const fav = { ...f, label: f.label.trim(), text: f.text.trim() };
       return { id: fav.id, label: fav.label, onClick: (ctx) => run(fav, ctx) };
     }),
-    settings: [{ id: 'favorites', label: 'Composer favorites', blurb: 'The buttons above the composer', icon: 'star', Component: Settings }],
+    views: [{ id: 'favorites', label: 'Composer favorites', icon: 'star', Component: Screen }],
   });
 
   const HAIRLINE = '1px solid var(--color-border)';
@@ -120,7 +121,15 @@ export default function activate(d) {
         h('button', { type: 'button', style: { ...ui.styles.solidBtn(true), height: 34 }, onClick: onDone }, 'Done')));
   }
 
-  function Settings() {
+  // The plugin's screen: the list, with room around it, no wider than a page of text.
+  function Screen() {
+    return h('div', { 'data-testid': 'favorites-screen', style: { padding: '18px 16px 40px', maxWidth: 720, width: '100%', margin: '0 auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 14 } },
+      h('div', { style: { ...small, fontSize: '0.875rem', color: 'var(--color-text-secondary)' } }, 'Your own buttons above the composer: a tap sends a message, adds it or replaces what you typed.'),
+      h(Manage));
+  }
+
+  // The list.
+  function Manage() {
     const [saved, setSaved] = useDoc('favorites', DEFAULTS);
     // The list as edited here. Typing changes it; a write to the daemon follows at the end of an edit.
     const [local, setLocal] = useState(null);

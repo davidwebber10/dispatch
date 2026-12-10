@@ -28,17 +28,26 @@ import { fontVar, fontVarInput } from '../../lib/fontSize';
 export interface PillComposerProps {
   value: string;
   onChange: (value: string) => void;
-  onSend: () => void;
+  /**
+   * Sends the message. Return false, or a promise of false or a rejected one, when the send failed:
+   * on a phone the keyboard then stays open for a retry. Anything else counts as sent.
+   */
+  onSend: () => void | boolean | Promise<unknown>;
   /** False greys the ↑ out. Hosts count attachments as well as text. */
   canSend: boolean;
   stopMode?: boolean;
   onStop?: () => void;
   placeholder: string;
-  onAddFile: () => void;
+  /** A shorter placeholder for when `placeholder` does not fit on one line (a phone with many keys in the row). */
+  placeholderShort?: string;
+  /** The + menu's Add file. Absent (with no menuExtra): no + menu (a box that sends text only). */
+  onAddFile?: () => void;
   /** Extra rows at the top of the + menu (Chat's project choice). */
   menuExtra?: (close: () => void) => ReactNode;
   /** A control right of the + (the CLI composer's keyboard button, 2026-11-07). */
   afterPlus?: ReactNode;
+  /** A key left of the mic, in the mic's own shape (Chat's Talk key). Not shown while a dictation runs. */
+  beforeMic?: ReactNode;
   /** Which composer this is, for plugin composer actions (docs/superpowers/specs/2026-11-07-plugins-design.md). */
   pluginContext?: { surface: ComposerCtx['surface']; terminalId?: string; sessionId?: string };
   dictation: Dictation;
@@ -82,11 +91,21 @@ const MAX_FRACTION = 0.5;
 const FLASH_RING = '0 0 0 3px color-mix(in srgb, var(--color-accent) 45%, transparent)';
 
 export function PillComposer({
-  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, pluginContext,
+  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, placeholderShort, onAddFile, menuExtra, afterPlus, beforeMic, pluginContext,
   dictation, sttConfigured, textareaRef, textareaProps, dragActive = false, mobile = false, sendLabel = 'Send',
   maxLines, maxHeight, onTallChange, handle, floating, slash, look, focusSignal = 0,
 }: PillComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
+  // On a phone a send that succeeds closes the keyboard (owner, 2026-12-04; Settings → Appearance →
+  // Close keyboard after sending, on by default). A failed send keeps it open. The desktop keeps its focus.
+  const closeKeyboard = useSettings((s) => s.closeKeyboardOnSend);
+  const send = () => {
+    const r = onSend();
+    if (!mobile || !closeKeyboard || r === false) return;
+    const blur = () => { const el = own.current; if (el && document.activeElement === el) el.blur(); };
+    if (r && typeof (r as Promise<unknown>).then === 'function') (r as Promise<unknown>).then((v) => { if (v !== false) blur(); }, () => {});
+    else blur();
+  };
   // The open tab's composer takes the focus and pulses once (2026-11-16). Two frames late: a CLI view
   // gives its terminal the focus one frame after it opens, and the composer must be the last to take it.
   const [flash, setFlash] = useState(false);
@@ -149,6 +168,32 @@ export function PillComposer({
   const recording = dictation.state === 'recording' || dictation.state === 'uploading' || dictation.state === 'transcribing';
   const expandable = mobile && long && !recording;
   const failed = dictation.state === 'error';
+
+  // The placeholder stays on one line (owner, 2026-12-09: "Message or /command" broke to a second line that the
+  // one-line box cut). A hidden copy of it in the box's own font gives its width; when the text box is narrower,
+  // the short placeholder shows. The empty box also does not wrap, so no placeholder can break a line.
+  const placeholderRuler = useRef<HTMLSpanElement | null>(null);
+  const [placeholderFits, setPlaceholderFits] = useState(true);
+  useLayoutEffect(() => {
+    if (!placeholderShort) return;
+    const measure = () => {
+      const el = own.current, ruler = placeholderRuler.current;
+      if (!el || !ruler) return;
+      // No layout (a hidden composer): the long placeholder stays.
+      if (el.clientWidth === 0) { setPlaceholderFits(true); return; }
+      const cs = getComputedStyle(el);
+      const room = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+      setPlaceholderFits(ruler.offsetWidth <= room);
+    };
+    measure();
+    const el = own.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  // `recording`: the text box is a new element after a dictation. `textScale`: the font of the ruler changed.
+  }, [placeholder, placeholderShort, mobile, recording, textScale]);
+  const shownPlaceholder = placeholderShort && !placeholderFits ? placeholderShort : placeholder;
   // When a dictation ends, the text box comes back as a new element with no focus, so the focus was lost
   // (owner, 2026-11-23: "I have to click again into the box"). Give it back, with the caret at the end of
   // the returned text, ready to type on. Desktop only: a focus on a phone opens the keyboard. A failure
@@ -218,14 +263,14 @@ export function PillComposer({
     if (!p) return;
     if (value !== p.text) { if (Date.now() - p.at > 1000) pendingSend.current = null; return; }
     pendingSend.current = null;
-    if (canSend) onSend();
+    if (canSend) send();
   });
   const composerCtx: ComposerCtx = {
     surface: pluginContext?.surface ?? 'unknown', terminalId: pluginContext?.terminalId, sessionId: pluginContext?.sessionId, value,
     insert: (t) => onChange(value ? `${value}${/\s$/.test(value) ? '' : ' '}${t}` : t),
     set: (t) => onChange(t),
     send: (t) => {
-      if (t === undefined || t === value) { if (canSend) onSend(); return; }
+      if (t === undefined || t === value) { if (canSend) send(); return; }
       pendingSend.current = { text: t, at: Date.now() };
       onChange(t);
     },
@@ -253,6 +298,16 @@ export function PillComposer({
   const actionsMask = actionsFade.left || actionsFade.right
     ? `linear-gradient(to right, ${actionsFade.left ? 'transparent, currentColor 28px' : 'currentColor'}, ${actionsFade.right ? 'currentColor calc(100% - 28px), transparent' : 'currentColor'})`
     : undefined;
+
+  const mic = (
+    <button type="button" aria-label="Dictate"
+      title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
+      onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
+      onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
+      style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
+      <Microphone size={mobile ? 21 : ask ? 16 : 18} />
+    </button>
+  );
 
   return (
     <>
@@ -310,11 +365,13 @@ export function PillComposer({
       border: `1px solid ${dragActive || flash ? 'var(--color-accent)' : 'var(--color-border)'}`, transition: flash ? 'none' : 'border-color .5s ease-out, background .12s, box-shadow .5s ease-out',
     }}>
       <div style={{ gridArea: 'plus', display: 'flex', alignItems: 'center', gap: 2 }}>
-        <InputActionsMenu
-          onAddFile={onAddFile}
-          extra={menuExtra}
-          triggerStyle={{ ...circle, background: 'transparent', color: ask ? 'var(--color-text-secondary)' : 'var(--color-text-primary)', cursor: 'pointer' }}
-        />
+        {(onAddFile || menuExtra) && (
+          <InputActionsMenu
+            onAddFile={onAddFile ?? (() => {})}
+            extra={menuExtra}
+            triggerStyle={{ ...circle, background: 'transparent', color: ask ? 'var(--color-text-secondary)' : 'var(--color-text-primary)', cursor: 'pointer' }}
+          />
+        )}
         {afterPlus}
       </div>
       {recording ? (
@@ -325,22 +382,29 @@ export function PillComposer({
           ref={setRef}
           rows={1}
           value={value}
-          placeholder={placeholder}
+          placeholder={shownPlaceholder}
           enterKeyHint={textareaProps?.enterKeyHint ?? 'send'}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             textareaProps?.onKeyDown?.(e);
             if (e.defaultPrevented || e.nativeEvent.isComposing) return;
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (stopMode && !canSend) return; if (canSend) onSend(); }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (stopMode && !canSend) return; if (canSend) send(); }
           }}
           /* 16px on a phone: anything smaller makes iOS zoom the page on focus. */
           style={{
             gridArea: 'text', width: '100%', minWidth: 0, minHeight: minH, height: minH, margin: 0, resize: 'none', overflowY: 'auto',
+            // Empty: the placeholder takes the box's white-space, so it cannot wrap; it is cut at the edge.
+            ...(value ? {} : { whiteSpace: 'nowrap' as const, overflowX: 'hidden' as const }),
             border: 'none', outline: 'none', background: 'transparent', color: 'var(--color-text-primary)',
             font: `400 ${mobile ? fontVarInput(16) : fontVar(ask ? 14 : 14.5)} var(--font-sans)`, lineHeight: `${lineH}px`,
             padding: stacked ? `${(minH - lineH) / 2}px ${expandable ? 34 : 8}px 2px 8px` : `${(minH - lineH) / 2}px ${expandable ? 34 : 4}px ${(minH - lineH) / 2}px 4px`, boxSizing: 'border-box',
           }}
         />
+      )}
+      {placeholderShort && !recording && (
+        <span ref={placeholderRuler} aria-hidden data-testid="placeholder-ruler"
+          style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'nowrap', left: 0, top: 0,
+            font: `400 ${mobile ? fontVarInput(16) : fontVar(ask ? 14 : 14.5)} var(--font-sans)` }}>{placeholder}</span>
       )}
       {handle && <div style={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', zIndex: 1 }}>{handle}</div>}
       {expandable && (
@@ -352,18 +416,11 @@ export function PillComposer({
         </button>
       )}
       {full && mobile && (
-        <FullComposer value={value} onChange={onChange} onSend={onSend} canSend={canSend} onClose={() => setFull(false)}
+        <FullComposer value={value} onChange={onChange} onSend={send} canSend={canSend} onClose={() => setFull(false)}
           placeholder={placeholder} sendLabel={sendLabel} textareaProps={{ autoCapitalize: textareaProps?.autoCapitalize, autoCorrect: textareaProps?.autoCorrect, spellCheck: textareaProps?.spellCheck }} />
       )}
-      {!recording && (
-        <button type="button" aria-label="Dictate"
-          title={sttConfigured ? 'Dictate' : 'Dictation: set up in Settings → Dictation'}
-          onMouseDown={(e) => e.preventDefault() /* keep the keyboard up */}
-          onClick={() => { if (sttConfigured) void dictation.start(); else setMicHint((v) => !v); }}
-          style={{ ...circle, gridArea: 'mic', background: 'transparent', color: sttConfigured ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', cursor: 'pointer', opacity: sttConfigured ? 1 : 0.5 }}>
-          <Microphone size={mobile ? 21 : ask ? 16 : 18} />
-        </button>
-      )}
+      {/* A host key shares the mic's place. With none, the mic is the grid item itself, as before. */}
+      {!recording && (beforeMic ? <div style={{ gridArea: 'mic', display: 'flex', gap: 4 }}>{beforeMic}{mic}</div> : mic)}
       {stopMode ? (
         <button type="button" aria-label="Stop" title="Stop" onClick={onStop}
           style={{ ...circle, gridArea: 'send', background: 'var(--color-text-primary)', color: 'var(--color-base)', cursor: 'pointer' }}>
@@ -372,7 +429,7 @@ export function PillComposer({
       ) : (
         <button type="button" aria-label={sendLabel} title={sendLabel} disabled={!canSend}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={onSend}
+          onClick={send}
           style={ask
             /* OS: the primary Button, at half opacity while disabled. */
             ? { ...circle, gridArea: 'send', background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: canSend ? 1 : 0.5, cursor: canSend ? 'pointer' : 'default', transition: 'opacity .15s' }

@@ -174,6 +174,22 @@ describe('detectTailscale', () => {
     expect(r).toEqual({ installed: true, running: true, dnsName: 'my-mac.tailnet.ts.net', url: 'http://my-mac.tailnet.ts.net:3456' });
   });
 
+  it('runs status with the CLI env (TAILSCALE_BE_CLI=1) and no peer list, also for the macOS app binary', async () => {
+    fsExists = (p) => p === '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+    const seen: Array<{ cmd: string; args: string[]; env?: Record<string, string> }> = [];
+    whenExec((cmd, args, opts) => {
+      if (cmd === 'which') return new Error('not on PATH');
+      seen.push({ cmd, args, env: opts?.env });
+      if (opts?.env?.TAILSCALE_BE_CLI !== '1') return new Error('The Tailscale GUI failed to start');
+      return { stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'my-mac.tailnet.ts.net.' } }) };
+    });
+    const r = await detectTailscale(3456);
+    expect(r).toEqual({ installed: true, running: true, dnsName: 'my-mac.tailnet.ts.net', url: 'http://my-mac.tailnet.ts.net:3456' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].cmd).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+    expect(seen[0].args).toEqual(['status', '--json', '--peers=false']);
+  });
+
   it('running:false (no url) when stopped', async () => {
     whenExec((cmd, args) => {
       if (cmd === 'which') return { stdout: '/usr/bin/tailscale\n' };

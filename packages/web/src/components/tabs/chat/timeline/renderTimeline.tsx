@@ -5,13 +5,17 @@ import { AnsweredQuestionCard } from '../AskQuestionCard';
 import { DismissableStatusNotice } from '../StatusNotice';
 import { noticeHidden, type NoticeFilter } from '../../../../stores/dismissedNotices';
 import { isReportStatusTool, parseReportStatus, reportStatusKey } from '../reportStatus';
-import { ModelNotice } from '../ModelSwitcher';
+import { ModelNotice } from '../ModelNotice';
 import { ChatImage } from '../../../ChatImage';
 import { ToolResult } from '../../ToolCall';
 import { uiKeyOf } from '../../../../hooks/useToolUIState';
 import { rowKey } from './stableId';
-import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, type ToolPair } from './leaves';
+import { AssistantTurn, MachineryBlock, ToolGroup, UserBubble, AssistantText, Thinking, ResultFooter, TaskNotice, VoiceLine, type ToolPair } from './leaves';
+import { stripSpokenLine, stripVoiceSuffix } from '../../../voice/voiceText';
 import { ActivityFold, foldsActivity } from './activityFold';
+import { inboxCardOn, isInboxSend } from './toolLook';
+import { InboxSentCard } from './InboxSentCard';
+import { shareItemAttr } from './shareAnchor';
 
 /**
  * Surface-specific hooks into renderTimeline, so one renderer serves every transcript view.
@@ -62,8 +66,9 @@ export interface TimelineExtensions {
  * and renders its own right-aligned bubble. `pageBoundaries` (see usePageBoundaries)
  * also forces a break — otherwise a loadOlder() prepend
  * could silently merge into a group that already existed, defeating scroll preservation.
+ * `onViewFile` undefined: a tool call offers no "View file" (the read-only share viewer page).
  */
-export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => void, pageBoundaries: Set<ConvItem>, relayName?: string, loginItem?: ConvItem | null, notices?: NoticeFilter, ext?: TimelineExtensions) {
+export function renderTimeline(items: ConvItem[], onViewFile: ((p: string) => void) | undefined, pageBoundaries: Set<ConvItem>, relayName?: string, loginItem?: ConvItem | null, notices?: NoticeFilter, ext?: TimelineExtensions) {
   // Map tool_use id -> its result item, so paired results aren't rendered standalone.
   const resultById = new Map<string, ConvItem>();
   // Set of tool ids that actually have a tool card, so an ORPHAN result (whose tool
@@ -83,7 +88,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
   const rows: React.ReactNode[] = [];
   // Whether the previously RENDERED row was part of the human's turn (bubble or attached
-  // image). Consecutive user rows group: one YOU label on the first, no separators between.
+  // image). Consecutive user rows group: no separators between.
   // Strict adjacency (David's final rule): grouped when NOTHING rendered between them,
   // split when ANYTHING did — including a tool strip.
   let lastRowWasUser = false;
@@ -96,12 +101,19 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   // fold is switched off (foldsActivity: the OS look, for now). A strip of only orphan results has
   // no calls to sum up and stays the plain strip.
   const fold = foldsActivity();
+  // The Inbox card direction (toolLook.ts): a call that posts an Inbox card draws the card it sent.
+  const inboxCards = inboxCardOn();
   // `tail`: the strip is the last thing in the timeline (only the final flush passes it).
-  const flushMach = (tail = false) => {
+  // `turnFailed`: the item that closes the strip is a turn that ended in error (a `result` with
+  // isError): the one case its fold row is red (owner 2026-11-30).
+  const flushMach = (tail = false, turnFailed = false) => {
     if (mach && mach.nodes.length > 0 && group) {
       const pairs = mach.pairs;
+      const pairItems = pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool]));
+      // The fold is a share anchor of every item in it (shareAnchor.ts): a viewer's pointer on a tool
+      // call stays in sight while the owner's strip is closed. An open row inside is the closer anchor.
       group.nodes.push(fold && pairs.length > 0
-        ? <ActivityFold key={`m-${mach.key}`} foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} forceOpen={!!ext?.foldOpen?.(pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool])))} />
+        ? <div key={`m-${mach.key}`} {...shareItemAttr(pairItems)} style={{ display: 'flex', flexDirection: 'column' }}><ActivityFold foldKey={mach.key} nodes={mach.nodes} pairs={pairs} onViewFile={onViewFile} live={tail && !!ext?.turnRunning} turnFailed={turnFailed} forceOpen={!!ext?.foldOpen?.(pairItems)} /></div>
         : <MachineryBlock key={`m-${mach.key}`} nodes={mach.nodes} />);
     }
     mach = null;
@@ -120,10 +132,11 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
   };
   // The group and the strip take the key of their FIRST item and keep it (see the note at the
   // end of the walk): a later call in the same strip must not build the strip again.
-  const pushMach = (id: string, node: React.ReactNode, pairs: ToolPair[] = []) => {
+  // `covered`: the items the node draws, for its share anchor (shareAnchor.ts).
+  const pushMach = (id: string, node: React.ReactNode, covered: ConvItem[], pairs: ToolPair[] = []) => {
     if (!group) group = { key: id, nodes: [] };
     if (!mach) mach = { key: id, nodes: [], pairs: [] };
-    mach.nodes.push(<div key={id}>{node}</div>);
+    mach.nodes.push(<div key={id} {...shareItemAttr(covered)}>{node}</div>);
     mach.pairs.push(...pairs);
   };
 
@@ -148,7 +161,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       if (custom !== undefined) {
         flushGroup();
         rows.push(
-          <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
+          <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
             {frame([it], custom)}
           </MessageScroller.Item>,
         );
@@ -159,13 +172,15 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
       // Turn separator: a hairline between the previous assistant block and this user turn,
       // so long threads read as clearly delimited exchanges (redesign). Not before the
       // first row, and not between CONSECUTIVE user rows — back-to-back sends read as one
-      // turn: one YOU label on the first, the rest grouped tight beneath it.
+      // turn: the rest grouped tight beneath the first.
       if (rows.length > 0 && !lastRowWasUser) {
         rows.push(<div key={`sep-${id}`} aria-hidden style={{ height: 1, background: 'var(--color-hover)', flexShrink: 0 }} />);
       }
+      // A message the owner said by voice (4.18): the daemon's voice paragraph is hidden, a Voice mark says it.
+      const said = stripVoiceSuffix(it.text ?? '');
       rows.push(
-        <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
-          {frame([it], <UserBubble text={it.text ?? ''} source={it.source} grouped={lastRowWasUser} relayName={relayName} renderText={ext?.plainText} sendState={it.sendState} onRetry={it.sendState === 'failed' && it.localId && ext?.retrySend ? () => ext.retrySend!(it.localId!) : undefined} />)}
+        <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
+          {frame([it], <UserBubble text={said.text} voice={said.voice} source={it.source} grouped={lastRowWasUser} relayName={relayName} viewerName={it.viewerName} renderText={ext?.plainText} sendState={it.sendState} onRetry={it.sendState === 'failed' && it.localId && ext?.retrySend ? () => ext.retrySend!(it.localId!) : undefined} />)}
         </MessageScroller.Item>,
       );
       lastRowWasUser = true;
@@ -179,7 +194,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     if (it.kind === 'image' && it.imageFromUser) {
       flushGroup();
       rows.push(
-        <MessageScroller.Item key={id} messageId={id} style={{ display: 'flex', flexDirection: 'column' }}>
+        <MessageScroller.Item key={id} messageId={id} {...shareItemAttr([it])} style={{ display: 'flex', flexDirection: 'column' }}>
           {frame([it], (
             <div style={{ alignSelf: 'flex-end', maxWidth: '85%', paddingBottom: 4 }}>
               <ChatImage src={it.imageUrl ?? ''} alt={it.imageAlt} note={it.imageNote} />
@@ -187,7 +202,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           ))}
         </MessageScroller.Item>,
       );
-      // Part of the human's turn: a following caption/text send groups under the same YOU.
+      // Part of the human's turn: a following caption/text send groups with it.
       lastRowWasUser = true;
       continue;
     }
@@ -208,7 +223,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // Look ahead for a run of consecutive same-tool calls (ignoring their interleaved
     // results, which are rendered paired). A run of 2+ collapses into one ToolGroup.
     // AskUserQuestion is excluded — it has live-overlay special-casing below.
-    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName)) {
+    if (custom === undefined && it.kind === 'tool' && it.toolName !== 'AskUserQuestion' && !isReportStatusTool(it.toolName) && !(inboxCards && isInboxSend(it.toolName, it.toolTitle))) {
       const run: ConvItem[] = [it];
       // Tool-result items encountered while scanning the run, IN ENCOUNTER ORDER — used
       // below for en-bloc pairing of toolId-less members (see the `pairs` comment). Not
@@ -256,7 +271,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         const runItems = pairs.flatMap((p) => (p.result ? [p.tool, p.result] : [p.tool]));
         // Keyed by the run's FIRST call (`id`), which stays while the run grows: the key of its
         // last call changed with each new call, and an open call inside lost its scroll position.
-        pushMach(id, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />), pairs);
+        pushMach(id, frame(runItems, <ToolGroup pairs={pairs} onViewFile={onViewFile} />), runItems, pairs);
         // Skip past the run's members; their paired results are skipped by the
         // existing `toolIds.has(...)` guard on the 'tool-result' branch.
         i = lastIdx;
@@ -266,7 +281,8 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
 
     let node: React.ReactNode = null;
     if (custom !== undefined) node = custom;
-    else if (it.kind === 'assistant') node = ext?.prose ? ext.prose(it.text ?? '', it) : <AssistantText text={it.text ?? ''} />;
+    // The agent's "Spoken:" line (4.18) is for the voice: the view hides it.
+    else if (it.kind === 'assistant') { const t = stripSpokenLine(it.text ?? ''); node = ext?.prose ? ext.prose(t, it) : <AssistantText text={t} />; }
     else if (it.kind === 'image') node = <ChatImage src={it.imageUrl ?? ''} alt={it.imageAlt} note={it.imageNote} />;
     else if (it.kind === 'thinking') node = <Thinking id={uiKeyOf(it)} text={it.text ?? ''} />;
     else if (it.kind === 'tool') {
@@ -291,6 +307,10 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
           try { questions = JSON.parse(it.toolInput ?? '{}')?.questions ?? []; } catch { /* malformed */ }
           if (questions.length) node = <AnsweredQuestionCard questions={questions} resultText={result.text ?? ''} />;
         }
+      } else if (inboxCards && isInboxSend(it.toolName, it.toolTitle) && !result?.isError) {
+        // Not machinery: the card it sent, in the turn's column like a report_status card. A failed
+        // post stays a tool row (below), so its error is in sight.
+        node = <InboxSentCard tool={it} result={result} />;
       } else if (isReportStatusTool(it.toolName) && parseReportStatus(it.toolInput)) {
         // Surface the buried status inline instead of the collapsed tool row: the model's
         // findings/question (report_status summary/ask/blocker) become visible in thread view.
@@ -307,14 +327,14 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
         // strip, which folds under one row (ActivityFold).
         // A group of one, not a bare <ToolCall>: a second call of the same tool then grows this
         // same component, and an open call keeps its DOM node and scroll (see ToolGroup).
-        pushMach(id, frame(covered, <ToolGroup pairs={[{ tool: it, result }]} onViewFile={onViewFile} />), [{ tool: it, result }]);
+        pushMach(id, frame(covered, <ToolGroup pairs={[{ tool: it, result }]} onViewFile={onViewFile} />), covered, [{ tool: it, result }]);
         continue;
       }
     } else if (it.kind === 'tool-result') {
       if (it.toolId && toolIds.has(it.toolId)) continue; // already shown paired with its tool
       if (consumed.has(it)) continue;                    // ...or paired by adjacency, above
       if (ext?.hideResult?.(it)) continue;               // ...or a surface hides it outright
-      pushMach(id, frame([it], <div style={{ padding: '0 20px' }}><ToolResult item={it} /></div>));
+      pushMach(id, frame([it], <div style={{ padding: '0 20px' }}><ToolResult item={it} /></div>), [it]);
       continue;
     } else if (it.kind === 'result') node = it === loginItem && ext?.authCard ? ext.authCard : <ResultFooter item={it} login={it === loginItem} />;
     // A system-injected event (background-task completion) that arrived as a `user`-role
@@ -324,11 +344,12 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // one continuous turn into two.
     else if (it.kind === 'notice') node = <TaskNotice text={it.text ?? ''} />;
     else if (it.kind === 'system' && it.systemKind === 'model' && it.text) node = <ModelNotice model={it.text} />;
+    else if (it.kind === 'system' && it.systemKind === 'voice' && it.voiceWho && it.text) node = <VoiceLine who={it.voiceWho} text={it.text} failed={it.isError} />;
     if (node == null) continue;
 
     // A non-machinery node closes any open machinery strip first, so the bordered block
     // ends exactly where the prose resumes.
-    flushMach();
+    flushMach(false, it.kind === 'result' && !!it.isError);
     if (!group) group = { key: id, nodes: [] };
     // The group's React key is its FIRST item's key, set once (owner 2026-11-27). It was the
     // LAST item's key, set again on every push, so each new line of a turn that still streams
@@ -338,7 +359,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: (p: string) => voi
     // cannot occur now: usePageBoundaries makes each older page its own group, so a group grows
     // only at its end, and its first item keeps the node (and MessageScroller's
     // preserveScrollOnPrepend, which follows DOM node identity) through a page and a new line.
-    group.nodes.push(<div key={id}>{frame(covered, node)}</div>);
+    group.nodes.push(<div key={id} {...shareItemAttr(covered)}>{frame(covered, node)}</div>);
   }
   flushGroup(true);
   return rows;

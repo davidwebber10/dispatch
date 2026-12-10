@@ -43,6 +43,7 @@ const code = (f: string): string => fs.readFileSync(f, 'utf8').replace(/\/\*[\s\
  */
 const SPAWN_SITES = [
   'assist/run.ts',
+  'auth/agy-login.ts', // `agy acp --login` (child_process.spawn)
   'auth/claude-cli-login.ts',
   'auth/claude-login.ts',
   'auth/codex-login.ts',
@@ -53,9 +54,12 @@ const SPAWN_SITES = [
   'git/exec.ts',
   'inbox/write-file.ts', // `git check-ignore` after a secret file is written (child_process.execFile)
   'integrations/launcher.ts',
+  'integrations/shared-proxy.ts', // the daemon's one mcp-remote per remote integration (child_process.spawn)
+  'limits/agy-poll.ts', // `agy usage --json` for each Antigravity account (child_process.execFile)
   'limits/claude-get-usage.ts',
   'limits/claude-usage.ts',
   'limits/codex-poll.ts',
+  'memory/log-sql.ts', // memory_sql: node with one read-only statement, under CPU and file rlimits (child_process.spawn); refused under privsep
   'overseer/github-link.ts',
   'overseer/ledger-checks.ts',
   'overseer/memory-scope.ts',
@@ -70,18 +74,25 @@ const SPAWN_SITES = [
   'privsep/agent-fs.ts',
   'privsep/selfcheck.ts',
   'privsep/spawn-guard.ts',
+  'providers/agy-models.ts', // `agy models` for the Antigravity model picker (child_process.execFile)
   'providers/claude-prompt-file.ts',
   'pty/manager.ts',
   'routes/files.ts',
   'routes/git.ts',
   'sessions/cli-namer.ts',
+  'share/image-decode.ts', // the viewer image decoder (child_process.fork of share/image-worker.js: an empty env, a heap limit, a 5 s kill)
+  'share/config.ts', // `security` for the owner secret in the macOS Keychain (child_process.spawnSync, the secret on stdin)
+  'share/owner-name.ts', // `id -F` for the owner's display name (child_process.spawnSync)
+  'setup/agy-install.ts', // tar, codesign, the new binary's --version (child_process.execFile)
   'setup/detect.ts',
   'setup/install.ts',
+  'structured/agy-manager.ts', // `agy` (child_process.spawn)
   'structured/manager.ts',
   'structured/shared/jsonrpc-client.ts',
   'tools/auth-probe.ts',
   'tools/installer.ts',
   'update/apply.ts',
+  'voice/pipeline/mind.ts', // the pipeline voice's Haiku mind: `claude` (child_process.spawn), 4.18.0
 ];
 
 /** Ways to run code or start a process that the guard does not see. None may appear in the daemon. */

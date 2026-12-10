@@ -32,6 +32,21 @@ describe('collectPaneThreads', () => {
     expect(Object.fromEntries(run().threads.map((t) => [t.id, t.structured]))).toEqual({ chat: true, term: false });
   });
 
+  it('gives the model each thread runs: the live one first, else the saved one, else null', () => {
+    thread('live', { status: 'working', config: { model: 'opus' } });
+    thread('saved', { status: 'working', config: { model: 'sonnet' } });
+    thread('none', { status: 'working' });
+    thread('blank', { status: 'working', config: { model: '  ' } });
+    const res = collectPaneThreads(db, { now: NOW, timeZone: 'UTC', question: () => '', model: (id) => (id === 'live' ? 'claude-opus-5-5' : id === 'blank' ? '' : undefined) });
+    expect(Object.fromEntries(res.threads.map((t) => [t.id, t.model]))).toEqual({ live: 'claude-opus-5-5', saved: 'sonnet', none: null, blank: null });
+  });
+
+  it('a model lookup that throws does not break the list', () => {
+    thread('a', { status: 'working', config: { model: 'opus' } });
+    const res = collectPaneThreads(db, { now: NOW, timeZone: 'UTC', question: () => '', model: () => { throw new Error('gone'); } });
+    expect(res.threads.map((t) => t.model)).toEqual(['opus']);
+  });
+
   it('local midnight in the daemon time zone', () => {
     expect(startOfLocalDay(NOW, 'UTC')).toBe(Date.UTC(2026, 9, 19, 0, 0, 0));
   });

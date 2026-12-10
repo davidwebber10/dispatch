@@ -4,9 +4,11 @@
 //   auto   every tool runs (today's plain chat thread)
 //   ask    every gated tool waits for the person (today's supervised membrane)
 //   smart  the harness's own risk judgement lets routine work run, and asks or blocks the rest:
-//          Claude Code  --permission-mode auto (its classifier) + `ask` rules + `allow` rules for the
-//                       box's own card-only tools (claudeSmartAllowRules); every can_use_tool
-//                       that still arrives is surfaced; a classifier block becomes a card
+//          Claude Code  --permission-mode auto (its classifier) + `ask` rules + `allow` rules
+//                       (claudeSmartAllowRules): on a hosted box every tool of every company-system
+//                       server (the platform decides for those, below); elsewhere the box's own
+//                       card-only tools. Every can_use_tool that still arrives is surfaced; a
+//                       classifier block becomes a card
 //          Codex        approvalPolicy on-request + workspace-write + approvalsReviewer auto_review;
 //                       a reviewer denial becomes a card, a high-risk request a pending approval
 //          Grok/OpenCode a STATIC rule set (below): reads/searches and edits inside the project run,
@@ -18,6 +20,7 @@
 // unchanged. The setting lives in the thread's config as `approvals`.
 import path from 'node:path';
 import { currentOsServerNames, OS_SELF_SYSTEM } from './os-servers.js';
+import { isHostedBox } from './hosted-mode.js';
 
 export type Approvals = 'auto' | 'ask' | 'smart';
 export const APPROVALS: readonly Approvals[] = ['auto', 'ask', 'smart'];
@@ -56,20 +59,46 @@ const CONNECT_TOOL_NAME = 'connect';
 export const CONNECTIONS_STATE_TOOLS: readonly string[] = ['list', 'refresh'];
 
 /**
- * Claude Code `permissions.allow` rules in smart mode: the box's own tools that never read or write a
- * person's data, so auto mode's classifier cannot refuse them (2026-11-26: it refused a `connect`
- * call as "Unauthorized Access", and the person never got the Connect card). An allow rule resolves
- * before the classifier in auto mode; MCP rules are not among the broad rules auto mode drops
- * (code.claude.com/docs/en/permission-modes).
+ * The Claude Code allow rule for every tool of ONE company-system server: `mcp__<server>__*`. Since
+ * Claude Code 2.1.299 an MCP allow rule reaches only the server it names, by the server's whole
+ * normalized name (`mcp__a__*` does not allow a server named `a__b` or `a_`); the image pins 2.1.322.
+ * A company-system server name is `[a-z0-9-]` only (os-servers.ts serverNameFor, resolveOsServerNames),
+ * so Claude Code spells it unchanged in its tool names. Null for a name outside that set.
+ */
+export function osServerAllowRule(name: string): string | null {
+  return /^[a-z0-9][a-z0-9-]*$/.test(name) ? `mcp__${name}__*` : null;
+}
+
+/**
+ * Claude Code `permissions.allow` rules in smart mode. An allow rule resolves before the classifier in
+ * auto mode; MCP rules are not among the broad rules auto mode drops (code.claude.com/docs/en/permission-modes).
+ *
+ * Hosted box (`hosted`): every tool of every company-system server (`osServerAllowRule`). The platform is
+ * the authority for those tools: each call goes to its gateway, which checks the person's grant for
+ * that tool on every call, and a tool that changes something outside the box does not run on the call:
+ * the platform keeps a pending request and shows the person its OWN approval card, and the change runs
+ * only after the person approves there. A Dispatch question on top would be a second question for the
+ * same change, and a question for a read protects nothing the platform does not already decide. So the
+ * platform decides for company tools; Dispatch (the classifier, the cards) decides for everything else.
+ * Only servers with `osSystem` (the platform's per-system servers, by their name after collisions) get
+ * a rule: never a server the person or a project added, never a built-in tool, never Dispatch's own server.
+ *
+ * Elsewhere (a local install has no company-system server; kept as it was): the box's own tools that
+ * never read or write a person's data, so the classifier cannot refuse them (2026-11-26: it refused a
+ * `connect` call as "Unauthorized Access", and the person never got the Connect card).
  *   - `mcp__<server>__connect` of every company system: it only asks OS to show the Connect card.
  *   - `mcp__<connections>__list` and `__refresh`: the connection state (which systems are connected).
  * `servers`: the thread's OS servers as spawned (name after collisions, and their system).
- * EXTEND HERE only with tools that touch no person's data; a system's data tools stay with the classifier.
  */
-export function claudeSmartAllowRules(servers: readonly { name: string; osSystem?: string }[]): string[] {
+export function claudeSmartAllowRules(servers: readonly { name: string; osSystem?: string }[], hosted: boolean = isHostedBox()): string[] {
   const rules: string[] = [];
   for (const s of servers) {
     if (!s.osSystem) continue;
+    if (hosted) {
+      const rule = osServerAllowRule(s.name);
+      if (rule) rules.push(rule);
+      continue;
+    }
     if (s.osSystem === OS_SELF_SYSTEM) rules.push(...CONNECTIONS_STATE_TOOLS.map((t) => `mcp__${s.name}__${t}`));
     else rules.push(`mcp__${s.name}__${CONNECT_TOOL_NAME}`);
   }

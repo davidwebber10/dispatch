@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 /** Who actually sent a turn — mirrors structured/manager.ts's MessageSource. Kept as an
  *  independent literal here (same rationale as cc-sessions.ts's WAKE_TOOLS duplication):
  *  this is a storage-layer module and shouldn't couple to the structured session manager. */
-export type MessageSource = 'user' | 'coordinator';
+export type MessageSource = 'user' | 'coordinator' | 'viewer' | 'mcp';
 
 interface Row { uuid: string; source: MessageSource }
 
@@ -15,10 +15,20 @@ interface Row { uuid: string; source: MessageSource }
  * the CLI's stdin, let alone its transcript). Idempotent: re-tagging the same uuid updates
  * the source rather than erroring.
  */
-export function record(db: Database.Database, terminalId: string, uuid: string, source: MessageSource): void {
-  db.prepare(`INSERT INTO message_source (terminal_id, uuid, source, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(terminal_id, uuid) DO UPDATE SET source = excluded.source`)
-    .run(terminalId, uuid, source, new Date().toISOString());
+export function record(db: Database.Database, terminalId: string, uuid: string, source: MessageSource, name?: string): void {
+  db.prepare(`INSERT INTO message_source (terminal_id, uuid, source, created_at, name) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(terminal_id, uuid) DO UPDATE SET source = excluded.source, name = excluded.name`)
+    .run(terminalId, uuid, source, new Date().toISOString(), name ?? null);
+}
+
+/** The viewer names (source `viewer`, share/pipeline.ts) of a batch of uuids on one terminal. */
+export function getNamesForUuids(db: Database.Database, terminalId: string, uuids: string[]): Map<string, string> {
+  const unique = Array.from(new Set(uuids));
+  if (!unique.length) return new Map();
+  const placeholders = unique.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT uuid, name FROM message_source WHERE terminal_id = ? AND name IS NOT NULL AND uuid IN (${placeholders})`)
+    .all(terminalId, ...unique) as { uuid: string; name: string }[];
+  return new Map(rows.map((r) => [r.uuid, r.name]));
 }
 
 /** Look up sources for a batch of uuids on one terminal (backfill/REST hydration merge). */

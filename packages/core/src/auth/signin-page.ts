@@ -12,8 +12,12 @@ import { createHash } from 'node:crypto';
  * Everything is inline because the page's CSP allows no asset loads (signInPageCsp): the mark is
  * an inline SVG, the font is the system font, and the script is allowed by hash.
  */
-export function signInPage(basePath: string): string {
+export function signInPage(basePath: string, port?: number): string {
   const base = JSON.stringify(basePath).replace(/</g, '\\u003c');
+  // The first code comes from the computer itself (security review 2: after the update a Tailscale browser lands
+  // here too). `port` is the daemon's own port (the socket's local port), so the address is right behind a proxy.
+  const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const local = Number.isInteger(port) && port! > 0 && port! < 65536 ? esc(`http://localhost:${port}${basePath}`) : null;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -66,6 +70,7 @@ label.show input{width:auto;margin:0;letter-spacing:0}
 <li>Scan its QR code with this phone's camera and open the link.</li>
 </ol>
 <p>No camera? Type the code instead.</p>
+${local ? `<p id="first">No device signed in yet? On the computer that runs Dispatch, open <code>${local}</code>, then <b>Settings → Devices &amp; access</b>, and select <b>Make a code</b>.</p>` : ''}
 </div>
 <button type="button" class="btn primary" id="enter">Enter a code</button>
 <form id="form">

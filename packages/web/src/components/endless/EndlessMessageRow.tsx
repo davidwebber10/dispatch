@@ -3,6 +3,7 @@
 import { createContext, useContext, useId, useMemo, useState, type CSSProperties } from 'react';
 import { useMessageScroller } from '@shadcn/react/message-scroller';
 import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import { UserBubble } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { ChatImage } from '../ChatImage';
@@ -12,6 +13,7 @@ import { resolveProjectPath } from '../../lib/docPaths';
 import { classifyLink } from '../../lib/docLinks';
 import { useEndless } from '../../stores/endless';
 import { ZOOM_TOOL } from './convItems';
+import { parseVoiceRequest, talkLine } from './voiceBrief';
 import type { EndlessMessage } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
 
@@ -169,6 +171,54 @@ export function FileChip({ name, href }: { name: string; href?: string }) {
 /** The project a user message was sent to, above its bubble. */
 export function ProjectLabel({ name }: { name: string }) {
   return <span style={{ alignSelf: 'flex-end', font: `500 ${fontVar(10)} var(--font-mono)`, letterSpacing: '0.06em', color: 'var(--color-text-tertiary)' }}>{name}</span>;
+}
+
+/** The mark of a user message that came from voice mode (its `ref` is "voice" on the wire). */
+export const isVoiceMessage = (m: { kind: string; ref: string | null } | null | undefined): boolean => m?.kind === 'user' && m.ref === 'voice';
+
+/** A small mark above the bubble of a message the user spoke, beside the project label when there is one. */
+export function VoiceMark() {
+  return (
+    <span role="img" aria-label="Sent by voice" title="Sent by voice" data-testid="voice-mark"
+      style={{ alignSelf: 'flex-end', display: 'inline-flex', alignItems: 'center', color: 'var(--color-text-tertiary)' }}>
+      <WaveformIcon size={12} />
+    </span>
+  );
+}
+
+/**
+ * The talk that led to a voice work request, folded under the bubble (the bubble shows the brief:
+ * convItems.ts). Closed at first. It draws nothing for a voice message with no talk in it, such as
+ * a voice row from before the brief existed. The open state is kept by message, as a report card's is.
+ */
+export function VoiceTalk({ m }: { m: EndlessMessage }) {
+  const [open, setOpen] = useCardOpen(`talk:${m.i}`);
+  const id = useId();
+  const { scrollToMessage } = useMessageScroller();
+  const talk = useMemo(() => parseVoiceRequest(m.text)?.talk ?? [], [m.text]);
+  if (talk.length === 0) return null;
+  const toggle = () => {
+    // Opening grows the row. Pin its top so the scroller does not follow the new end of the content.
+    if (!open) scrollToMessage(`m${m.i}`, { align: 'start' });
+    setOpen((o) => !o);
+  };
+  return (
+    <div data-testid="voice-talk" style={{ alignSelf: 'flex-end', maxWidth: '82%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+      <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} onClick={toggle}
+        style={{ ...bare, display: 'inline-flex', alignItems: 'center', gap: 5, minHeight: 32, padding: '0 2px', borderRadius: 'var(--radius-xs)', color: 'var(--color-text-secondary)', font: `500 ${fontVar(12.5)} var(--font-sans)` }}>
+        <CaretRight size={11} weight="bold" style={{ flexShrink: 0, transition: 'transform .12s', transform: open ? 'rotate(90deg)' : 'none' }} />
+        What was said
+      </button>
+      {open && (
+        <div id={id} style={{ alignSelf: 'stretch', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', fontSize: fontVar(13.5), lineHeight: 1.5, color: 'var(--color-text-secondary)', textAlign: 'left', overflowWrap: 'anywhere' }}>
+          {talk.map((line, k) => {
+            const { who, words } = talkLine(line);
+            return <div key={k}>{who && <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>{who}: </span>}{words}</div>;
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** A sent message the daemon has not logged yet, drawn like a logged one. */

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { CaretDoubleDown, CaretUp, CaretDown, CaretLeft, CaretRight, ArrowElbowDownLeft, MagnifyingGlass, Keyboard, X, type Icon } from '@phosphor-icons/react';
@@ -26,6 +26,10 @@ import { DocViewer } from '../endless/DocViewer';
 import { useThreadDocChips } from '../threadDocs';
 import { useActiveTheme } from '../../themes/apply';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
+import { OwnerPresence } from '../share/OwnerPresence';
+import { TalkKey, VoiceSlot } from '../voice/TalkKey';
+import { useVoice, useVoiceTarget } from '../voice/store';
+import { useViewing } from '../../stores/viewing';
 
 type SoftKey = { label: string; seq: string; title?: string; Icon?: Icon };
 // Slash commands live in a searchable sheet behind the "/" key. Run-commands end
@@ -253,6 +257,7 @@ function KeysPager({ pages, onKey, onClose }: { pages: { title: string; keys: So
   );
 }
 
+// Adapter data, not a feature gate: each CLI's own TUI keys and slash commands, sent to its terminal as typed.
 function keysFor(type?: string): { actions: SoftKey[]; slash: SlashCmd[] } {
   if (type === 'codex') return { actions: CODEX_ACTIONS, slash: CODEX_SLASH };
   if (type === 'grok') return { actions: GROK_ACTIONS, slash: [] };
@@ -279,6 +284,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const scrollOverlayRef = useRef<HTMLDivElement>(null);
   const sockRef = useRef<ReturnType<typeof openTerminalSocket> | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  // The terminal and its frame as state, for the share presence layer (viewers' pointers on cells).
+  const [presenceTerm, setPresenceTerm] = useState<XTerm | null>(null);
+  const [frameEl, setFrameEl] = useState<HTMLDivElement | null>(null);
   const [meta, setMeta] = useState<Terminal | null>(null);
   const cachedType = useTabs((s) => findTerminal(s.byProject, terminalId)?.type);
   const termType = cachedType ?? meta?.type;
@@ -295,6 +303,14 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [mobileInput, setMobileInput, clearMobileInput] = useDraft(terminalId);
+  // Talk (4.18) on an agent's CLI thread, not on a plain shell. The phone has the key before the mic;
+  // the desktop has it in the thread's floating controls (TabHost.tsx). While the session talks to this
+  // thread the voice bar takes the phone composer's place, or sits under the terminal on a desktop.
+  const talkable = !!termType && termType !== 'shell';
+  const voiceTarget = useMemo(() => ({ kind: 'thread', id: terminalId }) as const, [terminalId]);
+  const threadName = useTabs((s) => findTerminal(s.byProject, terminalId)?.label) ?? meta?.label;
+  useVoiceTarget(talkable ? voiceTarget : null, useViewing((s) => s.id === terminalId));
+  const voiceHere = useVoice((s) => talkable && s.owner === terminalId && (s.live || !!s.problem || !!s.message));
   // The phone composer's dock (2026-11-07): the empty box's height, measured; the box grows over the terminal.
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const [dockH, setDockH] = useState<number | null>(null);
@@ -327,6 +343,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   const [keysOpen, setKeysOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const isMobile = useIsMobile();
+  // Adapter quirk of the Grok TUI (a legacy Grok CLI thread; new Grok threads are Pretty-only): flush on a phone (fc2646d9).
   const grokFlush = isMobile && termType === 'grok';
   const termFontSize = useSettings((s) => s.fontSize);
   const termTextScale = useSettings((s) => s.textScale);
@@ -384,6 +401,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     }
     termRef.current = term;
     if (hostRef.current) { try { term.open(hostRef.current); } catch { /* jsdom */ } }
+    setPresenceTerm(term);
 
     // --- Progressive scrollback ---
     // The phone attaches with 256 KB and steps up on a scroll to the top. Desktop attaches with
@@ -1008,6 +1026,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       // at unmount time, both the old and the new socket are in this set.
       openSockets.forEach((s) => s.close());
       openSockets.clear();
+      setPresenceTerm(null);
       term.dispose();
       sockRef.current = null;
       termRef.current = null;
@@ -1047,12 +1066,14 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   // text and the Enter as SEPARATE writes — "text\r" in one write makes the agent
   // TUI treat the \r as a literal newline (message staged, not submitted); a
   // standalone Enter is recognized as submit.
-  function sendMobileInput() {
+  // False: nothing went out (an empty box, no socket): the phone keeps its keyboard for a retry.
+  function sendMobileInput(): boolean {
     const v = mobileInput;
-    if (!v) return;
-    sockRef.current?.send(v);
+    if (!v || !sockRef.current) return false;
+    sockRef.current.send(v);
     setTimeout(() => sockRef.current?.send('\r'), 80);
     clearMobileInput();
+    return true;
   }
 
   const { slash: slashCmds } = keysFor(meta?.type);
@@ -1075,7 +1096,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           drives the flex layout width (which previously blew the column out).
           On mobile the terminal is a rounded card with a thin frame (the pane bg
           shows through the 2px margin). */}
-      <div data-testid="term-frame" data-flash={flash || undefined} style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', background: isMobile ? 'var(--color-terminal)' : undefined, ...(isMobile && !grokFlush ? { margin: '2px 8px', borderRadius: 'var(--radius-xl)' } : {}) }}>
+      <div ref={setFrameEl} data-testid="term-frame" data-flash={flash || undefined} style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', background: isMobile ? 'var(--color-terminal)' : undefined, ...(isMobile && !grokFlush ? { margin: '2px 8px', borderRadius: 'var(--radius-xl)' } : {}) }}>
         {/* The pulse when the tab opens: a ring on the inside edge, over the terminal, then it fades. */}
         {!isMobile && <div aria-hidden style={{ position: 'absolute', inset: 0, zIndex: 4, pointerEvents: 'none', boxShadow: `inset 0 0 0 2px color-mix(in srgb, var(--color-accent) ${flash ? 80 : 0}%, transparent)`, transition: flash ? 'none' : 'box-shadow .5s ease-out' }} />}
         {/* inset (not padding): FitAddon measures the host's width, and padding on
@@ -1088,6 +1109,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         {/* Stable transparent touch surface (mobile): the gesture lands here, never
             on the xterm spans that get destroyed on every repaint. Sits above the
             terminal but below the jump-to-latest button. */}
+        {/* Share a thread live: the viewers' pointers and highlights on the cells, and the owner's own
+            pointer out to them (desktop, live share only). */}
+        {!isMobile && <OwnerPresence terminalId={terminalId} kind="cli" container={frameEl} term={presenceTerm} />}
         {isMobile && <div ref={scrollOverlayRef} data-testid="term-scroll-overlay" style={{ position: 'absolute', inset: 0, zIndex: 3, touchAction: 'none' }} />}
         {loading && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-terminal)', pointerEvents: 'none' }}>
@@ -1122,6 +1146,11 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           <UploadTray uploads={uploader.uploads} onCancel={uploader.cancel} />
         </div>
       )}
+      {voiceHere && !isMobile && (
+        <div style={{ flexShrink: 0, padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <VoiceSlot target={voiceTarget} label={threadName} />
+        </div>
+      )}
       <TurnFooter terminalId={terminalId}>
         {footer}
       </TurnFooter>
@@ -1136,6 +1165,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         <div ref={composerOverlayRef} data-testid="term-composer-overlay" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 9, padding: '4px 8px 8px', paddingBottom: 'calc(8px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))', }}>
           {keysOpen && <KeysPager pages={keyPages(sheetKeysFor(meta?.type))} onKey={(seq) => sockRef.current?.send(seq)} onClose={() => setKeysOpen(false)} />}
           <input ref={termFileInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={(e) => { onFiles(e.target.files); e.currentTarget.value = ''; }} />
+          <VoiceSlot target={voiceTarget} label={threadName} mobile>
           <PillComposer
             pluginContext={{ surface: 'terminal', terminalId: terminalId }}
             floating={tall}
@@ -1170,6 +1200,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             onSend={sendMobileInput}
             canSend={!!mobileInput}
             placeholder="Message or /command"
+            placeholderShort="Message"
             onAddFile={() => termFileInputRef.current?.click()}
             afterPlus={(
               <button type="button" data-keys-toggle aria-label="Keys" title="Keys" aria-pressed={keysOpen} aria-expanded={keysOpen}
@@ -1203,8 +1234,10 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             textareaProps={{ autoCapitalize: 'off', autoComplete: 'off', autoCorrect: ptyAutocorrect ? 'on' : 'off', spellCheck: ptyAutocorrect }}
             maxHeight={boxH ?? undefined}
             onTallChange={setTall}
+            beforeMic={talkable ? <TalkKey target={voiceTarget} mobile /> : undefined}
             mobile
           />
+          </VoiceSlot>
         </div>
         </div>
       )}

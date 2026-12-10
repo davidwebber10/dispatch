@@ -13,6 +13,7 @@ does with it. "Confirmed" means the text or frame comes from the installed CLI o
 | Codex, terminal | Simulated | Yes | Yes (same account figures as Codex chat) |
 | Grok, chat | Confirmed | Yes | None |
 | Grok, terminal | None | No | None |
+| Antigravity, chat | None | No | Yes (weekly, from `agy usage --json`; see below) |
 | OpenCode, chat | None | No | None |
 | OpenCode, terminal | None | No | None |
 
@@ -41,6 +42,40 @@ session file. The message says "Usage resets over a rolling 24-hour window", so 
 time. The thread retries every 30 minutes, up to 5 times. A `retry_state` with `type: "retrying"` is
 only a retry and does not pause. Grok reports no account quota figures, so there is no chip entry or
 warning push. The red banner and the auto-resume still work.
+
+Grok shows no usage figure, also not in the Account menu of the New Thread window (4.22.0). The one
+command for it, `grok usage --json`, prints "Error: `grok usage` can't show your plan's usage here
+yet. Run /usage inside grok instead." and gives no figure for the plan. Its help says that it "needs
+Grok's background service". The test with the background service running, and the search of the ACP
+session for a usage frame, need a signed-in Grok and the owner. They are not done yet (Task 17 of the
+plan `docs/superpowers/plans/2026-12-08-grok-antigravity-accounts-and-menu-usage.md`).
+
+## Antigravity
+
+Antigravity reports no limit stop that Dispatch reads, so it does not pause and auto-resume. It does
+report its plan usage: `agy usage --json` prints a weekly limit for each model group, with a
+`remaining_fraction` and a `reset_time` for each bucket (confirmed on the CLI login, 2026-12-08).
+
+- **The source.** Dispatch runs `agy usage --json` for each Antigravity account
+  (`packages/core/src/limits/agy-poll.ts`), with the environment of a thread of that account. For an
+  added account, `HOME` is the account folder, which Dispatch makes again first.
+- **When.** One read in 5 minutes for each account, in the usage gauge's 60-second tick, and only
+  while an Antigravity thread works or was active in the last 30 minutes. An idle Mac, or a Mac busy
+  with other tools only, runs no `agy`. An account with no figure yet (just added, or the first tick
+  after a start) gets one read, active or not. The New Thread window asks for a read of the
+  Antigravity accounts when it opens with Antigravity picked (at most one time in 60 seconds), and
+  so does the Refresh button of the Usage sheet.
+- **The figure.** `usedPercent = (1 - remaining_fraction) * 100`, held to 0 to 100. A `weekly`
+  bucket is the `seven_day` window, so the chip, the ring, the warning push and the Account menu
+  (`wk 3%`) treat it as a weekly window. With more than one model group, `seven_day` is the group
+  with the most used, and the Usage sheet shows one row for each group by name.
+- **A print with no figure records nothing.** The signed-out sentence ("Please sign in to view
+  account usage."), a `status` that is not `SUCCESS`, no group, a bucket with no fraction, or no
+  print at all (no `agy`) keep the earlier figure. A `reset_time` that is not a date gives no reset
+  time, never `NaN`.
+- **Not tested with a real CLI on an added account.** The poll was tested against the recorded
+  print of 2026-12-08 and a stand-in `agy`. Added Antigravity accounts are built but not yet tested
+  with a second Google login (see `docs/providers.md`, "More than one Google account").
 
 ## Known limits
 
@@ -75,6 +110,10 @@ warning push. The red banner and the auto-resume still work.
 ## Not covered
 
 - Grok terminal: the Grok TUI logs "agent response failed", but its screen text was never captured.
+- Grok usage figures: `grok usage --json` gives no figure for the plan (see "Grok chat"). Grok rows
+  show no figure.
+- Antigravity limit stops: no stop frame or message was captured, so an Antigravity thread does not
+  pause on a limit. Only its usage figure is read (see "Antigravity").
 - OpenCode: it passes through the error of whichever provider it uses, so there is no single limit
   message. No limit stop appears in its logs or database on this machine, and `opencode acp` has no
   confirmed limit frame. The `usage.limits` call in the OpenCode API belongs to its HTTP server,

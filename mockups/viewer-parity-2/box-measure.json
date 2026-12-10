@@ -1,0 +1,118 @@
+{
+  "390": {
+    "fold": [
+      "7 steps · 2 read · 1 edited +2 −1",
+      "7 steps · 2 read · 1 edited +2 −1"
+    ],
+    "boxes": [
+      10,
+      10
+    ],
+    "maxDelta": 0,
+    "diffs": [],
+    "footer": {
+      "owner": {
+        "x": 20,
+        "y": 384,
+        "w": 350,
+        "h": 15,
+        "text": "$1515.68 · 601 tok · 5.9s · 1 turn"
+      },
+      "viewer": {
+        "x": 20,
+        "y": 384,
+        "w": 350,
+        "h": 15,
+        "text": "5.9s · 1 turn"
+      }
+    },
+    "scrollH": [
+      900,
+      848
+    ],
+    "textOwner": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. 7 steps · 2 read · 1 edited +2 −1 The storage takes objects up to 5 GiB. A 1 MiB write takes about 84 ms and a 100 MiB write about 2.1 s. A 6 GiB write fails with EntityTooLarge. $1515.68 · 601 tok · 5.9s · 1 turn",
+    "textViewer": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. 7 steps · 2 read · 1 edited +2 −1 The storage takes objects up to 5 GiB. A 1 MiB write takes about 84 ms and a 100 MiB write about 2.1 s. A 6 GiB write fails with EntityTooLarge. 5.9s · 1 turn",
+    "textSame": false
+  },
+  "1280": {
+    "fold": [
+      "7 steps · 2 read · 1 edited +2 −1",
+      "7 steps · 2 read · 1 edited +2 −1"
+    ],
+    "boxes": [
+      10,
+      10
+    ],
+    "maxDelta": 0,
+    "diffs": [],
+    "footer": {
+      "owner": {
+        "x": 276,
+        "y": 314,
+        "w": 728,
+        "h": 15,
+        "text": "$1515.68 · 601 tok · 5.9s · 1 turn"
+      },
+      "viewer": {
+        "x": 276,
+        "y": 314,
+        "w": 728,
+        "h": 15,
+        "text": "5.9s · 1 turn"
+      }
+    },
+    "scrollH": [
+      900,
+      848
+    ],
+    "textOwner": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. 7 steps · 2 read · 1 edited +2 −1 The storage takes objects up to 5 GiB. A 1 MiB write takes about 84 ms and a 100 MiB write about 2.1 s. A 6 GiB write fails with EntityTooLarge. $1515.68 · 601 tok · 5.9s · 1 turn",
+    "textViewer": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. 7 steps · 2 read · 1 edited +2 −1 The storage takes objects up to 5 GiB. A 1 MiB write takes about 84 ms and a 100 MiB write about 2.1 s. A 6 GiB write fails with EntityTooLarge. 5.9s · 1 turn",
+    "textSame": false
+  },
+  "1280-running": {
+    "fold": [
+      "Write the probe configs and a small storage test worker into the scratchpad 6 steps",
+      "Write the probe configs and a small storage test worker into the scratchpad 6 steps"
+    ],
+    "boxes": [
+      8,
+      8
+    ],
+    "maxDelta": 0,
+    "diffs": [],
+    "footer": {
+      "owner": null,
+      "viewer": null
+    },
+    "scrollH": [
+      900,
+      848
+    ],
+    "textOwner": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. Write the probe configs and a small storage test worker into the scratchpad 6 steps Working…",
+    "textViewer": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. Write the probe configs and a small storage test worker into the scratchpad 6 steps Working…",
+    "textSame": true
+  },
+  "390-running": {
+    "fold": [
+      "Write the probe configs and a small storage test worker into the scratchpad 6 steps",
+      "Write the probe configs and a small storage test worker into the scratchpad 6 steps"
+    ],
+    "boxes": [
+      8,
+      8
+    ],
+    "maxDelta": 0,
+    "diffs": [],
+    "footer": {
+      "owner": null,
+      "viewer": null
+    },
+    "scrollH": [
+      900,
+      848
+    ],
+    "textOwner": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. Write the probe configs and a small storage test worker into the scratchpad 6 steps Working…",
+    "textViewer": "Find out how big a stored object may be on the new storage, and how fast a write is. I will hand the probe to a helper agent, so the measurements run apart from this thread. Write the probe configs and a small storage test worker into the scratchpad 6 steps Working…",
+    "textSame": true
+  }
+}

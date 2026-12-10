@@ -9,8 +9,12 @@ import type { Line, NodeRef } from './tree.js';
 import type { ChatView } from './view.js';
 
 export type EndlessKind = 'user' | 'unii' | 'tool' | 'echo' | 'work' | 'note';
-export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string[]; createdAt: number }
-export interface AppendInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[]; createdAt?: number }
+/**
+ * `isError`: a tool result (`echo`) that failed (the tool_result's is_error). Absent: it worked, or it is no result.
+ * `clientId`: the id that the client gave its send (4.22.0), on the first user row of that message. Absent: none.
+ */
+export interface EndlessMessage { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string[]; createdAt: number; isError?: true; clientId?: string }
+export interface AppendInput { kind: EndlessKind; text: string; project?: string | null; ref?: string | null; media?: string[]; createdAt?: number; isError?: boolean; clientId?: string }
 export interface SearchHit { i: number; kind: EndlessKind; project: string | null; createdAt: number; snippet: string }
 export interface Page { messages: EndlessMessage[]; hasMore: boolean; hasMoreAfter: boolean }
 
@@ -18,10 +22,12 @@ export interface Page { messages: EndlessMessage[]; hasMore: boolean; hasMoreAft
 export const SNIPPET_OPEN = '\u0002';
 export const SNIPPET_CLOSE = '\u0003';
 
-interface Row { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string | null; created_at: number }
+interface Row { i: number; kind: EndlessKind; text: string; size: number; project: string | null; ref: string | null; media: string | null; created_at: number; is_error?: number | null; client_id?: string | null }
 const toMessage = (r: Row): EndlessMessage => ({
   i: r.i, kind: r.kind, text: r.text, size: r.size, project: r.project, ref: r.ref,
   media: r.media ? (JSON.parse(r.media) as string[]) : [], createdAt: r.created_at,
+  ...(r.is_error ? { isError: true as const } : {}),
+  ...(r.client_id ? { clientId: r.client_id } : {}),
 });
 
 /** Each typed word becomes a quoted prefix term, so FTS5 syntax in the query is plain text. */
@@ -63,10 +69,19 @@ export class EndlessStore {
     const createdAt = input.createdAt ?? Date.now();
     const media = input.media ?? [];
     const size = byteLength(input.text);
-    this.db.prepare('INSERT INTO endless_messages (i, kind, text, size, project, ref, media, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(i, input.kind, input.text, size, input.project ?? null, input.ref ?? null, media.length ? JSON.stringify(media) : null, createdAt);
+    const clientId = input.clientId ? input.clientId : null;
+    this.db.prepare('INSERT INTO endless_messages (i, kind, text, size, project, ref, media, created_at, is_error, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(i, input.kind, input.text, size, input.project ?? null, input.ref ?? null, media.length ? JSON.stringify(media) : null, createdAt, input.isError ? 1 : null, clientId);
     this.total = i + 1;
-    return { i, kind: input.kind, text: input.text, size, project: input.project ?? null, ref: input.ref ?? null, media, createdAt };
+    return {
+      i, kind: input.kind, text: input.text, size, project: input.project ?? null, ref: input.ref ?? null, media, createdAt,
+      ...(input.isError ? { isError: true as const } : {}), ...(clientId ? { clientId } : {}),
+    };
+  }
+
+  /** A row with this clientId made at or after `sinceMs` (a Chat send's duplicate check across a restart). */
+  hasClientId(clientId: string, sinceMs: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM endless_messages WHERE client_id = ? AND created_at >= ? LIMIT 1').get(clientId, sinceMs);
   }
 
   get(i: number): EndlessMessage | null {
@@ -81,6 +96,15 @@ export class EndlessStore {
       .all(before, project, project, opts.limit + 1) as Row[];
     const hasMore = rows.length > opts.limit;
     return { messages: rows.slice(0, opts.limit).reverse().map(toMessage), hasMore, hasMoreAfter: false };
+  }
+
+  /** The rows after row `after`, oldest first: the newer page of a window (`around`). `hasMore` says that older rows exist. */
+  after(opts: { after: number; limit: number; project?: string | null }): Page {
+    const project = opts.project ?? null;
+    const rows = this.db.prepare('SELECT * FROM endless_messages WHERE i > ? AND (? IS NULL OR project = ?) ORDER BY i ASC LIMIT ?')
+      .all(opts.after, project, project, opts.limit + 1) as Row[];
+    const older = this.db.prepare('SELECT 1 FROM endless_messages WHERE i <= ? AND (? IS NULL OR project = ?) LIMIT 1').get(opts.after, project, project);
+    return { messages: rows.slice(0, opts.limit).map(toMessage), hasMore: older !== undefined, hasMoreAfter: rows.length > opts.limit };
   }
 
   around(i: number, limit: number, project: string | null = null): Page {
@@ -108,6 +132,18 @@ export class EndlessStore {
   lastOfKind(kind: EndlessKind, project: string): EndlessMessage | null {
     const r = this.db.prepare('SELECT * FROM endless_messages WHERE kind = ? AND project = ? ORDER BY i DESC LIMIT 1').get(kind, project) as Row | undefined;
     return r ? toMessage(r) : null;
+  }
+
+  /** The newest row of a kind in any project, or null. */
+  lastOfKindAny(kind: EndlessKind): EndlessMessage | null {
+    const r = this.db.prepare('SELECT * FROM endless_messages WHERE kind = ? ORDER BY i DESC LIMIT 1').get(kind) as Row | undefined;
+    return r ? toMessage(r) : null;
+  }
+
+  /** The newest `limit` rows of a kind in any project, newest first. */
+  newestOfKind(kind: EndlessKind, limit: number): EndlessMessage[] {
+    const rows = this.db.prepare('SELECT * FROM endless_messages WHERE kind = ? ORDER BY i DESC LIMIT ?').all(kind, limit) as Row[];
+    return rows.map(toMessage);
   }
 
   /** The newest work report of a project whose text has `needle` (a doc path), for the doc writer. */
@@ -251,6 +287,44 @@ export class EndlessStore {
       ORDER BY m.i DESC LIMIT ?`)
       .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, project, project, opts.limit ?? 50) as { i: number; kind: EndlessKind; project: string | null; created_at: number; snippet: string }[];
     return rows.map((r) => ({ i: r.i, kind: r.kind, project: r.project, createdAt: r.created_at, snippet: r.snippet }));
+  }
+
+  // ---- memory's read of Chat (memory/chat-log.ts; spec 2026-11-17-memory-design.md, the Chat scope) ----
+  // Read-only. Chat's summary tree and views are not touched. A tool call whose name holds "secret" (a secret
+  // tool) and its result are never given to memory, nor is a result with no tool id (its tool is not known:
+  // security review 2026-12-10). The filter is by tool name only: a secret a shell command printed is not caught.
+
+  /** SQL: the rows memory may see. */
+  private static readonly MEMORY_ROWS = `NOT (m.kind IN ('tool', 'echo') AND m.ref IS NOT NULL AND m.ref IN (
+      SELECT s.ref FROM endless_messages s WHERE s.kind = 'tool' AND s.ref IS NOT NULL
+        AND lower(substr(s.text, 1, CASE WHEN instr(s.text, ' ') > 0 THEN instr(s.text, ' ') - 1 ELSE length(s.text) END)) LIKE '%secret%'))
+    AND NOT (m.kind = 'tool' AND lower(substr(m.text, 1, CASE WHEN instr(m.text, ' ') > 0 THEN instr(m.text, ' ') - 1 ELSE length(m.text) END)) LIKE '%secret%')
+    AND NOT (m.kind = 'echo' AND m.ref IS NULL)`;
+
+  /** Messages `from`..`to` (by `i`, both included) that memory may see, oldest first, at most `limit`. */
+  memoryRange(from: number, to: number, limit: number): EndlessMessage[] {
+    return (this.db.prepare(`SELECT * FROM endless_messages m WHERE m.i BETWEEN ? AND ? AND ${EndlessStore.MEMORY_ROWS} ORDER BY m.i LIMIT ?`)
+      .all(from, to, limit) as Row[]).map(toMessage);
+  }
+
+  /** Full-text hits for memory (an FTS5 query), best bm25 first, with the score. */
+  memorySearch(match: string, limit: number): { i: number; kind: EndlessKind; text: string; project: string | null; createdAt: number; snippet: string; score: number }[] {
+    return (this.db.prepare(`
+      SELECT m.i AS i, m.kind AS kind, m.text AS text, m.project AS project, m.created_at AS created_at,
+             snippet(endless_messages_fts, 0, ?, ?, '…', 16) AS snippet, bm25(endless_messages_fts) AS score
+      FROM endless_messages_fts JOIN endless_messages m ON m.i = endless_messages_fts.rowid
+      WHERE endless_messages_fts MATCH ? AND ${EndlessStore.MEMORY_ROWS}
+      ORDER BY score LIMIT ?`)
+      .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, limit) as { i: number; kind: EndlessKind; text: string; project: string | null; created_at: number; snippet: string; score: number }[])
+      .map((r) => ({ i: r.i, kind: r.kind, text: r.text, project: r.project, createdAt: r.created_at, snippet: r.snippet, score: r.score }));
+  }
+
+  /** Counts for memory: messages, the first and the newest time (ms), and the characters of text and of tool results. */
+  memoryStats(): { messages: number; first: number | null; last: number | null; chars: number; echoChars: number; maxI: number } {
+    const r = this.db.prepare(`SELECT COUNT(*) AS n, MIN(created_at) AS first, MAX(created_at) AS last, COALESCE(SUM(size), 0) AS chars,
+        COALESCE(SUM(CASE WHEN kind = 'echo' THEN size END), 0) AS echo, COALESCE(MAX(i), -1) AS maxi FROM endless_messages`)
+      .get() as { n: number; first: number | null; last: number | null; chars: number; echo: number; maxi: number };
+    return { messages: r.n, first: r.first, last: r.last, chars: r.chars, echoChars: r.echo, maxI: r.maxi };
   }
 
   /** Boot recovery only (one pass): messages whose level-0 node is not built. */

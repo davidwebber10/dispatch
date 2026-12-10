@@ -9,6 +9,7 @@ import { bearerKey, type KeyPrincipal, type KeyRegistry } from './principals.js'
 import type { KeyScope } from './key-scope.js';
 import type { NoCredentialStats } from './no-credential-stats.js';
 import { redactKeys } from './redact-keys.js';
+import { KEY_NOT_BOUND_MESSAGE } from '../privsep/key-binding.js';
 
 export { bearerKey } from './principals.js';
 
@@ -79,6 +80,11 @@ export interface PrincipalOptions {
   now?: () => number;
   /** How a credential-free request is labeled when the access gate did not run. Default 'test'. */
   via?: 'test';
+  /**
+   * Thread-key binding (privsep/key-binding.ts): false refuses a thread or shell key that comes from a
+   * process outside its own thread. Absent: every live key counts (a local install).
+   */
+  keyBinding?: (principal: KeyPrincipal, req: Request) => boolean;
 }
 
 const isApiPath = (p: string) => p.toLowerCase().startsWith('/api/');
@@ -93,6 +99,16 @@ export function createPrincipalMiddleware(opts: PrincipalOptions): RequestHandle
   const log = opts.log ?? ((l: string) => console.log(l));
   const now = opts.now ?? Date.now;
   const refusal = createRefusalLog(log, now);
+  // A bound key from the wrong process: one line per thread per minute, never the key.
+  const unboundSeen = new Map<string, number>();
+  const unbound = (p: KeyPrincipal, method: string, rawPath: string) => {
+    const who = p.kind === 'thread' || p.kind === 'shell' ? `${p.kind} ${p.terminalId}` : p.kind;
+    const t = now();
+    if (t - (unboundSeen.get(who) ?? -Infinity) < REFUSAL_WINDOW_MS) return;
+    if (unboundSeen.size > 1000) unboundSeen.clear();
+    unboundSeen.set(who, t);
+    log(`[keys] refused the key of ${who} from a process outside that thread: ${method} ${redactKeys(rawPath).slice(0, 200)}`);
+  };
   return (req, res, next) => {
     (req as unknown as Tagged)[SCOPE] = opts.scope;
     const set = (p: Principal) => { (req as unknown as Tagged)[PRINCIPAL] = p; next(); };
@@ -106,6 +122,10 @@ export function createPrincipalMiddleware(opts: PrincipalOptions): RequestHandle
       }
       if (!isApiPath(req.path) || isLoginPath(req)) {
         return void res.status(403).json({ error: 'owner_only', message: `A key cannot use ${req.method} ${redactKeys(req.path).slice(0, 200)}: keys work on /api routes only. This refusal covers only this route.` });
+      }
+      if (opts.keyBinding && !opts.keyBinding(principal, req)) {
+        unbound(principal, req.method, req.path);
+        return void res.status(403).json({ error: 'key_not_bound', message: KEY_NOT_BOUND_MESSAGE });
       }
       return set(principal);
     }
@@ -170,6 +190,8 @@ export const whoamiHandler: RequestHandler = (req, res) => {
   if (p.kind === 'chat') return void res.json({ kind: 'chat', startedBy: p.startedBy });
   if (p.kind === 'shell') return void res.json({ kind: 'shell', terminalId: p.terminalId });
   if (p.kind === 'plugin') return void res.json({ kind: 'plugin', pluginId: p.pluginId, permissions: pluginFactsOf(p.pluginId)?.permissions ?? [] });
+  // The owner's signed-in device (design 5.2): the iPhone app checks that the answer names its own device.
+  if (p.kind === 'owner' && p.deviceId) return void res.json({ kind: 'owner', deviceId: p.deviceId });
   res.json({ kind: p.kind });
 };
 

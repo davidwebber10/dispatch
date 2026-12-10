@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { ServerEvent } from '../api/events-socket';
-import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings } from '../api/types';
+import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, EndlessSendOptions, ChatSettings, EndlessSignedOutEntry } from '../api/types';
 
 const PAGE = 60;
 
@@ -30,6 +30,10 @@ interface EndlessStoreState {
   liveText: string;
   liveThinking: string;
   turn: { status: EndlessTurnStatus; error: string | null };
+  /** The accounts signed out for Chat (the sign-in pill). Kept live by `endless:signed-out` and the state load. */
+  signedOut: EndlessSignedOutEntry[];
+  /** Take the daemon's list (an answer of the pill's own calls). */
+  setSignedOut: (entries: EndlessSignedOutEntry[]) => void;
   /** Chat's one model and effort (the chip); null until loaded. Kept live by `endless:settings` and a reload when the chip opens. */
   settings: ChatSettings | null;
   projects: EndlessProject[];
@@ -43,13 +47,14 @@ interface EndlessStoreState {
   loadOlder: () => Promise<void>;
   openAt: (i: number) => Promise<void>;
   setFilter: (project: string | null) => Promise<void>;
-  send: (text: string, project: string | null, images?: EndlessImage[], files?: EndlessFile[]) => Promise<void>;
+  /** `opts.purpose` 'memory': a question from "Ask your memory" (its usage has its own label in Analytics). */
+  send: (text: string, project: string | null, images?: EndlessImage[], files?: EndlessFile[], opts?: EndlessSendOptions) => Promise<void>;
   retry: () => Promise<void>;
   stop: () => Promise<void>;
   refreshState: () => Promise<void>;
   loadSettings: () => Promise<void>;
   /** Save Chat's model/effort (PUT). Resolves with what the daemon holds; the store takes it unless something newer arrived meanwhile. */
-  saveSettings: (change: { model?: string | null; effort?: string | null; accountId?: string | null }) => Promise<ChatSettings>;
+  saveSettings: (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null; accountId?: string | null; fast?: boolean }) => Promise<ChatSettings>;
   loadProjects: () => Promise<void>;
   /** Errors are ignored: the old counts stay. */
   loadDocCounts: (ids: string[]) => Promise<void>;
@@ -154,6 +159,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     liveText: '',
     liveThinking: '',
     turn: { status: 'idle', error: null },
+    signedOut: [],
+    setSignedOut: (entries) => set({ signedOut: entries }),
     settings: null,
     projects: [],
     threads: [],
@@ -230,12 +237,12 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       set({ filter: project, loadingOlder: false });
       await get().loadTail();
     },
-    send: async (text, project, images = [], files = []) => {
+    send: async (text, project, images = [], files = [], opts) => {
       if (!get().atTail) await get().loadTail();
       const item: PendingSend = { id: ++pendingSeq, text, projectName: get().projects.find((p) => p.id === project)?.name ?? null, images, files };
       set({ pending: [...get().pending, item], sendCount: get().sendCount + 1 });
       try {
-        await api.endlessSend(text, project, images, files);
+        await (opts ? api.endlessSend(text, project, images, files, opts) : api.endlessSend(text, project, images, files));
       } catch (err) {
         set({ pending: get().pending.filter((p) => p.id !== item.id) });
         throw err;
@@ -246,7 +253,8 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     },
     retry: async () => { await api.endlessRetry(); },
     stop: async () => { await api.endlessStop(); },
-    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn })),
+    // An older daemon has no signedOut: the pill stays off.
+    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn, signedOut: Array.isArray(s.signedOut) ? s.signedOut : [] })),
     // An older daemon has no setting: the chip then stays off. A failed reload keeps what is shown.
     loadSettings: async () => {
       const mine = ++getGen;
@@ -327,7 +335,11 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       }
       if (e.type === 'endless:settings') {
         broadcastGen++; writeGen++; // anything sent before this broadcast is older than it
-        set({ settings: { model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus'), ...(e.accountId === undefined ? {} : { accountId: typeof e.accountId === 'string' ? e.accountId : null }) } });
+        set({ settings: { ...(e.harness === 'claude' || e.harness === 'codex' ? { harness: e.harness } : {}), ...(Array.isArray(e.harnesses) ? { harnesses: e.harnesses.filter((h: unknown): h is 'claude' | 'codex' => h === 'claude' || h === 'codex') } : {}), model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus'), ...(e.accountId === undefined ? {} : { accountId: typeof e.accountId === 'string' ? e.accountId : null }) } });
+        return;
+      }
+      if (e.type === 'endless:signed-out') {
+        set({ signedOut: Array.isArray(e.entries) ? (e.entries as EndlessSignedOutEntry[]) : [] });
         return;
       }
       if (e.type === 'endless:turn') {

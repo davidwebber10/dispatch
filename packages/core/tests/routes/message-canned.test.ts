@@ -22,11 +22,12 @@ describe('POST /terminals/:id/message — canned marker', () => {
 
   it('passes logAs "canned" when the body says canned: true', async () => {
     await request(app).post('/api/terminals/t1/message').send({ text: 'ack', source: 'user', canned: true }).expect(204);
-    expect(spy).toHaveBeenCalledWith('t1', 'ack', 'user', 'canned');
+    // The last two: no cross-project sender, and the turn source the route took from the principal (the owner).
+    expect(spy).toHaveBeenCalledWith('t1', 'ack', 'user', 'canned', undefined, 'user');
   });
 
   it('passes no logAs for a normal human send', async () => {
     await request(app).post('/api/terminals/t1/message').send({ text: 'hello', source: 'user' }).expect(204);
-    expect(spy).toHaveBeenCalledWith('t1', 'hello', 'user', undefined);
+    expect(spy).toHaveBeenCalledWith('t1', 'hello', 'user', undefined, undefined, 'user');
   });
 });

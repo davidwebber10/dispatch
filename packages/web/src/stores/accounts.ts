@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import { hostCopy } from '../lib/hostCopy';
+import { HARNESSES } from '../lib/harnesses';
 import type { Account, AccountsView, AccountProvider, Terminal, UsageAccessState } from '../api/types';
 
 /**
@@ -28,7 +29,18 @@ export const useAccounts = create<AccountsState>((set, get) => ({
 
 /** The harness a thread type's accounts belong to, or null for a thread type with no accounts. */
 export function accountProviderOf(type: string): AccountProvider | null {
-  return type === 'claude-code' ? 'claude' : type === 'codex' ? 'codex' : null;
+  // A harness with saved sign-ins (core's `features.accounts`) keys its accounts by its CLI's name.
+  const h = HARNESSES.find((x) => x.type === type);
+  return h && h.features.accounts && h.provider ? (h.provider as AccountProvider) : null;
+}
+
+/**
+ * Whether "Add account…" is offered for a provider: the daemon's `addable` list, or, from an older
+ * daemon that sends none, Claude and Codex.
+ */
+export function canAddAccount(view: AccountsView | null, p: AccountProvider): boolean {
+  if (!view) return false;
+  return view.addable?.includes(p) ?? (p === 'claude' || p === 'codex');
 }
 
 /**
@@ -39,9 +51,12 @@ export function threadAccount(view: AccountsView | null, tab: Pick<Terminal, 'ty
   if (!view || !tab) return null;
   const provider = accountProviderOf(tab.type);
   if (!provider) return null;
+  // An older daemon sends no list for a newer provider: that thread has no account to show.
+  const list = view[provider];
+  if (!list) return null;
   const pinned = typeof tab.config?.accountId === 'string' ? (tab.config.accountId as string) : null;
-  const id = pinned && view[provider].some((a) => a.id === pinned) ? pinned : view.defaults[provider] ?? 'cli';
-  const account = view[provider].find((a) => a.id === id);
+  const id = pinned && list.some((a) => a.id === pinned) ? pinned : view.defaults[provider] ?? 'cli';
+  const account = list.find((a) => a.id === id);
   return { id, label: account?.label ?? id, pinned: pinned === id };
 }
 

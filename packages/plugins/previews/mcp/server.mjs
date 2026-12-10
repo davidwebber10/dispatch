@@ -63,14 +63,14 @@ const TOOLS = [{
   name: 'preview',
   description:
     'Hand the user something to LOOK AT or COPY, wherever they are (phone or desktop, terminal mode ' +
-    'or Pretty mode): it lands in their Inbox in Dispatch, with a badge, and opens in the app. Tell the user "I put it in your Inbox". In terminal mode ' +
+    'or Pretty mode): it lands in their Inbox, with a badge, and opens in the app. Tell the user "I put it in your Inbox". In terminal mode ' +
     'they cannot select text, so anything they must copy goes here, never only in your reply. ' +
     'Pass `paths` (files inside this project: png/jpg/gif/webp/svg images, pdf, html, md, txt, csv, json; ' +
     'up to 20) and/or `text` (up to 64 KB), a short `title` and a one-line `note`. Set `kind` for the look. ' +
     'The field each kind NEEDS: ' +
     '`command` → `text` (one command per line) or `commands` (a list); optional `cwd`. Each gets its own Copy button. ' +
     '`link` → `url` (http/https). ' +
-    '`code` → `text` (the snippet), or exactly ONE file in `paths` (any source file; Dispatch reads it); optional `language`. ' +
+    '`code` → `text` (the snippet), or exactly ONE file in `paths` (any source file; it is read for you); optional `language`. ' +
     '`secret` → `text` (the value) only; masked, removed after 24 hours; never repeat it in title or note. ' +
     '`steps` → `steps`: [{ text, command? }], max 30. ' +
     '`diff` → `text` (a unified diff). ' +
@@ -82,12 +82,13 @@ const TOOLS = [{
   inputSchema: {
     type: 'object',
     properties: {
-      kind: { type: 'string', enum: KINDS, description: 'The look of the drop, and the field it needs. command: `text` or `commands`; link: `url`; code: `text`, or one file in `paths`; secret: `text`; steps: `steps`; diff: `text`; table: CSV `text` or one .csv/.json file in `paths`; doc and text: `text`; images and files: `paths`. Default: inferred from text and paths.' },
+      kind: { type: 'string', enum: KINDS, description: 'The look of the drop, and the field it needs. command: `text` or `commands`; link: `url`; code: `text`, or one file in `paths`; secret: `text`; steps: `steps`; diff: `text`; table: CSV `text` or one .csv/.json file in `paths`; doc and text: `text`; images and files: `paths`; card: `text` and/or `fields`, optional `url`. Default: inferred from text and paths.' },
       paths: { type: 'array', items: { type: 'string' }, description: 'Files inside the project working directory (relative or absolute). kind=code: ONE source file, read as the snippet when `text` is absent. kind=images/files: required.' },
       text: { type: 'string', description: 'A string for the user to copy. Required for secret, diff, doc and text. command: one command per line. code: the snippet (or pass one file in `paths`). table: CSV.' },
       commands: { type: 'array', items: { type: 'string' }, description: 'kind=command: the commands, one per item (instead of text).' },
       cwd: { type: 'string', description: 'kind=command: the folder the commands run in.' },
-      url: { type: 'string', description: 'kind=link: an http:// or https:// address.' },
+      url: { type: 'string', description: 'kind=link: an http:// or https:// address. kind=card: where a tap goes (optional).' },
+      fields: { type: 'array', maxItems: 12, items: { type: 'object', properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] }, description: 'kind=card: label and value pairs (status, owner, due).' },
       language: { type: 'string', description: 'kind=code: the language name (ts, python, bash, ...).' },
       steps: { type: 'array', maxItems: MAX_STEPS, items: { type: 'object', properties: { text: { type: 'string' }, command: { type: 'string' } }, required: ['text'] }, description: 'kind=steps: the steps in order; a step with a command gets its own Copy.' },
       title: { type: 'string', description: 'A short name for the drop (default: the first file name, or a name for the kind).' },
@@ -100,7 +101,7 @@ const TOOLS = [{
   description:
     'Use a secret the user sent you through Inbox → Send a secret: they give you its ID (6 characters, e.g. K7Q2M4). ' +
     'Never ask the user to paste a password, token or API key into the chat; ask them to use Send a secret and to give you the ID. ' +
-    'Dispatch writes the value for you, so it never enters this conversation. Pick ONE destination: ' +
+    'The value is written for you, so it never enters this conversation. Pick ONE destination: ' +
     '`file` { path, name? } writes it into a file of this project (with `name`: a NAME=value line in a dotenv file such as .env.local; ' +
     'without: the value is the whole file), mode 0600; `doppler` { name } sets it as a Doppler secret; ' +
     '`reveal: true` returns the value only when the user allowed this thread to read it. One use: the value is then removed from the Inbox. ' +
@@ -196,6 +197,9 @@ function sentText(result) {
  * Keep the store under the cap: past PRUNE_AT documents, the oldest seen previews go (their files with them).
  * And a secret's text goes 24 hours after it was posted (Drops, 2026-11-11). This runs at each post; the
  * app does the same when it loads the list. No timer.
+ * Since security review 2 (C1) the daemon lists only this thread's own items to a thread key, removes old secret
+ * values itself and keeps the whole Inbox under the cap at each new drop (routes/plugins.ts); this stays as a
+ * harmless second pass over the thread's own items.
  */
 async function prune() {
   const list = await call('GET', `/api/plugins/${encodeURIComponent(PLUGIN)}/data?values=1`);

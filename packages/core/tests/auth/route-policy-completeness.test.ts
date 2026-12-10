@@ -8,6 +8,7 @@ import { createApp } from '../../src/server.js';
 import { policyHandlerOf, policyKindOf, type PolicyKind } from '../../src/auth/route-policy.js';
 import type { EndlessService } from '../../src/endless/service.js';
 import { LimitSnapshots } from '../../src/limits/snapshot.js';
+import { closeKits, kit } from '../daemon/kit.js';
 
 /**
  * EXTEND HERE. Every route whose first handler is a `keyRoute(...)` must be listed, as
@@ -20,6 +21,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/os/mcp/:system',
   'GET /api/os/mcp/:system',
   'DELETE /api/os/mcp/:system',
+  // The shared integrations (integrations/shared-proxy.ts): a thread, role run, Chat or Talk key on loopback only.
+  'POST /api/integrations/mcp/:name',
+  'GET /api/integrations/mcp/:name',
+  'DELETE /api/integrations/mcp/:name',
   // The company model relay (os/model-relay.ts): a company-model thread's own key on loopback only.
   'POST /api/os-model/anthropic/v1/messages',
   'POST /api/os-model/anthropic/v1/messages/count_tokens',
@@ -36,6 +41,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/analytics/top',
   'GET /api/analytics/records',
   'GET /api/analytics/control-plane',
+  'GET /api/analytics/overview',
+  'GET /api/analytics/usage',
+  'GET /api/analytics/threads',
+  'GET /api/analytics/threads/:terminalId',
   'GET /api/analytics/tracking',
   'GET /api/plugins/:id/data',
   'GET /api/plugins/:id/data/:key',
@@ -48,6 +57,8 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/plugins/:id/files/text',
   // Inbox → Send a secret (2026-11-12): a thread uses a secret the owner sent it, by its ID (the daemon writes it).
   'POST /api/plugins/previews/secrets/use',
+  // Share tabs (2026-12-02): a thread sends the cards of a plugin's share tab for its own thread (threads:publish-share).
+  'PUT /api/plugins/:id/share/:tab/:terminalId',
   'GET /api/skills',
   // One route with two patterns (the bare /worker and /worker/*): Express lists the array as one path.
   '_ALL /api/plugins/:id/worker,/plugins/:id/worker/*',
@@ -75,6 +86,7 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/terminals/:terminalId/message',
   'POST /api/terminals/:terminalId/permission',
   'POST /api/terminals/:terminalId/report-status',
+  'POST /api/terminals/:terminalId/notify',
   'POST /api/terminals/:terminalId/start',
   'DELETE /api/terminals/:terminalId',
   // 4.15.0: Chat switches the model of a thread it started, and sets the overseer worker matrix.
@@ -105,17 +117,30 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/agents/schedules',
   // Task 10: Chat routes
   'GET /api/endless/threads',
+  'GET /api/endless/thread',
   'GET /api/endless/project',
   'POST /api/endless/arm',
   'POST /api/endless/disarm',
   'POST /api/endless/ledger/:action',
   'GET /api/endless/zoom',
   'GET /api/endless/date',
+  // Memory (spec 2026-11-17-memory-design.md): a thread reads and searches in its own scopes (read-only).
+  'GET /api/memory/pages',
+  'GET /api/memory/pages/:id',
+  'GET /api/memory/read',
+  'GET /api/memory/search',
+  'GET /api/memory/entries',
+  'GET /api/memory/entries/:id',
+  // Chat's key reads memory across projects (Memory view "Ask your memory", spec 5.5); the browser's thread list is owner only.
+  'GET /api/memory/log/projects',
+  'GET /api/memory/log/describe',
+  'GET /api/memory/log/read',
+  'POST /api/memory/log/sql',
 ];
 
 /** Routes under `/api` that any principal may call (`publicRoute`). */
 const EXPECTED_PUBLIC_API_ROUTES: string[] = ['GET /api/whoami'];
-// (`POST /api/access/login` is public too; it exists only with the access gate, which `createApp` does not build.)
+// (`POST /api/access/login` and `POST /api/access/prove` are public too; they exist only with the access gate, which `createApp` does not build.)
 
 interface Found { id: string; kind: PolicyKind | undefined }
 
@@ -198,7 +223,7 @@ describe('route policy completeness', () => {
   });
 
   test('the device routes are owner only', () => {
-    for (const id of ['GET /api/access/devices', 'PATCH /api/access/devices/:id', 'DELETE /api/access/devices/:id', 'POST /api/access/devices/end-legacy', 'GET /api/access/addresses', 'POST /api/access/pair-code']) {
+    for (const id of ['GET /api/access/devices', 'PATCH /api/access/devices/:id', 'DELETE /api/access/devices/:id', 'POST /api/access/devices/end-legacy', 'GET /api/access/addresses', 'POST /api/access/pair-code', 'GET /api/access/tailscale', 'PUT /api/access/tailscale']) {
       expect(routes.find((r) => r.id === id)?.kind, id).toBe('owner');
     }
   });
@@ -231,6 +256,34 @@ describe('default deny in the full app', () => {
     expect((await request(app).get('/api/servers')).status).toBe(200);
   });
 
+  test('the APNs key routes are owner only: a thread key gets 403 owner_only on GET, PUT and DELETE, and a call with no credential gets 401 auth_required on GET, PUT and DELETE', async () => {
+    const request = (await import('supertest')).default;
+    const db = new Database(':memory:');
+    initSchema(db);
+    const app = createApp({ db, skipPty: true, endless: { available: true } as unknown as EndlessService });
+    const { key } = (app.locals.keys as import('../../src/auth/principals.js').KeyRegistry).mint({ kind: 'thread', terminalId: 't1' });
+    const auth = { Authorization: `Bearer ${key}` };
+    for (const r of [request(app).get('/api/push/apns').set(auth), request(app).put('/api/push/apns').set(auth).send({}), request(app).delete('/api/push/apns').set(auth)]) {
+      const res = await r;
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('owner_only');
+    }
+    // The real gate: a local caller with no credential is admitted, but these three routes are strict (security review S8).
+    const k = kit({ auth: 'gate' });
+    try {
+      const server = await k.server();
+      const get = await request(server).get('/api/push/apns').set('Host', 'localhost:3456');
+      const put = await request(server).put('/api/push/apns').set('Host', 'localhost:3456').send({});
+      const del = await request(server).delete('/api/push/apns').set('Host', 'localhost:3456');
+      for (const res of [get, put, del]) {
+        expect(res.status).toBe(401);
+        expect(res.body.error).toBe('auth_required');
+      }
+      // The local page's read (a same-origin fetch) passes.
+      expect((await request(server).get('/api/push/apns').set('Host', 'localhost:3456').set('Sec-Fetch-Site', 'same-origin')).body).toEqual({ configured: false });
+    } finally { closeKits(); }
+  });
+
   test('without a Chat service, /api/endless answers 503 to the owner', async () => {
     const request = (await import('supertest')).default;
     const db = new Database(':memory:');
@@ -260,5 +313,6 @@ describe('one mount list', () => {
     // None: the login route is in a policyRouter too (daemon/wire-auth.ts), like every route.
     expect(own).toEqual([]);
     expect(read('daemon/wire-auth.ts')).toContain("login.post('/api/access/login', publicRoute,");
+    expect(read('daemon/wire-auth.ts')).toContain("login.post('/api/access/prove', publicRoute,");
   });
 });

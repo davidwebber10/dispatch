@@ -1,5 +1,5 @@
 import { migrate, initRuntimeSchema } from './migrations.js';
-import { initTelemetrySchema } from './telemetry.js';
+import { initTelemetrySchema, initTrackingSchema, initFactTools, initSummaryIndex, initToolTurnIndex } from './telemetry.js';
 import type Database from 'better-sqlite3';
 
 export function initSchema(db: Database.Database): void {
@@ -532,6 +532,11 @@ function initializeSchema(db: Database.Database): void {
   migrate(db, '023-plugin-assist-estimate', () => db.exec(`
     ALTER TABLE plugin_assist ADD COLUMN cost_estimated INTEGER DEFAULT 0;
   `));
+  // Sign-in settings of a remote integration (integrations/remote-auth.ts): JSON, NULL when none.
+  migrate(db, '024-integration-auth', () => {
+    const cols = db.prepare('PRAGMA table_info(integrations)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'auth')) db.exec('ALTER TABLE integrations ADD COLUMN auth TEXT');
+  });
   // W1-E: the four lookups that scanned the whole table (threads of a project, threads by status,
   // the run of a thread, the runs of a schedule).
   migrate(db, 'w1e-indexes', () => db.exec(`
@@ -660,4 +665,297 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS inbox_secrets_session ON inbox_secrets(session_id, created_at);
   `));
+  // Release 4.16.0 (owner 2026-11-28, "should say failed"): a Chat tool result keeps its error flag, so Chat
+  // draws a failed call as failed. A tool server (MCP) error has no text sign, only the flag. NULL: worked.
+  migrate(db, 'endless-message-error', () => db.exec(`
+    ALTER TABLE endless_messages ADD COLUMN is_error INTEGER;
+  `));
+  // 4.22.0: the clientId of a Chat send (the iPhone app), on the first user row of the message. Written at
+  // insert (the table is append-only). A Retry with the same id inside 10 minutes starts no second turn.
+  migrate(db, 'endless-message-client-id', () => db.exec(`
+    ALTER TABLE endless_messages ADD COLUMN client_id TEXT;
+    CREATE INDEX IF NOT EXISTS idx_endless_messages_client_id ON endless_messages(client_id) WHERE client_id IS NOT NULL;
+  `));  // A Claude terminal thread also has one transcript per subagent (<session>/subagents/*.jsonl).
+  // The capture keeps a byte offset for each of them, as JSON { "<file name>": <bytes> }.
+  // NULL (a row made before this column) means "not seeded": the capture then records the
+  // current sizes and books nothing, so an update never books the history of those files.
+  migrate(db, 'usage-pty-aux-offsets', () => {
+    const cols = db.pragma('table_info(usage_pty_state)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'aux_offsets')) db.exec('ALTER TABLE usage_pty_state ADD COLUMN aux_offsets TEXT');
+  });
+  // Analytics tracking (2026-11-28): the surface, effort, account and fast mode of a turn, and the
+  // name of the tool of a tool fact (the side table `usage_fact_tools`: no column is added to
+  // `usage_facts`, so the positional fact insert of releases 4.15.0 and 4.16.0 still works after
+  // a move back). The ledger now also holds turns that are not thread turns
+  // (Chat, voice, plugin assist): a reader that means "threads" filters on `surface`.
+  migrate(db, 'usage-tracking-surfaces', () => initTrackingSchema(db));
+  // The step above makes the side table. A development database that ran an earlier form of that
+  // step has the step record, a column `usage_facts.tool_name` and no side table: this step makes
+  // the table there and copies the names one time. On every other database it changes nothing.
+  migrate(db, 'usage-fact-tools', () => initFactTools(db));
+  // The Analytics summary read the facts six times and sorted them each time (128 ms on 63,000
+  // facts, and the daemon answers nothing else in that time). With this index it reads them one
+  // time, in the order of its groups. See db/telemetry.ts initSummaryIndex.
+  migrate(db, 'usage-facts-summary-index', () => initSummaryIndex(db));
+  // The Overview view counts the tool calls by name on each refresh. With this index the count
+  // finds the tool facts of a turn with no read of a fact row. An index only: no column of
+  // `usage_facts` changes. See db/telemetry.ts initToolTurnIndex.
+  migrate(db, 'usage-facts-tool-turn-index', () => initToolTurnIndex(db));
+  // Thread origin (sessions/thread-origin.ts): who started a thread from outside the box, e.g. a host
+  // that shows its chats as its own assistant. JSON; NULL: a thread started on the box (every older row).
+  migrate(db, 'thread-origin', () => {
+    const cols = db.pragma('table_info(terminals)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'origin')) db.exec('ALTER TABLE terminals ADD COLUMN origin TEXT');
+  });
+  // Share a thread live (spec 2026-12-01): one row per share. The PIN stays on this computer so the
+  // owner can read it again in Thread details; the relay keeps only its salted hash. A live share has
+  // ended_at NULL. Times are epoch milliseconds; expires_at NULL is "until stopped".
+  migrate(db, 'thread-shares', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS thread_shares (
+      id          TEXT PRIMARY KEY,
+      terminal_id TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      mode        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      pin         TEXT NOT NULL,
+      expires_at  INTEGER,
+      created_at  INTEGER NOT NULL,
+      ended_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS thread_shares_live ON thread_shares(terminal_id, ended_at);
+  `));
+  // The approval policy of a share's viewer prompts (owner request 2026-12-01): ask | filter | allow.
+  migrate(db, 'thread-shares-approval', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'approval')) db.exec("ALTER TABLE thread_shares ADD COLUMN approval TEXT NOT NULL DEFAULT 'filter'");
+  });
+  // Security review 2026-12-01: the history choice of a share (item 8), the journal position it began at,
+  // and the viewer turns that hold the tool gate (item 1: a daemon restart during one keeps it closed).
+  migrate(db, 'thread-shares-history', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'history')) db.exec('ALTER TABLE thread_shares ADD COLUMN history INTEGER NOT NULL DEFAULT 0');
+    if (!cols.some((c) => c.name === 'start_seq')) db.exec('ALTER TABLE thread_shares ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0');
+  });
+  // Hide secrets (owner decision 2026-12-01): 1 = the known secret values are masked for the viewers (the default).
+  migrate(db, 'thread-shares-mask-secrets', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'mask_secrets')) db.exec('ALTER TABLE thread_shares ADD COLUMN mask_secrets INTEGER NOT NULL DEFAULT 1');
+  });
+  // Allow images (spec 2026-12-01-share-viewer-images-design.md): 1 = an Interact viewer may attach an image (off by default).
+  migrate(db, 'thread-shares-images', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'images')) db.exec('ALTER TABLE thread_shares ADD COLUMN images INTEGER NOT NULL DEFAULT 0');
+  });
+  migrate(db, 'share-viewer-turns', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_viewer_turns (
+      terminal_id TEXT PRIMARY KEY,
+      share_id    TEXT NOT NULL,
+      nonce       TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      tools       TEXT NOT NULL DEFAULT '[]',
+      phase       TEXT NOT NULL,
+      cwd         TEXT,
+      started_at  INTEGER NOT NULL
+    );
+  `));
+  // A shared viewer's message (spec 2026-12-01 "Viewer source on messages"): the viewer's name rides
+  // with the durable `viewer` source, so the history shows who wrote it. NULL for every other source.
+  migrate(db, 'message-source-name', () => {
+    const cols = db.pragma('table_info(message_source)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'name')) db.exec('ALTER TABLE message_source ADD COLUMN name TEXT');
+  });
+  // Share tabs (2026-12-02): the tabs a link shows (a JSON list, `files` and `<plugin>:<tab>`), and the cards a
+  // plugin published for one thread's tab (share/tabs.ts). The Inbox tab is built from its documents, not stored here.
+  migrate(db, 'thread-shares-tabs', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tabs')) db.exec("ALTER TABLE thread_shares ADD COLUMN tabs TEXT NOT NULL DEFAULT '[]'");
+  });
+  // The owner's "show or hide tool calls" choice, as the owner's page last sent it (2026-12-02): the viewers follow it.
+  migrate(db, 'thread-shares-tool-calls', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'tool_calls')) db.exec('ALTER TABLE thread_shares ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0');
+  });
+  // End-to-end encryption (protocol 2, 2026-12-02): the share's key (base64url, 32 bytes; it goes only into the link's
+  // `#k=`), wiped when the share ends, and the last prompt counter seen per viewer (a JSON object), so a replayed old
+  // prompt is refused after a daemon restart. A live row with no key is from protocol 1: it ends at restore.
+  migrate(db, 'thread-shares-e2e', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_key')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_key TEXT');
+    if (!cols.some((c) => c.name === 'e2e_seen')) db.exec("ALTER TABLE thread_shares ADD COLUMN e2e_seen TEXT NOT NULL DEFAULT '{}'");
+  });
+  // The host counter's high-water mark (Fable L9): a restart with the clock behind still counts above the last run.
+  migrate(db, 'thread-shares-e2e-hwm', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'e2e_hwm')) db.exec('ALTER TABLE thread_shares ADD COLUMN e2e_hwm INTEGER NOT NULL DEFAULT 0');
+  });
+  // The share server each share was made on (Fable L8): a settings change does not move an old link.
+  migrate(db, 'thread-shares-server-url', () => {
+    const cols = db.pragma('table_info(thread_shares)') as { name: string }[];
+    if (!cols.some((c) => c.name === 'server_url')) db.exec('ALTER TABLE thread_shares ADD COLUMN server_url TEXT');
+  });
+  migrate(db, 'share-tab-cards', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS share_tab_cards (
+      plugin_id   TEXT NOT NULL,
+      tab         TEXT NOT NULL,
+      terminal_id TEXT NOT NULL,
+      cards       TEXT NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (plugin_id, tab, terminal_id)
+    );
+  `));
+  // The APNs token of each signed-in device that runs the iPhone app (db/apns-devices.ts). One row for one
+  // device, and one token for one device. Times as push_subscriptions (ISO text).
+  migrate(db, 'apns-devices', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS apns_devices (
+      device_id    TEXT PRIMARY KEY,
+      token        TEXT NOT NULL UNIQUE,
+      environment  TEXT NOT NULL,
+      label        TEXT,
+      created_at   TEXT NOT NULL,
+      updated_at   TEXT NOT NULL,
+      last_sent_at TEXT
+    );
+  `));
+  // Memory (docs/superpowers/specs/2026-11-17-memory-design.md, section 4.2). The daemon is the
+  // only writer. A scope is 'you' or 'project:<session id>'. Pages are never changed without a
+  // version row; a deleted page keeps its row (status 'deleted') so its slug keeps one
+  // history. One FTS5 index holds the active pages (rowid = page id) and the live notes (rowid =
+  // minus the note id); triggers keep it in step. A version row is never updated. `source_ref` on
+  // a note makes an import idempotent. `memory_cursors.off_record` keeps one thread out of memory.
+  migrate(db, 'memory-1', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_pages (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope       TEXT NOT NULL,
+      slug        TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      body        TEXT NOT NULL DEFAULT '',
+      pinned      INTEGER NOT NULL DEFAULT 0,
+      status      TEXT NOT NULL DEFAULT 'active',
+      created_at  TEXT NOT NULL,
+      updated_at  TEXT NOT NULL,
+      updated_by  TEXT NOT NULL,
+      verified_at TEXT,
+      read_count  INTEGER NOT NULL DEFAULT 0,
+      last_read_at TEXT,
+      sha         TEXT NOT NULL,
+      UNIQUE (scope, slug)
+    );
+    CREATE TABLE IF NOT EXISTS memory_versions (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      page_id     INTEGER NOT NULL,
+      body        TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status      TEXT NOT NULL,
+      op          TEXT NOT NULL,
+      actor       TEXT NOT NULL,
+      dream_id    TEXT,
+      at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_versions_page ON memory_versions(page_id, id);
+    CREATE TRIGGER IF NOT EXISTS memory_versions_no_update BEFORE UPDATE ON memory_versions
+      BEGIN SELECT RAISE(ABORT, 'memory versions are never changed'); END;
+    CREATE TABLE IF NOT EXISTS memory_notes (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope       TEXT NOT NULL,
+      text        TEXT NOT NULL,
+      about_slug  TEXT,
+      origin      TEXT NOT NULL,
+      terminal_id TEXT,
+      seq_from    INTEGER,
+      seq_to      INTEGER,
+      harness     TEXT,
+      asked_by_user INTEGER NOT NULL DEFAULT 0,
+      external_context INTEGER NOT NULL DEFAULT 0,
+      source_ref  TEXT,
+      created_at  TEXT NOT NULL,
+      dream_id    TEXT,
+      status      TEXT NOT NULL DEFAULT 'new'
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_notes_scope ON memory_notes(scope, status, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_notes_source ON memory_notes(scope, source_ref) WHERE source_ref IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS memory_cursors (
+      terminal_id TEXT PRIMARY KEY,
+      last_seq    INTEGER NOT NULL DEFAULT 0,
+      last_at     TEXT,
+      analyzed_at TEXT,
+      off_record  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TRIGGER IF NOT EXISTS memory_cursors_thread_deleted AFTER DELETE ON terminals
+    BEGIN
+      DELETE FROM memory_cursors WHERE terminal_id = OLD.id;
+    END;
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(slug, text, scope UNINDEXED, kind UNINDEXED);
+    CREATE TRIGGER IF NOT EXISTS memory_pages_fts_insert AFTER INSERT ON memory_pages WHEN new.status = 'active'
+      BEGIN INSERT INTO memory_fts(rowid, slug, text, scope, kind) VALUES (new.id, new.slug, new.description || char(10) || new.body, new.scope, 'page'); END;
+    CREATE TRIGGER IF NOT EXISTS memory_pages_fts_update AFTER UPDATE OF scope, slug, description, body, status ON memory_pages
+      BEGIN
+        DELETE FROM memory_fts WHERE rowid = old.id;
+        INSERT INTO memory_fts(rowid, slug, text, scope, kind) SELECT new.id, new.slug, new.description || char(10) || new.body, new.scope, 'page' WHERE new.status = 'active';
+      END;
+    CREATE TRIGGER IF NOT EXISTS memory_pages_fts_delete AFTER DELETE ON memory_pages
+      BEGIN DELETE FROM memory_fts WHERE rowid = old.id; END;
+    CREATE TRIGGER IF NOT EXISTS memory_notes_fts_insert AFTER INSERT ON memory_notes WHEN new.status != 'deleted'
+      BEGIN INSERT INTO memory_fts(rowid, slug, text, scope, kind) VALUES (-new.id, COALESCE(new.about_slug, ''), new.text, new.scope, 'note'); END;
+    CREATE TRIGGER IF NOT EXISTS memory_notes_fts_update AFTER UPDATE OF scope, text, about_slug, status ON memory_notes
+      BEGIN
+        DELETE FROM memory_fts WHERE rowid = -old.id;
+        INSERT INTO memory_fts(rowid, slug, text, scope, kind) SELECT -new.id, COALESCE(new.about_slug, ''), new.text, new.scope, 'note' WHERE new.status != 'deleted';
+      END;
+    CREATE TRIGGER IF NOT EXISTS memory_notes_fts_delete AFTER DELETE ON memory_notes
+      BEGIN DELETE FROM memory_fts WHERE rowid = -old.id; END;
+  `));
+  // Memory: a cursor per thread says how far its source was read into the event log (memory/event-log.ts):
+  // a byte offset in its harness file (`source` names the file), or the journal seq (`last_seq`) for a
+  // harness that has no file. (Before decision 9 this step also made `memory_turns`; memory-4 drops it.)
+  migrate(db, 'memory-2-turns', () => {
+    const cols = new Set((db.prepare('PRAGMA table_info(memory_cursors)').all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has('source')) db.exec('ALTER TABLE memory_cursors ADD COLUMN source TEXT');
+    if (!cols.has('file_offset')) db.exec('ALTER TABLE memory_cursors ADD COLUMN file_offset INTEGER NOT NULL DEFAULT 0');
+  });
+  // Memory providers (spec 2026-11-17-memory-design.md, 4.8): a MIRROR of each harness's own memory
+  // files, for search and for the screen. The harness file is the truth; the mirror has no history and
+  // is rebuilt from the files at each sync. Its rows join memory_fts with rowid = MIRROR_ROWID_BASE + id
+  // (pages use +id, notes -id), kind 'entry', so one index searches every provider.
+  migrate(db, 'memory-3-mirror', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_mirror (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider    TEXT NOT NULL,
+      scope       TEXT NOT NULL,
+      rel         TEXT NOT NULL,
+      path        TEXT,
+      sha         TEXT NOT NULL,
+      mtime       INTEGER NOT NULL DEFAULT 0,
+      title       TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      text        TEXT NOT NULL,
+      writable    INTEGER NOT NULL DEFAULT 0,
+      synced_at   TEXT NOT NULL,
+      UNIQUE (provider, scope, rel)
+    );
+    CREATE TRIGGER IF NOT EXISTS memory_mirror_fts_insert AFTER INSERT ON memory_mirror
+      BEGIN INSERT INTO memory_fts(rowid, slug, text, scope, kind) VALUES (1099511627776 + new.id, new.title, new.description || char(10) || new.text, new.scope, 'entry'); END;
+    CREATE TRIGGER IF NOT EXISTS memory_mirror_fts_update AFTER UPDATE OF title, description, text, scope ON memory_mirror
+      BEGIN
+        DELETE FROM memory_fts WHERE rowid = 1099511627776 + old.id;
+        INSERT INTO memory_fts(rowid, slug, text, scope, kind) VALUES (1099511627776 + new.id, new.title, new.description || char(10) || new.text, new.scope, 'entry');
+      END;
+    CREATE TRIGGER IF NOT EXISTS memory_mirror_fts_delete AFTER DELETE ON memory_mirror
+      BEGIN DELETE FROM memory_fts WHERE rowid = 1099511627776 + old.id; END;
+  `));
+  // Memory decision 9 (2026-12-02): the words of each thread move to the event log, one SQLite file for
+  // each project (memory/event-log.ts), with tool calls and results. The old index and its trigger go
+  // (deleting a thread no longer deletes what it said), and every cursor starts again so the start
+  // catch-up fills the new files. Off-the-record marks stay. A note can cite log events.
+  migrate(db, 'memory-4-event-log', () => {
+    db.exec(`
+      DROP TRIGGER IF EXISTS memory_turns_thread_deleted;
+      DROP TRIGGER IF EXISTS memory_turns_fts_insert;
+      DROP TRIGGER IF EXISTS memory_turns_fts_delete;
+      DROP TABLE IF EXISTS memory_turns_fts;
+      DROP TABLE IF EXISTS memory_turns;
+      UPDATE memory_cursors SET last_seq = 0, last_at = NULL, source = NULL, file_offset = 0;
+    `);
+    const cols = new Set((db.prepare('PRAGMA table_info(memory_notes)').all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has('cites')) db.exec('ALTER TABLE memory_notes ADD COLUMN cites TEXT');
+  });
 }

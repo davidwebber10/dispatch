@@ -50,6 +50,8 @@ export interface AttachOptions {
 interface OpenBlock {
   parent: string;
   index: number;
+  /** A number of its own (per recorder): the block's key on a share's live frame. */
+  serial: number;
   type: 'text' | 'thinking' | 'tool_use';
   text: string;
   toolId?: string;
@@ -63,6 +65,20 @@ interface OpenBlock {
  * `open`: the message started and neither its `message_stop` nor the turn end came.
  */
 interface StreamState { messageId?: string; wholes: number; open: boolean }
+
+/**
+ * An open block of the main agent as a share shows it while it streams (share/live.ts): the text so far,
+ * and for a tool its name and call id. `key` is new for each block.
+ */
+export interface LiveSourceBlock { key: string; kind: 'text' | 'thinking' | 'tool'; text: string; name?: string; id?: string }
+
+/**
+ * The thread's state that a share viewer draws and no journal item holds (one renderer, 2026-12-02): a running
+ * compaction, a model call the agent retries now, a standing sign-in notice. Booleans and numbers only.
+ */
+export interface ThreadViewState { compacting: boolean; retry: { attempt: number; max: number; status?: number } | null; signedOut: boolean }
+
+const EMPTY_VIEW_STATE: ThreadViewState = { compacting: false, retry: null, signedOut: false };
 
 /** The ring's hook. EventRing has it; a test can pass any object with the field. */
 export interface CommitSource { onCommit?: (event: unknown) => void }
@@ -113,6 +129,9 @@ function fingerprint(event: unknown): string {
 /** The recorder of one live session. */
 export class ThreadRecorder {
   private blocks = new Map<string, OpenBlock>();
+  private serial = 0;
+  /** Called after each event that can change the open blocks (JournalRecorder.onLive). */
+  onChange: (() => void) | null = null;
   private streams = new Map<string, StreamState>();
   private replaying = false;
   /** True while a replayed history is taken into the journal: the journal has no import mark for the session. */
@@ -131,6 +150,10 @@ export class ThreadRecorder {
   private usage: Frame | null = null;
   private auth: unknown = null;
   private compacting: unknown = null;
+  /** A model call the main agent retries now (`system/api_retry`), until the call goes through or the turn ends. */
+  private retry: ThreadViewState['retry'] = null;
+  /** Called after an event that changed viewState() (JournalRecorder.onState). */
+  onStateChange: (() => void) | null = null;
 
   /** Live events held until the replayed history is in (see loadEnded). */
   private held: unknown[] = [];
@@ -147,10 +170,44 @@ export class ThreadRecorder {
 
   /** The ring's `onCommit`. Never throws. */
   commit(event: unknown): void {
+    // Only an event that can change the view state is compared (not each stream delta while no retry runs).
+    const type = isFrame(event) ? event.type : undefined;
+    const watch = this.onStateChange && (type === 'system' || type === 'result' || (this.retry !== null && (type === 'stream_event' || type === 'assistant')));
+    const before = watch ? this.viewStateKey() : '';
     try { this.fold(event); } catch (err) {
       if (this.importing) this.importBroken = true;
       this.warn(err);
     }
+    if (this.onChange && isFrame(event) && (event.type === 'stream_event' || event.type === 'assistant' || event.type === 'result')) this.changed();
+    if (watch && this.viewStateKey() !== before) {
+      try { this.onStateChange?.(); } catch (err) { this.warn(err); }
+    }
+  }
+
+  private changed(): void {
+    try { this.onChange?.(); } catch (err) { this.warn(err); }
+  }
+
+  /** The main agent's blocks that stream now, in the order they started (a helper agent's are not here). */
+  liveBlocks(): LiveSourceBlock[] {
+    const out: LiveSourceBlock[] = [];
+    for (const b of this.blocks.values()) {
+      if (b.parent) continue;
+      const key = `b${b.serial}`;
+      if (b.type === 'tool_use') out.push({ key, kind: 'tool', text: b.text, name: b.toolName ?? 'tool', id: b.toolId ?? '' });
+      else out.push({ key, kind: b.type === 'thinking' ? 'thinking' : 'text', text: b.text });
+    }
+    return out;
+  }
+
+  /** The state a share viewer draws (see ThreadViewState). */
+  viewState(): ThreadViewState {
+    return { compacting: this.compacting !== null, retry: this.retry ? { ...this.retry } : null, signedOut: this.auth !== null };
+  }
+
+  private viewStateKey(): string {
+    const r = this.retry;
+    return `${this.compacting !== null}|${this.auth !== null}|${r ? `${r.attempt}/${r.max}/${r.status ?? ''}` : ''}`;
   }
 
   /**
@@ -246,7 +303,9 @@ export class ThreadRecorder {
    * call (the next attach) finds nothing open and writes nothing.
    */
   close(): void {
+    const had = this.blocks.size > 0;
     try { this.flush(); } catch (err) { this.warn(err); }
+    if (had) this.changed();
   }
 
   /**
@@ -378,6 +437,7 @@ export class ThreadRecorder {
     const content = e.message?.content;
     if (!Array.isArray(content)) return;
     const parent = typeof e.parent_tool_use_id === 'string' ? e.parent_tool_use_id : '';
+    if (!parent) this.retry = null; // the main agent's call went through
     if (!parent && isFrame(e.message.usage)) {
       this.usage = {
         type: 'assistant',
@@ -410,6 +470,7 @@ export class ThreadRecorder {
     const se = e.event;
     if (!isFrame(se)) return;
     const parent = typeof e.parent_tool_use_id === 'string' ? e.parent_tool_use_id : '';
+    if (!parent) this.retry = null; // the main agent's call went through
     if (se.type === 'message_start') {
       this.flush(parent); // what the last message of this stream left open
       const messageId = se.message?.id;
@@ -429,8 +490,9 @@ export class ThreadRecorder {
       // blocks of that message are left to their whole frames.
       if (this.wholeFrames && !this.streams.get(parent)?.messageId) return;
       const cb = isFrame(se.content_block) ? se.content_block : {};
-      if (cb.type === 'text' || cb.type === 'thinking') this.blocks.set(key, { parent, index, type: cb.type, text: '' });
-      else if (cb.type === 'tool_use') this.blocks.set(key, { parent, index, type: 'tool_use', text: '', toolId: String(cb.id ?? ''), toolName: String(cb.name ?? 'tool') });
+      const serial = ++this.serial;
+      if (cb.type === 'text' || cb.type === 'thinking') this.blocks.set(key, { parent, index, serial, type: cb.type, text: '' });
+      else if (cb.type === 'tool_use') this.blocks.set(key, { parent, index, serial, type: 'tool_use', text: '', toolId: String(cb.id ?? ''), toolName: String(cb.name ?? 'tool') });
       return;
     }
     const block = this.blocks.get(key);
@@ -464,6 +526,7 @@ export class ThreadRecorder {
     this.flush(); // a turn end closes every block; their rows come before the footer
     for (const stream of this.streams.values()) stream.open = false; // and every message
     this.compacting = null;
+    this.retry = null; // the turn is over: it recovered, or gave up with this result
     if (e.subtype === 'backfill') return; // the settle that the daemon adds; no client renders it
     if (e.is_error !== true) this.auth = null; // a turn that worked proves the login works
     this.write('result', undefined, e, e);
@@ -472,11 +535,25 @@ export class ThreadRecorder {
   private system(e: Frame): void {
     if (e.subtype === 'auth_required') { this.auth = e; return; }
     if (e.subtype === 'status') { this.compacting = e.status === 'compacting' ? e : null; return; }
+    if (e.subtype === 'api_retry') {
+      if (typeof e.parent_tool_use_id === 'string' && e.parent_tool_use_id) return; // a helper agent's call
+      const whole = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? Math.min(v, 1000) : 0);
+      const status = typeof e.error_status === 'number' && Number.isInteger(e.error_status) && e.error_status >= 100 && e.error_status <= 599 ? e.error_status : undefined;
+      this.retry = { attempt: whole(e.attempt), max: whole(e.max_retries), ...(status !== undefined ? { status } : {}) };
+      return;
+    }
     // A daemon warning in the thread (an MCP server or tool the workspace did not give, a refused
     // action) is kept: after a reload or a restart the person still sees it.
     // A subagent's state change (subagents-v1) is kept: the agent list of a thread is read from it after a restart.
     if ((e.subtype === 'model' && e.switched === true) || e.subtype === 'settings_refused' || e.subtype === 'spawn_error'
-      || (e.subtype === 'dispatch_notice' && e.level === 'warning') || e.subtype === 'subagent') {
+      || (e.subtype === 'dispatch_notice' && e.level === 'warning') || e.subtype === 'subagent'
+      // An MCP server that did not start (thread.mcp.failed): a client that loads the thread later still sees it.
+      || e.subtype === 'mcp_failed'
+      // The daemon's own answer to a question, or refusal of a gated tool, in an automation run
+      // (sessions/thread-origin.ts): kept for the record, and the host reads the refusals from here.
+      || e.subtype === 'automation_answer' || e.subtype === 'automation_refused'
+      // 4.18.0: a line of a voice talk with this thread (voice/targets/thread.ts record()).
+      || e.subtype === 'voice') {
       this.write('notice', undefined, e, e);
     }
   }
@@ -523,6 +600,8 @@ export class ThreadRecorder {
 export class JournalRecorder implements JournalReplaySource {
   private threads = new Map<string, ThreadRecorder>();
   private readonly source: JournalReplaySource;
+  private readonly liveListeners = new Set<(terminalId: string) => void>();
+  private readonly stateListeners = new Set<(terminalId: string) => void>();
 
   constructor(readonly journal: MessageJournal) {
     this.source = createJournalReplay(journal, this);
@@ -539,9 +618,14 @@ export class JournalRecorder implements JournalReplaySource {
    * closed first (what it streamed and never finished is written).
    */
   attach(terminalId: string, ring: CommitSource, opts: AttachOptions): ThreadRecorder {
-    this.threads.get(terminalId)?.close();
+    const prev = this.threads.get(terminalId);
+    prev?.close();
     const thread = new ThreadRecorder(this.journal, terminalId, opts.wholeFrames, opts.replaySession || undefined);
+    thread.onChange = () => { for (const l of this.liveListeners) l(terminalId); };
+    thread.onStateChange = () => this.stateChanged(terminalId);
     this.threads.set(terminalId, thread);
+    // The new session starts with no compaction, retry or sign-in notice: a viewer that drew the old one's hears it.
+    if (prev) { const was = prev.viewState(); if (was.compacting || was.retry || was.signedOut) this.stateChanged(terminalId); }
     if (opts.seeds?.length) thread.importSeeds(opts.seeds);
     ring.onCommit = (event) => thread.commit(event);
     return thread;
@@ -551,5 +635,27 @@ export class JournalRecorder implements JournalReplaySource {
   forget(terminalId: string): void { this.threads.delete(terminalId); }
 
   openEvents(terminalId: string): unknown[] { return this.threads.get(terminalId)?.openEvents() ?? []; }
+
+  /** The main agent's blocks that stream now (a share's live text). */
+  liveBlocks(terminalId: string): LiveSourceBlock[] { return this.threads.get(terminalId)?.liveBlocks() ?? []; }
+
+  /** Tell `listener` after each event that can change a thread's open blocks. Returns the unsubscribe. */
+  onLive(listener: (terminalId: string) => void): () => void {
+    this.liveListeners.add(listener);
+    return () => { this.liveListeners.delete(listener); };
+  }
   stateEvents(terminalId: string): unknown[] { return this.threads.get(terminalId)?.stateEvents() ?? []; }
+
+  /** The state a share viewer draws (compaction, API retry, sign-in); empty for a thread with no live session. */
+  viewState(terminalId: string): ThreadViewState { return this.threads.get(terminalId)?.viewState() ?? { ...EMPTY_VIEW_STATE }; }
+
+  /** Tell `listener` when a thread's viewState() changed. Returns the unsubscribe. */
+  onState(listener: (terminalId: string) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => { this.stateListeners.delete(listener); };
+  }
+
+  private stateChanged(terminalId: string): void {
+    for (const l of this.stateListeners) { try { l(terminalId); } catch (err) { console.warn('[journal] a state listener failed:', err instanceof Error ? err.message : err); } }
+  }
 }

@@ -46,14 +46,20 @@ const REQUIRED_FIELDS: Record<KnownServerEventType, Record<string, FieldKind>> =
   'update:failed': {},
   'analytics-dirty': {},
   'ledger:changed': { sessionId: 'string' },
+  'memory:changed': { scope: 'string' },
   'usage-limits': { warnPercent: 'number', providers: 'array', paused: 'array' },
   'endless:message': { message: 'object' },
   'endless:delta': { kind: 'string', text: 'string' },
   'endless:settings': {},
   'endless:turn': { status: 'string' },
+  'endless:signed-out': { entries: 'array' },
+  'share:changed': { terminalId: 'string', mode: 'string' },
   'plugin:changed': { id: 'string' },
   'plugin:data': { id: 'string', key: 'string' },
   'plugin:updates': { updates: 'array' },
+  'voice:state': { id: 'string', state: 'string' },
+  'voice:send': { sessionId: 'string', item: 'object' },
+  'voice:target': { id: 'string' },
 };
 
 function isKind(v: unknown, kind: FieldKind): boolean {

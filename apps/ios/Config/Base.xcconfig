@@ -1,0 +1,21 @@
+// Shared build settings. A person's values go only in Local.xcconfig (ignored by git).
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+TARGETED_DEVICE_FAMILY = 1
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.dispatch
+CODE_SIGN_STYLE = Automatic
+// MARK: Notifications
+// The APNs environment of the entitlement and of the Info key DispatchAPSEnvironment: development is the sandbox.
+// The app tells the Mac the environment of its signature (embedded.mobileprovision; none: production), not this
+// value: the Info key is only the last fallback (PushModel.runningEnvironment).
+APS_ENVIRONMENT = development
+// The push switch. YES (the default) needs a paid Apple Developer Program team: Apple signs the aps-environment
+// entitlement only for such a team. A free (Personal) team sets DISPATCH_PUSH = NO in Local.xcconfig
+// (scripts/setup.sh asks): the app is signed with App/Dispatch-NoPush.entitlements and has no notifications.
+DISPATCH_PUSH = YES
+DISPATCH_ENTITLEMENTS_YES = App/Dispatch.entitlements
+DISPATCH_ENTITLEMENTS_NO = App/Dispatch-NoPush.entitlements
+
+#include? "Local.xcconfig"

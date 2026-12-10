@@ -1,0 +1,106 @@
+{
+  "TCP": {
+    "10000": {
+      "HTTPS": true
+    },
+    "443": {
+      "HTTPS": true
+    },
+    "80": {
+      "HTTP": true
+    },
+    "8443": {
+      "HTTPS": true
+    },
+    "8444": {
+      "HTTPS": true
+    },
+    "8445": {
+      "HTTPS": true
+    },
+    "8446": {
+      "HTTPS": true
+    },
+    "8447": {
+      "HTTPS": true
+    },
+    "9443": {
+      "HTTPS": true
+    },
+    "9444": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "mini.tail1a2b.ts.net:10000": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:8510"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:3456"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:80": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://localhost:5173"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:8443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:3456"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:8444": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:5290"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:8445": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:4180"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:8446": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:4174"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:8447": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:4220"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:9443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:8899"
+        }
+      }
+    },
+    "mini.tail1a2b.ts.net:9444": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:8898"
+        }
+      }
+    }
+  }
+}

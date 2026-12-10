@@ -39,7 +39,9 @@ const NO_REVIEW = 'Change review is not available in your workspace.';
 const NO_FOLDERS = 'In your workspace a project is made from its name. Its folder is chosen for you.';
 const NO_DEVICES = 'Sign-in for other devices is not part of your workspace.';
 const NO_ANALYTICS = 'Analytics are not available in your workspace.';
+const NO_SHARING = 'Sharing a thread with another person is not available in your workspace.';
 const NO_SECRET_DROP = 'A secret that a thread handed you is not shown in your workspace.';
+const NO_MEMORY = 'Memory is not available in your workspace yet.';
 
 const body = (req: Request): Record<string, unknown> =>
   (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}) as Record<string, unknown>;
@@ -109,6 +111,7 @@ const secrets = refuse('secrets', NO_SECRETS);
 const managed = refuse('settings', MANAGED);
 const analytics = refuse('analytics', NO_ANALYTICS);
 const review = refuse('review.diff', NO_REVIEW);
+const memory = refuse('memory', NO_MEMORY);
 
 export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   // ── identity, launch, access ────────────────────────────────────────────────────────────────────
@@ -116,6 +119,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/host-context': allow(),
   'GET /api/bootstrap': allow(),
   'POST /api/access/login': allow(), // the sign-in page of a local install
+  'POST /api/access/prove': allow(), // the iPhone app's address check (no credential; it gives a key nothing more)
   'GET /api/access/no-credential-stats': devices,
   'POST /api/access/pair-code': devices,
   'GET /api/access/devices': devices,
@@ -123,6 +127,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/access/devices/:id': devices,
   'POST /api/access/devices/end-legacy': devices,
   'GET /api/access/addresses': devices,
+  'GET /api/access/tailscale': devices,
+  'PUT /api/access/tailscale': devices,
 
   // ── company tools (os/tools-proxy.ts) and approvals (os/approvals-routes.ts) ───────────────────
   'POST /api/os/mcp/:system': allow(THREAD),
@@ -183,6 +189,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`GET ${T}/agents/:agentId/journal`]: allow(),
   [`POST ${T}/agents/:agentId/stop`]: allow(),
   [`POST ${T}/agents/stop-all`]: allow(),
+  // A person's message for a subagent goes to the thread's main agent: the verdict of a message to the thread.
+  [`POST ${T}/agents/:agentId/message`]: onChat(),
   [`POST ${T}/message`]: onChat(),
   [`GET ${T}/permission`]: allow(),
   [`POST ${T}/permission`]: onChat(),
@@ -191,6 +199,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/stop`]: allow(),
   [`POST ${T}/compact`]: onChat(),
   [`POST ${T}/report-status`]: allow(THREAD),
+  [`POST ${T}/notify`]: allow(THREAD),
   [`POST ${T}/board`]: allow(),
   [`POST ${T}/transport`]: check('thread.transport.cli', both(chatTransportOnly, drivable)),
   [`POST ${T}/model`]: onChat(),
@@ -201,6 +210,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/relaunch`]: onChat(),
   [`POST ${T}/reset-status`]: allow(),
   [`POST ${T}/branch`]: refuse('thread.branch'),
+  [`POST ${T}/handoff`]: refuse('thread.handoff'), // starts a thread on another harness, as Branch does
   [`POST ${T}/restore`]: onChat(),
   [`POST ${T}/send-file-reference`]: onChat(),
   [`PATCH ${T}/auto-archive`]: allow(),
@@ -208,6 +218,23 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${T}/move`]: allow(),
   'PUT /api/terminals/:id/secrets-env': secrets,
   'POST /api/events/:provider/:terminalId': allow(THREAD), // a thread's own hook events
+
+  // ── share a thread live (spec 2026-12-01): a developer feature that opens a thread to another person ──
+  'GET /api/settings/share-server': refuse('share.settings', NO_SHARING),
+  'PUT /api/settings/share-server': refuse('share.settings', NO_SHARING),
+  'POST /api/settings/share-server/test': refuse('share.settings', NO_SHARING),
+  'GET /api/shares': refuse('share.list', NO_SHARING),
+  'POST /api/shares/:id/prompts/:pid/approve': refuse('share.prompt', NO_SHARING),
+  'POST /api/shares/:id/prompts/:pid/decline': refuse('share.prompt', NO_SHARING),
+  'GET /api/shares/:id/prompts/:pid/image': refuse('share.prompt', NO_SHARING),
+  [`GET ${T}/share`]: refuse('share.read', NO_SHARING),
+  [`POST ${T}/share`]: refuse('share.create', NO_SHARING),
+  [`PATCH ${T}/share/:mode`]: refuse('share.update', NO_SHARING),
+  [`DELETE ${T}/share/:mode`]: refuse('share.stop', NO_SHARING),
+  [`POST ${T}/share/stop-turn`]: refuse('share.stop-turn', NO_SHARING),
+  // Share tabs (2026-12-02): what a link can show next to the transcript, and a plugin tab's cards.
+  [`GET ${T}/share/tabs`]: refuse('share.tabs', NO_SHARING),
+  'PUT /api/plugins/:id/share/:tab/:terminalId': refuse('share.publish-tab', NO_SHARING),
 
   // ── the decision ledger (Control Plane: hidden) ─────────────────────────────────────────────────
   [`GET ${L}/card`]: allow(),
@@ -332,10 +359,15 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'PUT /api/settings/harnesses/overseer-workers': managed,
   'GET /api/settings/telemetry': allow(),
   'PUT /api/settings/telemetry': managed,
+  'GET /api/settings/inbox': allow(),
+  'PUT /api/settings/inbox': managed,
   'GET /api/settings/dictation': allow(),
   'PUT /api/settings/dictation': managed,
   'GET /api/settings/coordinator': allow(),
   'PUT /api/settings/coordinator': managed,
+  // A view choice (tool calls shown or hidden), not a setting of the workspace.
+  'GET /api/settings/tool-calls': allow(),
+  'PUT /api/settings/tool-calls': allow(),
   'GET /api/settings/usage-limits': allow(),
   'PUT /api/settings/usage-limits': managed,
   'POST /api/transcribe': allow(), // voice input in the composer
@@ -345,12 +377,22 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/setup/tailscale': managed,
   'POST /api/setup/complete': allow(),
   'POST /api/setup/install/:provider': refuse('setup.install'), // runs an installer on the machine
+  'GET /api/setup/install/:provider': refuse('setup.install'),
+  'GET /api/setup/signin/:provider': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/setup/signin/:provider': refuse('setup.signin'),
+  'POST /api/setup/signin/:provider/code': refuse('setup.signin'),
+  'DELETE /api/setup/signin/:provider': refuse('setup.signin'),
   'GET /api/integrations': allow(), // every header and env value is masked
   'POST /api/integrations': refuse('integration.create', NO_INTEGRATIONS),
   'PATCH /api/integrations/:id': refuse('integration.update', NO_INTEGRATIONS),
   'DELETE /api/integrations/:id': refuse('integration.delete', NO_INTEGRATIONS),
   'GET /api/integrations/export': refuse('integration.export', NO_INTEGRATIONS),
   'POST /api/integrations/import': refuse('integration.import', NO_INTEGRATIONS),
+  'POST /api/integrations/:id/sign-in': refuse('integration.update', NO_INTEGRATIONS),
+  // A business thread gets no integration of the person's own (os/hosted-mcp-policy.ts), so no thread calls these there.
+  'POST /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'GET /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
+  'DELETE /api/integrations/mcp/:name': refuse('integration.use', NO_INTEGRATIONS),
   'GET /api/tools': allow(),
   'PUT /api/appearance/icons': allow(),
 
@@ -366,6 +408,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   [`POST ${F}/inbox`]: allow(),
   [`POST ${F}/mkdir`]: allow(),
   [`POST ${F}/rename`]: allow(),
+  [`POST ${F}/copy`]: allow(),
   [`DELETE ${F}`]: allow(),
   [`GET ${S}/git`]: allow(),
   [`GET ${S}/git/status`]: allow(),
@@ -404,10 +447,17 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/accounts/:provider/:id/threads': allow(),
   'POST /api/accounts/claude/login': allow(),
   'POST /api/accounts/claude/:id/check': allow(),
-  'POST /api/accounts/codex': allow(),
+  // A new Codex or Grok account folder (was POST /api/accounts/codex). Not Antigravity (review A11b): its
+  // sign-in routes are refused below, so an account added here could never sign in.
+  'POST /api/accounts/:provider': check('accounts.agy', (req) => (String(req.params.provider ?? '') === 'agy' ? { message: NOT_AVAILABLE } : null)),
   'POST /api/accounts/codex/:id/login': allow(),
   'GET /api/accounts/codex/:id/login': allow(),
   'DELETE /api/accounts/codex/:id/login': allow(),
+  // An Antigravity account's in-app sign-in (plan 2026-12-08): the same verdict as the Setup screen's.
+  'POST /api/accounts/agy/:id/login': refuse('setup.signin'), // the answer holds a sign-in link
+  'POST /api/accounts/agy/:id/login/code': refuse('setup.signin'),
+  'GET /api/accounts/agy/:id/login': refuse('setup.signin'),
+  'DELETE /api/accounts/agy/:id/login': refuse('setup.signin'),
   'PUT /api/accounts/:provider/default': allow(),
   'DELETE /api/accounts/:provider/:id': allow(),
 
@@ -418,6 +468,13 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/push/subscriptions/:deviceId': allow(),
   'POST /api/push/unsubscribe': allow(),
   'POST /api/push/presence': allow(),
+  // The APNs key of the iPhone app (D12): a hosted box has no device store, so no iPhone signs in to it.
+  'GET /api/push/apns': devices,
+  'PUT /api/push/apns': devices,
+  'DELETE /api/push/apns': devices,
+  'POST /api/push/apns/devices': devices,
+  'DELETE /api/push/apns/devices': devices,
+  'POST /api/push/apns/test': devices,
   'GET /api/update/progress': allow(),
   'POST /api/update/check': allow(),
   'POST /api/update/apply': allow(), // hosted: asks the platform to move the workspace to the new image
@@ -430,6 +487,10 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/analytics/top': analytics,
   'GET /api/analytics/records': analytics,
   'GET /api/analytics/control-plane': analytics,
+  'GET /api/analytics/overview': analytics,
+  'GET /api/analytics/usage': analytics,
+  'GET /api/analytics/threads': analytics,
+  'GET /api/analytics/threads/:terminalId': analytics,
   'GET /api/analytics/tracking': analytics,
 
   // ── Chat ("Endless"): its turns run a harness with every tool allowed, so it stays off ──────────
@@ -438,6 +499,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'POST /api/endless/stop': allow(),
   'POST /api/endless/send': chat,
   'POST /api/endless/retry': chat,
+  'POST /api/endless/signed-out/signed-in': chat,
+  'POST /api/endless/signed-out/dismiss': chat,
   'GET /api/endless/search': chat,
   'GET /api/endless/view': chat,
   'GET /api/endless/projects': chat,
@@ -445,6 +508,7 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/endless/docs': chat,
   'GET /api/endless/docs/counts': chat,
   'GET /api/endless/threads': chat,
+  'GET /api/endless/thread': chat,
   'GET /api/endless/project': chat,
   'POST /api/endless/arm': chat,
   'POST /api/endless/disarm': chat,
@@ -456,6 +520,50 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/endless/settings': allow(),
   'PUT /api/endless/settings': chat,
   'GET /api/endless/media/:name': chat,
+
+  // ── Chat voice mode: it talks to Chat, and Chat is not in a business workspace ──
+  'GET /api/voice/status': chat,
+  'PUT /api/voice/settings': chat,
+  'POST /api/voice/session': chat,
+  'POST /api/voice/session/:id/ping': chat,
+  'POST /api/voice/session/:id/interrupt': chat,
+  'POST /api/voice/session/:id/target': chat,
+  'GET /api/voice/voices': chat,
+  'POST /api/voice/preview': chat,
+  'POST /api/voice/session/:id/end': chat,
+  // ── Memory (spec 2026-11-17-memory-design.md): off for a business person until the host turns it on
+  //    (phase 4 gives the host the switch and the review setting). Threads get no block and no tools there.
+  'GET /api/memory/scopes': memory,
+  'GET /api/memory/pages': memory,
+  'GET /api/memory/pages/:id': memory,
+  'POST /api/memory/pages': memory,
+  'PUT /api/memory/pages/:id': memory,
+  'DELETE /api/memory/pages/:id': memory,
+  'GET /api/memory/pages/:id/versions': memory,
+  'POST /api/memory/pages/:id/restore': memory,
+  'GET /api/memory/read': memory,
+  'GET /api/memory/notes': memory,
+  'POST /api/memory/notes': memory,
+  'DELETE /api/memory/notes/:id': memory,
+  'GET /api/memory/search': memory,
+  'GET /api/memory/block': memory,
+  'GET /api/memory/settings': memory,
+  'PUT /api/memory/settings': memory,
+  'GET /api/memory/threads/:terminalId': memory,
+  'PUT /api/memory/threads/:terminalId': memory,
+  'GET /api/memory/providers': memory,
+  'PUT /api/memory/providers/:id': memory,
+  'POST /api/memory/providers/:id/entries': memory,
+  'GET /api/memory/entries': memory,
+  'GET /api/memory/entries/:id': memory,
+  'PUT /api/memory/entries/:id': memory,
+  'DELETE /api/memory/entries/:id': memory,
+  'GET /api/memory/log/projects': memory,
+  'GET /api/memory/log/threads': memory,
+  'GET /api/memory/log/describe': memory,
+  'GET /api/memory/log/read': memory,
+  'POST /api/memory/log/sql': memory,
+  'DELETE /api/memory/log': memory,
 
   // ── the page itself ─────────────────────────────────────────────────────────────────────────────
   'GET /plugins/:id/*': allow(),

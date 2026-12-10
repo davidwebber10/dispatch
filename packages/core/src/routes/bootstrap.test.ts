@@ -98,6 +98,7 @@ describe('GET /api/bootstrap on the full app (W2-H)', () => {
     expect(boot.body.sharedSettings).toEqual({
       dictation: (await request(await on(app)).get('/api/settings/dictation')).body,
       coordinator: (await request(await on(app)).get('/api/settings/coordinator')).body,
+      toolCalls: (await request(await on(app)).get('/api/settings/tool-calls')).body,
     });
     expect(boot.body.stalls).toEqual([{ terminalId: 'tA1', stalledSince: 1_700_000_000_000 }]);
     expect(boot.body.usageSummary).toEqual(SUMMARY);
@@ -256,7 +257,7 @@ describe('GET /api/bootstrap applies the rule of each route to the caller (W2-H)
     expect(res.body.update).toBeNull();          // the route threw
     expect(res.body.usageSummary).toBeNull();    // no such route
     expect(res.body.plugins).toEqual({ plugins: [{ id: 'p1' }] }); // a plugin list that is not no-store is a part
-    expect(res.body.sharedSettings).toEqual({ dictation: null, coordinator: null });
+    expect(res.body.sharedSettings).toEqual({ dictation: null, coordinator: null, toolCalls: null });
     expect(res.body.schedules).toEqual([{ id: 's1' }]); // an async route is awaited
   });
 

@@ -5,7 +5,10 @@ import path from 'path';
 import type Database from 'better-sqlite3';
 import { createDatabase } from '../db/connection.js';
 import * as pushDb from '../db/push.js';
-import { PushService, vapidSubject } from './service.js';
+import { PushService, replyAsPlainText, vapidSubject } from './service.js';
+import * as apnsDb from '../db/apns-devices.js';
+import { generateKeyPairSync } from 'node:crypto';
+import type { ApnsKey, ApnsMessage, ApnsResult, ApnsSend } from './apns.js';
 
 let dir: string;
 let db: Database.Database;
@@ -177,5 +180,347 @@ describe('PushService.notifyAccount (#127)', () => {
     release();
     await run;
     expect(got).toEqual(['phone']);
+  });
+});
+
+// ── 4.22.0 plan, task 4: one fan-out to Web Push and to APNs ─────────────────────────────────────
+describe('PushService fan-out to Web Push and APNs', () => {
+  const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const PEM = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  const GOOD: ApnsKey = { keyId: 'ABC1234DEF', teamId: 'TEAM123456', bundleId: 'com.example.dispatch', key: PEM };
+  const TOKEN = 'a1'.repeat(32), TOKEN2 = 'b2'.repeat(32);
+
+  let webSent: string[];
+  let apnsSent: ApnsMessage[];
+  let answers: Record<string, ApnsResult>;
+  let key: ApnsKey | null;
+  let known: (id: string) => boolean;
+  let push: PushService;
+  let apnsSend: ApnsSend;
+  let show: boolean;
+
+  beforeEach(() => {
+    db.prepare('DELETE FROM push_subscriptions').run();
+    pushDb.upsert(db, { deviceId: 'w1', endpoint: 'https://fcm.googleapis.com/fcm/send/w1', p256dh: 'k', auth: 'a' });
+    apnsDb.upsert(db, { deviceId: 'a1', token: TOKEN, environment: 'sandbox', label: null });
+    apnsDb.upsert(db, { deviceId: 'a2', token: TOKEN2, environment: 'production', label: null });
+    webSent = []; apnsSent = []; answers = {}; key = GOOD; known = () => true; show = true;
+    apnsSend = async (_k, m) => { apnsSent.push(m); return answers[m.token] ?? { ok: true }; };
+    push = new PushService(db, {
+      vapidDir: dir,
+      send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m), deviceKnown: (id) => known(id), badge: () => 2 },
+      showText: () => show,
+    });
+  });
+
+  it('one notification goes to Web Push and to APNs, with the same presence rule', async () => {
+    push.setPresence('a2', true, 't1');
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+    expect(webSent).toHaveLength(1);
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN]);
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(apnsSent[0].environment).toBe('sandbox');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'thread:t1', badge: 2 }, dispatch: { kind: 'thread', terminalId: 't1', sessionId: 's1' } });
+    expect(apnsDb.list(db).find((d) => d.deviceId === 'a1')!.lastSentAt).not.toBeNull();
+  });
+
+  it('apns-from-v1: each device gets the tag of its own pairing; the thread-id and the collapse id start with it', async () => {
+    const tags: Record<string, string> = { a1: 'a1a1a1a1'.repeat(4), a2: 'b2b2b2b2'.repeat(4) };
+    push = new PushService(db, {
+      vapidDir: dir,
+      send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m), deviceKnown: (id) => known(id), badge: () => 2, fromTag: (id) => tags[id] },
+      showText: () => show,
+    });
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    const byToken = Object.fromEntries(apnsSent.map((m) => [m.token, m]));
+    for (const [token, id] of [[TOKEN, 'a1'], [TOKEN2, 'a2']] as const) {
+      const p = JSON.parse(byToken[token].payload);
+      expect(p.dispatch.from).toBe(tags[id]);
+      expect(p.aps['thread-id']).toBe(`${tags[id].slice(0, 8)}:account`);
+      expect(byToken[token].collapseId).toBe(`${tags[id].slice(0, 8)}:usage-claude-5h`);
+    }
+  });
+
+  it('a usage warning has its tag as the collapse id; a plugin push has the group plugin:<id>', async () => {
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    expect(apnsSent).toHaveLength(2);
+    expect(apnsSent[0].collapseId).toBe('usage-claude-5h');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'account' }, dispatch: { kind: 'account' } });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    apnsSent = []; webSent = [];
+    await push.notifyPlugin({ pluginId: 'coach', title: 'c', body: 'd', url: '/x' });
+    expect(apnsSent[0].collapseId).toBe('plugin:coach');
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { 'thread-id': 'plugin:coach' }, dispatch: { kind: 'plugin', url: '/x' } });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'c', body: 'd', tag: 'plugin:coach', url: '/x' });
+  });
+
+  it('a tag over 64 bytes becomes its SHA-256 as the collapse id', async () => {
+    await push.notifyPlugin({ pluginId: 'p'.repeat(80), title: 'c', body: 'd' });
+    expect(apnsSent[0].collapseId).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('roles send kind role and sharing sends kind share', async () => {
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'x', body: 'y', kind: 'role' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch.kind).toBe('role');
+    apnsSent = [];
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'x', body: 'y', kind: 'share' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch.kind).toBe('share');
+  });
+
+  it('a thread sender with no thread uses the group account and no terminalId', async () => {
+    await push.notifyThread({ terminalId: '', sessionId: 's1', title: 'Role disabled', body: 'b', kind: 'role' });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps['thread-id']).toBe('account');
+    expect(p.dispatch).toEqual({ kind: 'role', sessionId: 's1' });
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'Role disabled', body: 'b', terminalId: '', sessionId: 's1' });
+  });
+
+  it("Apple's 410 and BadDeviceToken remove the row; another failure keeps the row and logs the reason only", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      answers = { [TOKEN]: { ok: false, status: 410, reason: 'Unregistered' }, [TOKEN2]: { ok: false, status: 429, reason: 'TooManyRequests' } };
+      await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a2']);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain('TooManyRequests');
+      expect(logged).not.toContain(TOKEN2);
+      expect(logged).not.toContain('PRIVATE KEY');
+      answers[TOKEN2] = { ok: false, status: 400, reason: 'BadDeviceToken' };
+      await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      expect(apnsDb.list(db)).toEqual([]);
+    } finally { warn.mockRestore(); }
+  });
+
+  it('with no key, APNs devices get nothing and Web Push still works', async () => {
+    key = null;
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(apnsSent).toEqual([]);
+    expect(webSent).toHaveLength(1);
+    expect(apnsDb.list(db)).toHaveLength(2);
+  });
+
+  it('a device that the device store does not know gets nothing, and its row goes', async () => {
+    known = (id) => id !== 'a1';
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN2]);
+    expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a2']);
+  });
+
+  it('a slow or broken APNs send does not hold the Web Push send or the other devices', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const apnsStarted: string[] = [];
+      apnsSend = async (_k, m) => {
+        apnsStarted.push(m.token);
+        if (m.token === TOKEN) { await gate; return { ok: true }; }
+        throw new Error(`boom ${m.token}`);
+      };
+      const done = push.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+      await vi.waitFor(() => { expect(webSent).toHaveLength(1); expect(apnsStarted).toEqual([TOKEN, TOKEN2]); });
+      release();
+      await expect(done).resolves.toBeUndefined();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN2);
+      expect(apnsDb.list(db)).toHaveLength(2);   // a throw is a failure with reason error: the row stays
+    } finally { warn.mockRestore(); }
+  });
+
+  it('a badge reader that throws gives badge 0, and the send goes on', async () => {
+    const p2 = new PushService(db, { vapidDir: dir, send: async () => {}, apns: { key: () => key, send: (k, m) => apnsSend(k, m), badge: () => { throw new Error('db closed'); } } });
+    await p2.notifyAccount({ title: 'a', body: 'b', tag: 't' });
+    expect(JSON.parse(apnsSent[0].payload).aps.badge).toBe(0);
+  });
+
+  // ── 4.22.0 plan, task 5: presence with view 'chat' ──
+  it('chatInForeground is true for 90 seconds after a device reports Chat in the foreground', () => {
+    vi.useFakeTimers();
+    push.setPresence('d1', true, 't1'); expect(push.chatInForeground()).toBe(false);
+    push.setPresence('d1', true, null, 'chat'); expect(push.chatInForeground()).toBe(true);
+    vi.advanceTimersByTime(90_001); expect(push.chatInForeground()).toBe(false);
+    push.setPresence('d1', false, null, 'chat'); expect(push.chatInForeground()).toBe(false);
+  });
+
+  it('the presence map holds at most 200 entries, and an entry older than 90 s goes', () => {
+    vi.useFakeTimers();
+    for (let n = 0; n < 300; n++) push.setPresence(`d${n}`, true);
+    const map = (push as any).presence as Map<string, unknown>;
+    expect(map.size).toBeLessThanOrEqual(200);
+    expect(map.has('d299')).toBe(true);
+    expect(map.has('d0')).toBe(false);   // the oldest went first
+    vi.advanceTimersByTime(90_001);
+    push.setPresence('fresh', true);
+    expect([...map.keys()]).toEqual(['fresh']);
+  });
+
+  // ── 4.22.0 plan, task 6: "Chat replied" ──
+  it('Chat replied: title Chat, the first 140 characters, kind chat with the row number', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 7, text: `Line one\n\n${'a'.repeat(200)}` } });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps.alert).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}` });
+    expect(p.aps).toMatchObject({ 'thread-id': 'chat', category: 'CHAT_REPLY' });
+    expect(p.dispatch).toEqual({ kind: 'chat', i: 7, url: '/chat' });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, url: '/chat' });
+  });
+
+  it('Chat replied shows a link as its text, never the raw Markdown', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 3, text: 'The [Chat pill thread](/p/6f68/t/d282) has **stopped**. Run `git status`.' } });
+    expect(JSON.parse(webSent[0]).body).toBe('The Chat pill thread has stopped. Run git status.');
+    expect(JSON.parse(apnsSent[0].payload).aps.alert.body).toBe('The Chat pill thread has stopped. Run git status.');
+  });
+
+  it.each([
+    ['[a](https://x.test/p_(1))', 'a'],
+    ['![shot](/files/1.png) done', 'shot done'],
+    ['## Result\nfine', 'Result\nfine'],
+    ['a * b * c and 2 ** 3', 'a * b * c and 2 ** 3'],
+    ['no [link] here (at all)', 'no [link] here (at all)'],
+    ['__bold__ and ``code``', 'bold and code'],
+  ])('replyAsPlainText(%j)', (raw, out) => expect(replyAsPlainText(raw)).toBe(out));
+
+  it('Chat replied clips on code points, never inside an emoji', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: '\u{1F600}'.repeat(150) } });
+    const body: string = JSON.parse(apnsSent[0].payload).aps.alert.body;
+    expect(Array.from(body)).toHaveLength(140);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(body)).toBe(false);   // no half of an emoji
+  });
+
+  it('a failed turn says "Chat stopped with an error"', async () => {
+    await push.notifyChat({ stopped: false, error: 'boom', reply: null });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps.alert).toEqual({ title: 'Chat', body: 'Chat stopped with an error' });
+    expect(p.dispatch).toEqual({ kind: 'chat', url: '/chat' });
+    expect(apnsSent[0].payload).not.toContain('boom');
+    expect(webSent[0]).not.toContain('boom');
+    // A failure after a reply still says the failure, with the row of the reply.
+    apnsSent = [];
+    await push.notifyChat({ stopped: false, error: 'boom', reply: { i: 4, text: 'partial' } });
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { alert: { body: 'Chat stopped with an error' } }, dispatch: { i: 4 } });
+  });
+
+  it('a stopped turn, and a turn with no reply and no error, send nothing', async () => {
+    await push.notifyChat({ stopped: true, reply: { i: 1, text: 'hi' } });
+    await push.notifyChat({ stopped: true, error: 'killed', reply: null });
+    await push.notifyChat({ stopped: false, reply: null });
+    expect(webSent).toEqual([]); expect(apnsSent).toEqual([]);
+  });
+
+  it('a reply of white space only sends nothing', async () => {
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: ' \n\t ' } });
+    expect(webSent).toEqual([]); expect(apnsSent).toEqual([]);
+  });
+
+  it('one device with Chat in the foreground silences each device for 90 seconds', async () => {
+    vi.useFakeTimers();
+    push.setPresence('mac', true, null, 'chat');
+    await push.notifyChat({ stopped: false, reply: { i: 1, text: 'hi' } });
+    expect(webSent).toHaveLength(0); expect(apnsSent).toHaveLength(0);
+    vi.advanceTimersByTime(90_001);
+    await push.notifyChat({ stopped: false, reply: { i: 2, text: 'hi' } });
+    expect(webSent).toHaveLength(1); expect(apnsSent).toHaveLength(2);
+  });
+
+  // ── 4.22.0 plan, task 8: a thread's notice ──
+  it('a notice: kind notify, the group of its thread, and the thread presence rule', async () => {
+    push.setPresence('a2', true, 't1');
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'salsify · Fix login', text: 'Build is done', i: 12 });
+    expect(apnsSent.map((m) => m.token)).toEqual([TOKEN]);
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps).toMatchObject({ alert: { title: 'salsify · Fix login', body: 'Build is done' }, 'thread-id': 'thread:t1' });
+    expect(p.aps.category).toBeUndefined();
+    expect(p.dispatch).toEqual({ kind: 'notify', i: 12, terminalId: 't1', sessionId: 's1' });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'salsify · Fix login', body: 'Build is done', terminalId: 't1', sessionId: 's1' });
+  });
+
+  it('a notice with no Chat row has no i', async () => {
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'T', text: 'x' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch).toEqual({ kind: 'notify', terminalId: 't1', sessionId: 's1' });
+  });
+
+  // ── 4.22.0 plan, task 9: a new Inbox item ──
+  it('Inbox: each device gets it, also one that has a thread or Chat in the foreground; an empty title says "New item"', async () => {
+    push.setPresence('a1', true, null, 'chat'); push.setPresence('a2', true, 't1');
+    await push.notifyInbox({ dropId: 'd1', title: '  ', source: 'thread:t1' });
+    expect(apnsSent).toHaveLength(2); expect(JSON.parse(webSent[0])).toEqual({ title: 'Inbox', body: 'New item' });
+    expect(JSON.parse(apnsSent[0].payload)).toEqual({
+      aps: { alert: { title: 'Inbox', body: 'New item' }, sound: 'default', 'thread-id': 'inbox', badge: 2 },
+      dispatch: { kind: 'inbox', dropId: 'd1' } });
+    expect(JSON.parse(apnsSent[1].payload).dispatch).toEqual({ kind: 'inbox', dropId: 'd1' });
+    expect(apnsSent[0].collapseId).toBeUndefined();
+  });
+
+  it('Inbox: the title with each run of white space as one space, clipped to 140 code points', async () => {
+    await push.notifyInbox({ dropId: 'd2', title: `  Sales\n\tby   region ${'\u{1F600}'.repeat(200)}`, source: 'thread:t1' });
+    const body: string = JSON.parse(apnsSent[0].payload).aps.alert.body;
+    expect(body.startsWith('Sales by region ')).toBe(true);
+    expect(Array.from(body)).toHaveLength(140);
+    expect(JSON.parse(webSent[0]).body).toBe(body);
+  });
+
+  // ── 4.22.0 plan, task 10: the text switch (notificationText) ──
+  it('with the text switch off, a Chat reply says "Chat replied" and a notice says "Sent you a notice"', async () => {
+    show = false;
+    await push.notifyChat({ stopped: false, reply: { i: 7, text: 'The secret plan' } });
+    await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'salsify · Fix login', text: 'The secret plan', i: 8 });
+    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat replied', 'Sent you a notice']);
+    expect(webSent.map((p) => JSON.parse(p).body)).toEqual(['Chat replied', 'Sent you a notice']);
+    expect(JSON.stringify([apnsSent, webSent])).not.toContain('The secret plan');
+    // The title of a notice (the daemon's own) stays.
+    expect(JSON.parse(apnsSent.filter((m) => m.token === TOKEN)[1].payload).aps.alert.title).toBe('salsify · Fix login');
+  });
+
+  it('with the text switch off, a failed turn and a thread bell keep their text; an Inbox item says "New item" (security review S3)', async () => {
+    show = false;
+    await push.notifyChat({ stopped: false, error: 'boom', reply: null });
+    await push.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+    await push.notifyInbox({ dropId: 'd1', title: 'Sales by region', source: 'thread:t1' });
+    await push.notifyInbox({ dropId: 'd2', title: 'Sales by region', source: 'plugin:previews' });
+    expect(apnsSent.filter((m) => m.token === TOKEN).map((m) => JSON.parse(m.payload).aps.alert.body)).toEqual(['Chat stopped with an error', 'Completed its task', 'New item', 'New item']);
+  });
+
+  // Final review D1: two browser switches. Off: no Web Push for that kind; APNs, bells and notices unchanged.
+  it('browser switches: Chat replies and Inbox items reach Web Push only while their switch is on; APNs always', async () => {
+    let browser = { chat: true, inbox: true };
+    const p3 = new PushService(db, {
+      vapidDir: dir, send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, browserKinds: () => browser,
+    });
+    const run = async () => {
+      webSent = []; apnsSent = [];
+      await p3.notifyChat({ stopped: false, reply: { i: 1, text: 'hi' } });
+      await p3.notifyInbox({ dropId: 'd1', title: 'Sales', source: 'plugin:previews' });
+      await p3.notifyThread({ terminalId: 't1', sessionId: 's1', title: 'P · T', body: 'Completed its task' });
+      await p3.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'P · T', text: 'x' });
+      return { web: webSent.map((w) => JSON.parse(w).title), apns: apnsSent.filter((m) => m.token === TOKEN).length };
+    };
+    expect(await run()).toEqual({ web: ['Chat', 'Inbox', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: false, inbox: true };
+    expect(await run()).toEqual({ web: ['Inbox', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: true, inbox: false };
+    expect(await run()).toEqual({ web: ['Chat', 'P · T', 'P · T'], apns: 4 });
+    browser = { chat: false, inbox: false };
+    expect(await run()).toEqual({ web: ['P · T', 'P · T'], apns: 4 });
+  });
+
+  it('a text switch reader that throws keeps the text on', async () => {
+    const p2 = new PushService(db, { vapidDir: dir, send: async () => {}, apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, showText: () => { throw new Error('db closed'); } });
+    await p2.notifyChat({ stopped: false, reply: { i: 1, text: 'hello there' } });
+    expect(JSON.parse(apnsSent[0].payload).aps.alert.body).toBe('hello there');
+  });
+
+  it('sendApnsTest: null with no key; else every device, presence ignored, with sent and failed', async () => {
+    key = null;
+    expect(await push.sendApnsTest()).toBeNull();
+    key = GOOD;
+    push.setPresence('a1', true, null);
+    answers = { [TOKEN2]: { ok: false, status: 400, reason: 'BadDeviceToken' } };
+    expect(await push.sendApnsTest()).toEqual({ sent: 1, failed: [{ deviceId: 'a2', reason: 'BadDeviceToken' }] });
+    expect(webSent).toEqual([]);
+    expect(JSON.parse(apnsSent[0].payload)).toMatchObject({ aps: { alert: { title: 'Dispatch', body: 'Test notification' }, 'thread-id': 'account' }, dispatch: { kind: 'account' } });
+    expect(apnsDb.list(db).map((d) => d.deviceId)).toEqual(['a1']);
   });
 });

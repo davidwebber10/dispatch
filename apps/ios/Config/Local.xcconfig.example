@@ -1,0 +1,5 @@
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.dispatch
+// Notifications need a paid Apple Developer Program team. With a free (Personal) team set NO: the app is
+// signed without the aps-environment entitlement (App/Dispatch-NoPush.entitlements) and has no notifications.
+DISPATCH_PUSH = YES

@@ -32,7 +32,8 @@ import { pathPolicyFor } from '../files/path-policy-default.js';
 import { isActiveContent } from '../http/active-content.js';
 import { PROJECT_FILE_MIME, sendProjectFile } from '../plugins/files.js';
 import { privsep } from '../privsep/config.js';
-import { snapshotPath, removeSnapshot } from '../plugins/snapshots.js';
+import { snapshotPath } from '../plugins/snapshots.js';
+import { deleteInboxDrop } from '../inbox/auto-delete.js';
 import { platform } from '../platform/index.js';
 
 /** The bundled Inbox plugin's id (kept: clients and threads match on it). */
@@ -76,11 +77,60 @@ interface Stored {
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const isStored = (v: unknown): v is Stored => !!v && typeof v === 'object' && typeof (v as Stored).id === 'string';
 
+/** Every stored drop: a document `preview:<id>` whose value names that id. */
+function storedDrops(db: Database.Database): Stored[] {
+  return pluginData.listDocs(db, INBOX_PLUGIN, { values: true })
+    .filter((d) => d.key.startsWith(DOC_PREFIX) && isStored(d.value) && (d.value as Stored).id === d.key.slice(DOC_PREFIX.length))
+    .map((d) => d.value as Stored);
+}
+
+/** The unread counts of `GET /api/inbox/unread`: all, per thread, per project. */
+function unreadCounts(db: Database.Database): { total: number; byThread: Record<string, number>; byProject: Record<string, number> } {
+  const byThread: Record<string, number> = {};
+  const byProject: Record<string, number> = {};
+  let total = 0;
+  for (const d of storedDrops(db)) {
+    if (str(d.seenAt)) continue;
+    total++;
+    const t = str(d.terminalId); const p = str(d.sessionId);
+    if (t) byThread[t] = (byThread[t] ?? 0) + 1;
+    if (p) byProject[p] = (byProject[p] ?? 0) + 1;
+  }
+  return { total, byThread, byProject };
+}
+
+/** The `total` of `GET /api/inbox/unread`: the app icon badge of an APNs notification. */
+export function inboxUnreadTotal(db: Database.Database): number {
+  return unreadCounts(db).total;
+}
+
 /** True when a secret drop's value is gone (removed by the plugin, or past its 24 hours). */
 function secretExpired(doc: Stored, now: number): boolean {
   if (doc.expired === true || doc.text === null || doc.text === undefined) return true;
   const t = Date.parse(String(doc.createdAt ?? ''));
   return Number.isNaN(t) || now - t > SECRET_TTL_MS;
+}
+
+/**
+ * Remove the value of every `secret` drop past its 24 hours, in the store (security review 2, C1): the same rule
+ * as the plugin's `expireSecret` (packages/plugins/previews/web.js): `text` null and `expired: true`; the item
+ * stays. No timer: each read, list or write of the Inbox's data calls this first. Returns the keys it changed.
+ */
+export function expireInboxSecrets(db: Database.Database, nowMs: number = Date.now()): string[] {
+  const rows = db.prepare(`SELECT key FROM plugin_data WHERE plugin_id = ? AND key LIKE 'preview:%'
+    AND json_valid(value) AND json_extract(value, '$.kind') = 'secret' AND json_type(value, '$.text') IS NOT NULL
+    AND json_type(value, '$.text') != 'null'`).all(INBOX_PLUGIN) as Array<{ key: string }>;
+  const changed: string[] = [];
+  for (const { key } of rows) {
+    const doc = pluginData.getDoc(db, INBOX_PLUGIN, key);
+    const v = doc?.value as Record<string, unknown> | null;
+    if (!doc || !v || typeof v !== 'object') continue;
+    const made = Date.parse(String(v.createdAt ?? ''));
+    if (!Number.isNaN(made) && nowMs - made <= SECRET_TTL_MS) continue;
+    pluginData.setDoc(db, INBOX_PLUGIN, key, { ...v, text: null, expired: true }, null);
+    changed.push(key);
+  }
+  return changed;
 }
 
 export interface InboxDeps {
@@ -101,8 +151,8 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
   const secretRoots = (): SecretRoots => (roots ??= defaultSecretRoots(dataDir()));
   const filePolicy = pathPolicyFor(db);
   const now = () => (deps.now ? deps.now() : Date.now());
-  const broadcast = (key: string, deleted = false) => {
-    try { deps.broadcast?.({ type: 'plugin:data', id: INBOX_PLUGIN, key, ...(deleted ? { deleted: true } : {}) }); } catch { /* best effort */ }
+  const broadcast = (key: string) => {
+    try { deps.broadcast?.({ type: 'plugin:data', id: INBOX_PLUGIN, key }); } catch { /* best effort */ }
   };
 
   /** One stored document as the view reads it. Live thread and project names win over the ones stored at post time. */
@@ -137,10 +187,11 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
     return out;
   };
 
-  const all = (): Stored[] => pluginData.listDocs(db, INBOX_PLUGIN, { values: true })
-    .filter((d) => d.key.startsWith(DOC_PREFIX) && isStored(d.value) && (d.value as Stored).id === d.key.slice(DOC_PREFIX.length))
-    .map((d) => d.value as Stored);
+  // A secret past its 24 hours loses its value in the store at each read (no timer).
+  const expire = () => { for (const key of expireInboxSecrets(db, now())) broadcast(key); };
+  const all = (): Stored[] => { expire(); return storedDrops(db); };
   const one = (dropId: string): Stored | null => {
+    expire();
     const doc = pluginData.getDoc(db, INBOX_PLUGIN, `${DOC_PREFIX}${dropId}`);
     return doc && isStored(doc.value) && doc.value.id === dropId ? doc.value : null;
   };
@@ -166,18 +217,8 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
 
   // Unread counts: all, per thread, per project.
   router.get('/inbox/unread', ownerOnly, (_req, res) => {
-    const byThread: Record<string, number> = {};
-    const byProject: Record<string, number> = {};
-    let total = 0;
-    for (const d of all()) {
-      if (str(d.seenAt)) continue;
-      total++;
-      const t = str(d.terminalId); const p = str(d.sessionId);
-      if (t) byThread[t] = (byThread[t] ?? 0) + 1;
-      if (p) byProject[p] = (byProject[p] ?? 0) + 1;
-    }
     noStore(res);
-    res.json({ total, byThread, byProject });
+    res.json(unreadCounts(db));
   });
 
   router.get('/inbox/drops/:dropId', ownerOnly, (req, res) => {
@@ -214,16 +255,10 @@ export function createInboxRouter(db: Database.Database, deps: InboxDeps = {}): 
 
   // Delete a drop and its files (their references and snapshots), as the native Inbox does.
   router.delete('/inbox/drops/:dropId', ownerOnly, (req, res) => {
+    // One function for this route and the auto-delete sweep (inbox/auto-delete.ts).
     const doc = one(req.params.dropId);
     if (!doc) return void notFound(res);
-    for (const f of Array.isArray(doc.files) ? doc.files : []) {
-      const id = str((f as Record<string, unknown> | null)?.fileId);
-      if (!id) continue;
-      const snap = pluginData.getFileSnapshot(db, INBOX_PLUGIN, id);
-      if (pluginData.removeFile(db, INBOX_PLUGIN, id)) removeSnapshot(dataDir(), INBOX_PLUGIN, snap);
-    }
-    pluginData.deleteDoc(db, INBOX_PLUGIN, `${DOC_PREFIX}${doc.id}`);
-    broadcast(`${DOC_PREFIX}${doc.id}`, true);
+    deleteInboxDrop(db, dataDir(), doc.id, deps.broadcast);
     res.status(204).end();
   });
 

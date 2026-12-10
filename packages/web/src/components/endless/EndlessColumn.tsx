@@ -5,7 +5,7 @@ import { useEndless } from '../../stores/endless';
 import { useProjects } from '../../stores/projects';
 import { useDraft, appendToDraft } from '../../hooks/useDraft';
 import { useBootstrapOlderPages } from '../../hooks/useBootstrapOlderPages';
-import { LoadEarlierButton, Thinking } from '../tabs/chat/ChatView';
+import { LoadEarlierButton, Thinking, JumpButton } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
 import { WorkingIndicator } from '../WorkingIndicator';
 import { ImageViewerHost } from '../ChatImage';
@@ -18,13 +18,18 @@ import { ClaudeLogin, isClaudeAuthError } from './ClaudeLogin';
 import { api } from '../../api/client';
 import { useChatAccount } from './ChatAccount';
 import { RunningPill } from './ChatThreads';
+import { ChatSignInPill } from './ChatSignInPill';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
-import { modelOptionsFor } from '../../lib/modelName';
 import { ChatModelSwitcher } from './ChatModelSwitcher';
 import { useChatSettings } from './useChatSettings';
+import { chatActiveModel, chatModelOptions, modelChange, slashHarnessOf } from './chatHarness';
+import { useDaemonModels } from '../tabs/chat/modelControls';
 import { useDictation } from '../../hooks/useDictation';
+import { TalkKey, VoiceSlot } from '../voice/TalkKey';
+import { useVoiceTarget } from '../voice/store';
+import { useViewing } from '../../stores/viewing';
 import { useSettings } from '../../stores/settings';
 import type { EndlessImage, EndlessFile } from '../../api/types';
 import { hostCopy } from '../../lib/hostCopy';
@@ -185,6 +190,8 @@ function TurnError({ text, mobile = false }: { text: string; mobile?: boolean })
   );
 }
 
+const CHAT_TARGET = { kind: 'chat', project: null } as const;
+
 export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // The unsent text survives a reload, like the other composers' drafts.
   const [text, setText] = useDraft('chat');
@@ -196,6 +203,15 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
     const cur = textRef.current;
     setText(cur.trim() ? `${cur.replace(/\s+$/, '')} ${spoken}` : spoken);
   });
+  // Voice mode: the Talk key beside the mic starts a live voice session, and the voice bar then takes
+  // the composer's place until the session ends. The session lives above the views (components/voice):
+  // it goes on when Chat closes, and it follows the screen. Chat on screen: the desktop shows Chat
+  // only in its own view; the phone keeps Chat mounted under an open thread, and then a thread is viewed.
+  const chatOnScreen = useViewing((s) => mobile ? s.id === null : true);
+  useVoiceTarget(CHAT_TARGET, chatOnScreen);
+  // Presence (lib/presence.ts): Chat on screen holds the "Chat replied" notification for every device (design 6.2).
+  useEffect(() => { useViewing.getState().setChat(chatOnScreen); }, [chatOnScreen]);
+  useEffect(() => () => useViewing.getState().setChat(false), []);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [dragActive, setDragActive] = useState(false); // drives the drop-target cue
   const [images, setImages] = useState<EndlessImage[]>([]);
@@ -243,23 +259,26 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // The "/" menu: Chat's short list (/model, /effort, /stop). The model and effort are one Chat-wide setting, on the same
   // chip as a thread's. A refused change is also a visible line above the box (not only the chip's own status), like a failed send.
   const chat = useChatSettings();
-  const applyChat = async (change: { model?: string | null; effort?: string | null }): Promise<string> => {
+  const applyChat = async (change: { harness?: 'claude' | 'codex'; model?: string | null; effort?: string | null }): Promise<string> => {
     try { return await chat.apply(change); }
     catch (err) { setSendError(`Model change refused: ${errorText(err)}`); throw err; }
   };
-  const chatModels = modelOptionsFor('claude-code', [], chat.settings?.model ?? chat.settings?.defaultModel);
+  // The harness in use (Claude or Codex) decides the models and efforts of the "/" menu, as it does the card's.
+  const chatHarness = slashHarnessOf(chat.settings);
+  const chatDaemonModels = useDaemonModels(chatHarness);
+  const chatModels = chatModelOptions(chat.settings, chatDaemonModels);
   const slash = useSlashMenu({
-    surface: 'chat', harness: 'claude-code', value: text, setValue: setText, mobile,
-    model: chat.settings ? chat.settings.model ?? chat.settings.defaultModel : null, effort: chat.settings?.effort ?? null,
+    surface: 'chat', harness: chatHarness, value: text, setValue: setText, mobile,
+    model: chat.settings ? chatActiveModel(chat.settings) : null, effort: chat.settings?.effort ?? null,
     models: chatModels,
     run: async (name, args) => {
       if (name === 'stop') { await useEndless.getState().stop(); return; }
       if (!chat.settings) throw new Error(hostCopy('chat.settings.unavailable', 'Chat settings are not available on this daemon.'));
       if (name === 'model' || name === 'effort') {
         return runModelEffortCommand({
-          harness: 'claude-code', name, args, models: chatModels,
+          harness: chatHarness, name, args, models: chatModels,
           openPicker: () => usePickerRequest.getState().request('chat'),
-          pickModel: async (value) => { await applyChat({ model: value }); return 'Saved for all of Chat. Applies from the next message.'; },
+          pickModel: async (value) => { await applyChat({ model: chat.settings ? modelChange(chat.settings, value) : value }); return 'Saved for all of Chat. Applies from the next message.'; },
           pickEffort: async (level) => { await applyChat({ effort: level }); return 'Saved for all of Chat. Applies from the next message.'; },
         });
       }
@@ -273,10 +292,11 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
   // it saves the text to the stored draft instead (appendToDraft), never into this dead composer.
   // Known trade-off: a reload during a slow send that then fails loses the text, since the draft
   // was already removed from local storage.
-  const submit = async () => {
+  // Resolves true when the message went out, false when it did not (the composer keeps the keyboard open then).
+  const submit = async (): Promise<boolean> => {
     const raw = text;
     const t = raw.trim();
-    if ((!t && images.length === 0 && files.length === 0) || sending.current || readsRef.current > 0) return;
+    if ((!t && images.length === 0 && files.length === 0) || sending.current || readsRef.current > 0) return false;
     const imgs = images;
     const docs = files;
     const proj = project;
@@ -291,12 +311,13 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
     setProject(null);
     try {
       await useEndless.getState().send(t, proj, imgs, docs);
+      return true;
     } catch (err) {
       if (!mounted.current) {
         if (raw.trim()) appendToDraft('chat', raw);
         const lost = imgs.length + docs.length;
         if (lost) { imagesLostCount += lost; imagesLostHadText ||= !!raw.trim(); window.dispatchEvent(new Event(IMAGES_LOST)); }
-        return;
+        return false;
       }
       const now = textRef.current;
       setText(now.trim() ? `${raw} ${now}` : raw);
@@ -304,6 +325,7 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
       setFiles((cur) => [...docs, ...cur]);
       setProject((cur) => cur ?? proj);
       setSendError(`Send failed: ${errorText(err)}`);
+      return false;
     } finally {
       sending.current = false;
       if (mounted.current) {
@@ -418,11 +440,14 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
         {attachNotice && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', wordBreak: 'break-word' }}>{attachNotice}</div>}
         {/* The shared composer (composer/PillComposer.tsx). The + holds Project and Add file. */}
         <input ref={fileRef} type="file" accept={CHAT_ACCEPT} multiple hidden onChange={(e) => void onFiles(e)} />
+        {/* Voice mode (components/voice): the line of a session that ended, the problem modal, the Inbox
+            pop-up, and the bar in place of the composer. The bar keeps a Stop for a running turn. */}
+        <VoiceSlot target={{ kind: 'chat', project }} mobile={mobile} chat={{ busy, onStop: stop }}>
         <PillComposer
             pluginContext={{ surface: 'chat' }}
           value={text}
           onChange={setText}
-          onSend={() => { if (slash.interceptSend()) return; void submit(); }}
+          onSend={() => (slash.interceptSend() ? false : submit())}
           canSend={canSend}
           stopMode={stopMode}
           onStop={stop}
@@ -432,10 +457,14 @@ export function Composer({ mobile = false }: { mobile?: boolean } = {}) {
           slash={slash.overlay}
           dictation={dictation}
           sttConfigured={sttConfigured}
+          // The Talk key (components/voice/TalkKey.tsx), the same key as in a thread. PillComposer hides
+          // it with the mic while a dictation runs, so the two never run together.
+          beforeMic={<TalkKey target={{ kind: 'chat', project }} mobile={mobile} />}
           textareaRef={taRef}
           textareaProps={{ 'aria-label': 'Message', onPaste, onKeyDown: slash.onKeyDown }}
           mobile={mobile}
         />
+        </VoiceSlot>
         {/* The model and effort card of all of Chat. It draws nothing until the header or the "/" menu asks. */}
         {chat.settings && <ChatModelSwitcher settings={chat.settings} apply={applyChat} reload={chat.reload} />}
       </div>
@@ -497,7 +526,13 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
               {turn.status === 'interrupted' && <TurnError mobile={mobile} text={hostCopy('thread.interrupted', 'The daemon restarted during the last turn, so the turn stopped.')} />}
             </MessageScroller.Content>
           </MessageScroller.Viewport>
-          {!threadsShown && <RunningPill onOpen={onShowThreads} />}
+          <div data-testid="chat-float-dock"
+            style={{ position: 'absolute', right: mobile ? 14 : 18, bottom: 12, zIndex: 5, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {/* Left to right: the Threads pill, then the arrow, so the arrow keeps the corner. */}
+            {!threadsShown && <RunningPill onOpen={onShowThreads} />}
+            {/* Off the tail window, "Back to latest" (below) loads the newest page; the arrow would stop at the window's end. */}
+            {atTail && <JumpButton docked />}
+          </div>
           <RestoreScroll />
           <BootstrapOlder />
           <FocusScroll restoring={restoring} />
@@ -509,6 +544,9 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
           Back to latest
         </button>
       )}
+      {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. At the
+          bottom, right above the composer (owner, 2026-11-28). */}
+      <ChatSignInPill mobile={mobile} />
       <Composer mobile={mobile} />
     </div>
     </ImageViewerHost>

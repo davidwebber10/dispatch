@@ -32,7 +32,7 @@ import { useSettings } from '../../stores/settings';
 import { useGroups } from '../panes/store';
 import { useUI } from '../../stores/ui';
 import { can, pluginViewAllowed } from '../../lib/profile';
-import { AllAgentsView } from '../agents/AllAgentsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { usesOsLook } from '../../lib/hostContext';
 import { useActiveTheme } from '../../themes/apply';
 import { useNavigation } from '../../stores/navigation';
@@ -46,6 +46,7 @@ const OsTopBarActions = lazy(() => import('./os').then((m) => ({ default: m.OsTo
 
 const AnalyticsView = lazy(() => import('../analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
 const SettingsView = lazy(() => import('../settings/SettingsView').then((m) => ({ default: m.SettingsView })));
+const MemoryView = lazy(() => import('../memory/MemoryView').then((m) => ({ default: m.MemoryView })));
 
 // Centred in the pane at the same footprint the loaded view will occupy, so
 // nothing jumps when the chunk (Recharts is ~120kB gzipped) finishes downloading.
@@ -64,7 +65,7 @@ export function DesktopShell() {
   const openDecisions = useLedgerCard((s) => openDecisionCount((activeId && s.byProject[activeId]?.card) || null));
   // A view the profile hides (a link, a remembered view, a plugin screen) shows the workspace instead.
   const rawView = useUI((s) => s.view);
-  const view = (rawView === 'analytics' && !can('analytics')) || (rawView === 'chat' && !can('endless')) || (rawView === 'automations' && !can('automations')) || (isPluginView(rawView) && !pluginViewAllowed(rawView)) ? 'workspace' : rawView;
+  const view = (rawView === 'analytics' && !can('analytics')) || (rawView === 'chat' && !can('endless')) || (rawView === 'memory' && !can('memory')) || (rawView === 'automations' && !can('automations')) || (isPluginView(rawView) && !pluginViewAllowed(rawView)) ? 'workspace' : rawView;
   const agentFocused = useAgentUI((s) => s.focused);
   const agentSelected = useAgents((s) => s.selectedId);
   const editing = useAgentUI((s) => s.editing);
@@ -100,6 +101,8 @@ export function DesktopShell() {
           ? <PluginView viewKey={view} />
           : view === 'chat'
           ? <ChatMode />
+          : view === 'memory'
+          ? <Suspense fallback={viewFallback}><MemoryView /></Suspense>
           : view === 'automations'
           ? <AutomationsView />
           : view === 'analytics'
@@ -141,7 +144,7 @@ export function DesktopShell() {
           )}
         </ErrorBoundary>
       </AppShell>
-      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id) => useAgentUI.getState().selectAgent(id)} />}
+      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id, pid) => { useProjects.getState().setActive(pid); useAgentUI.getState().selectAgent(id); }} />}
       <PluginDialogs />
     </>
   );
@@ -158,7 +161,7 @@ function AutomationsView() {
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--color-base)' }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 56, padding: '0 20px', flexShrink: 0, borderBottom: '1px solid var(--color-border)', font: `600 ${fontVar(16)} var(--font-sans)`, color: 'var(--color-text-primary)' }}>Automations</div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', maxWidth: 900, width: '100%', margin: '0 auto' }}>
-        <AllAgentsView onOpenAgent={open} />
+        <AllAutomationsView onOpenAgent={open} />
       </div>
     </div>
   );

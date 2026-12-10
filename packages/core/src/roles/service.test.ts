@@ -1052,6 +1052,7 @@ Read every role's log and write the digest.`;
       sessionId,
       title: 'Daily Digest',
       body: '2 failures overnight.',
+      kind: 'role',
     });
   });
 
@@ -1065,6 +1066,7 @@ Read every role's log and write the digest.`;
       sessionId,
       title: 'Daily Digest',
       body: '1 role disabled, 2 PRs staged for review.',
+      kind: 'role',
     });
   });
 

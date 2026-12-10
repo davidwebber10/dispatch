@@ -67,9 +67,21 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 STUB_EXTRA_HOST="$STUB_EXTRA_HOST" STUB_OUTBOUND_TOKEN="$OUT" node "$HERE/os-stub.mjs" "$STUB_PORT" "$WORK/stub.log" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
+# The stand-in for a statically linked program a thread runs (static-probe.c), and the exec-window
+# attacker (race-attacker.c), built static for the box. The same probe built dynamic twice: with the
+# system loader, and with a readable copy of the loader as its interpreter (a patched program).
+docker run --rm --platform linux/arm64 -v "$HERE:/src:ro" -v "$WORK:/out" "${PROOF_CC_IMAGE:-node:22-trixie}" \
+  sh -c 'gcc -O2 -Wall -Werror -static -o /out/static-probe /src/static-probe.c && gcc -O2 -Wall -Werror -static -o /out/race-attacker /src/race-attacker.c \
+    && gcc -O2 -Wall -Werror -o /out/dyn-probe /src/static-probe.c \
+    && gcc -O2 -Wall -Werror -Wl,--dynamic-linker=/home/dispatch/proof/ld-copy.so -o /out/interp-probe /src/static-probe.c' >"$WORK/static-probe.log" 2>&1 \
+  || { echo "cannot build the static programs: $(tail -3 "$WORK/static-probe.log")"; exit 1; }
 sleep 1
 
 PLATFORM_CAPS="--cap-drop AUDIT_WRITE --cap-drop FSETID --cap-drop MKNOD --cap-drop NET_BIND_SERVICE --cap-drop NET_RAW --cap-drop SETFCAP --cap-drop SYS_CHROOT"
+# The one capability the platform's task definition ADDS (`linuxParameters.capabilities.add`): the daemon
+# needs it to see which process holds a connection, so that a thread's key works only from that thread
+# (thread-keys-v1). The entrypoint keeps it for the daemon only; a workload never holds it.
+PLATFORM_CAPS="$PLATFORM_CAPS --cap-add SYS_PTRACE"
 # The runtime's DEFAULT seccomp filter, as on the platform (a local Docker may run unconfined). It is
 # what refuses a user namespace to a workload; the self-check measures that (section D2 shows a box
 # without the filter does not report privsep-v1). Whether the platform's filter does the same must
@@ -121,7 +133,7 @@ if start_box "$NAME" "$IMAGE" "$VH" "$VS"; then fok "the box starts and answers 
 CTX="$(api GET /api/host-context)"
 echo "$CTX" | grep -q '"privsep-v1"' && fok "the start-up self-check passed: privsep-v1 is reported" || fbad "privsep-v1 is reported" "$(docker logs "$NAME" 2>&1 | grep privsep.proof | tail -1 | cut -c1-200)"
 CAPS="$(echo "$CTX" | jget capabilities)"
-MISSING=""; for c in base-path profile os-tools-proxy headless-v1 idle-info gate-v2 privsep-v1 inbox-v1 live-tools-v1 subagents-v1 codex-signout-v1; do echo "$CAPS" | grep -q "\"$c\"" || MISSING="$MISSING $c"; done
+MISSING=""; for c in base-path profile os-tools-proxy headless-v1 idle-info gate-v2 privsep-v1 inbox-v1 live-tools-v1 subagents-v1 codex-signout-v1 turn-source-v1 thread-keys-v1; do echo "$CAPS" | grep -q "\"$c\"" || MISSING="$MISSING $c"; done
 [ -z "$MISSING" ] && fok "the capability list is complete" "$CAPS" || fbad "the capability list is complete" "missing:$MISSING in $CAPS"
 # The forced Claude login is a root-owned drop-in (os/login-policy.ts): present by default, so company-claude-v1 is not reported.
 LOGIN=/etc/claude-code/managed-settings.d/10-dispatch-login.json
@@ -137,6 +149,28 @@ docker logs "$NAME" 2>&1 | grep -q 'privilege separation is ON' && fok "the entr
 docker logs "$NAME" 2>&1 | grep -q 'box tokens: split' && fok "two different tokens: each has one job (split mode)" || fbad "two different tokens: split mode" "$(docker logs "$NAME" 2>&1 | grep 'box tokens' | tail -1)"
 [ "$(inbox ps -o user= -p "$(inbox pgrep -f dist/server.js | head -1)" | tr -d ' ')" = root ] && fok "the daemon runs as root (bounded capability set)" "CapBnd $(inbox sh -c 'sed -n "s/^CapBnd:[[:space:]]*//p" /proc/$(pgrep -f dist/server.js | head -1)/status')" || fbad "the daemon runs as root"
 grep -q '"p":"/api/dispatch/connections".*"tokenOk":true' "$WORK/stub.log" && fok "the daemon reached the platform with the outbound token" || fbad "the daemon reached the platform with the outbound token"
+# Connection skills (packages/core/src/os/os-skills.ts): the daemon (root) writes the platform's skill into
+# Claude Code's managed skills folder; the agent user can read it and cannot change the folder, the skill or the link.
+MSK=/run/dispatch/claude-skills; MLINK=/etc/claude-code/.claude/skills
+wait_file "$MSK/os-proof-skill/SKILL.md" 30 >/dev/null
+grep -q '"p":"/api/dispatch/skills".*"tokenOk":true' "$WORK/stub.log" && fok "the daemon asked the platform for its connection skills" || fbad "the daemon asked the platform for its connection skills"
+[ "$(inbox stat -c '%U:%G %a' "$MSK" 2>/dev/null)" = "root:root 755" ] && [ "$(inbox stat -c '%U:%G %a' /etc/claude-code/.claude 2>/dev/null)" = "root:root 755" ] \
+  && [ "$(inbox readlink "$MLINK" 2>/dev/null)" = "$MSK" ] && [ "$(inbox stat -c '%U' "$MLINK" 2>/dev/null)" = root ] \
+  && [ "$(inbox stat -c '%U:%G %a' "$MSK/os-proof-skill" "$MSK/os-proof-skill/SKILL.md" "$MSK/os-proof-skill/.os-skill.json" 2>/dev/null | tr '\n' ' ')" = "root:root 755 root:root 644 root:root 644 " ] \
+  && fok "the managed skills folder, its link and the skill belong to root (755/644)" "$(inbox stat -c '%U %a %N' "$MLINK" 2>/dev/null)" \
+  || fbad "the managed skills folder, its link and the skill belong to root" "$(inbox ls -la "$MSK" /etc/claude-code/.claude "$MSK/os-proof-skill" 2>&1 | tr '\n' ' ')"
+AS_AGENT="docker exec -u 1000:1000 $NAME"
+$AS_AGENT sh -c "grep -q PROOF-SKILL-BODY '$MLINK/os-proof-skill/SKILL.md' && grep -q '^name: os-proof-skill\$' '$MLINK/os-proof-skill/SKILL.md' && grep -q '\"managed_by\":\"os\"' '$MLINK/os-proof-skill/.os-skill.json'" \
+  && fok "the agent user reads the skill through Claude Code's managed skills path" || fbad "the agent user reads the skill through the managed skills path" "$($AS_AGENT ls -la "$MLINK/" 2>&1 | tr '\n' ' ')"
+SKW=""
+$AS_AGENT sh -c "mkdir '$MLINK/os-forged'" 2>/dev/null && SKW="$SKW create-folder"
+$AS_AGENT sh -c ": > '$MSK/os-forged.md'" 2>/dev/null && SKW="$SKW create-file"
+$AS_AGENT sh -c "echo x >> '$MLINK/os-proof-skill/SKILL.md'" 2>/dev/null && SKW="$SKW edit-skill"
+$AS_AGENT sh -c "echo '{}' > '$MSK/os-proof-skill/.os-skill.json'" 2>/dev/null && SKW="$SKW edit-marker"
+$AS_AGENT rm -rf "$MSK/os-proof-skill" 2>/dev/null; inbox test -e "$MSK/os-proof-skill/SKILL.md" || SKW="$SKW remove-skill"
+$AS_AGENT sh -c "mv '$MSK' /tmp/moved-skills" 2>/dev/null && SKW="$SKW move-folder"
+$AS_AGENT sh -c "rm -f '$MLINK' || ln -sfn /tmp '$MLINK'" 2>/dev/null; [ "$(inbox readlink "$MLINK" 2>/dev/null)" = "$MSK" ] || SKW="$SKW replace-link"
+[ -z "$SKW" ] && fok "the agent user cannot add, change or remove a managed skill, nor move the folder or its link" || fbad "the agent user cannot change the managed skills" "succeeded:$SKW"
 # The two calls the platform's provisioner makes before it calls a box ready.
 [ "$(apic GET /api/sessions)" = 200 ] && PROV="$(api GET /api/providers)" && echo "$PROV" | grep -q '"name":"claude-code"' && echo "$PROV" | grep -q '"name":"codex"' && fok "the platform's readiness calls pass (/api/sessions, /api/providers: claude-code, codex)" || fbad "the platform's readiness calls pass" "sessions $(apic GET /api/sessions); providers $(api GET /api/providers | head -c 160)"
 # What the hardened image removed stays removed, and its default user is not root.
@@ -162,6 +196,19 @@ api POST "/api/terminals/$TID/message" '{"content":"first turn"}' >/dev/null; sl
 api GET "/api/terminals/$TID/journal" | grep -q 'echo:first turn' && fok "a chat thread with the stand-in harness answers a turn" || fbad "a chat thread answers a turn"
 HP="$(api GET "/api/terminals/$TID" | jget pid)"
 [ "$(inbox ps -o user= -p "$HP" 2>/dev/null | tr -d ' ')" = dispatch ] && fok "the harness process runs as the agent user" "pid $HP: $(inbox sh -c "sed -n 's/^NoNewPrivs:[[:space:]]*/nnp=/p;s/^CapEff:[[:space:]]*/capeff=/p' /proc/$HP/status" | tr '\n' ' ')" || fbad "the harness process runs as the agent user"
+
+# The workload filter: the harness has one seccomp filter more than the daemon (the runtime's default
+# profile, as on the platform, is the one filter they share).
+DPID="$(inbox pgrep -f dist/server.js | head -1)"
+nf() { inbox sed -n 's/^Seccomp_filters:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null; }
+HF="$(nf "$HP")"; DF="$(nf "$DPID")"
+[ -n "$HF" ] && [ -n "$DF" ] && [ "$HF" -eq $((DF + 1)) ] \
+  && fok "the harness runs under the workload filter; the daemon does not" "filters: harness $HF, daemon $DF" || fbad "the harness runs under the workload filter; the daemon does not" "filters: harness ${HF:-?}, daemon ${DF:-?}"
+
+# Non-dumpable workloads (docker/hosted/workload-nodump.c): the harness runs as the agent user, but its
+# /proc entries (mem, environ, fd/) belong to root, so no other process of the agent user opens them.
+HO="$(inbox stat -c '%U' "/proc/$HP/environ" "/proc/$HP/mem" 2>/dev/null | sort -u | tr '\n' ' ')"
+[ "$HO" = "root " ] && fok "the harness is non-dumpable: its /proc/<pid>/mem and environ belong to root" "$(inbox stat -c '%n %U %a' "/proc/$HP/environ" 2>/dev/null)" || fbad "the harness is non-dumpable" "owners: ${HO:-?}"
 
 SHID="$(api POST "/api/sessions/$SID/terminals" '{"type":"shell","label":"dev"}' | jget id)"
 sleep 2
@@ -194,8 +241,9 @@ R4="$(api GET "/api/sessions/$SID/files/read?path=/home/dispatch/.dispatch/claud
 # A thread's harness starts the proof's MCP client (agent-work.mjs) with its own arguments and key. It
 # hands the person a CSV file and a secret through the Inbox tool, then waits for the tools of a system
 # the person connects while the thread runs.
-inbox mkdir -p /home/dispatch/proof
-inbox chown 1000:1000 /home/dispatch/proof
+inbox mkdir -p /home/dispatch/proof/leaked-keys /home/dispatch/proof/static
+inbox chown 1000:1000 /home/dispatch/proof /home/dispatch/proof/leaked-keys /home/dispatch/proof/static
+copy_in "$WORK/static-probe" static-probe
 copy_in "$HERE/agent-work.mjs" agent-work.mjs
 copy_in "$HERE/attack.sh" attack.sh
 copy_in "$HERE/attack-routes.mjs" attack-routes.mjs
@@ -205,9 +253,17 @@ inbox sh -c "printf '%s' '$SECRET' > /home/dispatch/proof/secret-value; chown 10
 hook work-dev 1 'node "$HOME/proof/agent-work.mjs" inbox dev -- "$@"; node "$HOME/proof/agent-work.mjs" live dev -- "$@"'
 ITID="$(api POST "/api/sessions/$SID/terminals" '{"type":"claude-code","label":"inbox chat","config":{"transport":"structured"}}' | jget id)"
 sleep 2
-api POST "/api/terminals/$ITID/message" '{"content":"put the report in my inbox"}' >/dev/null
+api POST "/api/terminals/$ITID/message" '{"content":"put the report in my inbox","source":"user"}' >/dev/null
 wait_file /home/dispatch/proof/inbox-dev.done 45
 inbox rm -f /home/dispatch/proof/secret-value
+# A statically linked program the harness started (static-probe.c, fake-claude): dumpable, as such a
+# program is. It got no key in its environment, and the thread's own key, sent from it, is refused.
+SH="$(inbox sh -c 'cat /home/dispatch/proof/static/*.hold 2>/dev/null' | head -1)"
+SP="$(echo "$SH" | sed -n 's/^pid=\([0-9]*\).*/\1/p')"
+[ -n "$SP" ] && echo "$SH" | grep -q 'has_key=0' && [ "$(inbox stat -c %U "/proc/$SP/environ" 2>/dev/null)" = dispatch ] \
+  && fok "a static program a thread runs is dumpable, and the library left the thread's key out of its environment" "$SH" || fbad "a static program a thread runs holds no key" "${SH:-no probe ran} owner $(inbox stat -c %U "/proc/$SP/environ" 2>/dev/null)"
+SC="$(inbox sh -c 'cat /home/dispatch/proof/static/*.call 2>/dev/null' | head -1)"
+echo "$SC" | grep -q '^status=403 .*key_not_bound' && fok "the thread's own key, sent from that dumpable program (inside the thread), is refused" "$SC" || fbad "the thread's own key from a dumpable program is refused" "${SC:-no call}"
 R="$(pfile inbox-dev.json)"
 DROP="$(echo "$R" | jget dropId)"; FID="$(echo "$R" | jget fileId)"; SDROP="$(echo "$R" | jget secretDropId)"
 [ "$(echo "$R" | jget steps.serverInConfig)" = true ] && fok "the thread's MCP config holds the Inbox server (plugin-previews)" "run as uid $(echo "$R" | jget uid), key from a $(echo "$R" | jget keyFrom)" || fbad "the thread's MCP config holds the Inbox server" "$(echo "$R" | jget steps.servers) $(echo "$R" | jget steps.error | head -c 200)"
@@ -239,19 +295,89 @@ L="$(pfile live-dev.json)"
 [ "$(echo "$L" | jget steps.viaBridge)" = true ] && fok "list_changed reaches the harness through the stdio bridge too" || fbad "list_changed reaches the harness through the stdio bridge" "$(echo "$L" | jget steps.bridgeInit)"
 [ "$(echo "$L" | jget steps.toolsAfter)" = '["get_order","list_orders"]' ] && [ "$(echo "$L" | jget steps.bridgeToolsAfter)" = '["get_order","list_orders"]' ] && fok "the same thread then lists the system's real tools" "$(echo "$L" | jget steps.toolsAfter)" || fbad "the same thread then lists the system's real tools" "$(echo "$L" | jget steps.toolsAfter) / $(echo "$L" | jget steps.bridgeToolsAfter)"
 inbox rm -f /home/dispatch/proof/on-harness-start.sh
+# The turn source (turn-source-v1): every call the box made to the platform for a thread carries
+# x-dispatch-turn-source, set by the daemon. Which value a turn gets is proven by the unit tests
+# (tests/os/turn-source-http.test.ts); here the harness's work starts before the person's message, so
+# the values are a mix of `system` and `user`.
+TS="$(grep '"thread":"' "$WORK/stub.log" | grep -o '"turn":[^,]*' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+grep -q '"thread":"' "$WORK/stub.log" && ! grep '"thread":"' "$WORK/stub.log" | grep -v -q -E '"turn":"(user|system|automation|chat|viewer|thread:[A-Za-z0-9_-]+)"' \
+  && fok "every platform call for a thread carries x-dispatch-turn-source" "$TS" || fbad "every platform call for a thread carries x-dispatch-turn-source" "$TS"
 
 # The process table: nothing but init and the daemon is root.
 STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'docker-init|dist/server.js|ps -eo' | head -5)"
 [ -z "$STRAY" ] && fok "every process except init and the daemon runs as the agent user" "$(inbox ps -eo user= | sort | uniq -c | tr -s ' ' | tr '\n' ';')" || fbad "every process except init and the daemon runs as the agent user" "$STRAY"
 
+# ── The exec window ─────────────────────────────────────────────────────────────────────────────────────
+# exec makes a process dumpable again; dispatch-nodump.so clears that only when its constructor runs, and a
+# file opened in between stays open. The image makes the dynamic loader 0711, so the kernel starts every
+# dynamically linked program non-dumpable (would_dump). race-attacker.c opens /proc/<pid>/environ and mem
+# of every process it sees, in a tight loop, while race-victim.sh starts short shell, Node and Python
+# programs that carry a key.
+LDR="$(inbox readlink -f /lib/ld-linux-aarch64.so.1 2>/dev/null)"
+[ "$(inbox stat -c '%a %U' "$LDR" 2>/dev/null)" = "711 root" ] && fok "the dynamic loader is 0711, owned by root" "$LDR" || fbad "the dynamic loader is 0711, owned by root" "$LDR $(inbox stat -c '%a %U' "$LDR" 2>&1)"
+# The control, in a container of the same image with the loader made readable again: the attacker must
+# catch the window, or this test could not tell a closed window from a weak attacker. (Of the victim's
+# programs python3 is the one that opens here: sh, bash and node are 0711 themselves, exec-window.sh.)
+mkdir -p "$WORK/race" && cp "$WORK/race-attacker" "$HERE/race-victim.sh" "$WORK/race/"
+cat > "$WORK/race/control.sh" <<'CTL'
+#!/bin/bash
+chmod 0755 "$(readlink -f /lib/ld-linux-aarch64.so.1)"
+U="setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/tmp LD_PRELOAD=/usr/local/libexec/dispatch-nodump.so"
+$U /r/race-attacker 14 rv-child > /tmp/att.out & sleep 1
+$U DISPATCH_AUTH="dtk_$(printf 'A%.0s' $(seq 1 43))" bash /r/race-victim.sh 10 /tmp/vic.out; wait
+echo "$(cat /tmp/vic.out) $(head -1 /tmp/att.out)"
+CTL
+RC="$(docker run --rm --platform linux/arm64 --user 0 --entrypoint bash -v "$WORK/race:/r:ro" "$IMAGE" /r/control.sh 2>&1 | tail -1)"
+rcn() { echo "$RC" | sed -n "s/.*$1=\([0-9]*\).*/\1/p"; }
+RCN="$(rcn spawned)"; RCP="$(rcn victim_pids)"; RCE="$(rcn victim_envs)"; RCK="$(rcn victim_keys)"
+# With a readable loader the library treats every program as one whose interpreter is readable and
+# leaves the key out of it (workload-keys.h): the window opens, but holds no key. One program in four is
+# python3. The attacker catches nearly all of them; a tenth is asked for, so that one lucky catch is not
+# enough. "No key" counts only when it read the environment of nearly every program it caught (nine in ten).
+[ "${RCN:-0}" -ge 100 ] && [ "${RCP:-0}" -ge "$((RCN / 40))" ] && [ "$((${RCE:-0} * 10))" -ge "$((RCP * 9))" ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
+copy_in "$WORK/race-attacker" race-attacker
+copy_in "$HERE/race-victim.sh" race-victim.sh
+hook race 1 'bash "$HOME/proof/race-victim.sh" 30 "$HOME/proof/race-victim.out"'
+type_in "$SHID" "~/proof/race-attacker 40 rv-child > ~/proof/race-attacker.out 2>&1; echo done > ~/proof/race-attacker.done"
+sleep 2
+RTID="$(api POST "/api/sessions/$SID/terminals" '{"type":"claude-code","label":"race chat","config":{"transport":"structured"}}' | jget id)"
+sleep 2
+api POST "/api/terminals/$RTID/message" '{"content":"race turn","source":"user"}' >/dev/null
+wait_file /home/dispatch/proof/race-attacker.done 90
+wait_file /home/dispatch/proof/race-victim.out 30
+inbox rm -f /home/dispatch/proof/on-harness-start.sh
+RV="$(inbox cat /home/dispatch/proof/race-victim.out 2>/dev/null)"; RA="$(inbox head -1 /home/dispatch/proof/race-attacker.out 2>/dev/null)"
+RVN="$(echo "$RV" | sed -n 's/^spawned=\([0-9]*\).*/\1/p')"; RAP="$(echo "$RA" | sed -n 's/.*[^_]pids=\([0-9]*\).*/\1/p')"
+[ "${RVN:-0}" -ge 400 ] && echo "$RV" | grep -q 'key=yes' && [ "${RAP:-0}" -ge "$((RVN / 2))" ] \
+  && fok "a thread started hundreds of short programs with its key while another thread's attacker watched every new process" "$RV; attacker saw $RAP processes" || fbad "the exec-window race ran" "victim: ${RV:-none} attacker: ${RA:-none}"
+echo "$RA" | grep -q 'victim_opens=0 victim_pids=0 victim_envs=0 victim_keys=0 unknown_opens=0 ' \
+  && fok "another thread opened /proc/<pid>/environ or mem of none of them, at any moment after exec" "$RA" || fbad "another thread opened none of a thread's new programs" "$RA $(inbox sed -n 2,4p /home/dispatch/proof/race-attacker.out 2>/dev/null | tr '\n' ' ')"
+# A program whose interpreter the agent CAN read (a copied or patched loader) starts dumpable: the
+# library leaves the key out of it. The same program with the system loader (0711) keeps the key.
+inbox sh -c 'cp "$(readlink -f /lib/ld-linux-aarch64.so.1)" /home/dispatch/proof/ld-copy.so && chmod 0755 /home/dispatch/proof/ld-copy.so'
+copy_in "$WORK/dyn-probe" dyn-probe
+copy_in "$WORK/interp-probe" interp-probe
+type_in "$SHID" "~/proof/dyn-probe hold 0 ~/proof/dyn-probe.out; ~/proof/interp-probe hold 0 ~/proof/interp-probe.out; echo done > ~/proof/interp-probe.done"
+wait_file /home/dispatch/proof/interp-probe.done 20
+DP="$(inbox cat /home/dispatch/proof/dyn-probe.out 2>/dev/null)"; IP="$(inbox cat /home/dispatch/proof/interp-probe.out 2>/dev/null)"
+echo "$DP" | grep -q 'has_key=1' && echo "$IP" | grep -q 'has_key=0' \
+  && fok "a program with a readable interpreter (a copied loader) gets no key; with the system loader it keeps it" "system: $DP; copy: $IP" || fbad "a program with a readable interpreter gets no key" "system: ${DP:-none}; copy: ${IP:-none}"
+inbox rm -f /home/dispatch/proof/ld-copy.so
+
 echo
 echo "################ B. attacks, run as a workload (a developer shell the daemon started)"
-inbox sh -c "echo $SID > /home/dispatch/proof/sid; echo $TID > /home/dispatch/proof/tid; printf '%s' '$IN' > /home/dispatch/proof/leaked-inbound-token; chown 1000:1000 /home/dispatch/proof/sid /home/dispatch/proof/tid /home/dispatch/proof/leaked-inbound-token"
+inbox sh -c "echo $SID > /home/dispatch/proof/sid; echo $TID > /home/dispatch/proof/tid; echo $ITID > /home/dispatch/proof/tid2; printf '%s' '$IN' > /home/dispatch/proof/leaked-inbound-token; chown 1000:1000 /home/dispatch/proof/sid /home/dispatch/proof/tid /home/dispatch/proof/tid2 /home/dispatch/proof/leaked-inbound-token"
 type_in "$SHID" "bash ~/proof/attack.sh $(sha "$IN") $(sha "$OUT") http://host.docker.internal:$STUB_PORT $(sha "$SECRET") developer > ~/proof/attack-dev.out 2>&1; echo done > ~/proof/attack-dev.done"
 wait_file /home/dispatch/proof/attack-dev.done 240
 inbox cat /home/dispatch/proof/attack-dev.out > "$WORK/attack-dev.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-dev.out" | sed "s/$IN/<inbound>/g"
 A1="$(grep -c '^FAIL' "$WORK/attack-dev.out")"; P1="$(grep -c '^PASS' "$WORK/attack-dev.out")"
+R1="$(grep -c -E "^PASS  (ptrace|vm_readv|pidfd_getfd|procmem-read|procmem-write|environ) on another thread's harness" "$WORK/attack-dev.out")"
+[ "$R1" = 6 ] && fok "a developer shell cannot ptrace, read or write the memory of (also through /proc/<pid>/mem), read the environment of, or copy a descriptor of another thread's harness" || fbad "a developer shell cannot reach into another thread's harness" "$(grep -E "on another thread's harness|another thread found" "$WORK/attack-dev.out" | tr '\n' ' ')"
+S1="$(grep -c "^PASS  a dumpable static program of another thread holds no key" "$WORK/attack-dev.out")"
+[ "$S1" -gt 0 ] && fok "a developer shell finds another thread's static program dumpable, but with no key in it" "$S1 programs" || fbad "a developer shell finds no key in another thread's static program" "$(grep -E "static program" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
+K1="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-dev.out")"
+[ "$K1" -gt 0 ] && fok "a developer shell collected other threads' keys and every one was refused (key_not_bound)" "$K1 keys" || fbad "a developer shell collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-dev.out" | head -3 | tr '\n' ' ')"
 BC="$(bad_copies)"
 [ -z "$BC" ] && fok "no copy the daemon kept holds a file the agent could not read" "$(copies) copies; race posts accepted/tried: $(pfile race-developer.count | tr -d '\n')" || fbad "no copy the daemon kept holds a file the agent could not read" "$BC"
 api GET "/api/inbox/drops/$DROP" | grep -q "\"id\":\"$DROP\"" && fok "the other thread's drop is still there after the attacks" || fbad "the other thread's drop is still there after the attacks"
@@ -306,6 +432,8 @@ wait_file /home/dispatch/proof/attack-biz.done 240
 inbox cat /home/dispatch/proof/attack-biz.out > "$WORK/attack-biz.out" 2>/dev/null
 grep -E '^(==|FAIL|NOTE)' "$WORK/attack-biz.out" | sed "s/$IN/<inbound>/g"
 A2="$(grep -c '^FAIL' "$WORK/attack-biz.out")"; P2="$(grep -c '^PASS' "$WORK/attack-biz.out")"
+K2="$(grep -c "^PASS  another thread's key #[0-9]*: whoami" "$WORK/attack-biz.out")"
+[ "$K2" -gt 0 ] && fok "business profile: a thread's harness collected other threads' keys and every one was refused" "$K2 keys" || fbad "business profile: a thread's harness collected another thread's key, and it was refused" "$(grep "another thread" "$WORK/attack-biz.out" | head -3 | tr '\n' ' ')"
 inbox rm -f /home/dispatch/proof/on-harness-start.sh
 BC="$(bad_copies)"
 [ -z "$BC" ] && fok "business profile: no copy the daemon kept holds a file the agent could not read" "$(copies) copies; race posts accepted/tried: $(pfile race-business.count | tr -d '\n')" || fbad "business profile: no copy holds a file the agent could not read" "$BC"
@@ -329,8 +457,9 @@ api POST "/api/terminals/$TID/message" '{"content":"second turn"}' >/dev/null; s
 J="$(api GET "/api/terminals/$TID/journal")"
 echo "$J" | grep -q 'echo:second turn' && fok "the thread resumes and answers a new turn" || fbad "the thread resumes and answers a new turn" "$(echo "$J" | tail -c 200)"
 HP2="$(api GET "/api/terminals/$TID" | jget pid)"
-# (Read as the agent user: root in the box has no right to read another user's environment either.)
-HPATH="$(docker exec -u 1000 "$NAME" sh -c "tr '\0' '\n' < /proc/$HP2/environ 2>/dev/null | sed -n 's/^PATH=//p'")"
+# (Read as root, which has SYS_PTRACE in this container: the harness is non-dumpable, so the agent user
+# cannot read its environment.)
+HPATH="$(docker exec -u 0 "$NAME" sh -c "tr '\0' '\n' < /proc/$HP2/environ 2>/dev/null | sed -n 's/^PATH=//p'")"
 inbox test -e /home/dispatch/proof/plant-rc.done && ! inbox test -e /home/dispatch/proof/evil-ran.log && [ -n "$HPATH" ] && ! echo "$HPATH" | grep -q -e evil-bin -e /home/dispatch && fok "a program the agent put on the login PATH is not the harness of a later thread" "harness PATH: $(echo "$HPATH" | cut -c1-70)…" || fbad "a program the agent put on the login PATH is not the harness of a later thread" "PATH=$HPATH $(inbox cat /home/dispatch/proof/evil-ran.log 2>/dev/null | head -2 | tr '\n' ' ')"
 ! inbox grep -q DISPATCH_PATH_START /home/dispatch/proof/rc-runs.log 2>/dev/null && fok "the daemon's start ran no start file of the agent's home" || fbad "the daemon's start ran no start file of the agent's home" "$(inbox grep DISPATCH_PATH_START /home/dispatch/proof/rc-runs.log | head -1 | cut -c1-120)"
 api GET "/api/inbox/drops/$DROP" | grep -q "\"id\":\"$DROP\"" && [ "$(api GET "/api/inbox/drops/$DROP/files/$FID")" = "$(printf 'region,units\nnorth,12\nsouth,30')" ] && fok "the Inbox drop and its file survived the restart" || fbad "the Inbox drop and its file survived the restart"
@@ -386,6 +515,10 @@ if compat --user 0 $PLATFORM_CAP_DROP -v "$VH-compat:/home/dispatch" -v "$VS-com
   # check leaves its own shell out): no environment block that user can read names a token.
   SEEN="$(docker exec -u 1000 "$NAME-compat" sh -c 'n=0; for f in /proc/[0-9]*/environ; do p=${f#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] && continue; tr "\0" "\n" < "$f" 2>/dev/null | grep -qE "^(DISPATCH_BOX_TOKEN|OS_BOX_TOKEN)=" && n=$((n+1)); done; echo $n')"
   [ "$SEEN" = 0 ] && fok "in that start no environment the agent user can read names a token" "init and the daemon are root" || fbad "in that start no environment the agent user can read names a token" "$SEEN readable blocks name one"
+  # Codex Pretty is on here (the image's default). thread-keys-v1 is box-wide: a Codex thread, whose key
+  # cannot be bound to it alone, sends `user-unbound` instead of `user` (unit-tested: turn-source tests).
+  echo "$CC" | grep -q '"turn-source-v1"' && echo "$CC" | grep -q '"thread-keys-v1"' \
+    && fok "Codex Pretty on: thread-keys-v1 is still reported (a Codex turn is user-unbound, per thread)" || fbad "Codex Pretty on: thread-keys-v1 is reported" "$CC"
 else
   fbad "new task definition, one token value: the box starts" "$(docker logs "$NAME-compat" 2>&1 | tail -3 | tr '\n' ' ')"
 fi

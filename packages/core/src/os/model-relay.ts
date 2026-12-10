@@ -5,12 +5,13 @@
 // daemon and ANTHROPIC_AUTH_TOKEN set to its own per-thread key. Its Messages traffic comes here:
 //
 //   thread CLI --Authorization: Bearer <thread key>--> POST /api/os-model/anthropic/v1/messages[/count_tokens]
-//              --x-dispatch-box-token, x-dispatch-owner, x-dispatch-thread-id--> POST {anthropicBaseUrl}/v1/messages[...]
+//              --x-dispatch-box-token, x-dispatch-owner, x-dispatch-thread-id, x-dispatch-turn-source--> POST {anthropicBaseUrl}/v1/messages[...]
 //
 // Like the company tools route (os/tools-proxy.ts): only a thread key, only from a loopback peer, and the
 // thread id comes from the key, never from the caller. The box token is added here and never reaches a
 // thread. The body goes on unchanged and the answer streams back as it arrives. A request is never sent
 // twice: a failure is answered, not retried. No token, key or body is ever logged.
+import { TURN_SOURCE_HEADER } from '../sessions/turn-source.js';
 import type { Request, Response, Router } from 'express';
 import { keyRoute, policyRouter, type Rule } from '../auth/route-policy.js';
 import { principalOf } from '../auth/request-principal.js';
@@ -34,6 +35,8 @@ export interface ModelRelayDeps {
   boxHeaders: () => Record<string, string>;
   /** The thread's type and config, null when there is no such thread or it is archived. */
   thread: (terminalId: string) => { type: string; config: Record<string, unknown> } | null;
+  /** Who started the thread's turn now (sessions/turn-source.ts), sent as `x-dispatch-turn-source`. Absent: `system`. */
+  turnSourceFor?: (terminalId: string) => string;
   fetchImpl?: typeof fetch;
   /** Time limits: the whole request (default 900 s), the wait for the status line (default 120 s), between two chunks (default 90 s). */
   totalMs?: number;
@@ -108,7 +111,9 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
     }
     // Our own: no compression, so a stream is passed on chunk by chunk.
     headers['accept-encoding'] = 'identity';
-    Object.assign(headers, deps.boxHeaders(), { 'x-dispatch-thread-id': terminalId });
+    let turn = 'system';
+    try { turn = deps.turnSourceFor?.(terminalId) ?? 'system'; } catch { turn = 'system'; }
+    Object.assign(headers, deps.boxHeaders(), { 'x-dispatch-thread-id': terminalId, [TURN_SOURCE_HEADER]: turn });
 
     const controller = new AbortController();
     let why: 'caller' | 'total' | 'headers' | 'idle' | null = null;

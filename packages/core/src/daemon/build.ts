@@ -33,6 +33,7 @@ import { AuthRequestService } from '../auth/service.js';
 import { ClaudeLoginService } from '../auth/claude-login.js';
 import { CodexLoginService } from '../auth/codex-login.js';
 import { AccountsStore, adoptClaudeLoginToken, genericClaudeSignInTarget, type AccountProvider } from '../auth/accounts.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 import { claudeLoginSources, makeBoxClaudeAuthenticated, makeClaudeSignedIn, setClaudeSignedInSource } from '../auth/claude-login-sources.js';
 import { seedAccountClaudeState } from '../auth/claude-account-state.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -53,9 +54,11 @@ import { BUSINESS_ROUTES, businessProjectsRoot } from '../profile/business-route
 import { principalOf } from '../auth/request-principal.js';
 import { createJsonBody } from '../http/json-body.js';
 import { jsonCompression } from '../http/compress.js';
-import { OsConnectionsProvider } from '../integrations/os-provider.js';
+import { OsConnectionsProvider, type OsConnectionsState } from '../integrations/os-provider.js';
+import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
+import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
@@ -66,17 +69,21 @@ import { createContinuityRouter } from '../os/continuity.js';
 import { setProfileSource, resolveProfile } from '../os/profile.js';
 import { setCompanyModelSource } from '../os/company-model.js';
 import { createModelRelayRouter } from '../os/model-relay.js';
-import { syncLoginPolicy } from '../os/login-policy.js';
-import { detectProvider } from '../setup/detect.js';
+import { companyClaudePermitted, mayLiftForcedLogin, syncLoginPolicy } from '../os/login-policy.js';
+import { COMPANY_STARTING_ACTIVITY, companyRefusalReason, setCompanyLoginGate } from '../os/company-login-gate.js';
+import { agySignedInWith, detectProvider } from '../setup/detect.js';
+import { AgyLogin } from '../auth/agy-login.js';
+import { AgyModelSource } from '../providers/agy-models.js';
 import { IntegrationsService, type IntegrationLauncher } from '../integrations/service.js';
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
 import { imageToolsNote } from '../tools/image-tools.js';
-import { childEnv } from '../platform/inherited-env.js';
+import { childEnv, inheritedEnv } from '../platform/inherited-env.js';
 import { platform } from '../platform/index.js';
 import { UsageRecorder } from '../usage/recorder.js';
 import { closeInterruptedTurns } from '../analytics/recorder.js';
 import { attachPtyCapture } from '../analytics/pty-capture.js';
+import { repairResumedClaudeTurns } from '../analytics/repair-resume.js';
 import { trackingStartedAt } from '../routes/analytics.js';
 import { opencodeKeySecretName } from '../settings/harness-settings.js';
 import { toolStatuses, awarenessNote } from '../tools/status.js';
@@ -84,13 +91,16 @@ import { ToolAuthProber } from '../tools/auth-probe.js';
 import { SecretsService } from '../secrets/service.js';
 import { PushService } from '../push/service.js';
 import { wireThreadSettledPush } from '../push/notify.js';
+import { createThreadNotifier } from '../push/thread-notify.js';
 import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
+import { CodexStructuredSessionManager } from '../structured/codex-manager.js';
 import type { UsageLimitService } from '../limits/service.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import type { UsageGauge } from '../limits/gauge.js';
 import { fetchClaudeProfile } from '../limits/claude-usage.js';
+import * as gaugeSettings from '../limits/gauge-settings.js';
 import type { TerminalMonitor } from '../terminal-monitor.js';
 import { ThreadAutoNamer } from '../sessions/thread-auto-namer.js';
 import { claudeTitleGenerator, codexTitleGenerator, firstTitle, usable } from '../sessions/cli-namer.js';
@@ -110,6 +120,16 @@ import type { DeliveryOutbox } from '../delivery/outbox.js';
 import { createDeliveryOutbox, subscribeDeliveryOutbox } from '../delivery/wiring.js';
 import { wireRestoredQuestions } from '../sessions/boot-reconcile.js';
 import { EndlessService, limitsFromEnv, startEndless } from '../endless/service.js';
+import { createThreadTarget, type ThreadDeps } from '../voice/targets/thread.js';
+import { mindSpawner } from '../voice/pipeline/mind.js';
+import { VoiceService } from '../voice/service.js';
+import { wireChatThreadSignedOut } from '../endless/signed-out.js';
+import { MemoryService, projectsFromDb } from '../memory/service.js';
+import { ChatLog } from '../memory/chat-log.js';
+import { TurnIndexer } from '../memory/turn-indexer.js';
+import { EventLog } from '../memory/event-log.js';
+import { buildProviders } from '../memory/providers/index.js';
+import { ThreadTranscripts } from '../sessions/thread-transcripts.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
 import { NoopPTYManager, type PtyLike } from './noop-pty.js';
 import { wireAuth } from './wire-auth.js';
@@ -122,6 +142,21 @@ import { defaultWebDist, mountWeb } from './web.js';
 import { daemonTimers, startDaemonTimers } from './timers.js';
 import { runBootRecovery } from './boot-recover.js';
 import { privsep } from '../privsep/config.js';
+import { ShareService } from '../share/service.js';
+import { KEYCHAIN_INSTALL_ACCOUNT, ShareServerConfigStore, defaultVault, hostedShareUrl } from '../share/config.js';
+import { TurnStore, markerDir } from '../share/turns.js';
+import { installGateHook } from '../share/gate-hook.js';
+import { GateReadiness } from '../share/gate-ready.js';
+import { readAccessToken } from '../auth/access-token.js';
+import { ownerDisplayName } from '../share/owner-name.js';
+import { INBOX_PLUGIN_ID, INBOX_TAB, ShareFiles, ShareTabsSource, inboxImageReader } from '../share/tabs.js';
+import { pathPolicyFor as shareTabsPathPolicy } from '../files/path-policy-default.js';
+import { defaultSecretRoots as shareTabsSecretRoots } from '../files/secret-paths.js';
+import { apnsOriginFromEnv, createApnsSender, type ApnsSend } from '../push/apns.js';
+import { inboxUnreadTotal } from '../routes/inbox.js';
+import { createApnsKeyStore, type ApnsKeyStore } from '../push/apns-key.js';
+import { InboxSecretStore } from '../inbox/secret-store.js';
+import { readSessionBackfill } from '../sessions/cc-sessions.js';
 import { agentDirFor, runDirFor } from '../privsep/paths.js';
 
 export { NoopPTYManager, type PtyLike };
@@ -158,10 +193,14 @@ export interface BuildDaemonOptions {
   shimEnv?: Record<string, string>;
 
   // Test seams, as `createApp` always had them.
+  /** Test seam: run the shared integrations (integrations/shared-proxy.ts) with this bridge path and server command. */
+  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string };
   /** Directory for bundled CLI tools (defaults to <dataDir>/tools). */
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
   pluginsDir?: string;
+  /** The memory event log folder, one SQLite file per project (defaults to <dataDir>/memory/log). */
+  memoryLogDir?: string;
   /** The bundled plugins folder. Default: <repo>/packages/plugins. null: none. */
   bundledDir?: string | null;
   /** Model assist for plugins. Default: the signed-in CLIs with the network, else none. */
@@ -182,6 +221,8 @@ export interface BuildDaemonOptions {
   cfAccess?: GateDeps['cfAccess'];
   /** The tailscale reader of the gate. */
   tailscale?: TailscaleAccess;
+  /** Test seam: the APNs send, in place of the HTTP/2 sender (no request to Apple). */
+  apnsSend?: ApnsSend;
 }
 
 /** Every service of the daemon, by name. W3-B takes the constructor inputs of the SessionService parts from here. */
@@ -222,9 +263,14 @@ export interface DaemonServices {
   watchDispatcher: WatchDispatcher;
   ledgerService: LedgerService;
   pushService: PushService;
+  /** The APNs key of the iPhone app (`<dataDir>/apns.json`). */
+  apnsKeys: ApnsKeyStore;
   // Chat
   endless: EndlessService;
   endlessManager: IStructuredManager;
+  memory: MemoryService;
+  /** Conversation search (memory layer 1): indexes each thread's words. */
+  memoryTurns: TurnIndexer;
   // Limits and usage
   usageLimits: UsageLimitService;
   limitSnapshots: LimitSnapshots;
@@ -235,6 +281,13 @@ export interface DaemonServices {
   secretsService: SecretsService;
   integrationsService: IntegrationsService;
   osConnections: OsConnectionsProvider;
+  /**
+   * When the first answers after start are settled (os-provider.ts startBootRefresh). On a hosted box: the
+   * platform answered and the company login decision is final for now (os/company-login-gate.ts).
+   */
+  osBootSettled?: (s: OsConnectionsState) => boolean;
+  /** The platform's connection skills, written as Claude Code skills (os/os-skills.ts). Hosted only. */
+  osSkills: OsSkillsSync;
   toolsAuth: ToolAuthProber;
   /** Build the spawn env of the threads again (after a secrets, sign-in or settings change). */
   refreshSpawnEnv: () => void;
@@ -247,6 +300,8 @@ export interface DaemonServices {
   pluginHooks: PluginHooks;
   pluginWorkers: PluginWorkers;
   assistRunner: AssistRunner | null;
+  /** Share a thread live (share/service.ts). */
+  share: ShareService;
 }
 
 export interface Daemon {
@@ -282,6 +337,12 @@ export function resolveRepoRoot(): string {
  * when the compiled launcher.js isn't there (a tsx dev run), so those integrations keep
  * their plain spec rather than point a harness at a missing file.
  */
+/** The stdio bridge a harness without loopback HTTP runs for a shared integration (os/os-mcp-bridge.ts); null under tsx. */
+function integrationBridgePath(): string | null {
+  const p = fileURLToPath(new URL('../os/os-mcp-bridge.js', import.meta.url));
+  return fs.existsSync(p) ? p : null;
+}
+
 function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
   const launcherPath = fileURLToPath(new URL('../integrations/launcher.js', import.meta.url));
   return fs.existsSync(launcherPath) ? { nodePath: process.execPath, launcherPath, secretsDir } : null;
@@ -294,7 +355,7 @@ function integrationLauncher(secretsDir: string): IntegrationLauncher | null {
  * stamped lazily on first read, it would record "the first time someone opened
  * the Analytics view", not the instant recording actually began.
  */
-function bootAnalytics(db: Database.Database): void {
+function bootAnalytics(db: Database.Database, dataDir: string): void {
   // A daemon that died mid-turn left rows open; close them before anything reads them.
   closeInterruptedTurns(db);
   // The history importer was removed by decision: analytics is live recording
@@ -307,6 +368,11 @@ function bootAnalytics(db: Database.Database): void {
   // Stamp the recording start at the instant recording begins. Written once;
   // every later boot reads back the original value.
   trackingStartedAt(db);
+  // The one-time correction of turns that counted a resumed Claude thread more than one
+  // time. It backs up first, runs one time, and records a failure instead of throwing;
+  // the guard here is the second line of defence: analytics history must never stop a start.
+  try { repairResumedClaudeTurns(db, { backupDir: path.join(dataDir, 'backups') }); }
+  catch (err) { console.warn('Analytics repair failed:', err instanceof Error ? err.message : String(err)); }
 }
 
 /**
@@ -469,7 +535,27 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const agentService = new AgentService(db, sessionService, broadcaster, path.join(dataDir, 'runs'));
   // Built ahead of rolesService so it can be handed in as RolesService's push dep — backs the
   // 2-consecutive-failed-nights auto-disable Needs-you (Task 7).
-  const pushService = new PushService(db, { vapidDir: dataDir });
+  const apnsKeys = createApnsKeyStore(dataDir);
+  // The APNs sender (push/apns.ts). DISPATCH_APNS_ORIGIN is a test seam (D13): only a loopback http origin.
+  const apnsOrigin = apnsOriginFromEnv(env.DISPATCH_APNS_ORIGIN);
+  if (env.DISPATCH_APNS_ORIGIN && !apnsOrigin) console.warn('[push] DISPATCH_APNS_ORIGIN is not http://127.0.0.1:<port> or http://localhost:<port>; it is ignored.');
+  else if (apnsOrigin) console.warn(`[push] DISPATCH_APNS_ORIGIN is on: APNs notifications go to ${apnsOrigin} (a test server on this computer). They do not go to Apple.`);
+  const apnsSender = createApnsSender(apnsOrigin ? { origin: () => apnsOrigin } : {});
+  const pushService = new PushService(db, {
+    vapidDir: dataDir,
+    apns: {
+      key: () => apnsKeys.get(),
+      send: opts.apnsSend ?? apnsSender.send,
+      deviceKnown: auth.devices ? (id) => auth.devices!.has(id) : undefined,
+      badge: () => inboxUnreadTotal(db),
+      fromTag: auth.pushFromTag,
+    },
+    // "Show message text in notifications" (Settings > Notifications, D7).
+    showText: () => gaugeSettings.get(db).notificationText,
+    browserKinds: () => { const g = gaugeSettings.get(db); return { chat: g.browserChatReplies, inbox: g.browserInboxItems }; },
+  });
+  // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
+  auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });
   const rolesService = new RolesService({ db, agentService, sessionService, pushService });
   agentService.setRoleRunner(rolesService);
   // Wakes watchers on peer status edges (see sessions/watch-dispatcher.ts).
@@ -490,6 +576,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     (id, prompt) => threadAutoNamer.notifyPrompt(id, prompt),
   );
   subscribeDeliveryOutbox(outbox, statusService);
+  // Who started each thread's turn (sessions/turn-source.ts): a turn settles on the committed status.
+  statusService.onStatus((terminalId, snapshot) => sessionService.turnSources.onStatus(terminalId, snapshot.status));
   // Plugins observe hook payloads, spawns, declarations and prompts (plugins design, section 3.3).
   statusService.setHookListener((p, id, payload) => threadEvents.onHookPayload(p, id, payload));
   const harnesses = wireHarnesses({ db, sessionService, statusService, threadEvents, env, injected: opts.managers });
@@ -502,7 +590,39 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       boxLog('thread.exit', { thread: id, harness, transport: 'pty', exitCode: code ?? null });
     });
   }
+  // A process that ended runs none of the turns it had queued.
+  for (const manager of harnesses.managers.values()) manager.on('exit', (terminalId: string) => sessionService.turnSources.onExit(terminalId));
+  ptyManager.on('exit', (id: string) => sessionService.turnSources.onExit(id));
   const journalWiring = wireJournal(db, harnesses.managers.values()); // W3-D: the message journal
+  // Memory (spec 2026-11-17-memory-design.md): the daemon-owned store, the event log (one file per
+  // project), its routes and the block. No model call.
+  const memoryLog = new EventLog(opts.memoryLogDir ?? path.join(dataDir, 'memory', 'log'));
+  const memory = new MemoryService({
+    log: memoryLog,
+    // Chat's messages as the Chat scope (memory/chat-log.ts): read from Chat's own table, no copy. Chat is made below.
+    chat: new ChatLog({
+      memoryRange: (...a) => endless.store.memoryRange(...a),
+      memorySearch: (...a) => endless.store.memorySearch(...a),
+      memoryStats: () => endless.store.memoryStats(),
+    }),
+    db, projects: () => projectsFromDb(db), broadcast: (e) => broadcaster.broadcast(e),
+    business: () => profileRef() === 'business', lastSeq: (id) => journalWiring.journal.lastSeq(id) || null,
+    // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).
+    providers: buildProviders({ db, home: os.homedir() }),
+    // Turned on (memory is off by default): the conversation catch-up and the provider mirror, once.
+    // A switch back on (a pause ended, a thread back on the record, a project remembered again): the cursors move past what is there.
+    onBackOn: (threads) => { void memoryTurns.skipAhead(threads).catch((err) => console.warn('[memory] could not move the log cursors on:', err)); },
+    onActive: () => {
+      void memoryTurns.catchUp().catch((err) => console.warn('[memory] conversation catch-up failed:', err));
+      setImmediate(() => { try { memory.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
+    },
+  });
+  // The event log (L2): every thread's events, appended when a thread settles and once at start.
+  const transcriptFiles = new ThreadTranscripts(db);
+  const memoryTurns = new TurnIndexer({
+    db, journal: journalWiring.journal, log: memoryLog, locate: (id) => transcriptFiles.transcriptLocation(id),
+    active: () => memory.active(), paused: () => memory.available() && memory.settings().paused, skip: (id) => memory.keepsOut(id),
+  });
   // Idle thread processes (os/process-reaper.ts): only when the host sets DISPATCH_IDLE_PROCESS_MINUTES or
   // DISPATCH_MAX_LIVE_PROCESSES. A local install sets neither: no reaper, no hook, nothing changes.
   const processReaper = createProcessReaper({
@@ -519,10 +639,13 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // ── Chat (spec 2026-10-13): its own Claude manager, so its turn and compaction
   // processes never reach SessionService's thread listeners. ───────────────────
   const endlessManager: IStructuredManager = new ClaudeStructuredSessionManager();
+  // Chat on Codex (owner, 2026-11-28): its own app-server, started at the first Codex turn, so a Chat
+  // turn never shares a process (or its argv and env) with a Pretty Codex thread.
+  const endlessCodexManager: IStructuredManager = new CodexStructuredSessionManager();
   const ledgerService = wireLedger(db, sessionService, broadcaster);
   const endless = new EndlessService({
     ledger: ledgerService,
-    db, broadcaster, manager: endlessManager,
+    db, broadcaster, manager: endlessManager, codexManager: endlessCodexManager,
     // Chat runs on the account it was switched to, else the default Claude account (spec 2026-11-23,
     // changed 2026-11-27), read at each turn.
     claudeLoginEnv: (accountId) => claudeLogins.overlay(accountId),
@@ -534,17 +657,83 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // the build, so the services declared below exist by then.
     toolSpecs: () => {
       const sec = secretsService.getServerSpec();
+      osSkills.beforeSpawn();
       return [...(sec ? [sec] : []), ...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
     },
     limits: limitsFromEnv(env.DISPATCH_ENDLESS_LIMITS),
     openRouterKey: resolveOpenRouterKey,
     finalOutput: (id) => sessionService.finalOutput(id),
+    activeModel: (id) => sessionService.activeModel(id),
+    conversation: (id, o) => sessionService.getConversation(id, o),
     pendingPermission: (id) => sessionService.getPendingPermission(id),
+    // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
+    onTurnDone: (t) => { void pushService.notifyChat(t); },
   });
+  // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
+  const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text), limits: pushService.noticeLimits });
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
+  statusService.addThreadSettledListener(({ terminalId }) => {
+    memoryTurns.schedule(terminalId);
+    // A settled thread may have written its harness's memory: sync its project's mirror (nothing while memory is off).
+    const sessionId = terminalsDb.getById(db, terminalId)?.session_id;
+    if (sessionId) setImmediate(() => { try { memory.syncProviders({ sessionId }); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
+  });
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
+  // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
+  // Through the plugin registry: a voice send's plugin:data then reaches the registry's taps too (a shared
+  // thread's Inbox tab follows it); every other event goes to the same broadcaster as before.
+  const voiceEvents: EventBroadcaster = { broadcast: (e) => plugins.broadcast(e) };
+  // 4.18.0 Talk to a thread: the same engine with a thread as its target (voice/targets/thread.ts).
+  const voiceThreadDeps: ThreadDeps = {
+    terminal: (id) => {
+      const t = sessionService.getTerminal(id);
+      if (!t || t.archivedAt) return null;
+      const cfg = t.config as Record<string, unknown>;
+      return {
+        id, label: t.label || 'thread', projectName: sessionService.get(t.sessionId)?.name ?? '', type: t.type,
+        transport: cfg.transport === 'structured' ? 'structured' : 'pty',
+        ...(typeof cfg.mission === 'string' && cfg.mission.trim() ? { mission: cfg.mission } : {}),
+      };
+    },
+    status: (id) => { const s = statusService.snapshot(id); return s ? { status: s.status, activity: s.activity } : null; },
+    tail: (id, limit) => sessionService.conversationTail(id, limit),
+    pending: (id) => sessionService.getPendingPermission(id),
+    answerPermission: (id, requestId, d) => {
+      const ok = sessionService.answerPermission(id, requestId, d);
+      if (ok) statusService.markWorking(id, 'Working…');
+      return ok;
+    },
+    // As POST /api/terminals/:id/message with source 'user': a PTY gets it typed in and is marked working.
+    send: (id, text) => {
+      const sent = sessionService.sendThreadMessage(id, text, 'user');
+      sessionService.noteUserPrompt(id, sent.delivered ?? text, 'user');
+      sessionService.noteUserMessageToAgent(id, text);
+      if (sent.transport === 'pty') statusService.markWorking(id, 'Thinking…');
+      return { transport: sent.transport };
+    },
+    interrupt: (id) => sessionService.interrupt(id),
+    manager: (id) => {
+      const t = sessionService.getTerminal(id);
+      return t && (t.config as Record<string, unknown>).transport === 'structured' ? sessionService.structuredManagerForTerminal(id) ?? null : null;
+    },
+    onStatus: (listener) => statusService.onStatus((id, s) => listener(id, { status: s.status, activity: s.activity })),
+    lastOutcome: (id) => {
+      const o = (sessionService.getTerminal(id)?.config as { lastOutcome?: { summary?: string; at?: string } } | undefined)?.lastOutcome;
+      return o?.summary && o.at ? { summary: o.summary, at: o.at } : null;
+    },
+  };
+  const voice = new VoiceService({
+    db, secrets: secretsService, broadcaster: voiceEvents, chat: () => opts.endless ?? endless, env,
+    thread: (id) => (voiceThreadDeps.terminal(id) ? createThreadTarget(id, voiceThreadDeps) : null),
+    finalOutput: (id) => sessionService.finalOutput(id),
+    // 4.18.0: the mind of the pipeline providers, on the default Claude account, in Chat's folder.
+    mindSpawn: mindSpawner({ cwd: agentDirFor(dataDir, 'chat'), env: () => claudeLogins.processEnv() }),
+  });
+  voice.threadProject = (id) => sessionService.getTerminal(id)?.sessionId ?? null;
+  // Chat's sign-in pill (endless/signed-out.ts): a thread Chat started that stops on its login is recorded.
+  const stopChatSignedOut = wireChatThreadSignedOut({ db, managers: harnesses.managers.values(), record: endless.signedOut });
 
   // ── Sign-ins, accounts and limits ───────────────────────────────────────────
   // Terminal-free Claude login (design doc §11.2). Its token is injected by the spawn-env refresh,
@@ -568,12 +757,41 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // Only for a NEW account: "Sign in again" must not change what the account already says.
     if (localInstall && !accounts.has('claude', id)) seedAccountClaudeState(configDir);
     accounts.upsertClaudeConfigDir({ id, label, configDir, ...(status.email ? { email: status.email } : {}), ...(planOf(status) ? { plan: planOf(status)! } : {}) });
+    endless.signedOut.signedIn('claude', id); // Chat's sign-in pill: this account works again
   };
   // Added Codex accounts sign in with `codex login --device-auth` under the threads' spawn env
   // (PATH with the bundled tools), so it runs the same `codex` the threads do.
   const codexLogin = new CodexLoginService({
     env: () => childEnv(spawnEnv.current()),
     isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')),
+  });
+  // Antigravity's in-app sign-in (auth/agy-login.ts): ONE for the daemon, shared by the Setup screen
+  // (the CLI login) and Settings → Accounts (an added account, with its HOME). One attempt runs at a
+  // time; a start for another login ends the one that waits (plan 2026-12-08 Task 13).
+  const agyLogin = new AgyLogin();
+  // The environment of an added Antigravity account: its home folder made first, then the threads'
+  // spawn env with the account's HOME over it.
+  const agyEnv = (accountId: string): Record<string, string> => {
+    accounts.prepare('antigravity', { accountId });
+    return childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' });
+  };
+  // The sign-in check of the account list (routes/accounts.ts) makes no links: the thread start and the
+  // sign-in build the account's home (review A10). A home not built yet reads as not signed in.
+  const agySignedIn = (accountId: string) => agySignedInWith(childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' }));
+  // Live Antigravity models (`agy models`): asks the default account first, then falls back to the
+  // CLI login and any other added accounts so whichever login is signed in supplies the picker list.
+  const agyModels = new AgyModelSource({
+    envs: () => {
+      const base = spawnEnv.current();
+      const defId = accounts.defaultId('agy');
+      const envs: Record<string, string>[] = [childEnv(base, accounts.spawnEnv('antigravity', { accountId: defId }), { BROWSER: 'true' })];
+      if (defId !== 'cli') envs.push(childEnv(base, { BROWSER: 'true' }));
+      for (const a of accounts.view().agy) {
+        if (a.isCli || a.id === defId) continue;
+        envs.push(childEnv(base, accounts.spawnEnv('antigravity', { accountId: a.id }), { BROWSER: 'true' }));
+      }
+      return envs;
+    },
   });
   const limits = wireLimits({
     db, env, sessionService, statusService, endless, endlessManager, claudeManager: harnesses.claude,
@@ -615,6 +833,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // Profile first, so signing an existing account in again updates it (adoptClaudeLoginToken).
     // With an account id ("Sign in again", W1-H) that account's token is replaced in place.
     const account = await adoptClaudeLoginToken(accounts, token, label, fetchClaudeProfile, accountId);
+    endless.signedOut.signedIn('claude', account.id); // Chat's sign-in pill: this account works again
     // The page shows the account and, when it is not the default, asks before the default changes.
     return { id: account.id, label: account.label, isDefault: accounts.defaultId('claude') === account.id };
   };
@@ -625,27 +844,83 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // ── Secrets, integrations, tools and the spawn env ──────────────────────────
   // Doppler secrets: token-backed connection + per-spawn injection (DOPPLER_* env +
   // an MCP server) so Claude Code / Codex agents can add & retrieve secrets.
-  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; });
+  const sharedSeam = opts.sharedIntegrations;
+  const integrationsService = new IntegrationsService(db, integrationLauncher(dataDir), () => { const st = secretsService.status(); return st.connected && st.enabled; },
+    { ...(sharedSeam?.mcpRemoteConfigDir ? { mcpRemoteConfigDir: () => sharedSeam.mcpRemoteConfigDir! } : {}), noBrowserDir: () => noBrowserDir(dataDir) });
+  // One shared copy of each remote integration (integrations/shared-proxy.ts). Only with the built bridge
+  // (a tsx dev run keeps the per-thread servers) and once the daemon's address is known.
+  const sharedBridge = sharedSeam?.bridgePath ?? integrationBridgePath();
+  const sharedIntegrations = sharedBridge ? new SharedIntegrations({
+    list: () => integrationsService.list(),
+    signInOf: (i) => integrationsService.signInOf(i),
+    signInDirOf: (i) => integrationsService.signInDirOf(i),
+    resolve: async (names) => {
+      const st = secretsService.status();
+      const out: Record<string, string> = {};
+      for (const n of names) {
+        let v: string | null = null;
+        if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
+        // The fallback is the environment a child gets, never a credential of the daemon's own.
+        if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
+        if (typeof v === 'string') out[n] = v;
+      }
+      return out;
+    },
+    dataDir,
+    env,
+    ...(sharedSeam ? { command: sharedSeam.command } : {}),
+    serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
+  }) : null;
+  // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).
+  if (sharedIntegrations && sharedBridge) {
+    integrationsService.setShared({ specFor: (i) => (daemonApi && env.DISPATCH_SHARED_INTEGRATIONS !== '0' ? sharedIntegrations.specFor(i, daemonApi, sharedBridge) : null) });
+  }
   // Tools brokered by OS, resolved per spawn (design §4.2.1).
   const osConnections = new OsConnectionsProvider({ baseUrl: env.OS_BASE_URL, boxToken: osBoxToken(env), ownerEmail: env.DISPATCH_OWNER_EMAIL });
   // OS's tool list: which company systems get a server (os/tools-proxy.ts). Follows every change of OS's answer.
   const osToolCatalog = new OsToolCatalog({ provider: osConnections });
   if (osConnections.enabled) osToolCatalog.start();
+  // The platform's connection skills (os/os-skills.ts): at start and every 15 minutes (timers.ts), and
+  // before each spawn. Same box headers as the connections fetch. Nothing on a local install.
+  const osSkills = new OsSkillsSync({
+    baseUrl: osConnections.osBaseUrl(), headers: () => osConnections.boxHeaders(),
+    enabled: osConnections.enabled && network, target: osSkillsTarget(env),
+  });
   // Claude Code's forced login (os/login-policy.ts): a root-owned drop-in, present unless the platform's
   // CURRENT answer grants a company Claude model and turns the person's own login off. Fail closed: it is
   // written at start, before the platform answers. Hosted boxes only; a daemon that is not root changes nothing.
+  let osBootSettled: ((s: OsConnectionsState) => boolean) | undefined;
   if (isHostedBox(env)) {
     const gateway = env.DISPATCH_ALLOW_MODEL_GATEWAY?.trim() === '1';
     let lastForced: boolean | null = null;
     let lastProblem: string | null = null;
+    const loginListeners = new Set<() => void>();
     const followLogin = () => {
       const r = syncLoginPolicy(osConnections.modelAccess(), { gateway });
       if (r.forced !== lastForced || r.problem !== lastProblem) boxLog('claude.login-policy', { forced: r.forced, ...(r.problem ? { problem: r.problem } : {}) }, r.problem ? 'warn' : 'info');
       lastForced = r.forced;
       lastProblem = r.problem;
+      for (const fn of loginListeners) { try { fn(); } catch { /* a listener never breaks the policy */ } }
     };
     followLogin();
     osConnections.onChange(followLogin);
+    // The quick re-asks after start (boot-recover.ts) go on until the forced login could be lifted, or
+    // until they run out: an answer that grants the company model a few seconds late is not left to
+    // the next minute's poll. No answer keeps the login forced (fail closed).
+    osBootSettled = (s) => s.reachable && (gateway || mayLiftForcedLogin(s.modelAccess));
+    osConnections.onBootSettled(() => { for (const fn of loginListeners) { try { fn(); } catch { /* as above */ } } });
+    // A company-model thread waits for the decision instead of starting into a forced login.
+    setCompanyLoginGate({
+      decision: () => {
+        if (companyClaudePermitted(env)) return { state: 'ready' };
+        if (!osConnections.bootSettled) return { state: 'waiting' };
+        const st = osConnections.snapshot();
+        return { state: 'refused', reason: companyRefusalReason(st.modelAccess, st.fetchedAt !== null, lastProblem) };
+      },
+      onChange: (fn) => { loginListeners.add(fn); return () => { loginListeners.delete(fn); }; },
+      markStarting: (id) => statusService.markWorking(id, COMPANY_STARTING_ACTIVITY),
+      markFailed: (id) => statusService.setTerminalState(id, 'error'),
+    });
   }
   // ONE profile for this daemon: OS's live answer (kept while OS is unreachable), else DISPATCH_PROFILE,
   // else business on a hosted box / developer locally. The gate, the sockets, the page and every spawn read it.
@@ -686,30 +961,39 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Whether each bundled CLI can really sign in from a thread: runs its authCheck with the
   // thread spawn env (kept current by the refresh below), not this daemon's bare env.
   const toolsAuth = new ToolAuthProber({ base: toolsBase });
-  const providerOfType = (type: string): AccountProvider | null => (type === 'claude-code' ? 'claude' : type === 'codex' ? 'codex' : null);
+  const providerOfType = (type: string): AccountProvider | null => accountProviderOfType(type);
   wireSessionService(sessionService, {
     onUserPrompt: (id, text, source) => { if (source === 'user') { threadAutoNamer.notifyPrompt(id, text); notePersonMessage(db, new Date()); } threadEvents.onPrompt(id, text, source); },
     onSpawned: (id, tools) => threadEvents.onSpawned(id, tools),
     onStatusDeclared: (id, decl) => threadEvents.onStatus(id, decl),
-    pluginInjection: (harness, sessionId) => { const inj = plugins.modelInjection(harness); return { ...inj, prompts: [...inj.prompts, ...skills.injection(sessionId, harness)] }; },
+    // Plugins, then skills, then the memory block (spec 2026-11-17-memory-design.md, section 4.3): every harness.
+    pluginInjection: (harness, sessionId) => {
+      const inj = plugins.modelInjection(harness);
+      return { ...inj, prompts: [...inj.prompts, ...skills.injection(sessionId, harness), ...memory.injection(sessionId, harness)], memoryTools: memory.available() };
+    },
     terminalStatusWriter: (id, status) => statusService.setTerminalState(id, status),
     onTerminalChanged: (sessionId) => broadcaster.broadcast({ type: 'session:tabs-changed', sessionId }),
     usageLimits,
     wakeWorkingMarker: (id) => statusService.markWorking(id, 'Thinking…'),
-    accountEnv: (type, config) => ({ ...accounts.spawnEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
+    // `threadEnv` makes the account's files first (an Antigravity account's home folder, made again at
+    // each start: spec 5.3), then gives its environment.
+    accountEnv: (type, config) => ({ ...accounts.threadEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
     accountDirectory: {
       has: (type, id) => { const p = providerOfType(type); return p ? accounts.has(p, id) : false; },
       defaultId: (type) => { const p = providerOfType(type); return p ? accounts.defaultId(p) : 'cli'; },
     },
-    // OS's standing instruction (systemPrompt of /api/dispatch/connections) rides with the Doppler note,
-    // so every harness gets it the way it gets that one (Claude --append-system-prompt, Codex
-    // developerInstructions, Grok --rules, OpenCode's rules file).
-    secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: [secretsService.getSystemPrompt(), osConnections.getSystemPrompt()].filter(Boolean).join('\n\n') || null }),
+    secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: secretsService.getSystemPrompt() }),
+    // OS's standing instruction (systemPrompt of /api/dispatch/connections) goes into every thread's
+    // prompts the way the Doppler note does (Claude --append-system-prompt, Codex developerInstructions,
+    // Grok --rules, OpenCode's rules file), but on its own wire: a box with no Doppler gets it too.
+    osPrompt: () => osConnections.getSystemPrompt(),
     // The company tools (os/os-servers.ts): one server per company system that has a tool for this
     // person (a not-connected one has its `connect` tool), reaching OS only through this daemon's
     // loopback route (os/tools-proxy.ts). A running thread keeps the SET of servers it started with;
     // the tools of each change live (list_changed). A new system reaches the next spawn.
     integrationsSpecs: () => {
+      // Called once per spawn: the platform's skills are asked for again behind it (coalesced).
+      osSkills.beforeSpawn();
       const specs = [...integrationsService.getServerSpecs(), ...osConnections.getServerSpecs()];
       if (osConnections.osToolsUrl() && daemonApi) specs.push(...osSystemServerSpecs(daemonApi, systemsForSpawn(osConnections, osToolCatalog)));
       return specs;
@@ -726,7 +1010,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const spawnEnv = wireSpawnEnv({
     db, dataDir, env, toolsBase, shimEnv: () => shimEnv, daemonApi: () => daemonApi,
     claudeLogin, osConnections, secretsService, toolsAuth, ptyManager,
-    managers: () => [harnesses.claude, endlessManager, ...harnesses.extra.values()],
+    managers: () => [harnesses.claude, endlessManager, endlessCodexManager, ...harnesses.extra.values()],
     opencode: () => harnesses.extra.get('opencode'),
   });
   secretsService.onChange(spawnEnv.refresh);
@@ -779,6 +1063,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         return dir ? expandHome(dir) : null;
       },
       exportScratchDir: path.join(dataDir, 'export-downloads'),
+      // `x-dispatch-turn-source` on every call to the platform (sessions/turn-source.ts).
+      turnSourceFor: (terminalId) => sessionService.turnSourceOf(terminalId),
     }),
     // Company models (os/model-relay.ts): a company-model Claude thread's Messages traffic, to the platform's proxy.
     createModelRelayRouter({
@@ -792,22 +1078,108 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         try { const parsed = JSON.parse(row.config || '{}'); if (parsed && typeof parsed === 'object') config = parsed; } catch { /* an unreadable config is an empty one */ }
         return { type: row.type, config };
       },
+      turnSourceFor: (terminalId) => sessionService.turnSourceOf(terminalId),
     }),
     createApprovalsRouter(db, sessionService),
     createContinuityRouter(db, sessionService),
   ];
-  bootAnalytics(db);
+  bootAnalytics(db, dataDir);
+  // Share a thread live (spec 2026-12-01): the owner's shares, their outbound host sockets and the viewer prompts.
+  // The tool gate's PreToolUse command hook and the per-thread marker files (share/gate-hook.ts, turns.ts):
+  // it fails closed, where an HTTP hook would let a tool run while the daemon is down.
+  const shareGateDir = markerDir(dataDir);
+  const shareGateScript = installGateHook(shareGateDir);
+  const shareGateReady = new GateReadiness();
+  const shareGateCtx = { ownHosts: [os.hostname()], ownPorts: [] as number[] };
+  const shareInbox = new InboxSecretStore(db, dataDir);
+  // Share tabs (2026-12-02): plugin tabs (the Inbox first) and the read-only Files tab on the viewer page.
+  const shareTabs = new ShareTabsSource({
+    db, plugins, home: os.homedir(), image: inboxImageReader(db, dataDir),
+    files: new ShareFiles({ policy: shareTabsPathPolicy(db), secretRoots: shareTabsSecretRoots(dataDir) }),
+  });
+  const share = new ShareService({
+    tabs: shareTabs,
+    // The free relay (lookwith.me) is the default share server while the owner has none of their own; its install
+    // token lives like the owner secret (Keychain on macOS, the 0600 file elsewhere).
+    db, config: new ShareServerConfigStore(dataDir, defaultVault(), { hostedUrl: hostedShareUrl(), tokenVault: defaultVault(undefined, undefined, KEYCHAIN_INSTALL_ACCOUNT) }),
+    turns: new TurnStore(db, shareGateDir),
+    gateReady: (tid) => shareGateReady.has(tid),
+    gateHookSeen: (tid) => shareGateReady.seen(tid),
+    inFlight: (tid) => (harnesses.claude instanceof ClaudeStructuredSessionManager ? harnesses.claude.inFlight(tid) : 0),
+    gate: shareGateCtx,
+    // Never shown to a viewer, whatever Hide secrets says (viewer-scrub.ts): Dispatch's folders become [dispatch].
+    viewerScrub: { dirs: [dataDir, shareGateDir, runDirFor(dataDir, 'hooks')] },
+    ownerName: ownerDisplayName,
+    knownSecrets: () => {
+      const out = secretsService.knownValues();
+      try { for (const r of shareInbox.list()) { const v = shareInbox.readValue(r.id); if (v) out.push(v); } } catch { /* none */ }
+      return out;
+    },
+    // The daemon's access token (security review 2, M9): masked even with Hide secrets off. Thread keys are
+    // masked by their shape (share/mask.ts).
+    alwaysSecrets: () => {
+      try { const t = readAccessToken(dataDir); return t ? [t] : []; } catch { return []; }
+    },
+    threads: {
+      get: (tid) => {
+        const row = terminalsDb.getById(db, tid);
+        if (!row || row.archived_at) return null;
+        const dir = row.working_dir || sessionsDb.getById(db, row.session_id)?.working_dir;
+        let mcpServers: string[] = [];
+        try { const c = JSON.parse(row.config || '{}') as { toolsAvailable?: unknown }; if (Array.isArray(c.toolsAvailable)) mcpServers = c.toolsAvailable.filter((x): x is string => typeof x === 'string'); } catch { /* none */ }
+        return { id: row.id, sessionId: row.session_id, type: row.type, label: row.label, status: row.status, structured: sessionService.isStructuredTerminal(row), cwd: dir ? expandHome(dir) : null, mcpServers };
+      },
+      send: (tid, content) => { sessionService.sendThreadMessage(tid, content, 'viewer'); },
+      interrupt: (tid) => {
+        const m = sessionService.structuredManagerForTerminal(tid);
+        if (m?.isAlive(tid)) m.interrupt(tid);
+        else ptyManager.write(tid, '\x1b');
+      },
+      transcript: (tid) => {
+        const row = terminalsDb.getById(db, tid);
+        if (!row || row.type !== 'claude-code' || !row.external_id) return null;
+        const dir = row.working_dir || sessionsDb.getById(db, row.session_id)?.working_dir;
+        return dir ? readSessionBackfill(expandHome(dir), row.external_id, 400) : null;
+      },
+    },
+    journal: journalWiring.journal,
+    // Live text (2026-12-02): the main agent's blocks that still stream reach the viewers word by word.
+    live: { blocks: (tid) => journalWiring.recorder.liveBlocks(tid), onChange: (f) => journalWiring.recorder.onLive(f) },
+    // One renderer (2026-12-02): the viewer page draws the owner's compaction bar, retry row and sign-in notice.
+    viewState: { of: (tid) => journalWiring.recorder.viewState(tid), onChange: (f) => journalWiring.recorder.onState(f) },
+    pty: ptyManager, managers: [...harnesses.managers.values()], push: pushService,
+    broadcast: (e) => broadcaster.broadcast(e), assist: assistRunner,
+  });
+  // The Pretty permission path checks the viewer gate first (belt and braces with the PreToolUse hook),
+  // and the owner's own input waits while a viewer's turn runs (review item 2).
+  if (harnesses.claude instanceof ClaudeStructuredSessionManager) {
+    harnesses.claude.viewerGate = (tid, tool, input) => share.canUseTool(tid, tool, input);
+    harnesses.claude.inputHold = (tid, source, send) => share.holdStructuredInput(tid, source, send);
+    harnesses.claude.inputNote = (tid, source) => share.messageNote(tid, source);
+  }
+  ptyManager.inputHold = (tid, data, write, source) => share.holdPtyInput(tid, data, write, source);
+  // A shared thread's Inbox tab follows the Inbox (a new item, a delete, a prune); a plugin change resends every tab.
+  // A burst (a prune deletes many) is built once, 150 ms after its first event.
+  let shareInboxTimer: ReturnType<typeof setTimeout> | null = null;
+  plugins.tapBroadcast((e) => {
+    if (e.type === 'plugin:data' && e.id === INBOX_PLUGIN_ID) {
+      shareInboxTimer ??= setTimeout(() => { shareInboxTimer = null; share.refreshTab(INBOX_TAB); }, 150);
+      shareInboxTimer.unref?.();
+    } else if (e.type === 'plugin:changed') share.refreshAllTabs();
+  });
+  sessionService.setAutoResumeGuard((tid) => share.beforeAutoResume(tid));
+  let sharesRestored = false;
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, pushService, ledgerService,
+    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, agyModels, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
-    reachableAddresses: auth.reachableAddresses, refreshPtyEnv: spawnEnv.refresh,
-    endless: opts.endless ?? endless, usageLimits: opts.usageLimits ?? limits.routeDeps,
+    reachableAddresses: auth.reachableAddresses, tailscaleMode: auth.tailscaleMode, refreshPtyEnv: spawnEnv.refresh,
+    endless: opts.endless ?? endless, voice, memory, usageLimits: opts.usageLimits ?? limits.routeDeps,
     watchCatchUp: (id) => watchDispatcher.catchUp(id), outbox, journal: journalWiring.journal, osRouters,
-    hostContext,
+    hostContext, share,
   });
   osConnections.onChange(() => {
     spawnEnv.refresh();
@@ -825,9 +1197,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices,
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
-    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, endless, endlessManager,
-    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, toolsAuth,
-    refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner,
+    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager, memory, memoryTurns,
+    usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osBootSettled, osSkills, toolsAuth,
+    refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner, share,
   };
 
   // ── The life of the daemon ──────────────────────────────────────────────────
@@ -835,8 +1207,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   let stopTimers: (() => void) | null = null;
   let stopped = false;
   const onUpgrade = createUpgradeHandler({
-    sockets, basePath, boxToken: auth.boxToken, ownerPeerOk: auth.ownerPeerOk, profile: profileNow, threadFacts: gateState.facts.thread, accessGate: auth.accessGate, devices: auth.devices,
-    sessionService, statusService, ptyManager, terminalMonitor, claudeManager: harnesses.claude,
+    sockets, basePath, boxToken: auth.boxToken, ownerPeerOk: auth.ownerPeerOk, profile: profileNow, threadFacts: gateState.facts.thread, accessGate: auth.accessGate, devices: auth.devices, tailscaleMode: auth.tailscaleMode,
+    sessionService, statusService, ptyManager, terminalMonitor, claudeManager: harnesses.claude, share,
+    voiceAudio: (id, ws) => voice.attachAudio(id, ws),
   });
   return {
     app, services, basePath, webDist: servesWeb ? webDist : null,
@@ -868,7 +1241,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
         hooksDir: runDirFor(dataDir, 'hooks'),
         codexHelperPath: path.resolve(here, '../../scripts/codex-notify.mjs'),
         grokHelperPath: path.resolve(here, '../../scripts/grok-hook.mjs'),
+        shareGate: { script: shareGateScript, dir: shareGateDir, ready: { mark: (tid) => shareGateReady.mark(tid), expect: (tid) => shareGateReady.expect(tid) } },
       });
+      shareGateCtx.ownPorts.push(port);
+      // Live shares reconnect to their relay rooms once the daemon listens (outbound sockets only).
+      if (network && !sharesRestored) { sharesRestored = true; share.restore(); }
     },
     startTimers() {
       if (stopTimers) return stopTimers;
@@ -890,11 +1267,19 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       usageLimits.stop();
       usageGauge.stop();
       boxHeartbeat.stop();
+      apnsSender.close();
       osConnections.stop();
+      osSkills.stop();
+      sharedIntegrations?.stopAll();
       stopAuthWatch();
+      stopChatSignedOut();
       threadAutoNamer.dispose();
+      share.shutdown(); // the host sockets close; the shares stay and are restored at the next start
+      // The open voice call ends at the provider: it must not bill after the daemon is gone.
+      void voice.shutdown();
       endless.stop();
       endlessManager.killAll();
+      endlessCodexManager.killAll();
       ptyManager.killAll();
       // Each manager kill settles its thread to `waiting` synchronously; keep the mid-turn overseer
       // threads `working` so the next boot's kickstart resumes them.

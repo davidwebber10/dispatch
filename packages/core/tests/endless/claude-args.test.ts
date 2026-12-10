@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { endlessClaudeArgs, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS } from '../../src/endless/claude-args.js';
+import { endlessClaudeArgs, claudeFastModel, FAST_CONTEXT_SETTINGS, FIXED_CONTEXT_SETTINGS, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS, TURN_ENV, TURN_MCP_BATCH_SIZE } from '../../src/endless/claude-args.js';
 
 const withoutModel = (args: string[]) => {
   const out: string[] = [];
@@ -39,6 +39,12 @@ describe('endlessClaudeArgs', () => {
   it('compaction env is the fixed env plus bundled skills off', () => {
     expect(COMPACTION_ENV).toEqual({ ...FIXED_CONTEXT_ENV, CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' });
     expect(FIXED_CONTEXT_ENV).not.toHaveProperty('CLAUDE_CODE_DISABLE_BUNDLED_SKILLS');
+  });
+  it('turn env is the fixed env plus the MCP connection batch of 20; compactions keep the CLI default', () => {
+    expect(TURN_MCP_BATCH_SIZE).toBe(20);
+    expect(TURN_ENV).toEqual({ ...FIXED_CONTEXT_ENV, MCP_SERVER_CONNECTION_BATCH_SIZE: '20' });
+    expect(FIXED_CONTEXT_ENV).not.toHaveProperty('MCP_SERVER_CONNECTION_BATCH_SIZE');
+    expect(COMPACTION_ENV).not.toHaveProperty('MCP_SERVER_CONNECTION_BATCH_SIZE');
   });
   it('uses high effort for summaries', () => {
     expect(SUMMARY_EFFORT).toBe('high');
@@ -90,5 +96,38 @@ describe('endlessClaudeArgs', () => {
       expect(disallowed(report)).toContain('AskUserQuestion');
       expect(report[report.length - 1]).not.toMatch(/^--/);
     });
+  });
+});
+
+describe('Chat fast mode (fastMode in --settings)', () => {
+  const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1]);
+  const base = { systemPrompt: 'SYS', mcpConfigPath: '/c/memory.mcp.json' };
+  it('a turn with fast on gets fastMode: true, with the fixed settings kept', () => {
+    const args = endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, fast: true });
+    expect(settingsOf(args)).toEqual({ ...JSON.parse(FIXED_CONTEXT_SETTINGS), fastMode: true });
+    expect(args[args.indexOf('--settings') + 1]).toBe(FAST_CONTEXT_SETTINGS);
+  });
+  it('a turn with fast off, or not given, has no fastMode', () => {
+    for (const fast of [false, undefined]) {
+      expect(settingsOf(endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, fast }))).not.toHaveProperty('fastMode');
+    }
+  });
+  it('a report turn never gets fastMode, even when asked (owner 2026-11-28)', () => {
+    const args = endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, reportTurn: true, fast: true });
+    expect(settingsOf(args)).not.toHaveProperty('fastMode');
+  });
+  it('a compaction never gets fastMode, even when asked', () => {
+    const args = endlessClaudeArgs({ ...base, model: SUMMARY_MODEL, effort: SUMMARY_EFFORT, userTools: false, fast: true });
+    expect(settingsOf(args)).not.toHaveProperty('fastMode');
+    expect(args[args.indexOf('--settings') + 1]).toBe(FIXED_CONTEXT_SETTINGS);
+  });
+  it('a model with no fast mode gets no flag', () => {
+    for (const model of ['sonnet', 'haiku', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-opus-4-8']) {
+      expect(settingsOf(endlessClaudeArgs({ ...base, model, userTools: true, fast: true })), model).not.toHaveProperty('fastMode');
+    }
+  });
+  it('fast models: Opus 5.5 and Fable 5.2, by alias or id', () => {
+    for (const m of ['opus', 'fable', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-opus-5-5[1m]']) expect(claudeFastModel(m), m).toBe(true);
+    for (const m of ['sonnet', 'haiku', 'claude-opus-5', 'claude-opus-5-50', 'claude-fable-5', 'claude-sonnet-5-5']) expect(claudeFastModel(m), m).toBe(false);
   });
 });

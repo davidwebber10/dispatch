@@ -12,6 +12,7 @@ let live: Set<string>;
 let sent: unknown[][];
 let facadeSends: unknown[][];
 let touched: unknown[][];
+let marks: unknown[][];
 let lastSpawnError: Map<string, string>;
 let msgs: ThreadMessages;
 
@@ -22,7 +23,7 @@ beforeEach(() => {
   terminalsDb.create(db, { id: 'coord', sessionId: 's1', type: 'claude-code', label: 'c', config: { transport: 'structured', role: 'coordinator' } });
   terminalsDb.create(db, { id: 'sh', sessionId: 's1', type: 'shell', label: 'sh' });
   live = new Set();
-  sent = []; facadeSends = []; touched = [];
+  sent = []; facadeSends = []; touched = []; marks = [];
   lastSpawnError = new Map();
   const manager = { isAlive: (id: string) => live.has(id), sendMessage: (...a: unknown[]) => { sent.push(a); } };
   msgs = new ThreadMessages({
@@ -34,6 +35,8 @@ beforeEach(() => {
       isStructuredTerminal: (row) => row.id === 'coord',
       sendStructuredMessage: (...a) => { facadeSends.push(a); },
       noteThreadTouched: (...a) => { touched.push(a); },
+      stopTerminal: () => {},
+      markTurn: (...a) => { marks.push(a); },
     },
   });
 });
@@ -55,8 +58,19 @@ describe('ThreadMessages', () => {
 
   it('sendThreadMessage: a structured thread goes through the given facade send; a shell tab is refused', () => {
     expect(msgs.sendThreadMessage('coord', 'hi', 'coordinator').transport).toBe('structured');
-    expect(facadeSends).toEqual([['coord', 'hi', 'coordinator', undefined]]);
+    expect(facadeSends).toEqual([['coord', 'hi', 'coordinator', undefined, undefined]]);
     expect(() => msgs.sendThreadMessage('sh', 'ls')).toThrow('cannot message a shell tab');
     expect(() => msgs.sendThreadMessage('missing', 'x')).toThrow('Thread not found');
+  });
+
+  it('each send records who starts the turn: the daemon is system, a shared viewer is viewer, a caller may name it', () => {
+    live.add('coord');
+    msgs.sendStructuredMessage('coord', 'a notice', 'coordinator');
+    msgs.sendStructuredMessage('coord', 'from a viewer', 'viewer');
+    msgs.sendStructuredMessage('coord', 'the person', 'user', undefined, 'user');
+    msgs.sendStructuredMessage('coord', 'a peer', 'coordinator', undefined, 'thread:peer');
+    // `source: 'user'` alone is not the person: only the caller that knows the principal says so.
+    msgs.sendStructuredMessage('coord', 'tagged user', 'user');
+    expect(marks).toEqual([['coord', 'system'], ['coord', 'viewer'], ['coord', 'user'], ['coord', 'thread:peer'], ['coord', 'system']]);
   });
 });

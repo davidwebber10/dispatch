@@ -156,8 +156,8 @@ export function createBootstrapRouter(app: Express): Router {
       if (path && want.has(part)) jobs.push(ok(path).then((body) => { out[part] = body; }));
     }
     if (want.has('sharedSettings')) {
-      jobs.push(Promise.all([ok('/api/settings/dictation'), ok('/api/settings/coordinator')]).then(([dictation, coordinator]) => {
-        out.sharedSettings = { dictation, coordinator };
+      jobs.push(Promise.all([ok('/api/settings/dictation'), ok('/api/settings/coordinator'), ok('/api/settings/tool-calls')]).then(([dictation, coordinator, toolCalls]) => {
+        out.sharedSettings = { dictation, coordinator, toolCalls };
       }));
     }
 

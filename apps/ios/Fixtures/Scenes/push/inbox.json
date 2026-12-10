@@ -1,0 +1,135 @@
+{
+ "drops": [
+  {
+   "id": "d-install",
+   "threadId": "t-d-install",
+   "threadTitle": "iOS build",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Install the app on your iPhone",
+   "note": "Two commands, in order",
+   "kind": "command",
+   "createdAt": "2026-12-09T14:38:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": null,
+   "cwd": "~/Sites/dispatch/apps/ios",
+   "commands": [
+    "./scripts/setup.sh",
+    "./scripts/install.sh"
+   ]
+  },
+  {
+   "id": "d-screens",
+   "threadId": "t-d-screens",
+   "threadTitle": "Menu usage",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Screens of the account menu",
+   "note": "4 images, phone and desktop",
+   "kind": "images",
+   "createdAt": "2026-12-09T14:12:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [
+    {
+     "id": "f1",
+     "name": "menu-1.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f1"
+    },
+    {
+     "id": "f2",
+     "name": "menu-2.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f2"
+    },
+    {
+     "id": "f3",
+     "name": "menu-3.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f3"
+    },
+    {
+     "id": "f4",
+     "name": "menu-4.png",
+     "size": 48213,
+     "type": "image/png",
+     "url": "/api/inbox/drops/d-screens/files/f4"
+    }
+   ],
+   "text": null
+  },
+  {
+   "id": "d-apns",
+   "threadId": "t-d-apns",
+   "threadTitle": "Notifications",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "APNs key ID",
+   "note": "The key ID of the APNs key",
+   "kind": "secret",
+   "createdAt": "2026-12-09T13:50:00.000Z",
+   "read": false,
+   "readAt": null,
+   "files": [],
+   "text": null,
+   "secret": {
+    "present": true,
+    "expired": false
+   }
+  },
+  {
+   "id": "d-release",
+   "threadId": "t-d-release",
+   "threadTitle": "Release",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Release 4.21.0",
+   "note": null,
+   "kind": "link",
+   "createdAt": "2026-12-07T15:20:00.000Z",
+   "read": true,
+   "readAt": "2026-12-07T15:20:00.000Z",
+   "files": [],
+   "text": null,
+   "url": "https://github.com/releases/v4.21.0"
+  },
+  {
+   "id": "d-fix",
+   "threadId": "t-d-fix",
+   "threadTitle": "Diagnose",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Dispatch",
+   "title": "Fix for the stuck status",
+   "note": "3 files changed",
+   "kind": "diff",
+   "createdAt": "2026-12-06T18:05:00.000Z",
+   "read": true,
+   "readAt": "2026-12-06T18:05:00.000Z",
+   "files": [],
+   "text": "--- a/packages/core/src/status.ts\n+++ b/packages/core/src/status.ts\n-  if (busy) return;\n+  if (busy && !stale) return;\n"
+  },
+  {
+   "id": "d-usage",
+   "threadId": "t-d-usage",
+   "threadTitle": "Deep dive",
+   "projectId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e",
+   "projectName": "Analytics",
+   "title": "Usage by account, November",
+   "note": "42 rows",
+   "kind": "table",
+   "createdAt": "2026-12-05T16:30:00.000Z",
+   "read": true,
+   "readAt": "2026-12-05T16:30:00.000Z",
+   "files": [],
+   "text": "| Account | Turns |\n|---|---|\n| Work | 812 |\n| Home | 94 |\n"
+  }
+ ],
+ "hasMore": false,
+ "unread": 3
+}

@@ -112,17 +112,27 @@ describe('relay headers seen from the wire', () => {
       tailscale: {
         self: async () => ({ userId: 1, login: 'me@example.com', names: ['mac.tail1.ts.net'], ips: [] }),
         isOwnerPeer: async (a) => a === '100.64.0.2',
+        serveStatus: async () => ({ TCP: { 443: { HTTPS: true } }, Web: { 'mac.tail1.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } } } }),
       },
       basePath: '',
     });
     const app = express();
-    app.use((req, _res, next) => { Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true }); next(); });
+    app.use((req, _res, next) => {
+      Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
+      Object.defineProperty(req.socket, 'localPort', { value: 3456, configurable: true }); // the daemon's port
+      next();
+    });
     app.use(gate.middleware);
     app.get('/api/x', (_req, res) => { res.json({ ok: true }); });
-    return request(app).get('/api/x').set('Host', 'mac.tail1.ts.net').set('Tailscale-User-Login', 'me@example.com').set(headers);
+    return request(app).get('/api/x').set('Host', 'mac.tail1.ts.net').set('Tailscale-User-Login', 'me@example.com')
+      .set({ 'X-Forwarded-Proto': 'https', ...headers }); // serve always sends https; each case below varies one header
   };
   test('a real serve request (single owner X-Forwarded-For) passes', async () => {
-    expect((await serve({ 'X-Forwarded-For': '100.64.0.2' })).status).toBe(200);
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': 'https' })).status).toBe(200);
+  });
+  test('the same with no X-Forwarded-Proto https is refused (security review 3, B1)', async () => {
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': '' })).status).toBe(401);
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': 'http' })).status).toBe(401);
   });
   test.each([
     ['empty X-Forwarded-For', { 'X-Forwarded-For': '' }],
@@ -174,15 +184,21 @@ describe('login', () => {
     const ok = await request(app).get('/api/x').set('Host', '192.168.1.5:3456').set('Cookie', `${COOKIE_NAME}=${cookieValue(getToken())}`);
     expect(ok.status).toBe(200);
   });
-  test('Secure only when a loopback proxy says https', async () => {
+  test('Secure when a proxy says https, from every peer (security review 3, A1)', async () => {
     peer = '127.0.0.1';
     const { app, getToken } = build();
     const r = await request(app).post('/api/access/login').set('Host', 'localhost:3456')
       .set('X-Forwarded-Proto', 'https').send({ token: getToken() });
     expect(String(r.headers['set-cookie'])).toMatch(/Secure/);
+    // A TLS proxy on another machine or on the WSL2 gateway: the browser is on https, so the cookie is Secure too.
     peer = '192.168.1.9';
     const r2 = await login(app, getToken(), { 'X-Forwarded-Proto': 'https' });
-    expect(String(r2.headers['set-cookie'])).not.toMatch(/Secure/);
+    expect(String(r2.headers['set-cookie'])).toMatch(/Secure/);
+    // http, a list, or no header: not Secure (a plain-http page could not send it back).
+    for (const xfp of ['http', 'https, http']) {
+      const r3 = await login(app, getToken(), { 'X-Forwarded-Proto': xfp });
+      expect(String(r3.headers['set-cookie'])).not.toMatch(/Secure/);
+    }
   });
   test('cookie path follows the base path', async () => {
     const { app, getToken } = build('/dispatch');

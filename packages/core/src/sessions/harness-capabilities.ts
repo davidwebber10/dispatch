@@ -1,3 +1,5 @@
+import { harnessFeatures } from '../providers/catalog.js';
+
 /**
  * What a thread type can do, for the code of the session services (W3-B). It replaces a comparison
  * of the type name where the meaning is a capability. `providers/capabilities.ts` has the table
@@ -17,12 +19,17 @@ export interface ThreadHarnessCapabilities {
 
 const NONE: ThreadHarnessCapabilities = { restHistory: false, restPageable: false, transcriptSearch: false };
 
-const TABLE: Record<string, ThreadHarnessCapabilities> = {
-  'claude-code': { restHistory: false, restPageable: true, transcriptSearch: true },
-  codex: { restHistory: true, restPageable: true, transcriptSearch: false },
+// restHistory and transcriptSearch are this table's own (daemon-only) facts; restPageable is the
+// catalog's `features.pageableHistory`, which the web reads too.
+const TABLE: Record<string, Omit<ThreadHarnessCapabilities, 'restPageable'>> = {
+  'claude-code': { restHistory: false, transcriptSearch: true },
+  codex: { restHistory: true, transcriptSearch: false },
 };
 
 /** The capabilities of a thread type. An unknown type, a shell tab and no type at all have none. */
 export function threadHarnessCapabilities(type: string | null | undefined): ThreadHarnessCapabilities {
-  return (type && TABLE[type]) || NONE;
+  if (!type) return NONE;
+  const own = TABLE[type];
+  const restPageable = harnessFeatures(type).pageableHistory;
+  return own || restPageable ? { ...(own ?? NONE), restPageable } : NONE;
 }

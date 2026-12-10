@@ -48,11 +48,12 @@ export const FEATURES = {
   'settings.about': show(), // Settings > About & updates
 
   // ── Hidden from a business person ───────────────────────────────────────────
+  memory: hide(), // Memory: off for a business person until the host turns it on (the daemon refuses its routes there too)
   endless: hide(), // Chat ("Endless"): its turns run with every tool allowed (no approvals), so the daemon refuses it too
   'threads.cli': hide(), // CLI/terminal mode, the Pretty <-> CLI switch, the CLI sign-in shell
   'threads.shell': hide(), // Shell threads
   'threads.browser': hide(), // Browser threads
-  'threads.git': hide(), // Worktree, git and branch options (new-thread worktree, branch a thread)
+  'threads.git': hide(), // Worktree, git and branch options (new-thread worktree, branch or hand off a thread)
   'review.diff': hide(), // Diff review
   'control-plane': hide(), // Control Plane: overseer, coordinator, ledger, recaps, decision cards
   missions: hide(), // Missions and agent types
@@ -70,6 +71,7 @@ export const FEATURES = {
   'settings.plugins': hide(), // Settings > Plugins, plugin settings sections and plugin screens in the rail
   'settings.skills': hide(), // Settings > Skills marketplace
   'settings.telemetry': hide(), // Telemetry settings
+  share: hide(), // Share a thread live: the Share row, the Sharing chip and Settings > Sharing (it needs the owner's own share server)
   'model-picker': hide(), // The model picker (the default model applies)
   'effort-picker': hide(), // The effort picker
   'tool-json': hide(), // Raw tool-call JSON expanders (the one-line tool row stays)

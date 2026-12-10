@@ -1,0 +1,174 @@
+# Dispatch for iPhone. Generate the project with `scripts/setup.sh` (or `xcodegen generate`).
+# The .xcodeproj is generated and is not in git. A person's team id and bundle id are only in
+# Config/Local.xcconfig (ignored by git; see Config/Local.xcconfig.example).
+name: Dispatch
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0"
+# The built-in Tailscale route (Task 32). DISPATCH_TAILSCALE is true only when
+# Frameworks/TailscaleKit.xcframework and Tailscale.yml exist.
+include:
+  - path: Tailscale.yml
+    enable: ${DISPATCH_TAILSCALE}
+packages:
+  DispatchKit:
+    path: DispatchKit
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 158.0.0
+  Markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.9.0
+targets:
+  Dispatch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      # The Camera Control: OpenDispatchIntent, also compiled by CaptureExtension and ControlsExtension.
+      - path: Shared
+      # The scenes of a DEBUG build (`-scene <name>`): fixture answers, no secret.
+      - path: Fixtures/Scenes
+        type: folder
+        buildPhase: resources
+      # Notifications: the payload files of `-openPush <kind>` (DEBUG) and of `xcrun simctl push`.
+      - path: Fixtures/Push
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: DispatchKit
+      - package: WebRTC
+      - package: Markdown
+      # The Camera Control (docs/ios-app.md): the capture extension (Extensions/) and the control (PlugIns/).
+      - target: CaptureExtension
+        embed: true
+      - target: ControlsExtension
+        embed: true
+    settings:
+      base:
+        # "Dispatch" is also the name of the system module (libdispatch), and a module of that
+        # name gives a module cycle. The app is still named Dispatch; its Swift module is DispatchApp.
+        PRODUCT_MODULE_NAME: DispatchApp
+        # The home screen icon: the Dispatch prompt in green, with a glow, on the night field (Icons.xcassets/AppIcon.appiconset).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Notifications: the entitlements file of the push switch.
+        CODE_SIGN_ENTITLEMENTS: $(DISPATCH_ENTITLEMENTS_$(DISPATCH_PUSH))
+      configs:
+        # The scenes are for DEBUG builds only: a Release bundle has no Scenes folder.
+        Release:
+          # Notifications: the payload files (Fixtures/Push) are for DEBUG builds only too (-openPush, tests).
+          EXCLUDED_SOURCE_FILE_NAMES: Scenes Push
+    # Notifications: no `entitlements:` key here (XcodeGen would fix CODE_SIGN_ENTITLEMENTS to one file). The setting
+    # below picks the file by DISPATCH_PUSH (Config/Base.xcconfig, Local.xcconfig): App/Dispatch.entitlements has
+    # aps-environment = $(APS_ENVIRONMENT); App/Dispatch-NoPush.entitlements (a free Apple team) has none.
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        # 120 Hz on a ProMotion iPhone (the transcript scroll, the Marquee line, the voice orb).
+        CADisableMinimumFrameDurationOnPhone: true
+        # Security A8: the key stays. The owner types the Mac's address, and the app must load plain http from it:
+        # a Wi-Fi IP, a .local name, a name with no dot, a tailnet name (mini.tail1a2b.ts.net), another LAN name
+        # (mac.lan, mac.home.arpa), and a public address after "Pair anyway". NSAllowsLocalNetworking covers names
+        # with no dot and .local names only, so a narrower key would break the other forms. The app
+        # protects the sign-in itself: on plain http it sends no cookie before the address proved that it is the
+        # Mac (ProofGate, security A1), and it follows no redirect.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSCameraUsageDescription: Scan the pairing code, and attach a photo.
+        NSMicrophoneUsageDescription: Talk to Chat and dictate a message.
+        NSFaceIDUsageDescription: Show a secret from the Inbox.
+        NSPhotoLibraryAddUsageDescription: Save a picture from the Inbox.
+        NSLocalNetworkUsageDescription: Reach Dispatch on your Mac.
+        # Notifications: the app reads the APNs environment of its build (G25).
+        DispatchAPSEnvironment: $(APS_ENVIRONMENT)
+        # Notifications: NO in a build for a free Apple team; the app then never registers for notifications.
+        DispatchPushEnabled: $(DISPATCH_PUSH)
+        # The Camera Control: the capture extension opens the app with this activity type (the value of
+        # NSUserActivityTypeLockedCameraCapture; CameraControlTests checks it).
+        NSUserActivityTypes: [NSUserActivityTypeLockedCameraCapture]
+  # The Camera Control, on a locked iPhone (docs/ios-app.md). An ExtensionKit extension at the extension point
+  # com.apple.securecapture, as Xcode's "Capture Extension" template makes it. It only asks the system to open the
+  # app after Face ID: no camera, no network, no credential, no package, no entitlement.
+  CaptureExtension:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - path: CaptureExtension
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).capture
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+    info:
+      path: CaptureExtension/Info.plist
+      properties:
+        CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.securecapture
+        # The extension does not use the camera: it only opens the app. iOS may ask for the key of a capture extension.
+        NSCameraUsageDescription: The Camera Control opens Dispatch. Dispatch takes no photo on the Lock Screen.
+  # The "Open Dispatch" control: the Camera Control, Control Center, the Lock Screen, the Action button.
+  ControlsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ControlsExtension
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).controls
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+    info:
+      path: ControlsExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  DispatchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Dispatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Dispatch.app/Dispatch
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+  DispatchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AppUITests]
+    dependencies:
+      - target: Dispatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).uitests
+        TEST_TARGET_NAME: Dispatch
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Dispatch:
+    build:
+      targets:
+        Dispatch: all
+    test:
+      config: Debug
+      targets: [DispatchTests, DispatchUITests]

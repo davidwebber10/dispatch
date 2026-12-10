@@ -1,0 +1,17 @@
+{
+  "Simulator Target Bundle": "com.example.dispatch",
+  "aps": {
+    "alert": {
+      "title": "Dispatch · Menu usage figure",
+      "body": "Asks to share this thread live"
+    },
+    "sound": "default",
+    "thread-id": "thread:t-menu",
+    "badge": 3
+  },
+  "dispatch": {
+    "kind": "share",
+    "terminalId": "t-menu",
+    "sessionId": "3ed9dd5f-68cc-4ab0-8f3e-21e8ed17476e"
+  }
+}

@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowsLeftRight, CaretDown, Check, Cpu } from '@phosphor-icons/react';
+import { CaretDown, Check, Cpu } from '@phosphor-icons/react';
 import type { Terminal } from '../../../api/types';
 import { useIsMobile } from '../../../hooks/useIsMobile';
-import { friendlyModelName, isSameModel, type ModelOption, type NamedModel } from '../../../lib/modelName';
+import { isSameModel, type ModelOption, type NamedModel } from '../../../lib/modelName';
 import { usePickerRequest } from '../../../stores/pickerRequest';
 import { useThreadModelControls, type EffortInfo } from './modelControls';
 import { Spinner } from '../../common/Spinner';
 import { Modal } from '../../common/Modal';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf, harnessLabel } from '../../../lib/harnessFeatures';
 
 /**
  * The model chip of a Pretty composer, and the one place a model or an effort is chosen: the model the thread runs NOW
@@ -39,11 +40,15 @@ export interface ModelChipProps {
   cardOnly?: boolean;
   /** The heading over the effort levels. */
   effortTitle?: string;
+  /** Shown at the top of the card, over the model list (Chat: the harness choice). */
+  top?: React.ReactNode;
+  /** The card's title (default: "Model and effort", or "Switch model" with no effort section). */
+  cardTitle?: string;
   /** The effort section: absent for a harness without an effort control yet (Grok, OpenCode). */
   effort?: EffortInfo & { pick: (level: string) => Promise<string | undefined | void> };
 }
 
-export function ModelChip({ owner, label, active, options, busy, emptyText = 'This harness has no models to pick.', pickModel, effort, onOpen, alwaysSend, cardOnly, effortTitle = 'Effort for this thread' }: ModelChipProps) {
+export function ModelChip({ owner, label, active, options, busy, emptyText = 'This harness has no models to pick.', pickModel, effort, onOpen, alwaysSend, cardOnly, effortTitle = 'Effort for this thread', top, cardTitle }: ModelChipProps) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
@@ -108,8 +113,9 @@ export function ModelChip({ owner, label, active, options, busy, emptyText = 'Th
         <CaretDown size={10} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)' }} />
       </button>}
       {open && (
-        <Modal open sheet={isMobile} title={effort ? 'Model and effort' : 'Switch model'} onClose={() => setOpen(false)} maxWidth={400}>
+        <Modal open sheet={isMobile} title={cardTitle ?? (effort ? 'Model and effort' : 'Switch model')} onClose={() => setOpen(false)} maxWidth={400}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {top}
             <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
               The next message runs on what you pick. The conversation stays.
             </span>
@@ -181,24 +187,12 @@ export function ModelSwitcher({ tab, busy }: { tab: Terminal; busy: boolean }) {
       active={c.active}
       options={c.options}
       busy={busy}
-      emptyText={tab.type === 'opencode' ? 'Add models in Settings → Agents → OpenCode.' : 'This harness has no models to pick.'}
+      emptyText={featuresOf(tab.type).models === 'curated' ? `Add models in Settings → Agents → ${harnessLabel(tab.type)}.` : 'This harness has no models to pick.'}
       pickModel={c.pickModel}
       effort={c.effort ? { ...c.effort, pick: c.pickEffort } : undefined}
     />
   );
 }
 
-/** The chat line a switch leaves (a `system` item with systemKind 'model'). */
-export function ModelNotice({ model }: { model: string }) {
-  const name = friendlyModelName(model) ?? model;
-  return (
-    <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0', color: 'var(--color-text-tertiary)' }}>
-      <span aria-hidden="true" style={{ flex: 1, height: 1, background: 'var(--color-border)' }} />
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: fontVar(11.5) }} title={model}>
-        <ArrowsLeftRight size={12} weight="bold" />
-        {`Model switched to ${name}`}
-      </span>
-      <span aria-hidden="true" style={{ flex: 1, height: 1, background: 'var(--color-border)' }} />
-    </div>
-  );
-}
+/** The chat line a switch leaves: its own module (ModelNotice.tsx), so a read-only transcript can draw it. */
+export { ModelNotice } from './ModelNotice';

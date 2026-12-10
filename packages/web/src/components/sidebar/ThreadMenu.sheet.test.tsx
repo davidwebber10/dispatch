@@ -30,12 +30,12 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('the phone thread sheet', () => {
-  it('leads with a grid of four icon tiles: Rename, Branch, Account, Alerts', () => {
+  it('leads with a grid of icon tiles: Rename, Branch, Hand off, Account, Alerts', () => {
     open();
     const grid = screen.getByRole('group', { name: 'Quick actions' });
     const tiles = within(grid).getAllByRole('button');
-    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Rename thread', 'Branch thread', 'Switch account…', 'Enable alerts']);
-    expect(tiles.map((b) => b.textContent)).toEqual(['Rename', 'Branch', 'Account', 'Alerts']);
+    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Rename thread', 'Branch thread', 'Hand off to…', 'Switch account…', 'Enable alerts']);
+    expect(tiles.map((b) => b.textContent)).toEqual(['Rename', 'Branch', 'Hand off', 'Account', 'Alerts']);
     for (const b of tiles) expect(b.querySelector('svg')).not.toBeNull();
   });
 
@@ -47,6 +47,19 @@ describe('the phone thread sheet', () => {
     expect(alerts).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(alerts);
     expect(setAlertsEnabled).toHaveBeenCalledWith('t1', false);
+  });
+
+  // The tiles come from the harness's features, not its name: alerts fire for any harness, so every
+  // agent thread has the Alerts tile; Branch and Account only where the harness supports them.
+  it.each([
+    ['grok', ['Rename thread', 'Branch thread', 'Hand off to…', 'Enable alerts']],
+    ['opencode', ['Rename thread', 'Hand off to…', 'Enable alerts']],
+    ['antigravity', ['Rename thread', 'Hand off to…', 'Enable alerts']],
+    ['codex', ['Rename thread', 'Branch thread', 'Hand off to…', 'Switch account…', 'Enable alerts']],
+  ])('a %s thread gets the tiles its harness supports', (type, want) => {
+    open(tab({ type: type as Terminal['type'] }));
+    const tiles = within(screen.getByRole('group', { name: 'Quick actions' })).getAllByRole('button');
+    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(want);
   });
 
   it('a shell thread gets only the tiles that apply', () => {

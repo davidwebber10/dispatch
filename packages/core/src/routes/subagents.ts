@@ -1,12 +1,14 @@
 import type { Router } from 'express';
-import { needs, keyRoute, policyRouter } from '../auth/route-policy.js';
+import { needs, keyRoute, policyRouter, requireOwnerProof } from '../auth/route-policy.js';
+import { principalOf } from '../auth/request-principal.js';
+import { privsep } from '../privsep/config.js';
+import { turnSourceOfMessage, type TurnSource } from '../sessions/turn-source.js';
 import { allowRule, readRule } from '../auth/key-rules.js';
 import { redactKeysDeep } from '../auth/redact-keys.js';
 import type { MessageJournal } from '../journal/journal.js';
 import { publicItem } from '../journal/replay.js';
 import type { IStructuredManager } from '../structured/manager.js';
-import { isSubagentFrame, RUNNING_STATES, type SubagentInfo } from '../structured/shared/subagents.js';
-import { readSidechainEvents } from '../sessions/cc-sessions.js';
+import { isSubagentFrame, listedState, RUNNING_STATES, NO_SUBAGENT_SUPPORT, subagentCan, type SubagentInfo, type SubagentSupport } from '../structured/shared/subagents.js';
 
 /** What the subagent routes need of a thread. */
 export interface SubagentRouteDeps {
@@ -15,6 +17,8 @@ export interface SubagentRouteDeps {
   thread: (terminalId: string) => { type: string; externalId: string | null; workingDir: string | null } | null;
   /** The live structured manager of the thread, or undefined. */
   manager: (terminalId: string) => IStructuredManager | undefined;
+  /** Send a person's message to the thread (its main agent), like POST …/message: a live thread or a resumed one. */
+  send?: (terminalId: string, text: string, turnSource: TurnSource) => void;
 }
 
 /**
@@ -24,6 +28,11 @@ export interface SubagentRouteDeps {
  *   GET  /api/terminals/:terminalId/agents/:agentId/journal    one subagent's items, paged like the journal
  *   POST /api/terminals/:terminalId/agents/:agentId/stop       stop one subagent
  *   POST /api/terminals/:terminalId/agents/stop-all            stop every subagent (and the main turn)
+ *   POST /api/terminals/:terminalId/agents/:agentId/message    a person's message for one subagent
+ *
+ * Harness-neutral: every answer comes from the one subagent interface (SubagentInfo + the manager's
+ * SubagentSupport, its harness adapter). The list carries `support` (what the harness can do) and, per
+ * agent, `can` (what a view may offer for it now), so a view never tests a harness name.
  *
  * The reads have the key rules of the main journal route; the stops are owner only, like the
  * thread's own interrupt.
@@ -43,18 +52,30 @@ export function createSubagentsRouter(deps: SubagentRouteDeps): Router {
     const live = deps.manager(terminalId)?.listSubagents?.(terminalId) ?? null;
     for (const a of live ?? []) byId.set(a.id, a);
     // A subagent the journal shows running that the live session does not know (or with no live session):
-    // the session it ran in ended under it.
+    // the session it ran in ended under it. A state the list does not know reads done (listedState).
     const liveIds = new Set((live ?? []).map((a) => a.id));
-    const agents = [...byId.values()].map((a) => (!liveIds.has(a.id) && RUNNING_STATES.has(a.state) ? { ...a, state: 'stopped' as const } : a));
+    const agents = [...byId.values()].map((a) => {
+      const state = listedState(a.state, liveIds.has(a.id));
+      return state === a.state ? a : { ...a, state };
+    });
     return { agents, live: live !== null };
   };
+
+  /** The harness adapter's support, or none (a harness with no subagents, a CLI thread). */
+  const supportOf = (terminalId: string): SubagentSupport => deps.manager(terminalId)?.subagentSupport ?? NO_SUBAGENT_SUPPORT;
 
   router.get('/terminals/:terminalId/agents', keyRoute(readRules), (req, res) => {
     const id = req.params.terminalId;
     try {
       if (!deps.thread(id)) return void res.status(404).json({ error: 'Thread not found' });
       const { agents, live } = listOf(id);
-      res.json(redactKeysDeep({ agents, live, running: agents.filter((a) => RUNNING_STATES.has(a.state)).length }));
+      const support = supportOf(id);
+      res.json(redactKeysDeep({
+        agents: agents.map((a) => ({ ...a, can: subagentCan(support, a, live) })),
+        live,
+        running: agents.filter((a) => RUNNING_STATES.has(a.state)).length,
+        support: { subagents: support.subagents, stop: support.stop, message: support.message },
+      }));
     } catch (err) {
       console.error(`[subagents] list of ${id} failed:`, err);
       res.status(500).json({ error: 'Could not read the subagents' });
@@ -90,14 +111,38 @@ export function createSubagentsRouter(deps: SubagentRouteDeps): Router {
       const hasFrames = page.items.some((i) => !isSubagentFrame(i.payload));
       if (!hasFrames && before === undefined && after === undefined) {
         let history: unknown[] | null = null;
-        if (thread.type === 'claude-code' && thread.externalId && thread.workingDir) history = await readSidechainEvents(thread.workingDir, thread.externalId, agentId, agent.nativeId);
-        else history = (await deps.manager(terminalId)?.readSubagentHistory?.(terminalId, agentId)) ?? null;
+        // The harness's adapter reads it (no harness test here): Claude from its sidechain file, Codex from its sub-thread.
+        history = (await deps.manager(terminalId)?.readSubagentHistory?.(terminalId, agentId, { externalId: thread.externalId, workingDir: thread.workingDir, nativeId: agent.nativeId })) ?? null;
         if (history?.length) body.history = history;
       }
       res.json(redactKeysDeep(body));
     } catch (err) {
       console.error(`[subagents] journal of ${terminalId}/${agentId} failed:`, err);
       res.status(500).json({ error: 'Could not read the subagent' });
+    }
+  });
+
+  /**
+   * A person's message for one subagent. No harness takes it into the subagent directly
+   * (SubagentSupport.message), so it goes to the thread's main agent under one line that names the
+   * subagent and the harness's own tool to reach it. 409 when the harness cannot (`can.message` false).
+   */
+  router.post('/terminals/:terminalId/agents/:agentId/message', requireOwnerProof, (req, res) => {
+    const { terminalId, agentId } = req.params;
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) return void res.status(400).json({ error: 'text is required' });
+    try {
+      if (!deps.thread(terminalId)) return void res.status(404).json({ error: 'Thread not found' });
+      const agent = listOf(terminalId).agents.find((a) => a.id === agentId);
+      if (!agent) return void res.status(404).json({ error: 'Subagent not found' });
+      const relay = supportOf(terminalId).relayMessage?.(agent, text) ?? null;
+      if (relay === null || !deps.send) return void res.status(409).json({ error: 'This subagent cannot take a message.' });
+      let principal: { kind: string; terminalId?: string } | null = null;
+      try { principal = principalOf(req) as { kind: string; terminalId?: string }; } catch { principal = null; }
+      deps.send(terminalId, relay, turnSourceOfMessage(principal, 'user', privsep() !== null));
+      res.json({ delivered: 'via-parent' });
+    } catch (err: any) {
+      res.status(typeof err?.status === 'number' ? err.status : 500).json({ error: err?.message ?? 'Could not send the message' });
     }
   });
 

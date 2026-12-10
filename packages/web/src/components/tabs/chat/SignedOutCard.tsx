@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, SignIn, UserSwitch, WarningCircle } from '@phosphor-icons/react';
-import type { Terminal, ProviderName } from '../../../api/types';
-import { api } from '../../../api/client';
+import type { Account, Terminal } from '../../../api/types';
 import { useAccounts, accountProviderOf, threadAccount } from '../../../stores/accounts';
-import { useUI } from '../../../stores/ui';
 import { useIsMobile } from '../../../hooks/useIsMobile';
-import { ClaudeLogin } from '../../endless/ClaudeLogin';
-import { CodexLogin } from '../../settings/CodexLogin';
 import { AccountSwitchModal } from '../../common/AccountSwitchModal';
-import { startCliSignIn } from '../../../lib/cliSignIn';
-import { HARNESSES } from '../../../lib/harnesses';
-import { BASE } from '../../../lib/basePath';
+import { HARNESSES, IN_APP_SIGN_IN } from '../../../lib/harnesses';
+import { signInFlowOf, SignInFlowBody, noteSignedIn, openCliSignInThread } from './signInFlow';
 import type { AuthRequired } from './useStructuredChat';
 import { fontVar } from '../../../lib/fontSize';
 import { can } from '../../../lib/profile';
@@ -20,6 +15,7 @@ import { signInKey, useSignInRecovered } from '../../../stores/signInRecovered';
 
 type Phase = 'idle' | 'signing-in' | 'cli-thread' | 'signed-in';
 
+import { CliAppSignIn } from '../../setup/LazyCliSetup';
 /**
  * The Pretty card for a signed-out or expired login (system/auth_required), shown in place of the
  * raw error. "<Account> is signed out", then one primary action, Sign in, and a secondary one,
@@ -29,7 +25,8 @@ type Phase = 'idle' | 'signing-in' | 'cli-thread' | 'signed-in';
  *   Claude, the CLI login    → the daemon's own headless login (POST /api/claude-auth/login)
  *   Codex, an added account  → the device code (CodexLogin, POST /api/accounts/codex/:id/login)
  *   Codex CLI login, Grok, OpenCode → the CLI's own sign-in thread ("Sign in — <Harness>", lib/cliSignIn)
- * Switch account opens the existing AccountSwitchModal (Claude Code and Codex only).
+ *   Grok, an added account → that account's sign-in thread ("Sign in — Grok (<name>)", its GROK_AUTH_PATH)
+ * Switch account opens the existing AccountSwitchModal (each harness whose account list the daemon sends).
  *
  * Retry is a button, not automatic: the failed message may have half-run, an added account's new
  * token is saved a moment after the flow reports done, and a CLI sign-in finishes in another thread
@@ -39,15 +36,30 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const isMobile = useIsMobile();
   const view = useAccounts((s) => s.view);
   useEffect(() => { if (!view) void useAccounts.getState().load(); }, [view]);
-  const provider = accountProviderOf(tab.type);
-  const accounts = provider && view ? view[provider] : [];
+  // A harness with accounts whose list the daemon sent (an older daemon sends no `grok` or `agy`).
+  const typeProvider = accountProviderOf(tab.type);
+  const provider = typeProvider && view?.[typeProvider] ? typeProvider : null;
+  const accounts = (provider && view ? view[provider] : undefined) ?? [];
   const signedOut = auth.accountId ? accounts.find((a) => a.id === auth.accountId) : undefined;
   const current = threadAccount(view, tab);
   const harness = HARNESSES.find((h) => h.type === tab.type);
   const harnessLabel = harness?.label ?? tab.type;
+  // Review A1: the frame names an added account. That account is the sign-in target, with or without
+  // the list: a sign-in that falls back to the CLI login would sign the second account in over the first.
+  const frameAccountId = typeProvider && auth.accountId && auth.accountId !== 'cli' ? auth.accountId : null;
+  // The list was loaded before that account was added (an add in another window): load it again, once.
+  const stale = !!(frameAccountId && provider && !signedOut);
+  const [staleChecked, setStaleChecked] = useState(false);
+  useEffect(() => {
+    if (!stale || staleChecked) return;
+    void useAccounts.getState().reload().finally(() => setStaleChecked(true));
+  }, [stale, staleChecked]);
+  // A frame with no account and no list yet: the target is not known, so no sign-in is offered.
+  const waitingForList = !!typeProvider && !frameAccountId && !view;
   const who = provider ? signedOut?.label ?? current?.label ?? harnessLabel : harnessLabel;
-  // The thread was moved to another account since the failure (Switch account).
-  const moved = !!(provider && auth.accountId && current && current.id !== auth.accountId);
+  // The thread was moved to another account since the failure (Switch account). A stale list is
+  // not a move until it has loaded again.
+  const moved = !!(provider && auth.accountId && current && current.id !== auth.accountId) && !(stale && !staleChecked);
   const [phase, setPhase] = useState<Phase>('idle');
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,27 +71,32 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const recoveredAt = useSignInRecovered((s) => s.at[key]);
   const recovered = recoveredAt !== undefined && recoveredAt > (auth.at ?? mountedAt.current);
 
-  const isCliLogin = !signedOut || signedOut.isCli;
-  // A hosted box (served under a base path) has no terminal: its Codex CLI login uses the device code
-  // here too (core routes/accounts.ts accepts `cli` there), never a "Sign in — Codex" terminal thread.
-  const hosted = BASE !== '';
-  const flow: 'claude-cli' | 'claude-account' | 'codex-account' | 'cli-thread' =
-    tab.type === 'claude-code' ? (isCliLogin ? 'claude-cli' : 'claude-account')
-      : tab.type === 'codex' && (!isCliLogin || hosted) ? 'codex-account'
-        : 'cli-thread';
+  // The added account the sign-in is for (absent: the CLI login): the account that failed (from the
+  // list, or a stand-in with its id when the list does not hold it), or for a frame with no account
+  // the thread's own account.
+  const addedAccount: Account | undefined = (() => {
+    if (frameAccountId) return signedOut ?? { id: frameAccountId, label: `${harnessLabel} account`, isCli: false, addedAt: null };
+    const a = current && !auth.accountId ? accounts.find((x) => x.id === current.id) : undefined;
+    return a && !a.isCli ? a : undefined;
+  })();
+  // The EXISTING flow for this login (signInFlow.tsx, shared with Chat's sign-in pill).
+  const flow = signInFlowOf(tab.type, addedAccount ?? signedOut);
 
   // Plain wording (hosted, or the business preview): "Your Claude account is not connected." and a
   // Connect button; the CLI's own words stay for a developer only. Without the CLI there is no
   // sign-in shell: a login that needs one goes to Settings > Accounts instead.
   const plain = usesPlainWording();
   const cli = can('threads.cli');
+  const cliName = HARNESSES.find((h) => h.type === tab.type)?.provider;
+  const inAppSignIn = !!cliName && IN_APP_SIGN_IN.includes(cliName);
   const signIn = async () => {
     setError(null);
     if (flow !== 'cli-thread') { setPhase('signing-in'); return; }
     if (!cli) { useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }); return; }
     try {
-      const id = await startCliSignIn(tab.sessionId, (harness?.provider ?? 'claude') as ProviderName, harnessLabel);
-      useUI.getState().requestOpenTab(id);
+      // An added account (a Grok account, plan 2026-12-08 Task 10): its own sign-in thread, which runs the
+      // login with that account's environment. The CLI login keeps the plain sign-in thread.
+      await openCliSignInThread(tab.sessionId, tab.type, addedAccount ? { id: addedAccount.id, label: addedAccount.label } : undefined);
       setPhase('cli-thread');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start the sign-in.');
@@ -105,6 +122,18 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
         <div>{retryBtn}</div>
       </>
     );
+  } else if (waitingForList) {
+    // The account of the thread is not known yet: no sign-in control until the list is here (Review A1).
+    body = <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Loading accounts…</span>;
+  } else if (inAppSignIn && cli) {
+    // A CLI that signs in inside the app (lib/harnesses.ts IN_APP_SIGN_IN: Antigravity), with a link and a code: no sign-in thread.
+    // An added account signs in with its own routes (its HOME; plan 2026-12-08 Task 14), the CLI login as before.
+    body = (
+      <>
+        <CliAppSignIn key={addedAccount?.id ?? 'cli'} provider={cliName!} label={harnessLabel} {...(addedAccount ? { accountId: addedAccount.id } : {})} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
+        <div>{retryBtn}</div>
+      </>
+    );
   } else if (phase === 'cli-thread') {
     body = (
       <>
@@ -114,13 +143,9 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{retryBtn}<button type="button" onClick={() => setPhase('idle')} style={ghost}>Back</button></div>
       </>
     );
-  } else if (phase === 'signing-in') {
-    const done = () => { void useAccounts.getState().load(); useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); };
-    body = flow === 'codex-account'
-      ? <CodexLogin accountId={signedOut && !signedOut.isCli ? signedOut.id : 'cli'} onDone={done} onCancel={() => setPhase('idle')} />
-      : flow === 'claude-account'
-        ? <ClaudeLogin autoStart start={() => api.accountsClaudeLogin(signedOut!.label, signedOut!.id)} onDone={done} buttonLabel="Sign in" />
-        : <ClaudeLogin autoStart onDone={done} buttonLabel="Sign in" />;
+  } else if (phase === 'signing-in' && flow !== 'cli-thread') {
+    const done = () => { noteSignedIn(auth.provider, auth.accountId); setPhase('signed-in'); };
+    body = <SignInFlowBody flow={flow} account={addedAccount ?? signedOut} onDone={done} onCancel={() => setPhase('idle')} />;
   } else {
     body = (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

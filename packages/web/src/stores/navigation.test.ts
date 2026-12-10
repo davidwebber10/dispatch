@@ -6,6 +6,7 @@ import { useTabs, dispatchTabId } from './tabs';
 import { useProjects } from './projects';
 import { useAgentUI } from './agentUI';
 import { useAgents } from './agents';
+import { useMemoryBrowser } from './memoryBrowser';
 import { api } from '../api/client';
 import type { Terminal } from '../api/types';
 
@@ -273,6 +274,23 @@ describe('boot on a deep link (desktop)', () => {
     await bootDesktopNavigation();
     expect(useUI.getState().view).toBe('settings');
     expect(useNavigation.getState().route).toEqual({ view: 'settings', section: 'secrets' });
+  });
+
+  it('a memory cite address opens the Memory browser at that thread and range, as a clicked cite does', async () => {
+    const show = vi.spyOn(useMemoryBrowser.getState(), 'showCite').mockResolvedValue();
+    const cite = { project: 'p1', thread: 't1', from: 12, to: 18 };
+    window.history.replaceState({}, '', '/memory/p1/t1/12-18');
+    const before = window.history.length;
+    await bootDesktopNavigation();
+    expect(useUI.getState().view).toBe('memory');
+    await waitFor(() => expect(show).toHaveBeenCalledWith(cite));
+    expect(window.location.pathname).toBe('/memory/p1/t1/12-18');
+    expect(window.history.length).toBe(before);
+    // Back and forward to the address open the range again.
+    useUI.getState().setView('analytics');
+    useNavigation.getState().back();
+    await waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+    expect(useUI.getState().view).toBe('memory');
   });
 });
 

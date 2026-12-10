@@ -191,3 +191,12 @@ test('listStalls reads the stall flags', async () => {
   expect(await api.listStalls()).toEqual([{ terminalId: 't1', stalledSince: 1_700_000_000_000, lastFrameAt: null }]);
   expect(fetch).toHaveBeenCalledWith('/api/terminals/stalls', expect.objectContaining({ method: 'GET' }));
 });
+
+test('endlessSend sends purpose memory only when it is given (Ask your memory)', async () => {
+  mockJson({ ok: true });
+  await api.endlessSend('Ask my memory (all projects): why?', null, [], [], { purpose: 'memory' });
+  expect(JSON.parse((fetch as any).mock.calls[0][1].body)).toEqual({ text: 'Ask my memory (all projects): why?', project: null, images: [], files: [], purpose: 'memory' });
+  mockJson({ ok: true });
+  await api.endlessSend('hi', null);
+  expect(JSON.parse((fetch as any).mock.calls[1][1].body)).toEqual({ text: 'hi', project: null, images: [], files: [] });
+});

@@ -2,6 +2,7 @@ import { CaretRight, FileText } from '@phosphor-icons/react';
 import type { ConvItem } from '../../api/types';
 import { langFromPath } from '../../lib/markdown';
 import { HighlightedCode } from '../HighlightedCode';
+import { partAttr, partName, openAttr, TOGGLE_ATTR } from '../../share/presence/parts';
 import { getToolView, parseToolInput } from './toolviews/registry';
 import { can } from '../../lib/profile';
 import { useToolExpanded, useToolTab, uiKeyOf } from '../../hooks/useToolUIState';
@@ -9,6 +10,9 @@ import { fontVar } from '../../lib/fontSize';
 import { askLook } from './chat/askLook';
 import { ConnectCard } from '../connections/ConnectCard';
 import { notConnectedOf } from '../../stores/osConnections';
+import { toolLook } from './chat/timeline/toolLook';
+import { LookToolRow, callFrameStyle, shelfMargin } from './chat/timeline/toolLookViews';
+import { useToolCallsView } from '../../lib/toolCallsMode';
 
 /**
  * One mono glyph per tool family (2026-08-16 pretty-chat redesign): the leading column of a
@@ -98,7 +102,10 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   // share one expansion key — expanding one expands all of them, including members of
   // sibling ToolGroups (which key off `toolId ?? uuid` for the same reason).
   const id = uiKeyOf(tool);
-  const [open, setOpen] = useToolExpanded(id, false);
+  // Shown (lib/toolCallsMode.ts) lists every call as its row; the shelf stays closed until a tap (owner
+  // 2026-11-28: an open shelf on every call was too much). The epoch still resets the rows on a switch.
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(id, false, mode.epoch);
   const [tab, setTab] = useToolTab(id, 'output');
   const name = tool.toolTitle ?? tool.toolName ?? 'Tool';
   const input = tool.toolInput ?? '';
@@ -127,13 +134,21 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
       ? { text: `+${diff.add} −${diff.del}`, color: 'color-mix(in srgb, var(--color-status-green) 60%, var(--color-text-primary))' }
       : { text: `${lines} line${lines !== 1 ? 's' : ''}`, color: 'var(--color-text-tertiary)' }
     : null;
+  // A tool-call look direction (toolLook.ts): its own row and frame; the shelf below is the same.
+  const look = toolLook();
+  // Share pointer precision: the row, its open Input or Output, and the tabs that show them carry part
+  // names (share/presence/parts.ts), so a pointer in this output lands here on the other page too.
+  const part = partName('tool', tool.toolId);
   return (
-    <div style={{ overflow: 'hidden' }}>
+    <div {...partAttr(part)} style={look === 'current' ? { overflow: 'hidden' } : callFrameStyle(look, tool, result)}>
+      {look !== 'current' ? <LookToolRow look={look} tool={tool} result={result} open={open} expandable={expandable} onToggle={() => setOpen((o) => !o)} /> : <>
       {/* Machinery row (2026-08-16 redesign): 30px mono line — caret · glyph · name · arg ·
           meta — reading like terminal output rather than a card. Expansion behavior and the
           shelf below are unchanged. */}
       <button
         onClick={() => expandable && setOpen((o) => !o)}
+        {...{ [TOGGLE_ATTR]: '' }}
+        aria-expanded={expandable ? open : undefined}
         style={{ width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: expandable ? 'pointer' : 'default', padding: '0 20px', height: 30, display: 'flex', gap: 10, alignItems: 'center' }}
         onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
         onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
@@ -167,15 +182,16 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
           ? <span style={{ marginLeft: 'auto', flexShrink: 0, font: `400 ${fontVar(11)} var(--font-mono)`, color: meta.color }}>{meta.text}</span>
           : <span className="chat-shimmer" style={{ marginLeft: 'auto', flexShrink: 0, fontSize: fontVar(11) }}>running…</span>}
       </button>
+      </>}
       {/* A company tool that needs the person's consent first (a company system's `not_connected`): the Connect card, inline. */}
       {(() => { const nc = err ? notConnectedOf(out) : null; return nc ? <ConnectCard compact label={nc.label} connect={nc.connect} /> : null; })()}
       {open && expandable && (
-        <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: '4px 20px 8px' }}>
+        <div {...partAttr(view && part ? `${part}:view` : undefined)} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', overflow: 'hidden', margin: look === 'current' ? '4px 20px 8px' : shelfMargin(look, result, tool) }}>
           {view ? view.expanded(tool, result) : (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '6px 8px 0', background: 'var(--color-pane)' }}>
-                {hasIn && <TabButton active={effTab === 'input'} onClick={() => setTab('input')}>Input</TabButton>}
-                {hasOut && <TabButton active={effTab === 'output'} onClick={() => setTab('output')}>Output</TabButton>}
+                {hasIn && <TabButton active={effTab === 'input'} onClick={() => setTab('input')} shows={part && `${part}:input`}>Input</TabButton>}
+                {hasOut && <TabButton active={effTab === 'output'} onClick={() => setTab('output')} shows={part && `${part}:output`}>Output</TabButton>}
                 {tool.toolFile && onViewFile && (
                   <button
                     onClick={() => onViewFile(tool.toolFile!)}
@@ -186,7 +202,7 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
                   </button>
                 )}
               </div>
-              <pre className="hljs" style={{ margin: 0, font: `400 ${fontVar(11.5)} var(--font-mono)`, lineHeight: 1.5, padding: '9px 11px', maxHeight: 360, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              <pre {...partAttr(part && `${part}:${effTab}`)} className="hljs" style={{ margin: 0, font: `400 ${fontVar(11.5)} var(--font-mono)`, lineHeight: 1.5, padding: '9px 11px', maxHeight: 360, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                 <HighlightedCode code={content} lang={lang} />
               </pre>
             </>
@@ -197,9 +213,9 @@ export function ToolCall({ tool, result, onViewFile }: { tool: ConvItem; result?
   );
 }
 
-function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+function TabButton({ active, onClick, shows, children }: { active: boolean; onClick: () => void; shows?: string; children: React.ReactNode }) {
   return (
-    <button onClick={onClick} style={{
+    <button onClick={onClick} {...openAttr(shows)} style={{
       padding: '4px 11px', fontSize: fontVar(11.5), borderRadius: 'var(--radius-sm) var(--radius-sm) 0 0', border: 'none', cursor: 'pointer',
       background: active ? 'var(--color-elevated)' : 'transparent', color: active ? 'var(--color-text-primary)' : 'var(--color-text-secondary)', fontWeight: active ? 600 : 400,
     }}>{children}</button>
@@ -220,7 +236,8 @@ export function readableToolName(name: string): string {
 export function ToolResult({ item }: { item: ConvItem }) {
   // Keyed like ToolCall (tool id first): a stray result's uuid is upgraded mid-turn, which used to
   // reset an open shelf (2026-11-06).
-  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false);
+  const mode = useToolCallsView();
+  const [open, setOpen] = useToolExpanded(uiKeyOf(item), false, mode.epoch);
   const text = item.text ?? '';
   if (!text.trim() || !can('tool-json')) return null;
   const lines = text.split('\n').length;
@@ -230,6 +247,8 @@ export function ToolResult({ item }: { item: ConvItem }) {
     <div>
       <button
         onClick={() => setOpen((o) => !o)}
+        {...{ [TOGGLE_ATTR]: '' }}
+        aria-expanded={open}
         style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'none', border: 'none', cursor: 'pointer', padding: '1px 0', font: `400 ${fontVar(11.5)} var(--font-mono)`, color }}
       >
         <CaretRight size={10} weight="bold" style={{ transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />

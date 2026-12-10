@@ -18,13 +18,14 @@ import * as sessionsDb from '../db/sessions.js';
 import { PATH_REFUSALS } from '../files/path-policy.js';
 import { pathPolicyFor } from '../files/path-policy-default.js';
 import { checkProjectFile, ProjectFileError, PROJECT_FILE_MIME, readProjectCodeFile, sendProjectFile } from '../plugins/files.js';
-import { INBOX_PLUGIN } from './inbox.js';
+import { INBOX_PLUGIN, expireInboxSecrets } from './inbox.js';
+import { deleteInboxDrop } from '../inbox/auto-delete.js';
 import { currentProfile } from '../os/profile.js';
 import { boxLog } from '../os/box-log.js';
 import { SNAPSHOT_MAX_BYTES, takeSnapshot, snapshotPath, removeSnapshot, removeAllSnapshots } from '../plugins/snapshots.js';
 import type { PluginRegistry } from '../plugins/registry.js';
 import { ASSIST_HARNESSES, ASSIST_CLAUDE_MODEL, ASSIST_OPENROUTER_MODEL, type AssistRunner, type AssistHarness, type AssistResult } from '../assist/run.js';
-import { notionalValueUsd } from '../analytics/pricing.js';
+import { budgetValueUsd } from '../analytics/pricing.js';
 import { estimateShare, tokenWeight, FIVE_HOUR_FLOOR_PERCENT, WEEKLY_TOKENS_PER_PERCENT } from '../plugins/assist-share.js';
 import type { UsageSummary } from '../limits/gauge.js';
 import type { PluginWorkers } from '../plugins/workers.js';
@@ -97,7 +98,7 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
   const cacheReadTokens = u.cacheReadTokens ?? 0;
   const cacheCreateTokens = u.cacheCreateTokens ?? 0;
   let costUsd = typeof result.costUsd === 'number' ? result.costUsd
-    : notionalValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
+    : budgetValueUsd({ model: result.model, input: u.inputTokens, output: u.outputTokens, cacheRead: cacheReadTokens, cacheCreate: cacheCreateTokens });
   // OpenRouter's cap is dollars: a call with no cost must still count, at a conservative estimate.
   let costEstimated = false;
   if (costUsd === null && (result.harness ?? asked) === 'openrouter') {
@@ -109,6 +110,8 @@ function meterOf(result: AssistResult, asked: string, started: number, account?:
     model: result.model, harness: result.harness ?? asked, accountId: result.accountId ?? (result.harness === 'openrouter' ? null : account ?? null),
     inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens, cacheCreateTokens,
     costUsd, ...(costEstimated ? { costEstimated } : {}), ms: typeof result.ms === 'number' ? result.ms : Date.now() - started, ok: true,
+    // For the usage ledger: only a figure of the harness is reported dollars. A cost priced here from the tokens is an estimate.
+    costReported: typeof result.costUsd === 'number',
   };
 }
 
@@ -230,11 +233,90 @@ function writerOf(req: Request): pluginData.Writer | null {
   return { terminalId: p.terminalId, sessionId: c?.sessionId ?? '', label: c?.label ?? null };
 }
 
+/**
+ * An Inbox item that a thread key writes, bound to that key (security review S3): `terminalId` and `sessionId`
+ * come from the key, whatever the body says. A body that named another thread or project also loses the
+ * labels it stored with it (`terminalLabel`, `sessionName`), which become the key's own. The Inbox tool
+ * writes the key's own ids (packages/plugins/previews/mcp/server.mjs), so its items are kept as they are.
+ * A value that is not a plain object is kept as it is (it is not an item and never rings).
+ */
+function boundToWriter(db: Database.Database, value: unknown, writer: pluginData.Writer): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const v = value as Record<string, unknown>;
+  const sessionId = writer.sessionId || null;
+  if (v.terminalId === writer.terminalId && v.sessionId === sessionId) return value;
+  const named = 'terminalId' in v || 'sessionId' in v;
+  return {
+    ...v, terminalId: writer.terminalId, sessionId,
+    ...(named ? { terminalLabel: writer.label, sessionName: (sessionId && sessionsDb.getById(db, sessionId)?.name) || null } : {}),
+  };
+}
+
 /** The drop kinds of the Inbox tool (packages/plugins/previews/mcp/kinds.mjs): only these are logged by name. */
 const INBOX_KINDS = new Set(['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files']);
 
 /** An Inbox drop's storage key: `preview:<id>`. */
 const INBOX_DROP_PREFIX = 'preview:';
+
+/**
+ * The source of an Inbox write that may ring: `thread:<terminalId>` for a thread key (a role run's too) or
+ * `plugin:<pluginId>` for a plugin key. Null for the owner, Chat, a shell or no credential: the Inbox page's
+ * own writes (seen, read) and the owner's never ring.
+ */
+function inboxSourceOf(req: Request): string | null {
+  let p;
+  try { p = principalOf(req); } catch { return null; }
+  if (p.kind === 'thread') return `thread:${p.terminalId}`;
+  if (p.kind === 'plugin') return `plugin:${p.pluginId}`;
+  return null;
+}
+
+/** How old a new Inbox item's `createdAt` may be. The Inbox tool writes it at the moment it posts. */
+const NEW_ITEM_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * A real Inbox item that is new, as the Inbox tool writes it (packages/plugins/previews/mcp/server.mjs `post`):
+ * an object whose `id` is the key's id, not seen (`seenAt` empty), made in the last 10 minutes. An item that the
+ * owner deleted and a later write brings back (the tool's prune rewrites an old secret) is older, so it does
+ * not ring again.
+ */
+export function newInboxItem(value: unknown, dropId: string, nowMs: number): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as { id?: unknown; seenAt?: unknown; createdAt?: unknown };
+  if (v.id !== dropId || v.seenAt) return false;
+  const made = typeof v.createdAt === 'string' ? Date.parse(v.createdAt) : NaN;
+  return Number.isFinite(made) && nowMs - made <= NEW_ITEM_MAX_AGE_MS && made - nowMs <= 60_000;
+}
+
+/**
+ * The thread of a thread key (a role run's too) that calls the Inbox's data, else null: the owner, the plugin's
+ * own key and the web client reach every item (security review 2, C1).
+ */
+function inboxThreadOf(req: Request): string | null {
+  if (req.params.id !== INBOX_PLUGIN) return null;
+  try { const p = principalOf(req); return p.kind === 'thread' ? p.terminalId : null; } catch { return null; }
+}
+
+/** An Inbox document that the thread wrote: its stored writer, set from the key (never from the body). */
+const ownItem = (doc: { writer: pluginData.Writer | null }, terminalId: string): boolean => doc.writer?.terminalId === terminalId;
+
+const NOT_YOUR_ITEM = { error: 'not_your_item', message: 'A thread changes its own Inbox items only.' } as const;
+
+/** The cap of the Inbox (was the prune of packages/plugins/previews/mcp/server.mjs, which now lists its own items only). */
+const INBOX_PRUNE_AT = 1800;
+const INBOX_PRUNE_TO = 1500;
+
+/**
+ * Past INBOX_PRUNE_AT drops, the oldest SEEN drops go (their files with them) down to INBOX_PRUNE_TO. Called when
+ * a new drop is written: no timer. An unseen drop always stays.
+ */
+function pruneInbox(db: Database.Database, dataDir: string, broadcast: (e: { type: string; [k: string]: unknown }) => void): void {
+  const docs = pluginData.listDocs(db, INBOX_PLUGIN, { values: true }).filter((d) => d.key.startsWith(INBOX_DROP_PREFIX) && d.value && typeof d.value === 'object');
+  if (docs.length <= INBOX_PRUNE_AT) return;
+  const at = (d: pluginData.PluginDoc) => String((d.value as { createdAt?: unknown }).createdAt ?? '');
+  const seen = docs.filter((d) => (d.value as { seenAt?: unknown }).seenAt).sort((a, b) => (at(a) < at(b) ? -1 : 1));
+  for (const d of seen.slice(0, Math.max(0, docs.length - INBOX_PRUNE_TO))) deleteInboxDrop(db, dataDir, d.key.slice(INBOX_DROP_PREFIX.length), broadcast);
+}
 
 /** Who called: a thread, a plugin, the owner (any other principal), or unknown. */
 function callerKind(req: Request): string {
@@ -285,6 +367,11 @@ export interface AssistLimitsDeps {
   dataDir?: string;
   /** The web-push sender, for `notify:push` (coach spec section 9a.5). */
   push?: { notifyPlugin(input: { pluginId: string; title: string; body: string; url?: string }): Promise<void> };
+  /**
+   * The first write of an Inbox item (`previews`, key `preview:<id>`): the "Inbox" notification (4.22.0, design
+   * 6.2 rule 4). It gets the item's title only, never its text or its note. A later write of the same key does not call it.
+   */
+  onInboxDrop?: (drop: { dropId: string; title: string; source: string }) => void;
 }
 
 export function createPluginsRouter(plugins: PluginRegistry, db: Database.Database, assist: AssistRunner | null = null, limits: AssistLimitsDeps = {}): Router {
@@ -374,11 +461,20 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
   const dataRead = keyRoute({ plugin: ownPluginRule, thread: grantRule(plugins, 'read'), roleRun: grantRule(plugins, 'read') });
   const dataWrite = keyRoute({ plugin: ownPluginRule, thread: grantRule(plugins, 'write'), roleRun: grantRule(plugins, 'write') });
   const settingsRule = keyRoute({ plugin: ownPluginRule });
+  // The Inbox: a secret past its 24 hours loses its value in the store at each read, list or write (no timer).
+  const expireSecrets = (req: Request): void => {
+    if (req.params.id !== INBOX_PLUGIN) return;
+    for (const key of expireInboxSecrets(db)) plugins.broadcast({ type: 'plugin:data', id: INBOX_PLUGIN, key });
+  };
 
   router.get('/plugins/:id/data', dataRead, (req, res) => {
     if (!known(req, res)) return;
     res.setHeader('Cache-Control', 'no-store');
-    const docs = req.query.values === '1' ? pluginData.listDocs(db, req.params.id, { values: true }).map((d) => withoutSecret(req.params.id, d)) : pluginData.listDocs(db, req.params.id);
+    expireSecrets(req);
+    // A thread key lists its own Inbox items only (security review 2, C1): never another thread's, never the owner's.
+    const thread = inboxThreadOf(req);
+    const all = req.query.values === '1' ? pluginData.listDocs(db, req.params.id, { values: true }).map((d) => withoutSecret(req.params.id, d)) : pluginData.listDocs(db, req.params.id);
+    const docs = thread ? all.filter((d) => ownItem(d, thread)) : all;
     // The Inbox list (the app's load, and each post's prune): how many drops it held. Never a title or a value.
     if (req.params.id === INBOX_PLUGIN) boxLog('inbox.list', { count: docs.filter((d) => d.key.startsWith(INBOX_DROP_PREFIX)).length, values: req.query.values === '1', by: callerKind(req) });
     res.json({ docs });
@@ -386,8 +482,11 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
 
   router.get('/plugins/:id/data/:key', dataRead, (req, res) => {
     if (!known(req, res)) return;
+    expireSecrets(req);
     const doc = pluginData.getDoc(db, req.params.id, req.params.key);
-    if (!doc) return void res.status(404).json({ error: 'document not found' });
+    // Another thread's Inbox item is not there for a thread key (security review 2, C1).
+    const thread = inboxThreadOf(req);
+    if (!doc || (thread && !ownItem(doc, thread))) return void res.status(404).json({ error: 'document not found' });
     res.setHeader('Cache-Control', 'no-store');
     res.json(withoutSecret(req.params.id, doc));
   });
@@ -398,16 +497,44 @@ export function createPluginsRouter(plugins: PluginRegistry, db: Database.Databa
     const body = req.body as { value?: unknown } | undefined;
     if (!body || typeof body !== 'object' || !('value' in body)) return void res.status(400).json({ error: 'bad_body', message: 'Send { "value": ... }.' });
     try {
+      expireSecrets(req);
+      // A thread key changes its own Inbox items only, and makes none under an id that another writer holds.
+      const thread = inboxThreadOf(req);
+      const before = pluginData.getDoc(db, req.params.id, req.params.key);
+      if (thread && before && !ownItem(before, thread)) return void res.status(403).json(NOT_YOUR_ITEM);
       const writer = writerOf(req);
-      const doc = pluginData.setDoc(db, req.params.id, req.params.key, body.value, writer);
+      const isDrop = req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX);
+      // A thread key's Inbox item names the key's thread and project (security review S3): never another thread.
+      const value = isDrop && writer ? boundToWriter(db, body.value, writer) : body.value;
+      // A new Inbox item (review B2): no doc with this key yet, and `newInboxItem` (a thread key or a plugin key
+      // wrote a real, unseen item that was made just now). A later write (seen, renamed), an owner write, and a
+      // write that brings back a deleted item send no notification.
+      const source = isDrop ? inboxSourceOf(req) : null;
+      const fresh = source !== null && !before
+        && newInboxItem(value, req.params.key.slice(INBOX_DROP_PREFIX.length), Date.now());
+      const doc = pluginData.setDoc(db, req.params.id, req.params.key, value, writer);
       plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key });
-      if (req.params.id === INBOX_PLUGIN && req.params.key.startsWith(INBOX_DROP_PREFIX)) logInboxPut(req.params.key, body.value, writer, req);
+      if (isDrop) logInboxPut(req.params.key, value, writer, req);
+      if (isDrop && !before) pruneInbox(db, dataDir(), (e) => plugins.broadcast(e));
+      if (fresh && limits.onInboxDrop) {
+        const v = value as { title?: unknown } | null;
+        // Only the title: never `text` (a secret's value) and never `note`.
+        const title = v && typeof v === 'object' && typeof v.title === 'string' ? v.title : '';
+        try { limits.onInboxDrop({ dropId: req.params.key.slice(INBOX_DROP_PREFIX.length), title, source: source! }); }
+        catch (err) { console.warn('[push] the Inbox notification failed:', err instanceof Error ? err.message : String(err)); }
+      }
       res.json(doc);
     } catch (e) { storageError(res, e); }
   });
 
   router.delete('/plugins/:id/data/:key', dataWrite, (req, res) => {
     if (!known(req, res)) return;
+    expireSecrets(req);
+    const thread = inboxThreadOf(req);
+    if (thread) {
+      const doc = pluginData.getDoc(db, req.params.id, req.params.key);
+      if (doc && !ownItem(doc, thread)) return void res.status(403).json(NOT_YOUR_ITEM);
+    }
     if (!pluginData.deleteDoc(db, req.params.id, req.params.key)) return void res.status(404).json({ error: 'document not found' });
     plugins.broadcast({ type: 'plugin:data', id: req.params.id, key: req.params.key, deleted: true });
     res.status(204).end();

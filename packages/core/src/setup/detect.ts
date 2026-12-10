@@ -5,6 +5,8 @@ import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { childEnv } from '../platform/inherited-env.js';
+import { findAgy } from './agy-path.js';
+import { TAILSCALE_MAC_APP_BIN, tailscaleCliEnv } from '../platform/tailscale-env.js';
 
 const exec = promisify(execFile);
 
@@ -31,6 +33,7 @@ const FALLBACK_BINS: Record<ProviderName, string[]> = {
   codex: ['.local/bin/codex'],
   grok: ['.grok/bin/grok', '.local/bin/grok'],
   opencode: ['.opencode/bin/opencode', '.local/bin/opencode'],
+  agy: [], // not used: see setup/agy-path.ts
 };
 
 /**
@@ -49,6 +52,8 @@ const AUTH_FILES: Record<ProviderName, { dir: string; files: string[]; definitiv
   // `opencode auth login` writes exactly this file. Not definitive: provider keys can also
   // arrive via env vars (e.g. OPENROUTER_API_KEY), which leave no file behind.
   opencode: { dir: '.local/share/opencode', files: ['auth.json'], definitive: false },
+  // The Antigravity CLI keeps its login in the OS keyring, so no file proves a sign-in.
+  agy: { dir: '.gemini/antigravity-cli', files: [], definitive: false },
 };
 
 async function which(bin: string): Promise<string | null> {
@@ -58,6 +63,8 @@ async function which(bin: string): Promise<string | null> {
 
 /** `which`, then the installers' known paths — see FALLBACK_BINS. */
 export async function resolveBin(name: ProviderName): Promise<string | null> {
+  // Antigravity: its known install places first, then PATH (setup/agy-path.ts).
+  if (name === 'agy') return findAgy() ?? await which(name);
   // The in-app installer uses this user-owned npm prefix. Match the tools bin
   // precedence in getToolsSpawnEnv, including immediately after installation,
   // before the daemon has restarted or its own PATH has changed.
@@ -125,6 +132,18 @@ const AUTH_PROBES: Record<ProviderName, { args: string[]; read(stdout: string): 
       const m = /(\d+)\s+credentials?/.exec(stdout);
       if (!m) return 'unknown';
       return Number(m[1]) > 0;
+    },
+  },
+  agy: {
+    // No status subcommand. Measured on agy 1.5.19 (2026-11-28): signed in, `models` exits 0 with
+    // "<slug>\t<label>" lines on stdout; signed out, it exits 1 with "Error: Please sign in to view
+    // available models." on stderr. Both take under a second.
+    args: ['models'],
+    read(stdout) {
+      const t = stdout.toLowerCase();
+      if (/authentication required|not authenticated|not logged in|not signed in|please (log|sign) in/.test(t)) return false;
+      if (/^[a-z0-9][a-z0-9.-]*-[a-z0-9.-]+(?:\t| {2,})\S/m.test(t)) return true;
+      return 'unknown';
     },
   },
 };
@@ -216,6 +235,26 @@ export async function detectProvider(name: ProviderName, opts?: { fresh?: boolea
   return { name, installed: true, version, signedIn };
 }
 
+/**
+ * Whether `agy` is signed in under an environment (plan 2026-12-08 Task 13): `agy models` run with
+ * it, read with the `agy` rule above. For an added Antigravity account the environment holds its
+ * HOME. 'unknown' when the CLI could not be run or said something not known; no cache here (the
+ * accounts route keeps an answer for 30 seconds). `bin` is a test seam.
+ */
+export async function agySignedInWith(env: Record<string, string>, opts: { bin?: string } = {}): Promise<boolean | 'unknown'> {
+  const bin = opts.bin ?? await resolveBin('agy');
+  if (!bin) return 'unknown';
+  const probe = AUTH_PROBES.agy;
+  try {
+    const { stdout, stderr } = await exec(bin, probe.args, { timeout: 5000, env: childEnv(env) });
+    return probe.read(`${stdout}\n${stderr}`);
+  } catch (err) {
+    const out = err as { stdout?: string; stderr?: string };
+    if (typeof out?.stdout === 'string' || typeof out?.stderr === 'string') return probe.read(`${out.stdout ?? ''}\n${out.stderr ?? ''}`);
+    return 'unknown';
+  }
+}
+
 export async function detectAllProviders(opts?: { fresh?: boolean }): Promise<ProviderStatus[]> {
   return Promise.all(PROVIDER_NAMES.map((n) => detectProvider(n, opts)));
 }
@@ -233,14 +272,13 @@ export async function isProviderInstalled(name: ProviderName): Promise<boolean> 
 /** Exposed for tests: how each CLI's status output is read. */
 export const _AUTH_PROBES = AUTH_PROBES;
 
-const TS_APP_BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-
 export async function detectTailscale(port: number): Promise<TailscaleStatus> {
   let bin = await which('tailscale');
-  if (!bin && existsSync(TS_APP_BIN)) bin = TS_APP_BIN;
+  if (!bin && existsSync(TAILSCALE_MAC_APP_BIN)) bin = TAILSCALE_MAC_APP_BIN;
   if (!bin) return { installed: false, running: false };
   try {
-    const { stdout } = await exec(bin, ['status', '--json'], { timeout: 2000 });
+    // Only Self and BackendState are read: no peer list. The env makes the macOS app binary a CLI.
+    const { stdout } = await exec(bin, ['status', '--json', '--peers=false'], { timeout: 2000, env: tailscaleCliEnv() });
     const data = JSON.parse(stdout);
     const dnsName = data?.Self?.DNSName ? String(data.Self.DNSName).replace(/\.$/, '') : undefined;
     const running = data?.BackendState === 'Running';

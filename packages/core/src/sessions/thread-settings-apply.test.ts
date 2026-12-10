@@ -289,6 +289,15 @@ describe('Codex efforts depend on the model (round 1 item 9)', () => {
     expect(r.effortNow).toBe('medium');
   });
 
+  it('a new model that does not take the default effort gets its first level', async () => {
+    codex.efforts = { 'gpt-9-new': ['high', 'max'] };
+    seed('x1', { type: 'codex', config: { model: 'gpt-6-astra', effort: 'ultra' } });
+    codex.models.set('x1', 'gpt-6-astra');
+    const r = await svc.setThreadModel('x1', 'gpt-9-new');
+    expect(r.effortNow).toBe('high');
+    expect(codex.calls[1]).toEqual({ kind: 'effort', value: 'high' });
+  });
+
   it('uses the default the app-server reports for that model', async () => {
     codex.defaults = { 'gpt-6-luna': 'low' };
     seed('x1', { type: 'codex', config: { model: 'gpt-6-astra', effort: 'ultra' } });

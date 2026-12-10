@@ -131,6 +131,16 @@ describe('listeners hear about every row that goes away (so open sockets close)'
     store.list();
     expect(seen).toEqual([a.id]);
   });
+  test('has() is false for a device of the token before a rotate, and the revoke listeners run for it', () => {
+    const seen: string[] = [];
+    store.onRevoke((id) => seen.push(id));
+    const a = store.create({ userAgent: 'x', via: 'code', peer: LAN });
+    expect(store.has(a.id)).toBe(true);
+    expect(store.has('not-a-device')).toBe(false);
+    token = 'a-brand-new-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    expect(store.has(a.id)).toBe(false);
+    expect(seen).toEqual([a.id]);
+  });
   test('ending older sign-ins fires its own listener', () => {
     let n = 0;
     store.onEndLegacy(() => { n++; });
@@ -214,4 +224,12 @@ describe('deviceNameFromUserAgent', () => {
     ['', 'Unknown device'],
     [undefined, 'Unknown device'],
   ])('%s', (ua, name) => { expect(deviceNameFromUserAgent(ua)).toBe(name); });
+
+  // 4.22.0 plan, task 10: the native app names itself, before each other test (its string holds "iPhone").
+  test.each(['Dispatch-iOS/1.0 (iPhone)', 'Dispatch-iOS/12.3.1 (iPhone)'])('%s is the iPhone app', (ua) => {
+    expect(deviceNameFromUserAgent(ua)).toBe('iPhone app');
+  });
+  test('a browser string that only holds Dispatch-iOS later is not the app', () => {
+    expect(deviceNameFromUserAgent(`${IPHONE} Dispatch-iOS/1.0`)).toBe('iPhone (Safari)');
+  });
 });

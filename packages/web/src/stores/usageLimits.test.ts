@@ -1,16 +1,37 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { useUsageLimits, acceptSummary } from './usageLimits';
+import { useUsageLimits, acceptSummary, REFRESH_FOR_MIN_MS } from './usageLimits';
 import { api } from '../api/client';
 import { resyncAfterReconnect } from '../lib/resync';
 
 const body = { warnPercent: 80, providers: [{ provider: 'claude-code', asOf: 1, windows: { five_hour: { usedPercent: 46, resetsAt: 2 } } }], paused: [] };
 
 beforeEach(() => {
-  useUsageLimits.setState({ summary: null, rev: 0, epoch: null, retired: [] } as any);
+  useUsageLimits.setState({ summary: null, rev: 0, epoch: null, retired: [], refreshedAt: {} } as any);
   vi.restoreAllMocks();
 });
 
 describe('useUsageLimits', () => {
+  it('refreshFor asks one time for one harness in 60 seconds', async () => {
+    expect(REFRESH_FOR_MIN_MS).toBe(60_000);
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const spy = vi.spyOn(api, 'refreshUsage').mockResolvedValue({ ...body, type: 'usage-limits' } as any);
+    await useUsageLimits.getState().refreshFor('codex');
+    await useUsageLimits.getState().refreshFor('codex');
+    await useUsageLimits.getState().refreshFor('claude-code');
+    expect(spy.mock.calls).toEqual([['codex'], ['claude-code']]);
+    clock += 60_001;
+    await useUsageLimits.getState().refreshFor('codex');
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('refreshFor keeps the figures when the daemon cannot be asked', async () => {
+    useUsageLimits.setState({ summary: body as any });
+    vi.spyOn(api, 'refreshUsage').mockRejectedValue(new Error('down'));
+    await expect(useUsageLimits.getState().refreshFor('codex')).resolves.toBeUndefined();
+    expect(useUsageLimits.getState().summary).toEqual(body);
+  });
+
   it('loads the summary', async () => {
     vi.spyOn(api, 'getUsageSummary').mockResolvedValue({ ...body, type: 'usage-limits' } as any);
     await useUsageLimits.getState().load();

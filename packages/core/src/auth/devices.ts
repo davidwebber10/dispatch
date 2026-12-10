@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { deviceCookieValue, parseDeviceCookie, tokenFingerprint } from './access-token.js';
 import { tokenMatches } from './box-token.js';
 import { isLoopbackAddress } from '../files/reveal.js';
+import { IOS_APP_UA } from '../push/label.js';
 
 /**
  * Signed-in devices (network exposure spec, 8.1 and 8.2).
@@ -41,6 +42,11 @@ export interface DeviceStore {
   list(): DeviceInfo[];
   rename(id: string, name: string): boolean;
   revoke(id: string): boolean;
+  /**
+   * True when the device row exists for the current token. It drops the rows of an older token first (and
+   * tells the revoke listeners), so a rotate is seen here with no timer (4.22.0 plan, D2).
+   */
+  has(id: string): boolean;
   /** Called for every row that goes away (revoke, cap eviction, stale-token prune), so the server can close that device's open sockets. */
   onRevoke(fn: (id: string) => void): void;
   /** Called each time a browser holding the shared cookie is adopted into a device; `key` is `legacyKey(...)`. */
@@ -63,6 +69,8 @@ const LEGACY_KEY = 'access.legacy_ended_for';
 /** A short device name from a User-Agent string. Best effort; the owner can rename it. */
 export function deviceNameFromUserAgent(ua: string | undefined): string {
   if (!ua) return 'Unknown device';
+  // The native app (4.22.0): `Dispatch-iOS/<version> (iPhone)`. Before each other test, as its string holds "iPhone".
+  if (IOS_APP_UA.test(ua)) return 'iPhone app';
   let os: string | null = null;
   if (/iPhone/.test(ua)) os = 'iPhone';
   else if (/iPad/.test(ua)) os = 'iPad';
@@ -220,6 +228,11 @@ export function createDeviceStore(
       const n = cleanName(name);
       if (!n) return false;
       return db.prepare('UPDATE devices SET name = ? WHERE id = ?').run(n, id).changes > 0;
+    },
+
+    has(id) {
+      dropStale();
+      return db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id) !== undefined;
     },
 
     revoke(id) {

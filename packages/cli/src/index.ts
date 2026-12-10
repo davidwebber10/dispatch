@@ -5,6 +5,7 @@ import * as path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
 import type { DaemonController, DaemonInstallOptions } from 'dispatch-server/platform';
 import { formatDoctor, type DoctorAnswer } from './doctor.js';
+import { cmdShareServer, type ShareExec } from './share-server.js';
 import type { GitExec } from 'dispatch-server/update-target';
 
 const require = createRequire(import.meta.url);
@@ -47,6 +48,12 @@ export interface Ctx {
   readStdin?: () => string;
   /** Test seam: the Node version the build runs on. Defaults to asking the build node itself. */
   nodeVersion?: string;
+  /** Test seam: runs the commands of `dispatch share-server deploy`. */
+  shareExec?: ShareExec;
+  /** Test seam: the health check of `dispatch share-server`. */
+  shareFetch?: typeof fetch;
+  /** Test seam: where `dispatch share-server` keeps the owner secret (absent = the Keychain on macOS). */
+  shareVault?: import('dispatch-server/share-config').SecretVault | null;
 }
 
 type AccessLib = typeof import('dispatch-server/access');
@@ -128,13 +135,25 @@ export function runCommand(argv: string[], ctx: Ctx): void | Promise<void> {
       const s = ctx.daemon.status();
       console.log(s.loaded ? `loaded yes${s.pid ? ` (pid ${s.pid})` : ''}` : 'loaded no');
       console.log(probeHttp(ctx.port, ctx.probe));
-      console.log('Network: other devices need the access token (run "dispatch access"). Tailscale devices on your own account are allowed.');
-      for (const line of cloudflareAccessStatusLines(ctx.dataDir)) console.log(line);
+      console.log('Network: other devices need the access token or a sign-in code (run "dispatch access").');
       // Stage 1 counts need a request. A test that injects a probe and no HTTP client makes none.
       const reachable = probeHttp(ctx.port, ctx.probe).startsWith('HTTP: reachable');
-      if (reachable) for (const l of listenLines(ctx)) console.log(l);
-      if (reachable && (ctx.apiFetch !== undefined || ctx.probe === undefined)) return printNoCredentialCounts(ctx);
-      return;
+      const ask = reachable && (ctx.apiFetch !== undefined || ctx.probe === undefined);
+      const rest = () => {
+        for (const line of cloudflareAccessStatusLines(ctx.dataDir)) console.log(line);
+        if (reachable) for (const l of listenLines(ctx)) console.log(l);
+      };
+      if (!ask) {
+        for (const l of tailscaleSwitchLines(readSavedTailscaleMode(ctx.dataDir), reachable ? 'saved' : 'stopped')) console.log(l);
+        rest();
+        return;
+      }
+      // The running daemon says what it does; the file can differ from an older daemon that still runs.
+      return (async () => {
+        for (const l of await liveTailscaleSwitchLines(ctx)) console.log(l);
+        rest();
+        await printNoCredentialCounts(ctx);
+      })();
     }
     case 'build':
       cmdBuild(ctx);
@@ -168,9 +187,11 @@ export function runCommand(argv: string[], ctx: Ctx): void | Promise<void> {
       return cmdPlugin(ctx, rest);
     case 'skill':
       return cmdSkill(ctx, rest);
+    case 'share-server':
+      return cmdShareServer(ctx, rest);
     default:
       throw new Error(
-        `usage: dispatch <build|install|uninstall|start|stop|restart|status|update|run|logs|tools|roles|access|api|doctor|release|plugin|skill>`,
+        `usage: dispatch <build|install|uninstall|start|stop|restart|status|update|run|logs|tools|roles|access|api|doctor|release|plugin|skill|share-server>`,
       );
   }
 }
@@ -300,11 +321,22 @@ async function daemonFetch(ctx: Ctx, fetchFn: typeof fetch, url: string, init: R
   }
 }
 
+/**
+ * The status requests to the local daemon (security review 3, F1): a 3 s time limit, no redirect, and the base path
+ * (DISPATCH_BASE_PATH) when the CLI knows it: the daemon's env first (ctx.env, the plist values), then this process's.
+ */
+function statusRequest(ctx: Ctx, apiPath: string): Promise<Response> {
+  const raw = (ctx.env?.DISPATCH_BASE_PATH ?? (ctx.processEnv ?? process.env).DISPATCH_BASE_PATH ?? '').trim();
+  const base = !raw || raw === '/' ? '' : '/' + raw.replace(/^\/+/, '').replace(/\/+$/, '');
+  return daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}${base}${apiPath}`,
+    { signal: AbortSignal.timeout(3000), redirect: 'error' });
+}
+
 /** Stage 1: how many requests reached the daemon with no credential. Owner only; any failure is silent. */
 async function printNoCredentialCounts(ctx: Ctx): Promise<void> {
   try {
     if (await inThreadMode(ctx)) return;
-    const res = await daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}/api/access/no-credential-stats`);
+    const res = await statusRequest(ctx, '/api/access/no-credential-stats');
     if (!res.ok) return;
     const s = (await res.json()) as { browser?: { total: number; top: { pattern: string; count: number }[] }; program?: { total: number; top: { pattern: string; count: number }[] } };
     if (!s?.browser || !s?.program) return;
@@ -314,6 +346,67 @@ async function printNoCredentialCounts(ctx: Ctx): Promise<void> {
 }
 
 const CF_USAGE = 'usage: dispatch access cloudflare [--team-domain <name>.cloudflareaccess.com --aud <tag> | --off]';
+
+type SwitchMode = 'off' | 'serve' | 'direct';
+
+/** The saved value of the Tailscale switch in `<dataDir>/access.json`. A missing or unknown value, or no data folder, is off. */
+export function readSavedTailscaleMode(dataDir: string | undefined): SwitchMode {
+  if (!dataDir) return 'off';
+  let mode: unknown;
+  try { mode = (JSON.parse(fs.readFileSync(path.join(dataDir, 'access.json'), 'utf8')) as { tailscaleMode?: unknown })?.tailscaleMode; } catch { /* off */ }
+  return mode === 'serve' || mode === 'direct' ? mode : 'off';
+}
+
+const SWITCH_TEXT: Record<SwitchMode, string> = {
+  off: 'off (each device signs in once)',
+  serve: 'on, https through tailscale serve only',
+  direct: 'on, all Tailscale addresses (plain http too)',
+};
+
+/**
+ * The `status` lines for the Tailscale switch (Settings > Devices & access > Tailscale).
+ * - `live`: the running daemon's answer. `userspace`: tailscaled uses userspace networking (`TUN: false`).
+ * - `older`: the daemon runs but does not know the switch (it lets every untagged Tailscale device of the account in).
+ * - `saved` / `stopped`: the value in access.json, when the daemon did not answer or does not run.
+ * - `not-here`: the daemon answers `not_available` (a hosted box has no switch).
+ */
+export function tailscaleSwitchLines(mode: SwitchMode, from: 'live' | 'saved' | 'stopped' | 'older' | 'not-here', userspace = false): string[] {
+  const out: string[] = [];
+  if (from === 'not-here') {
+    out.push('Tailscale devices without sign-in: not available here.');
+    return out;
+  }
+  if (from === 'older') {
+    out.push('Tailscale devices without sign-in: yes. The running daemon is older than this switch.');
+    out.push(`  Run "dispatch restart" to apply the saved value: ${SWITCH_TEXT[mode]}.`);
+  } else {
+    out.push(`Tailscale devices without sign-in: ${SWITCH_TEXT[mode]}${from === 'stopped' ? ' (saved; the daemon does not run)' : from === 'saved' ? ' (saved value)' : ''}`);
+  }
+  if (userspace) {
+    out.push('  Warning: Tailscale uses userspace networking on this computer. A Tailscale device then reaches Dispatch');
+    out.push('  from this computer\'s own address and can count as this computer, whatever the switch says. See docs/network-access.md.');
+  }
+  return out;
+}
+
+/** Ask the running daemon (GET /api/access/tailscale); fall back to the saved value. Never throws. */
+async function liveTailscaleSwitchLines(ctx: Ctx): Promise<string[]> {
+  const saved = readSavedTailscaleMode(ctx.dataDir);
+  try {
+    // A thread key may not read the switch (owner only): no request from a thread.
+    if (await inThreadMode(ctx)) return tailscaleSwitchLines(saved, 'saved');
+    const res = await statusRequest(ctx, '/api/access/tailscale');
+    if (res.status === 404) {
+      // The route exists but has no switch here (a hosted box): not an older daemon.
+      const b = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      return tailscaleSwitchLines(saved, b?.error === 'not_available' ? 'not-here' : 'older');
+    }
+    if (!res.ok) return tailscaleSwitchLines(saved, 'saved');
+    const b = (await res.json()) as { mode?: unknown; userspace?: unknown };
+    const mode = b.mode === 'serve' || b.mode === 'direct' || b.mode === 'off' ? b.mode : saved;
+    return tailscaleSwitchLines(mode, 'live', b.userspace === true);
+  } catch { return tailscaleSwitchLines(saved, 'saved'); }
+}
 
 /**
  * The `status` lines for the Cloudflare Access check. `status` is synchronous and must work when
@@ -445,7 +538,7 @@ async function cmdAccess(ctx: Ctx, args: string[]): Promise<void> {
       console.log('To sign in another device:');
       console.log(`  1. Open Dispatch on that device (for example http://THIS-COMPUTER:${ctx.port}).`);
       console.log('  2. Paste the token into the sign-in page.');
-      console.log('Your own Tailscale devices and this computer need no token.');
+      console.log('This computer needs no token. Your Tailscale devices need none only while Settings > Devices & access > Tailscale is on.');
       console.log('Keep the token private. "dispatch access rotate" makes a new one and signs out every device.');
       return;
     case '--link':

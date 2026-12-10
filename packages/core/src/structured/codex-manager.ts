@@ -25,8 +25,9 @@ import type {
   PermissionDecision,
   StatusDeclaration,
 } from './manager.js';
-import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
+import { CodexTranslator, buildApprovalResponse, formPending, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
+import { approvalAnswer, approvalForm, formStructure, googleApprovalForm, googleServer } from './elicitation.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { randomUUID } from 'node:crypto';
 import { blockedEvent, blockedResolvedEvent, approvalTitle, type BlockedAction, type Approvals } from '../os/approvals.js';
@@ -37,11 +38,11 @@ import { JsonRpcStdioClient, METHOD_NOT_FOUND, type RpcId } from './shared/jsonr
 import { settleTurn, type SettleDeps } from './shared/settle-turn.js';
 import { StructuredEmitter } from './shared/events.js';
 import { logThreadModel } from './model-log.js';
-import { codexServiceTier, CODEX_STANDARD_TIER } from './codex-fast.js';
+import { codexServiceTier, CODEX_FAST_TIER, CODEX_STANDARD_TIER } from './codex-fast.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { SENT_MARK, isHarnessContext, CONTEXT_NOTICE } from '../conversation/task-notification.js';
 import { boxLog } from '../os/box-log.js';
-import { SubagentTracker, titleFromAgentPath, subagentResultText, RUNNING_STATES, type SubagentInfo, type SubagentState, type StopAgentResult } from './shared/subagents.js';
+import { SubagentTracker, titleFromAgentPath, subagentResultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
 
 /**
  * The default sandbox for Codex threads on a hosted box (owner decision, 2026-11-13).
@@ -129,7 +130,7 @@ const FINISH_WAIT_MS = 10_000;
 /** A surfaced (or waiting) approval: the pending the person sees and the ServerRequest it answers. */
 interface QueuedApproval {
   pending: PendingPermission;
-  approval: { method: ApprovalMethod; requestId: RpcId };
+  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean };
 }
 
 interface CodexSession {
@@ -137,8 +138,15 @@ interface CodexSession {
   tierRefused?: boolean;
   /** The service tier the app-server reported at start or resume (undefined: none reported, standard speed). */
   serviceTier?: string;
+  /**
+   * The last start or resume answer had a `serviceTier` field (null included), so the tier in effect is
+   * KNOWN. False: the answer did not say (an older codex-cli), and analytics leaves the speed of a turn unset.
+   */
+  tierReported?: boolean;
   /** The service tier the last start or resume asked for. */
   serviceTierAsked?: string;
+  /** StructuredSpawnOpts.serviceTier: the tier the spawner asked for (Chat's fast mode), over the hosted-box rule. */
+  requestedTier?: string;
   /** The subagents of this thread (Codex sub-threads), see shared/subagents.ts. */
   subagents: SubagentTracker;
   /** Approvals that came while another one waited for the person; surfaced one at a time. */
@@ -157,6 +165,8 @@ interface CodexSession {
   lastMainEnd?: 'normal' | 'other';
   /** Smart approvals (os/approvals.ts): on-request + workspace-write + the auto_review reviewer. */
   smart?: boolean;
+  /** MCP calls (item ids) the person allowed through Codex's own approval: that yes also answers one Google form for the call. */
+  formConsent?: Set<string>;
   /** Reviewer denials nobody answered yet (the in-thread cards), with the raw notification for approveGuardianDeniedAction
    *  and the thread (main or sub-thread) whose action was denied. */
   blocked?: Array<{ block: BlockedAction; raw: any; threadId?: string }>;
@@ -171,7 +181,7 @@ interface CodexSession {
   escalate: boolean;
   pending: PendingPermission | null;
   /** The Codex ServerRequest a surfaced `pending` corresponds to (method + server req id). */
-  pendingApproval: { method: ApprovalMethod; requestId: RpcId } | null;
+  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean } | null;
   threadId?: string;
   currentTurnId?: string;
   turnActive: boolean;
@@ -207,6 +217,12 @@ interface CodexSession {
    *  identity. Sent on thread/start AND thread/resume, because crash recovery resumes every live
    *  thread on a FRESH app-server, which must start this thread's MCP servers again. */
   threadConfig?: Record<string, unknown>;
+  /** StructuredSpawnOpts.ephemeral: thread/start asks for a thread with no rollout on disk. */
+  ephemeral?: boolean;
+  /** StructuredSpawnOpts.onlyMcpServers: the only servers whose tools the thread may have (fail closed). */
+  onlyMcpServers?: readonly string[];
+  /** StructuredSpawnOpts.approvalsReviewer: requests go to Dispatch, never to Codex's own reviewer. */
+  reviewerUser?: boolean;
   /** toolUseId → the policy reason a governed thread's approval was declined with, until Codex's
    *  own completion of that item arrives (see declineWithReason / withDenyReason). */
   deniedReasons: Map<string, string>;
@@ -323,12 +339,16 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       cwd: opts.workDir,
       model: opts.model,
       pickedEffort: opts.effort,
+      requestedTier: opts.serviceTier,
       resumeId: opts.resumeId,
       systemPrompt: opts.systemPrompt,
       toolPolicy: opts.toolPolicy,
       approvalPolicy: opts.approvalPolicy,
       sandbox: opts.sandbox,
       threadConfig: opts.threadConfig,
+      ephemeral: opts.ephemeral,
+      onlyMcpServers: opts.onlyMcpServers,
+      reviewerUser: opts.approvalsReviewer === 'user',
       deniedReasons: new Map(),
       startGen: 0,
       ready: Promise.resolve(),
@@ -375,6 +395,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** Start (or resume) the thread for a session, then bind its threadId for routing. */
   private async startThread(session: CodexSession, conn: JsonRpcStdioClient): Promise<void> {
     await conn.ready;
+    // A thread limited to some servers is never resumed (crash recovery included): the resume would skip the check.
+    if (session.resumeId && session.onlyMcpServers) throw new PlainRefusal('A thread with a limited tool set cannot be resumed; the turn ended.');
     if (session.resumeId) {
       const res = await this.withTier(session, true, (tier) => conn.request('thread/resume', {
         threadId: session.resumeId,
@@ -398,12 +420,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       this.bindThread(session, threadId, res?.model);
       await this.backfill(session, conn, res?.thread?.turns).catch(() => { /* backfill is best-effort */ });
     } else {
+      // Fail closed (StructuredSpawnOpts.onlyMcpServers): every configured server not on the list is off.
+      const only = session.onlyMcpServers ? await onlyServersConfig(conn, session.cwd, session.onlyMcpServers) : null;
       const res = await this.withTier(session, false, (tier) => conn.request('thread/start', {
         cwd: session.cwd,
         model: session.model ?? null,
         ...(tier ? { serviceTier: tier } : {}),
         ...approvalParams(session, this.approvalPolicy, this.sandbox),
-        ...threadConfigParam(session),
+        ...threadConfigParam(session, only),
+        ...(session.ephemeral ? { ephemeral: true } : {}),
         // TOP-LEVEL, camelCase — NOT `settings.developer_instructions` (the OpenAI-documented
         // spelling is silently ignored by codex-cli; verified live on codex-cli 0.155.1).
         ...(session.systemPrompt ? { developerInstructions: session.systemPrompt } : {}),
@@ -415,6 +440,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       const threadId = res?.thread?.id;
       if (typeof threadId !== 'string' || !threadId) throw new Error('thread/start returned no threadId');
       if (this.endedWhileStarting(session, conn, threadId)) return;
+      if (session.onlyMcpServers) {
+        // A server the config did not name (a plugin's, an app's) is caught here: the thread never runs a turn.
+        const extra = await serversWithTools(conn, threadId).then((names) => names.filter((n) => !session.onlyMcpServers!.includes(n)))
+          .catch((err) => { this.releaseThread(conn, threadId); throw new PlainRefusal(`Codex could not list the thread's tool servers, so the turn did not start: ${shown(err)}`); });
+        if (extra.length) {
+          this.releaseThread(conn, threadId);
+          throw new PlainRefusal(`The turn did not start: Codex gave it tools from servers it must not have (${extra.join(', ')}).`);
+        }
+      }
       this.bindThread(session, threadId, res?.model);
     }
   }
@@ -469,6 +503,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const reportsTier = !!answer && typeof answer === 'object' && 'serviceTier' in answer;
     const reported = answer?.serviceTier;
     session.serviceTier = typeof reported === 'string' && reported ? reported : undefined;
+    session.tierReported = reportsTier;
     if (asked && !reportsTier) {
       // An answer with no tier field says nothing either way: not a refusal.
       boxLog('thread.fast.unreported', { thread: session.terminalId, tier: asked });
@@ -603,7 +638,12 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (method !== 'turn/started' && eventTurnId && session.currentTurnId && eventTurnId !== session.currentTurnId) return;
     // Track turn liveness for interrupt/steer BEFORE translating (the translator only emits UI).
     if (method === 'turn/started') { session.turnActive = true; session.currentTurnId = params?.turn?.id; session.delivering = false; }
-    else if (method === 'turn/completed') { session.turnActive = false; }
+    else if (method === 'turn/completed') {
+      session.turnActive = false;
+      // A request of the main agent still open when its turn ends (an interrupt) is dead: refuse it and drop
+      // its card, so the next turn's request is not stuck behind it. A subagent's request stays (its own turn).
+      this.dropQueuedFor(session, undefined, 'The turn ended.');
+    }
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, session.threadId ?? null, params?.item);
     const actions = session.translator.translate({ method, params });
@@ -629,7 +669,27 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // the SAME membrane as the main thread's (subagents-v1): the policy, then the person or auto-allow.
     const actions = (sub?.translator ?? session.translator).translate({ method, params, id });
     // A recognized approval yields exactly one approval action; anything else we can't answer.
-    if (!actions.some((a) => a.kind === 'approval')) { this.conn?.respondError(id, METHOD_NOT_FOUND, 'unhandled server request'); return; }
+    if (!actions.some((a) => a.kind === 'approval')) {
+      // A server's own form that is no approval Dispatch can give (free text, or no call of it runs): answered
+      // at once, as on Claude, never left waiting. The log has its structure, not its text.
+      if (method === 'mcpServer/elicitation/request' && params?._meta?.codex_approval_kind !== 'mcp_tool_call') {
+        // An approval form with no open call: refused with its own value. The log names the server only.
+        const form = googleServer(params?.serverName) ? googleApprovalForm(params) : approvalForm(params);
+        const server = typeof params?.serverName === 'string' ? params.serverName : 'an MCP server';
+        if (form) {
+          this.conn?.respond(id, { ...approvalAnswer(form, false), _meta: null });
+          console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${server} (${formStructure(params)}): answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
+          return;
+        }
+        this.conn?.respond(id, { action: 'decline', content: null, _meta: null });
+        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${server} sent a form: ${formStructure(params)}; declined (Dispatch cannot fill it in)`);
+        const event = { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `${server} asked a question that Dispatch cannot answer (${formStructure(params)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app, or tell the thread to use another tool.` };
+        this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
+        return;
+      }
+      this.conn?.respondError(id, METHOD_NOT_FOUND, 'unhandled server request');
+      return;
+    }
     if (sub) { for (const a of actions) if (a.kind === 'approval') this.handleApproval(session, a, sub); return; }
     this.applyActions(session, actions);
   }
@@ -906,7 +966,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
           // (SessionService.lastAssistantTextPublic) finds nothing, or stale backfilled text.
           // No turn id is given, so every turn/completed settles, as before: an interrupt that
           // arrives after the turn ended gets a second turn/completed for the same turn, and the
-          // thread must still settle on it (codex-manager.test.ts, "interrupt asks the server...").
+          // thread must still settle on it (codex-manager.test.ts, "an interrupt that arrives after the turn ended...").
           // A subagent still runs (subagents-v1): the thread stays working; the idle is let go when the
           // last subagent ends, unless a delivered result starts the next main turn first.
           if (action.kind === 'idle' && session.declared?.state !== 'needs_you' && session.subagents.running().length) {
@@ -930,6 +990,25 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
    *  a gated approval as a pending Need when supervised (or it's the always-surface
    *  AskUserQuestion analogue), else auto-approve it so an autonomous thread never blocks. */
   private handleApproval(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, sub?: SubThread): void {
+    // A server's approval form: a call whose own Codex approval still waits for the person has not run, so it
+    // cannot have sent the form (as on Claude, a call whose can_use_tool waits). Its card is built again
+    // from the calls left.
+    if (action.formOf && action.candidates) {
+      const waiting = new Set<string>();
+      const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.elicitation && p.toolUseId) waiting.add(p.toolUseId); };
+      if (session.pendingApproval) native(session.pendingApproval.method, session.pending);
+      for (const q of session.approvalQueue) native(q.approval.method, q.pending);
+      const calls = action.candidates.filter((c) => !waiting.has(c.id));
+      if (!calls.length) {
+        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
+        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${action.formOf.server} (${action.form ?? 'form'}): answered ${action.formOf.form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
+        return;
+      }
+      if (calls.length !== action.candidates.length) {
+        const built = formPending(action.formOf, calls);
+        action = { ...action, candidates: calls, pending: built.pending, ambiguous: built.ambiguous };
+      }
+    }
     // A subagent's request names its subagent, so a view finds it (subagents-v1).
     if (sub) action = { ...action, pending: { ...action.pending, agentId: sub.id } };
     // A governed (coordinator) thread must NEVER be allowed to grant itself expanded sandbox
@@ -950,23 +1029,62 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // AskUserQuestion's Codex analogue can't be auto-answered with a real decision — same
     // exemption the Claude manager gives AskUserQuestion — so it never runs through the policy.
     if (!action.alwaysSurface && session.toolPolicy) {
-      const adapted = adaptForPolicy('codex', { toolName: action.pending.toolName, input: action.pending.input });
-      const verdict = session.toolPolicy(adapted.toolName, adapted.input);
-      if (!verdict.allow) {
+      // A Google form may be about any running call of its server: the policy checks each one.
+      const checks = action.candidates?.length ? action.candidates : [{ toolName: action.pending.toolName, input: action.pending.input }];
+      const verdict = checks.map((c) => {
+        const adapted = adaptForPolicy('codex', { toolName: c.toolName, input: c.input });
+        return session.toolPolicy!(adapted.toolName, adapted.input);
+      }).find((v) => !v.allow);
+      if (verdict && !verdict.allow) {
+        this.noteForm(session, action, `answered ${action.pending.elicitation?.deny} (the thread's policy refuses this tool)`);
         this.declineWithReason(session, action, verdict.message, { pairToolUse: false }, sub);
         return;
       }
     }
-    if (session.escalate || action.alwaysSurface) {
-      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId } };
+    // A Google form that may be about two or more open calls: only the person answers it, on one card that
+    // lists them, in every thread (owner decision 2026-12-07).
+    const overlap = !!action.pending.elicitation && !!action.pending.overlap;
+    if (action.pending.elicitation && session.escalate && !action.alwaysSurface && !overlap) {
+      // A smart thread's reviewer already let the call run, as Claude's classifier does (the policy checked
+      // every candidate above). The person's yes to Codex's own approval of exactly this call covers one
+      // form, once, when the form can only be about that call. No second card in either case.
+      const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(action.pending.toolUseId);
+      if (consent || session.smart) {
+        this.noteForm(session, action, `answered ${action.pending.elicitation.allow} (${consent ? 'the person allowed this call' : 'the smart reviewer let this call run'})`);
+        this.conn?.respond(action.requestId, action.autoApprove);
+        return;
+      }
+      // Another server's form with two different calls of its tool (#208): a card could not say which one it allows.
+      if (action.ambiguous) {
+        this.noteForm(session, action, `answered ${action.pending.elicitation.deny} (${action.candidates?.length ?? 2} calls are running and the form does not say which one it is about)`);
+        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
+        return;
+      }
+    }
+    if (session.escalate || action.alwaysSurface || overlap) {
+      this.noteForm(session, action, overlap ? `shown to the person (${action.candidates?.length ?? 2} calls of the server are open and the form does not say which one it is about)` : 'shown to the person');
+      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
       // One request is in front of the person at a time; a second one (a subagent and the main agent
       // ask together) waits its turn and is surfaced when the first is answered.
       if (session.pending) { session.approvalQueue.push(queued); return; }
       this.surface(session, queued);
     } else {
+      this.noteForm(session, action, `answered ${action.pending.elicitation?.allow} (the thread runs tools without asking)`);
       this.conn?.respond(action.requestId, action.autoApprove);
     }
+  }
+
+  /** The log line for a Google form answered from a card or a queue (never its text). */
+  private logFormAnswer(session: CodexSession, pending: PendingPermission, allow: boolean, why: string): void {
+    if (!pending.elicitation) return;
+    console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${pending.toolName}: answered ${allow ? pending.elicitation.allow : pending.elicitation.deny} (${why})`);
+  }
+
+  /** One daemon log line per answer to a Google form: the server's tool, the form's structure and the answer, never its text. */
+  private noteForm(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, text: string): void {
+    if (!action.pending.elicitation) return;
+    console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${action.pending.toolName} (${action.form ?? 'form'}): ${text}`);
   }
 
   /**
@@ -1027,6 +1145,18 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (reason === undefined) return event;
     session.deniedReasons.delete(block.tool_use_id);
     return { ...(event as any), message: { ...(event as any).message, content: [{ ...block, content: reason, is_error: true }] } };
+  }
+
+  /**
+   * Analytics (usage_turns.fast): the speed of the thread's session, from the tier the app-server
+   * REPORTED at the last start or resume. true = the fast tier; false = no tier or the standard tier;
+   * null = not known (no session, an answer with no tier field, or another tier id).
+   */
+  reportedFastOf(terminalId: string): boolean | null {
+    const session = this.sessions.get(terminalId);
+    if (!session?.tierReported) return null;
+    const tier = session.serviceTier;
+    return tier === CODEX_FAST_TIER ? true : !tier || tier === CODEX_STANDARD_TIER ? false : null;
   }
 
   private pushEvent(session: CodexSession, event: unknown): void {
@@ -1226,6 +1356,11 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** The tier this thread asks for (hosted: the fast tier, unless switched off or the model does not offer it). */
   private serviceTierFor(session: CodexSession): string | undefined {
     if (session.tierRefused) return undefined;
+    if (session.requestedTier) {
+      // Asked for by the spawner (Chat's fast mode): sent unless model/list says the model does not offer it.
+      const offered = session.model ? this.effortCache?.tiers?.[session.model] : undefined;
+      return offered && !offered.includes(session.requestedTier) ? undefined : session.requestedTier;
+    }
     return codexServiceTier(session.model, (m) => this.effortCache?.tiers?.[m] ?? null);
   }
 
@@ -1284,6 +1419,9 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (requestId && session.pending.requestId !== requestId) return false;
     const response = buildApprovalResponse(session.pendingApproval.method, decision, session.pending);
     this.conn?.respond(session.pendingApproval.requestId, response);
+    // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
+    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(session.pending.toolUseId);
+    this.logFormAnswer(session, session.pending, decision.behavior === 'allow', 'the person answered');
     const answered = session.pending;
     session.pending = null;
     session.pendingApproval = null;
@@ -1302,15 +1440,17 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // The waiting requests that are plain approvals are allowed too; a question still waits for the person.
       const keep: QueuedApproval[] = [];
       for (const q of session.approvalQueue) {
-        if (q.approval.method === 'item/tool/requestUserInput') { keep.push(q); continue; }
+        if (q.approval.method === 'item/tool/requestUserInput' || q.pending.overlap) { keep.push(q); continue; }
         this.conn?.respond(q.approval.requestId, buildApprovalResponse(q.approval.method, { behavior: 'allow' }, q.pending));
+        this.logFormAnswer(session, q.pending, true, 'the thread now runs tools without asking');
         if (q.pending.agentId) session.subagents.update(q.pending.agentId, { state: 'working' });
       }
       session.approvalQueue = keep;
     }
-    if (!escalate && session.pending && session.pendingApproval && session.pendingApproval.method !== 'item/tool/requestUserInput') {
+    if (!escalate && session.pending && session.pendingApproval && session.pendingApproval.method !== 'item/tool/requestUserInput' && !session.pending.overlap) {
       const response = buildApprovalResponse(session.pendingApproval.method, { behavior: 'allow' }, session.pending);
       this.conn?.respond(session.pendingApproval.requestId, response);
+      this.logFormAnswer(session, session.pending, true, 'the thread now runs tools without asking');
       const answered = session.pending;
       session.pending = null;
       session.pendingApproval = null;
@@ -1327,6 +1467,19 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     void this.conn.request('turn/interrupt', { threadId: session.threadId, turnId: session.currentTurnId }).catch(() => {});
     return true;
   }
+
+  /**
+   * Codex's adapter behind the subagent interface. A stop is `turn/interrupt` of the sub-thread. A
+   * message: the main agent passes it on with its `followup_task` tool (target: the agent's task path,
+   * `nativeId`), which also starts a turn of an idle agent. Direct input into a sub-thread is not used: the
+   * main agent owns it (its `wait` and the result hand-over), and a turn it did not start would surprise it.
+   */
+  readonly subagentSupport: SubagentSupport = {
+    subagents: true,
+    stop: true,
+    message: 'via-parent',
+    relayMessage: (a, text) => (a.nativeId ? relayToSubagentText(a, `followup_task (target: "${a.nativeId}")`, text) : null),
+  };
 
   /** The subagents of a live thread, oldest first (subagents-v1). null: no live session. */
   listSubagents(terminalId: string): SubagentInfo[] | null {
@@ -1390,16 +1543,19 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
-  /** Requests of a stopped subagent that wait in the queue are declined (its turn will not use them). */
-  private dropQueuedFor(session: CodexSession, agentId: string, why = 'The subagent was stopped.'): void {
+  /** Requests of a stopped subagent (or, with no agentId, of the main agent whose turn ended) are declined: its turn will not use them. */
+  private dropQueuedFor(session: CodexSession, agentId: string | undefined, why = 'The subagent was stopped.'): void {
+    const logWhy = agentId ? 'its subagent was stopped' : 'its turn ended';
     const keep: QueuedApproval[] = [];
     for (const q of session.approvalQueue) {
       if (q.pending.agentId !== agentId) { keep.push(q); continue; }
       this.conn?.respond(q.approval.requestId, buildApprovalResponse(q.approval.method, { behavior: 'deny', message: why }, q.pending));
+      this.logFormAnswer(session, q.pending, false, logWhy);
     }
     session.approvalQueue = keep;
-    if (session.pending?.agentId === agentId && session.pendingApproval) {
+    if (session.pending && session.pending.agentId === agentId && session.pendingApproval) {
       this.conn?.respond(session.pendingApproval.requestId, buildApprovalResponse(session.pendingApproval.method, { behavior: 'deny', message: why }, session.pending));
+      this.logFormAnswer(session, session.pending, false, logWhy);
       session.pending = null;
       session.pendingApproval = null;
       this.fire('resolved', session.terminalId);
@@ -1474,7 +1630,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
  * 0.156.1: thread/start accepts `approvalsReviewer: 'user'` and echoes it back.
  */
 function governedReviewer(session: CodexSession): { approvalsReviewer?: 'user' } {
-  return session.toolPolicy ? { approvalsReviewer: 'user' } : {};
+  return session.toolPolicy || session.reviewerUser ? { approvalsReviewer: 'user' } : {};
 }
 
 /**
@@ -1486,7 +1642,7 @@ function governedReviewer(session: CodexSession): { approvalsReviewer?: 'user' }
 function approvalParams(session: CodexSession, policy: string, sandbox: string): Record<string, unknown> {
   // On a hosted box the box is the sandbox (hostedSandbox(), owner decision 2026-11-13): Codex's own
   // sandbox cannot start there, so asking for it would fail every shell call.
-  if (session.smart && !session.toolPolicy) return { approvalPolicy: 'on-request', sandbox: hostedSandbox() ?? 'workspace-write', approvalsReviewer: 'auto_review' };
+  if (session.smart && !session.toolPolicy && !session.reviewerUser) return { approvalPolicy: 'on-request', sandbox: hostedSandbox() ?? 'workspace-write', approvalsReviewer: 'auto_review' };
   return { approvalPolicy: session.approvalPolicy ?? policy, sandbox: session.sandbox ?? sandbox, ...governedReviewer(session) };
 }
 
@@ -1524,8 +1680,41 @@ function firstLine(v: unknown): string | undefined {
 }
 
 /** The thread's own `config` overrides (its MCP identity), or nothing when it has none. */
-function threadConfigParam(session: CodexSession): { config?: Record<string, unknown> } {
-  return session.threadConfig && Object.keys(session.threadConfig).length ? { config: session.threadConfig } : {};
+function threadConfigParam(session: CodexSession, extra?: Record<string, unknown> | null): { config?: Record<string, unknown> } {
+  const config = { ...(extra ?? {}), ...(session.threadConfig ?? {}) };
+  return Object.keys(config).length ? { config } : {};
+}
+
+/**
+ * The config that turns off every configured MCP server not in `allowed` (StructuredSpawnOpts.onlyMcpServers).
+ * It reads the effective config as the thread's folder sees it (user, project and managed layers). A failed
+ * read throws: the thread must not start with servers nobody checked. Live-verified on codex-cli 0.170.0:
+ * a thread config `mcp_servers.<name>.enabled = false` leaves that server with no tools.
+ */
+export async function onlyServersConfig(conn: Pick<JsonRpcStdioClient, 'request'>, cwd: string, allowed: readonly string[]): Promise<Record<string, unknown>> {
+  let res: any;
+  try { res = await conn.request('config/read', { cwd }); } catch (err) {
+    throw new PlainRefusal(`Codex could not read its config, so the turn did not start: ${shown(err)}`);
+  }
+  const servers = res?.config?.mcp_servers;
+  if (!res?.config || (servers != null && typeof servers !== 'object')) throw new PlainRefusal('Codex answered config/read with no config, so the turn did not start.');
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(servers ?? {})) if (!allowed.includes(name)) out[`mcp_servers.${name}.enabled`] = false;
+  return out;
+}
+
+/** The names of the thread's MCP servers that offer at least one tool (every page of mcpServerStatus/list). */
+export async function serversWithTools(conn: Pick<JsonRpcStdioClient, 'request'>, threadId: string): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 50; page++) {
+    const res: any = await conn.request('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly', ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(res?.data)) throw new Error('mcpServerStatus/list returned no list');
+    for (const s of res.data) if (s && Object.keys(s.tools ?? {}).length > 0) names.push(String(s.name));
+    cursor = typeof res.nextCursor === 'string' && res.nextCursor ? res.nextCursor : null;
+    if (!cursor) return names;
+  }
+  throw new Error('mcpServerStatus/list did not end');
 }
 
 /** Map a Claude turn payload (string or content blocks) to Codex UserInput[]. */

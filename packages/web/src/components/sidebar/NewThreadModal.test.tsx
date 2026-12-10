@@ -5,6 +5,12 @@ import { api } from '../../api/client';
 import { useTabs } from '../../stores/tabs';
 import { codexLoginTiming } from '../settings/CodexLogin';
 import { pickOption, selectedText } from '../../test/select';
+import { useUsageLimits } from '../../stores/usageLimits';
+import { useAccounts } from '../../stores/accounts';
+import { act } from '@testing-library/react';
+// The install and sign-in cards load lazily (LazyCliSetup). Loaded here first, so no test waits for a cold import.
+import '../setup/CliInstall';
+import '../setup/CliAppSignIn';
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -18,6 +24,11 @@ vi.mock('../../api/client', () => ({
       { name: 'opencode', installed: true, signedIn: true },
     ]),
     installProvider: vi.fn(),
+    installProgress: vi.fn(),
+    cliSignInStart: vi.fn(),
+    cliSignInStatus: vi.fn(),
+    cliSignInCode: vi.fn(),
+    cliSignInCancel: vi.fn(),
     getHarnessSettings: vi.fn().mockResolvedValue({
       settings: {},
       opencodeKey: { secret: 'OPENROUTER_API_KEY', present: true },
@@ -30,8 +41,12 @@ vi.mock('../../api/client', () => ({
     setSecret: vi.fn().mockResolvedValue({}),
     // Accounts (2026-11-06): most tests run against a daemon without the route, so no Account row.
     getAccounts: vi.fn().mockRejectedValue(new Error('no accounts route')),
+    // Usage in the Account menu (2026-12-08): no daemon answers by default.
+    getUsageSummary: vi.fn().mockRejectedValue(new Error('none')),
+    refreshUsage: vi.fn().mockRejectedValue(new Error('none')),
     accountsClaudeLogin: vi.fn().mockResolvedValue({ url: 'https://claude.ai/login?x', error: null }),
     accountsAddCodex: vi.fn().mockResolvedValue({ id: 'cx-2', label: 'Work' }),
+    accountsAdd: vi.fn().mockResolvedValue({ id: 'g2', label: 'Second' }),
     accountsCodexLogin: vi.fn().mockImplementation(async (id: string) => ({ accountId: id, status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', error: null, createdAt: 'x' })),
     accountsCodexLoginStatus: vi.fn().mockImplementation(async (id: string) => ({ accountId: id, status: id === 'cx-2' ? 'complete' : 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', error: null, createdAt: 'x' })),
     accountsCodexLoginCancel: vi.fn().mockResolvedValue(undefined),
@@ -143,6 +158,26 @@ describe('NewThreadModal', () => {
     const input = lastInput();
     expect(input.type).toBe('codex');
     expect(input.config).toEqual({ model: 'gpt-6.1-sol' });
+  });
+
+  it('lists the models the installed Codex offers, and names the model Default runs', async () => {
+    vi.mocked(api.getHarnessSettings).mockResolvedValueOnce({
+      settings: {}, opencodeKey: { secret: 'K', present: true }, opencodeModels: [],
+      codexModels: [{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }],
+      codexDefaultModel: { model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' },
+    });
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    const combo = await screen.findByRole('combobox', { name: 'Model' });
+    await waitFor(() => expect(combo).toHaveTextContent('Default (GPT-9.2 Nova)'));
+    fireEvent.click(combo);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^Default \(GPT-9\.2 Nova\)/), expect.stringMatching(/^GPT-9\.2 Nova/), expect.stringMatching(/^GPT-9 Dust/),
+    ]);
+    fireEvent.click(screen.getAllByRole('option')[2]);
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toEqual({ model: 'gpt-9-dust' });
   });
 
   describe('auto-archive row', () => {
@@ -448,8 +483,8 @@ describe('NewThreadModal — uninstalled CLIs', () => {
     expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CLI mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-    // The command is shown so you can run it yourself instead.
-    expect(screen.getByText('curl -fsSL https://x.ai/cli/install.sh | bash')).toBeInTheDocument();
+    // The command is shown so you can run it yourself instead. Its card loads lazily, so wait for it.
+    expect(await screen.findByText('curl -fsSL https://x.ai/cli/install.sh | bash')).toBeInTheDocument();
   });
 
   it('shows the normal options again as soon as you pick an installed harness', async () => {
@@ -628,6 +663,24 @@ describe('NewThreadModal accounts', () => {
     } finally { (api.recheckProviders as any).mockResolvedValue(allSignedIn); }
   });
 
+  // The same rule for every harness with saved sign-ins (core `features.accounts`), not only Claude:
+  // an added Codex account has its own login, so the machine's Codex login does not gate it.
+  it('a Codex thread on a saved account is not gated by a signed-out machine Codex login', async () => {
+    const work = { id: 'cx-2', label: 'Work', isCli: false, addedAt: '2026-11-07', signedIn: true };
+    (api.recheckProviders as any).mockResolvedValue([{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: false }]);
+    try {
+      (api.getAccounts as any).mockResolvedValue({ ...cliOnly, codex: [...cliOnly.codex, work], defaults: { claude: 'cli', codex: 'cx-2' } });
+      render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+      expect(await screen.findByRole('combobox', { name: 'Account' })).toHaveTextContent('Work');
+      expect(screen.queryByText(/isn't signed in/)).toBeNull();
+      pickAccount(/CLI login/);
+      expect(await screen.findByText(/isn't signed in/)).toBeInTheDocument();
+    } finally {
+      (api.recheckProviders as any).mockResolvedValue([{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: true }, { name: 'grok', installed: true, signedIn: true }, { name: 'opencode', installed: true, signedIn: true }]);
+    }
+  });
+
   it('shows the Account row with only the CLI login, and offers Add account…', async () => {
     (api.getAccounts as any).mockResolvedValueOnce(cliOnly);
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
@@ -677,6 +730,86 @@ describe('NewThreadModal accounts', () => {
     codexLoginTiming.pollMs = 2000;
   });
 
+  it('Grok on an older daemon (no grok list) has no Account row', async () => {
+    (api.getAccounts as any).mockResolvedValue(cliOnly);
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Account' })).toBeNull());
+  });
+
+  it('Grok with a list that is not addable shows the CLI login and no "Add account…"', async () => {
+    (api.getAccounts as any).mockResolvedValue({ ...cliOnly, grok: [{ id: 'cli', label: 'CLI login', isCli: true, addedAt: null }], defaults: { ...cliOnly.defaults, grok: 'cli' }, addable: ['claude', 'codex'] });
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Account' }));
+    expect(screen.getByRole('option', { name: /CLI login/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Add account/ })).toBeNull();
+  });
+
+  // Plan 2026-12-08 Task 10: a Grok account signs in with the "Sign in — Grok" thread of that account.
+  const grokCli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+  const withGrok = (extra: object[] = []) => ({ ...cliOnly, grok: [grokCli, ...extra], defaults: { ...cliOnly.defaults, grok: 'cli' }, addable: ['claude', 'codex', 'grok'] });
+
+  it('adds a Grok account: the row is made, then the sign-in thread of that account opens', async () => {
+    (api.getAccounts as any).mockResolvedValueOnce(withGrok()).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    render(<NewThreadModal sessionId="s1" onClose={onClose} onCreated={onCreated} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/Add account/);
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(api.accountsAdd).toHaveBeenCalledWith('grok', 'Second'));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 's1'));
+    expect(api.accountsAddCodex).not.toHaveBeenCalled();
+  });
+
+  // Review A3 (4.22.0): the shared account list (thread menu, signed-out card) loads again after an add.
+  it('adding a Grok account loads the shared account list again', async () => {
+    useAccounts.setState({ view: withGrok() as any, loading: false });
+    (api.getAccounts as any).mockResolvedValueOnce(withGrok()).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/Add account/);
+    fireEvent.change(screen.getByLabelText('Account name'), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add and sign in' }));
+    await waitFor(() => expect(useAccounts.getState().view?.grok?.map((a) => a.id)).toEqual(['cli', 'g2']));
+  });
+
+  it('a picked Grok account that is not signed in offers its sign-in thread', async () => {
+    (api.getAccounts as any).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: false }]));
+    const onCreated = vi.fn();
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={onCreated} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/^Second/);
+    const panel = await screen.findByTestId('account-signin');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Sign in to Second' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 's1'));
+  });
+
+  it('a picked Grok account that is signed in shows no sign-in panel', async () => {
+    (api.getAccounts as any).mockResolvedValue(withGrok([{ id: 'g2', label: 'Second', isCli: false, kind: 'folder', addedAt: '2026-12-08', signedIn: true }]));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Grok' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    pickAccount(/^Second/);
+    expect(screen.queryByTestId('account-signin')).toBeNull();
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput()).toMatchObject({ type: 'grok', config: { accountId: 'g2' } });
+  });
+
   it('a picked Codex account with no login offers Sign in again in place', async () => {
     const lost = { id: 'cx-3', label: 'Old', isCli: false, addedAt: '2026-11-07', signedIn: false };
     (api.getAccounts as any).mockResolvedValue({ ...cliOnly, codex: [...cliOnly.codex, lost] });
@@ -687,6 +820,78 @@ describe('NewThreadModal accounts', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in again to Old' }));
     await waitFor(() => expect(api.accountsCodexLogin).toHaveBeenCalledWith('cx-3'));
     expect(await screen.findByText('ABCD-12345')).toBeInTheDocument();
+  });
+});
+
+/** Usage in the Account menu (spec 2026-12-08, section 5.5). */
+describe('NewThreadModal account usage', () => {
+  const NOW = Date.now(), H = 3_600_000;
+  const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+  const view = {
+    claude: [cli, { id: 'acc-2', label: 'Work', isCli: false, kind: 'saved', addedAt: '2026-11-06' }],
+    codex: [cli, { id: 'cx-1', label: 'Biz', isCli: false, kind: 'folder', addedAt: '2026-11-07', signedIn: false }],
+    defaults: { claude: 'cli', codex: 'cli' },
+  };
+  const summary = {
+    warnPercent: 80, paused: [],
+    providers: [
+      { provider: 'claude-code', accountId: 'cli', asOf: NOW, windows: { five_hour: { usedPercent: 41, resetsAt: NOW + 5 * H }, seven_day: { usedPercent: 59, resetsAt: NOW + 48 * H } } },
+      { provider: 'claude-code', accountId: 'acc-2', asOf: NOW - 2 * H, windows: { seven_day: { usedPercent: 96, resetsAt: NOW + 48 * H } } },
+    ],
+  };
+  const openAccounts = async () => fireEvent.click(await screen.findByRole('combobox', { name: 'Account' }));
+
+  beforeEach(() => {
+    useUsageLimits.setState({ summary: null, rev: 0, epoch: null, retired: [], refreshedAt: {} } as any);
+    (api.getAccounts as any).mockResolvedValue(view);
+    useUsageLimits.setState({ summary: summary as any });
+  });
+  afterEach(() => { (api.getAccounts as any).mockRejectedValue(new Error('no accounts route')); });
+
+  // Final review W1 (4.22.0): the closed control shows the short form; the full text is its tooltip.
+  it('the closed Account menu shows the short usage of the picked account, and the full text as its tooltip', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    const combo = await screen.findByRole('combobox', { name: 'Account' });
+    expect(within(combo).getByTestId('trigger-meta')).toHaveTextContent(/^wk 59%$/);
+    expect(combo).toHaveAttribute('title', '5h 41% · wk 59%');
+    expect(combo).toHaveAccessibleDescription(/, 5h 41% · wk 59%$/);
+    await openAccounts();
+    expect(within(screen.getByRole('option', { name: /Work/ })).getByTestId('option-meta')).toHaveTextContent('wk 96% · 2 h ago');
+  });
+
+  it('an old figure ends with its age and a figure at 95% is red', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await openAccounts();
+    const m = within(screen.getByRole('option', { name: /Work/ })).getByTestId('option-meta');
+    expect(m).toHaveTextContent('wk 96% · 2 h ago');
+    expect(m.style.color).toBe('var(--color-status-red)');
+  });
+
+  it('Codex: an account that is not signed in says "sign in"; an account with no figure has no text', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await screen.findByRole('combobox', { name: 'Account' });
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await openAccounts();
+    expect(within(screen.getByRole('option', { name: /Biz/ })).getByTestId('option-meta')).toHaveTextContent('sign in');
+    expect(within(screen.getByRole('option', { name: /CLI login/ })).queryByTestId('option-meta')).toBeNull();
+  });
+
+  it('asks for a refresh of the picked harness, one time for each harness', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await waitFor(() => expect(api.refreshUsage).toHaveBeenCalledWith('claude-code'));
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+    await waitFor(() => expect(api.refreshUsage).toHaveBeenCalledWith('codex'));
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+    expect(api.refreshUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('the text changes in place when a usage-limits event arrives', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    const combo = await screen.findByRole('combobox', { name: 'Account' });
+    act(() => useUsageLimits.getState().applyEvent({ type: 'usage-limits', warnPercent: 80, paused: [],
+      providers: [{ provider: 'claude-code', accountId: 'cli', asOf: NOW, windows: { five_hour: { usedPercent: 50, resetsAt: NOW + 5 * H } } }] } as any));
+    expect(within(combo).getByTestId('trigger-meta')).toHaveTextContent('5h 50%');
   });
 });
 
@@ -788,5 +993,94 @@ describe('NewThreadModal with a project picker', () => {
   it('has no Project picker without the option', () => {
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
     expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
+  });
+});
+
+describe('NewThreadModal: Antigravity installs and signs in like the other harnesses', () => {
+  const idle = { state: 'idle', step: null, percent: null, version: null, error: null };
+  const others = [{ name: 'claude', installed: true, signedIn: true }, { name: 'codex', installed: true, signedIn: true }, { name: 'grok', installed: false, signedIn: false }];
+  const agy = (installed: boolean, signedIn: boolean) => ({ name: 'agy', installed, signedIn, ...(installed ? { version: '1.5.18' } : {}) });
+  const open = async (status: ReturnType<typeof agy>) => {
+    (api.recheckProviders as any).mockResolvedValue([...others, status]);
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: status.installed ? 'Antigravity' : 'Antigravity Install' }));
+  };
+  const noStart = () => expect(screen.queryByRole('button', { name: /start new thread/i })).not.toBeInTheDocument();
+  beforeEach(() => {
+    (api.installProgress as any).mockResolvedValue(idle);
+    (api.cliSignInStatus as any).mockResolvedValue({ session: null });
+  });
+
+  it('not installed: the same card and words as another harness, with an Install button', async () => {
+    await open(agy(false, false));
+    expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can install it here/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Install Antigravity' })).toBeEnabled();
+    noStart();
+    fireEvent.click(screen.getByRole('button', { name: 'Grok Install' }));
+    expect(await screen.findByText(/Grok isn't installed/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can install it here/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install Grok' })).toBeEnabled();
+  });
+
+  it('not installed: no project field; it comes back after the install', async () => {
+    (api.installProvider as any).mockResolvedValue({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
+    (api.recheckProviders as any).mockResolvedValue([...others, agy(false, false)]);
+    render(<NewThreadModal sessionId="s1" pickProject onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Antigravity Install' }));
+    expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
+    expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
+  });
+
+  it('installing: the button is busy and nothing can start', async () => {
+    (api.installProvider as any).mockReturnValue(new Promise(() => {}));
+    await open(agy(false, false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
+    expect(screen.getByRole('button', { name: /Installing Antigravity/ })).toBeDisabled();
+    noStart();
+  });
+
+  it('failed: shows the reason, and Retry leads to the signed-out card', async () => {
+    (api.installProvider as any)
+      .mockResolvedValueOnce({ ok: false, output: 'The checksum does not match.', status: agy(false, false), loginCommand: 'agy' })
+      .mockResolvedValueOnce({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
+    await open(agy(false, false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The checksum does not match.');
+    expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByText(/Antigravity is installed \(version 1\.5\.18\)/)).toBeInTheDocument();
+  });
+
+  it('signed out: the same card and button as the others, and no command or sign-in thread', async () => {
+    (api.cliSignInStart as any).mockResolvedValue({ id: 's', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/x', error: null });
+    (api.cliSignInStatus as any).mockResolvedValue({ session: { id: 's', status: 'awaiting_code', url: 'x', error: null } });
+    await open(agy(true, false));
+    expect(screen.getByText(/Antigravity isn't signed in/)).toBeInTheDocument();
+    expect(screen.getByText(/Dispatch can run the sign-in for you and hand you the link/)).toBeInTheDocument();
+    expect(screen.queryByText('agy')).not.toBeInTheDocument();
+    noStart();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    expect(await screen.findByRole('link', { name: /Open Google sign-in/ })).toBeInTheDocument();
+    expect(api.createTerminal).not.toHaveBeenCalled();
+  });
+
+  it('after the sign-in the options come back and the thread starts', async () => {
+    (api.cliSignInStart as any).mockResolvedValue({ id: 's', status: 'complete', url: null, error: null });
+    await open(agy(true, false));
+    (api.recheckProviders as any).mockResolvedValue([...others, agy(true, true)]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: /start new thread/i }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect((api.createTerminal as any).mock.calls[0]).toEqual(['s1', expect.objectContaining({ type: 'antigravity' })]);
+  });
+
+  it('ready: installed and signed in shows the normal options', async () => {
+    await open(agy(true, true));
+    expect(screen.queryByText(/isn't (installed|signed in)/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /start new thread/i })).toBeInTheDocument();
   });
 });

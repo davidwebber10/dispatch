@@ -9,8 +9,8 @@ beforeEach(() => { db = new Database(':memory:'); initSchema(db); });
 
 describe('gauge settings', () => {
   it('defaults to 80 percent with the push on', () => {
-    expect(get(db)).toEqual({ warnPercent: 80, pushOnWarn: true });
-    expect(DEFAULTS).toEqual({ warnPercent: 80, pushOnWarn: true });
+    expect(get(db)).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
+    expect(DEFAULTS).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
   });
 
   it('rounds, then clamps the threshold to 50..99', () => {
@@ -27,9 +27,10 @@ describe('gauge settings', () => {
   });
 
   it('stores a patch and keeps the other field', () => {
-    expect(set(db, { warnPercent: 90 })).toEqual({ warnPercent: 90, pushOnWarn: true });
-    expect(set(db, { pushOnWarn: false })).toEqual({ warnPercent: 90, pushOnWarn: false });
-    expect(get(db)).toEqual({ warnPercent: 90, pushOnWarn: false });
+    expect(set(db, { warnPercent: 90 })).toEqual({ warnPercent: 90, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
+    expect(set(db, { pushOnWarn: false })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: true, browserChatReplies: true, browserInboxItems: true });
+    expect(set(db, { notificationText: false, browserChatReplies: true, browserInboxItems: true })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true });
+    expect(get(db)).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true });
   });
 
   it('falls back to the defaults on a corrupt blob', () => {
@@ -38,5 +39,16 @@ describe('gauge settings', () => {
     appState.set(db, KEY, JSON.stringify({ warnPercent: 'x', pushOnWarn: 'yes' }));
     expect(get(db)).toEqual(DEFAULTS);
     expect(sanitize(null)).toEqual(DEFAULTS);
+  });
+
+  it('the browser switches are false only when the blob says false (final review D1)', () => {
+    expect(sanitize({ warnPercent: 80 })).toMatchObject({ browserChatReplies: true, browserInboxItems: true });
+    expect(sanitize({ browserChatReplies: false, browserInboxItems: 'no' })).toMatchObject({ browserChatReplies: false, browserInboxItems: true });
+  });
+
+  it('notificationText is false only when the blob says false (a blob from before 4.22.0 keeps the text on)', () => {
+    expect(sanitize({ warnPercent: 80, pushOnWarn: true }).notificationText).toBe(true);
+    expect(sanitize({ notificationText: 'no' }).notificationText).toBe(true);
+    expect(sanitize({ notificationText: false, browserChatReplies: true, browserInboxItems: true }).notificationText).toBe(false);
   });
 });

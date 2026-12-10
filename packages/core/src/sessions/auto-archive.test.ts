@@ -12,6 +12,8 @@ import {
   getAutoArchiveMs,
   withAutoArchive,
   autoArchiveTick,
+  CHAT_THREAD_AUTO_ARCHIVE_MS,
+  withChatThreadAutoArchive,
 } from './auto-archive.js';
 
 const fakePty = { isAlive: () => false, kill: () => {} } as any;
@@ -174,5 +176,66 @@ describe('autoArchiveTick', () => {
     } as any;
     expect(autoArchiveTick(db, exploding, fakeBroadcaster)).toEqual(['t2']);
     expect(archived('t2')).toBe(true);
+  });
+});
+
+describe('threads that Chat starts auto-archive by default', () => {
+  const HOUR = 3600_000;
+  const cfgOf = (id: string) => terminalsDb.rowToTerminal(terminalsDb.getById(db, id)!).config;
+  const setIdle = (id: string, status: string, idleMs: number) => {
+    terminalsDb.updateStatus(db, id, status);
+    db.prepare('UPDATE terminals SET last_activity_at = ? WHERE id = ?').run(new Date(Date.now() - idleMs).toISOString(), id);
+  };
+
+  it('uses 12 hours', () => {
+    expect(CHAT_THREAD_AUTO_ARCHIVE_MS).toBe(43_200_000);
+  });
+
+  it('turns auto-archive on for an origin endless config, and leaves other configs alone', () => {
+    expect(withChatThreadAutoArchive({ origin: 'endless', role: 'agent' }))
+      .toEqual({ origin: 'endless', role: 'agent', autoArchive: true, autoArchiveMs: 43_200_000 });
+    expect(withChatThreadAutoArchive({ role: 'agent' })).toEqual({ role: 'agent' });
+    expect(withChatThreadAutoArchive(undefined)).toBeUndefined();
+  });
+
+  it('keeps a config that already names autoArchive', () => {
+    expect(withChatThreadAutoArchive({ origin: 'endless', autoArchive: false })).toEqual({ origin: 'endless', autoArchive: false });
+    expect(withChatThreadAutoArchive({ origin: 'endless', autoArchive: true, autoArchiveMs: 60_000 }))
+      .toEqual({ origin: 'endless', autoArchive: true, autoArchiveMs: 60_000 });
+  });
+
+  it('a Chat thread (and a child of one) is created with the 12h policy', () => {
+    const top = svc.createQueuedTerminal('s1', 'claude-code', 'top', { role: 'agent', origin: 'endless', spawnDepth: 1 }, 'go');
+    const child = svc.createQueuedTerminal('s1', 'claude-code', 'child', { role: 'agent', origin: 'endless', spawnDepth: 2, spawnedBy: top.id }, 'go');
+    for (const id of [top.id, child.id]) expect(getAutoArchiveMs(cfgOf(id))).toBe(43_200_000);
+  });
+
+  it('a thread that Chat did not start gets no policy', () => {
+    const t = svc.createQueuedTerminal('s1', 'claude-code', 'plain', { role: 'agent', spawnDepth: 1 }, 'go');
+    expect(getAutoArchiveMs(cfgOf(t.id))).toBeNull();
+  });
+
+  it('the sweep archives a Chat thread after 12 idle hours, not before', () => {
+    const t = svc.createQueuedTerminal('s1', 'claude-code', 'top', { role: 'agent', origin: 'endless', spawnDepth: 1 }, 'go');
+    setIdle(t.id, 'waiting', 11 * HOUR);
+    expect(autoArchiveTick(db, svc, fakeBroadcaster)).toEqual([]);
+    setIdle(t.id, 'waiting', 13 * HOUR);
+    expect(autoArchiveTick(db, svc, fakeBroadcaster)).toEqual([t.id]);
+  });
+
+  it('never sweeps a Chat thread in needs_input, however idle', () => {
+    const t = svc.createQueuedTerminal('s1', 'claude-code', 'top', { role: 'agent', origin: 'endless', spawnDepth: 1 }, 'go');
+    setIdle(t.id, 'needs_input', 999 * HOUR);
+    expect(autoArchiveTick(db, svc, fakeBroadcaster)).toEqual([]);
+    expect(archived(t.id)).toBe(false);
+  });
+
+  it('keeps the owner override: a Chat thread turned off is never swept', () => {
+    const t = svc.createQueuedTerminal('s1', 'claude-code', 'top', { role: 'agent', origin: 'endless', spawnDepth: 1 }, 'go');
+    svc.setAutoArchive(t.id, false);
+    expect(getAutoArchiveMs(cfgOf(t.id))).toBeNull();
+    setIdle(t.id, 'waiting', 999 * HOUR);
+    expect(autoArchiveTick(db, svc, fakeBroadcaster)).toEqual([]);
+    expect(archived(t.id)).toBe(false);
   });
 });

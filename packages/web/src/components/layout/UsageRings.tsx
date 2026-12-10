@@ -108,7 +108,7 @@ function LimitRow({ toolName, row, warn, first, dense }: { toolName: string; row
 }
 
 /** The brand mark for a provider id (`claude-code` → the Claude mark). */
-const MARK_KEY: Record<string, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', opencode: 'opencode' };
+const MARK_KEY: Record<string, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', opencode: 'opencode', antigravity: 'antigravity' };
 
 /** What the card says about the account's sign-in, and the next step. `figuresAt`: when the shown figures were taken. */
 interface CardAccess { state: 'sign-in-needed' | 'not-available' | 'rate-limited'; accountId: string; label: string; isCli: boolean; figuresAt: number | null; now: number }
@@ -283,6 +283,7 @@ export function UsageRings({ summary, now, current, dense }: { summary: UsageSum
   };
   const emailOf = (m: RingModel): string | null => accountOf(m)?.email || null;
   const accessOf = (m: RingModel): CardAccess | null => {
+    // Claude's own usage access (its OAuth usage figures per saved account); no other harness has such a card.
     if (m.provider !== 'claude-code') return null;
     const a = accountOf(m);
     const u = usageAccessOf(a);

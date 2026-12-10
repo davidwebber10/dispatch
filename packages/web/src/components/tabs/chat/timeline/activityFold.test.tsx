@@ -9,6 +9,12 @@ import type { ConvItem } from '../../../../api/types';
 import { setHostContextForTest } from '../../../../lib/hostContext';
 import { renderTimeline, type TimelineExtensions } from './renderTimeline';
 import { stepKind, stepPhrase, foldStats, settledLine, foldsActivity, foldClock } from './activityFold';
+import { setToolLookForTest as pinToolLook } from './toolLook';
+import { beforeAll as pinBeforeAll, afterAll as pinAfterAll } from 'vitest';
+// These tests read the markup of the look shipped before G (raw tool names, "Read ×2"). G is the
+// default now (toolLook.ts); toolLook.test.tsx tests the same behaviors on G's rows.
+pinBeforeAll(() => pinToolLook('current'));
+pinAfterAll(() => pinToolLook(null));
 
 beforeAll(() => {
   class Noop { observe() {} unobserve() {} disconnect() {} }
@@ -51,6 +57,20 @@ describe('the words and the counts', () => {
     expect(stepPhrase(call('mcp__dispatch__read_thread', { id: 'x' }), false)).toBe('dispatch: read thread');
     expect(stepPhrase(call('mcp:dispatch/read_thread', { id: 'x' }), false)).toBe('dispatch: read thread');
     expect(stepPhrase(call('Read', {}), true)).toBe('Reading a file');
+    // A long plain-words step is whole: the fold row scrolls it to its end, so no text cut and no ellipsis.
+    const long = 'Check the current date and the latest release tag on origin before the cut';
+    expect(stepPhrase(call('Bash', { command: 'date', description: long }), true)).toBe(long);
+  });
+
+  it('keeps the whole first line of a command: the Marquee cuts it only when the row runs out of room', () => {
+    const cmd = 'NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "$NOW" > /tmp/stamp && git log --oneline -5';
+    expect(stepPhrase(call('Bash', { command: cmd }), true)).toBe(`Running ${cmd}`);
+    expect(stepPhrase(call('Bash', { command: `cd /repo && ${cmd}` }), false)).toBe(`Ran ${cmd}`);
+    // A multi-line command shows its first line only.
+    expect(stepPhrase(call('Bash', { command: 'python3 - <<EOF\nprint(1)\nEOF' }), true)).toBe('Running python3 - <<EOF');
+    expect(stepPhrase(call('Bash', { command: '\n  ls -la\n' }), true)).toBe('Running ls -la');
+    const q = 'describeCall|stepPhrase|settledLine|foldStats';
+    expect(stepPhrase(call('Grep', { pattern: q }), true)).toBe(`Searching for ${q}`);
   });
 
   it('counts only what the data has, and drops a partial edit stat', () => {
@@ -66,7 +86,7 @@ describe('the words and the counts', () => {
 });
 
 describe('the fold in the timeline', () => {
-  it('folds the strip, never the prose, and keeps a failure in sight', () => {
+  it('folds the strip, never the prose, and counts a failure on the fold row', () => {
     const a = call('Read', { file_path: '/x.ts' });
     const b = call('Bash', { command: 'tsc', description: 'Typecheck' });
     render(<View items={[say('before'), a, res(a.toolId!), b, res(b.toolId!, 'boom', true), say('after')]} />);
@@ -74,7 +94,9 @@ describe('the fold in the timeline', () => {
     expect(screen.getByText('before')).toBeInTheDocument();
     expect(screen.getByText('after')).toBeInTheDocument();
     expect(screen.getByText('2 steps · 1 read')).toBeInTheDocument();
-    expect(screen.getByTestId('activity-fold-errors')).toHaveTextContent('error');
+    // 4.17.1: the failed step stays inside the fold; the row counts it.
+    expect(screen.queryByTestId('activity-fold-errors')).toBeNull();
+    expect(screen.getByTestId('fold-failed-badge')).toHaveTextContent('1 failed');
     expect(screen.queryByText(/file_path/)).toBeNull();
   });
 
@@ -86,6 +108,26 @@ describe('the fold in the timeline', () => {
     expect(row).toHaveTextContent('Run the chat tests');
     expect(row).toHaveTextContent('2 steps');
     expect(row.textContent).not.toMatch(/\d+s ·/);
+  });
+
+  it('the live step and the settled line scroll as a marquee, with no ellipsis, and a tap on the title still opens the row', () => {
+    const a = call('Bash', { command: 'date', description: 'Check the current date and the latest release tag on origin' });
+    const { rerender } = render(<View items={[a]} />);
+    const live = screen.getByText('Check the current date and the latest release tag on origin');
+    expect(live.dataset.marquee).toBe('text');
+    const box = live.parentElement as HTMLElement;
+    expect(box.dataset.marquee).toBe('box');
+    expect(box.style.textOverflow).not.toBe('ellipsis');
+    expect(box.style.flex).toBe('1 1 auto'); // the time, the count and the caret keep their place
+    expect(box.style.minWidth).toMatch(/^0(px)?$/);
+    rerender(<View items={[a, res(a.toolId!), say('done')]} />);
+    const settled = screen.getByTestId('activity-fold-row').querySelector('[data-marquee="text"]') as HTMLElement;
+    expect(settled.textContent).toMatch(/1 step/);
+    expect((settled.parentElement as HTMLElement).style.textOverflow).not.toBe('ellipsis');
+    fireEvent.click(settled);
+    expect(screen.getByTestId('activity-fold').dataset.open).toBe('true');
+    fireEvent.click(settled);
+    expect(screen.getByTestId('activity-fold').dataset.open).toBeUndefined();
   });
 
   it('a strip seen from its first call counts its time, and keeps it when it settles', () => {

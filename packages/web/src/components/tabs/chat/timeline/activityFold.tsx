@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { TOGGLE_ATTR } from '../../../../share/presence/parts';
 import { CaretRight, CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import type { ConvItem } from '../../../../api/types';
+import { Marquee } from '../../../common/Marquee';
 import { Spinner } from '../../../common/Spinner';
 import { editDiffStat, ToolCall } from '../../ToolCall';
 import { useActivityFoldOpen, useToolExpanded, uiKeyOf } from '../../../../hooks/useToolUIState';
@@ -8,6 +10,9 @@ import { fontVar } from '../../../../lib/fontSize';
 import { askLook } from '../askLook';
 import { MachineryBlock, type ToolPair } from './leaves';
 import { rowKey } from './stableId';
+import { stepFailed, toolLook, type ToolLook } from './toolLook';
+import { FailedBadge, LookFold, liveCallOf } from './toolLookViews';
+import { useToolCallsView } from '../../../../lib/toolCallsMode';
 
 /**
  * The activity condenser (option A, owner 2026-11-27): a strip of tool calls between two pieces of
@@ -18,7 +23,9 @@ import { rowKey } from './stableId';
  * - Settled: one quiet line, "12 steps · 4 read · 2 edited", and the edit stat when it is known.
  * - One tap opens today's strip of rows under the fold row; a tap on a row opens its shelf.
  * - Never folded: prose, images, questions, report_status cards and surface cards (they are not
- *   machinery). A failed call stays visible as its own row under the closed fold.
+ *   machinery). A failed call stays INSIDE the fold (owner 2026-11-30: one failed step of 17 read as
+ *   a failed run); the fold row counts it in an amber badge, red only when the turn ended in error.
+ *   A search with no match (grep exit 1, quietExit) is not a failure and is not counted.
  * - Open state lives under the strip's FIRST item (useActivityFoldOpen), so it survives a remount.
  *   Open, the fold draws the SAME `nodes` a plain strip draws, in the same order and keys, so an open
  *   call keeps its DOM node and scroll while new calls arrive. A call the reader opened keeps the
@@ -65,7 +72,10 @@ function parse(input?: string): Record<string, unknown> {
   try { const v = JSON.parse(input ?? '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}; } catch { return {}; }
 }
 const base = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
-const clip = (s: string, n = 42) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// No phrase is cut here, not even a raw command or query: the row shows it in a Marquee, which cuts it
+// only where the row runs out of room and scrolls it to its end (owner 2026-11-27). A fixed cut of
+// 3 words / 30 characters left most of a wide row empty (owner 2026-11-30). One line only.
+const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 function fileOf(tool: ConvItem): string | undefined {
   const p = parse(tool.toolInput);
   return tool.toolFile ?? (typeof p.file_path === 'string' ? p.file_path : typeof p.path === 'string' ? p.path : undefined);
@@ -80,22 +90,22 @@ export function stepPhrase(tool: ConvItem, live: boolean): string {
   if (k === 'read') return file ? `${live ? 'Reading' : 'Read'} ${base(file)}` : live ? 'Reading a file' : 'Read a file';
   if (k === 'edit') return file ? `${live ? 'Editing' : 'Edited'} ${base(file)}` : live ? 'Editing a file' : 'Edited a file';
   if (k === 'run') {
-    if (typeof p.description === 'string' && p.description.trim()) return clip(p.description.trim());
+    if (typeof p.description === 'string' && p.description.trim()) return p.description.trim();
     const cmd = typeof p.command === 'string' ? p.command : Array.isArray(p.command) ? p.command.join(' ') : tool.toolDetail ?? '';
-    const head = cmd.replace(/^cd \S+ && /, '').trim().split(/\s+/).slice(0, 3).join(' ');
-    return head ? `${live ? 'Running' : 'Ran'} ${clip(head, 30)}` : live ? 'Running a command' : 'Ran a command';
+    const head = firstLine(cmd.trim().replace(/^cd \S+ && /, ''));
+    return head ? `${live ? 'Running' : 'Ran'} ${head}` : live ? 'Running a command' : 'Ran a command';
   }
   if (k === 'search') {
-    const q = typeof p.pattern === 'string' ? p.pattern : typeof p.query === 'string' ? p.query : '';
-    return q ? `${live ? 'Searching' : 'Searched'} for ${clip(q, 28)}` : live ? 'Searching' : 'Searched';
+    const q = firstLine(typeof p.pattern === 'string' ? p.pattern : typeof p.query === 'string' ? p.query : '');
+    return q ? `${live ? 'Searching' : 'Searched'} for ${q}` : live ? 'Searching' : 'Searched';
   }
   if (k === 'web') return live ? 'Fetching a page' : 'Fetched a page';
   if (k === 'agent') return live ? 'Running a helper agent' : 'Ran a helper agent';
   if (k === 'mcp') {
     const [server, fn] = name.startsWith('mcp__') ? name.split('__').slice(1) : name.slice(4).split('/');
-    return clip(`${server}: ${(fn ?? '').replace(/_/g, ' ')}`.trim());
+    return `${server}: ${(fn ?? '').replace(/_/g, ' ')}`.trim();
   }
-  return clip(tool.toolTitle ?? name);
+  return tool.toolTitle ?? name;
 }
 
 // ---- Stats over the strip: only what the data holds -------------------------------------------
@@ -127,7 +137,7 @@ export function foldStats(pairs: ToolPair[]): FoldStats {
       const s = editDiffStat(pr.tool.toolName, pr.tool.toolInput);
       if (s) { stated++; add += s.add; del += s.del; }
     }
-    if (pr.result?.isError) errors.push(pr);
+    if (stepFailed(pr.tool, pr.result)) errors.push(pr);
   }
   const pending = pairs.filter((p) => !p.result);
   return {
@@ -206,12 +216,15 @@ const SANS = (px: number, w = 400) => `${w} ${fontVar(px)} var(--font-sans)`;
 const HAIR = '1px solid color-mix(in srgb, var(--color-hover) 55%, transparent)';
 
 /** `live`: the surface's turn still runs and this strip ends the timeline, so it counts as running
- *  in the pause between two calls (no call open, the model choosing the next step). */
-export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = false, live: turnLive = false }: { foldKey: string; nodes: ReactNode[]; pairs: ToolPair[]; onViewFile: (p: string) => void; forceOpen?: boolean; live?: boolean }) {
+ *  in the pause between two calls (no call open, the model choosing the next step).
+ *  `turnFailed`: the turn ended in error right after this strip, the one case the row is red. */
+export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = false, live: turnLive = false, turnFailed = false }: { foldKey: string; nodes: ReactNode[]; pairs: ToolPair[]; onViewFile?: (p: string) => void; forceOpen?: boolean; live?: boolean; turnFailed?: boolean }) {
   const stats = foldStats(pairs);
   const s = turnLive && !stats.running ? { ...stats, running: true } : stats;
   const secs = useSeenClock(foldKey, s.steps, s.running);
-  const [manual, setManual] = useActivityFoldOpen(`fold:${foldKey}`, undefined);
+  // Shown (lib/toolCallsMode.ts): an untouched fold is open.
+  const mode = useToolCallsView();
+  const [manual, setManual] = useActivityFoldOpen(`fold:${foldKey}`, undefined, mode.epoch);
   // A surface holds the fold open (Chat: the search focus is a call inside it), so the call's anchor
   // and its focus outline are in the page. The reader can still close it with a tap (owner
   // 2026-11-28): `dismissed` is that tap. A new hold (the focus comes again) opens it once more.
@@ -219,18 +232,20 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
   const [dismissed, setDismissed] = useState(false);
   if (held !== forceOpen) { setHeld(forceOpen); setDismissed(false); }
   // A call the reader opened keeps the strip open for good: its DOM node and scroll stay.
-  const memberOpen = manual === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool)) === true);
+  const memberOpen = !mode.shown && manual === undefined && pairs.some((p) => useToolExpanded.peek(uiKeyOf(p.tool), mode.epoch) === true);
   useEffect(() => { if (memberOpen) setManual(true); });
-  const open = forceOpen ? !dismissed : (manual ?? (memberOpen || openForTest));
+  const open = forceOpen ? !dismissed : (manual ?? (mode.shown || memberOpen || openForTest));
   const toggle = () => {
     if (forceOpen) setDismissed(open);
     setManual(!open);
   };
-  const failed = s.errors.length > 0;
   const last = pairs[pairs.length - 1];
   const live = s.live ? stepPhrase(s.live.tool, true) : last ? stepPhrase(last.tool, false) : '';
   const summary = settledLine(s, secs);
   const meta = [secs !== undefined ? fmtSecs(secs) : '', `${s.steps} step${s.steps !== 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+  // A tool-call look direction (toolLook.ts) draws its own fold; the state above is the same.
+  const look = toolLook();
+  if (look !== 'current') return <LookFoldFor look={look} open={open} toggle={toggle} s={s} secs={secs} live={live} summary={summary} pairs={pairs} nodes={nodes} onViewFile={onViewFile} turnFailed={turnFailed} />;
   return (
     <div data-testid="activity-fold" data-open={open || undefined} data-running={s.running || undefined} style={{ display: 'flex', flexDirection: 'column', margin: '0 -20px', borderTop: '1px solid var(--color-hover)', borderBottom: '1px solid var(--color-hover)' }}>
       <button
@@ -238,6 +253,7 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
         aria-expanded={open}
         aria-label={s.running ? `Working: ${live}, ${meta}` : summary}
         onClick={toggle}
+        {...{ [TOGGLE_ATTR]: '' }}
         data-testid="activity-fold-row"
         style={{ width: '100%', minHeight: 44, textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 20px', display: 'flex', gap: 10, alignItems: 'center', color: 'var(--color-text-secondary)' }}
         onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)'; }}
@@ -245,32 +261,42 @@ export function ActivityFold({ foldKey, nodes, pairs, onViewFile, forceOpen = fa
       >
         {s.running
           ? <span style={{ width: 16, flexShrink: 0, display: 'flex', justifyContent: 'center' }}><Spinner size={12} /></span>
-          : failed
+          : turnFailed
             ? <WarningCircle size={16} weight="fill" color="var(--color-status-red)" style={{ flexShrink: 0 }} />
             : <CheckCircle size={16} weight="fill" color="var(--color-text-tertiary)" style={{ flexShrink: 0 }} />}
         {s.running ? (
           <>
             {/* No shimmer (owner 2026-11-28): the spinner says it runs; the text stays still. */}
-            <span style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{live}</span>
+            {/* A long step fades at its cut edge and scrolls to its end and back (owner 2026-11-27), as the phone header title does. */}
+            <Marquee text={live} style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13.5, 500), color: 'var(--color-text-primary)' }} />
+            <FailedBadge count={s.errors.length} turnFailed={turnFailed} />
             <span style={{ flexShrink: 0, font: MONO(11.5), color: 'var(--color-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>{meta}</span>
           </>
         ) : (
           <>
-            <span style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+            <Marquee text={summary} style={{ minWidth: 0, flex: '1 1 auto', font: SANS(13) }} />
+            <FailedBadge count={s.errors.length} turnFailed={turnFailed} />
             {s.diff && <span style={{ flexShrink: 0, font: MONO(11), color: 'color-mix(in srgb, var(--color-status-green) 60%, var(--color-text-primary))' }}>+{s.diff.add} −{s.diff.del}</span>}
           </>
         )}
         <CaretRight size={11} weight="bold" style={{ flexShrink: 0, color: 'var(--color-text-tertiary)', transition: 'transform .12s ease', transform: open ? 'rotate(90deg)' : 'none' }} />
       </button>
-      {open ? (
-        // Today's strip, as is, under the fold row.
+      {open && (
+        // Today's strip, as is, under the fold row. A failed step is drawn only here (owner 2026-11-30).
         <div style={{ borderTop: HAIR }}><MachineryBlock nodes={nodes} bare /></div>
-      ) : failed && (
-        // A failed call stays in sight under the closed fold, as its own real row.
-        <div data-testid="activity-fold-errors" style={{ borderTop: HAIR }}>
-          {s.errors.map((p) => <ToolCall key={rowKey(p.tool)} tool={p.tool} result={p.result} onViewFile={onViewFile} />)}
-        </div>
       )}
     </div>
+  );
+}
+
+/** The fold of a look direction (toolLook.ts), given the state ActivityFold holds. */
+function LookFoldFor({ look, open, toggle, s, secs, live, summary, pairs, nodes, onViewFile, turnFailed }: { look: ToolLook; open: boolean; toggle: () => void; s: FoldStats; secs?: number; live: string; summary: string; pairs: ToolPair[]; nodes: ReactNode[]; onViewFile?: (p: string) => void; turnFailed: boolean }) {
+  const lc = liveCallOf(pairs);
+  return (
+    <LookFold
+      look={look} open={open} onToggle={toggle} stats={s} secs={secs} live={live} summary={summary} pairs={pairs} turnFailed={turnFailed}
+      body={<MachineryBlock nodes={nodes} bare />}
+      liveCall={lc && <MachineryBlock nodes={[<ToolCall key={rowKey(lc.tool)} tool={lc.tool} result={lc.result} onViewFile={onViewFile} />]} bare />}
+    />
   );
 }

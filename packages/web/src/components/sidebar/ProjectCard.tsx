@@ -1,4 +1,5 @@
 import { StallBadge } from '../common/StallBadge';
+import { AutomationTag, isAutomationThread } from '../common/AutomationTag';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SortableList } from '../common/SortableList';
@@ -33,7 +34,9 @@ import { AGENT_TYPES, THREAD_TYPES } from '../../lib/harnesses';
 import { SectionHeader, ShowMoreRow } from './sectionParts';
 import { can } from '../../lib/profile';
 import { ArchivedSection } from './ArchivedSection';
+import { ShareRowMark } from '../share/ShareRowMark';
 import { fontVar } from '../../lib/fontSize';
+import { isChatThread } from '../../lib/harnessFeatures';
 
 /* The sidebar's search header is sticky (~52px). A row revealed by scrollIntoView would sit
    underneath it without this margin. */
@@ -86,13 +89,13 @@ export function ThreadRow({ tab, active, fadeKey, subtitle, onClick, onMiddle, o
   const padY = isMobile ? 15 : DENSITY[density].rowY;
   const working = loading || tab.status === 'working';
   const needsAttn = tab.status === 'needs_input' || tab.status === 'error';
-  // A structured (stream-json) Claude thread is the chat surface (ChatView) → a chat
-  // bubble; PTY Claude / Codex / shell are terminal-backed → one TerminalWindow glyph.
+  // A Pretty (structured) thread of any harness is the chat surface (ChatView) → a chat
+  // bubble; a CLI (PTY) thread or a shell is terminal-backed → one TerminalWindow glyph.
   // Both are tinted by provider color (blue/green/neutral) so the kind still reads at a
   // glance; browser/notes keep a dot. Every leading glyph sits in a fixed-width slot
   // (iconSlot) so labels line up no matter which glyph — or dot — a row shows.
-  const structuredClaude = tab.type === 'claude-code' && (tab.config as { transport?: string })?.transport === 'structured';
-  const isTerminalThread = !structuredClaude && THREAD_TYPES.includes(tab.type);
+  const chatThread = isChatThread(tab.type, tab.config);
+  const isTerminalThread = !chatThread && THREAD_TYPES.includes(tab.type);
   const iconSlot = isMobile ? 18 : 15;
   // A thread that Chat, an overseer, another thread or a role started keeps its bubble or terminal
   // glyph and gets a small tree badge on the glyph's bottom-right corner, so the owner's own threads
@@ -145,7 +148,7 @@ export function ThreadRow({ tab, active, fadeKey, subtitle, onClick, onMiddle, o
         style={{ position: 'relative', width: iconSlot, height: iconSlot, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
         {tab.type === 'file'
           ? (() => { const fv = fileVisual(tab.label); return <fv.Icon size={iconSlot} weight="fill" color={fv.color} />; })()
-          : structuredClaude
+          : chatThread
             ? <ChatCircle size={isMobile ? 17 : 14} weight="fill" color={color} />
             : isTerminalThread
               ? <TerminalWindow size={isMobile ? 17 : 14} weight="fill" color={color} />
@@ -161,11 +164,14 @@ export function ThreadRow({ tab, active, fadeKey, subtitle, onClick, onMiddle, o
           <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, fontWeight: 400, color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{subtitle}</span>
         </span>
       ) : <ThreadLabel tab={tab} />}
+      {isAutomationThread(tab) && <span style={{ marginLeft: 4, display: 'inline-flex' }}><AutomationTag size={isMobile ? 11 : 9.5} /></span>}
       {AGENT_TYPES.includes(tab.type) && (tab.config as { alertsEnabled?: boolean })?.alertsEnabled && canReceiveAlerts() && (
         <Bell size={13} weight="fill" color="var(--color-text-tertiary)" style={{ flexShrink: 0, marginLeft: 4 }} />
       )}
       {/* The stall watchdog (W1-D): working, but no output past the threshold. Information only. */}
       <span style={{ marginLeft: 4, display: 'inline-flex' }}><StallBadge terminalId={tab.id} /></span>
+      {/* A live share of this thread (share a thread live, 2026-12-01). */}
+      {AGENT_TYPES.includes(tab.type) && <span style={{ marginLeft: 4, display: 'inline-flex' }}><ShareRowMark terminalId={tab.id} /></span>}
       <span style={{ flexShrink: 0, marginLeft: 8, minWidth: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
         {isMobile && (
           <span role="button" title="Thread options" aria-label="Thread options"

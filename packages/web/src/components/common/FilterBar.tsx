@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretDown, Check, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Modal } from './Modal';
+import { focusableIn, isTopLayer, pushLayer, useLayerOrder } from '../ui/layers';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
@@ -18,8 +19,14 @@ export interface FilterFacet {
   id: string;
   /** The section's heading and the pill's prefix: "Project". */
   title: string;
-  /** The current pick; null is "no filter" (the All row). */
+  /** The current pick; null is "no filter" (the All row). A multi-select facet passes null here and uses `values`. */
   value: string | null;
+  /**
+   * Multi-select (the Automations list's projects, 2026-11-28): the picked values. With it, a row
+   * click calls `onChange(value)` and the caller toggles that value; the All row and Clear call
+   * `onChange(null)`, which empties the set.
+   */
+  values?: string[];
   options: FilterOption[];
   onChange(value: string | null): void;
   /** The All row's label. Default "All". */
@@ -86,24 +93,90 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   const sheet = (variant ?? (isMobile ? 'sheet' : 'popover')) === 'sheet';
   const lg = (size ?? (isMobile ? 'lg' : 'md')) === 'lg';
   const [open, setOpen] = useState(false);
-  const on = facets.filter((f) => f.value !== null);
+  const on = facets.filter(isPicked);
   const n = on.length;
-  const clear = () => { for (const f of facets) if (f.value !== null) f.onChange(null); onClear?.(); };
-  const labelOf = (f: FilterFacet) => f.options.find((o) => o.value === f.value)?.label ?? f.value ?? f.allLabel ?? 'All';
+  const clear = () => { for (const f of facets) if (isPicked(f)) f.onChange(null); onClear?.(); };
 
+  // The popover is drawn at the end of document.body, so Tab from the row no longer reaches it: focus
+  // moves into it when it opens, and back to the Filters button when it closes from inside.
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const close = () => {
+    const inside = !!panelRef.current?.contains(document.activeElement);
+    setOpen(false);
+    if (inside) buttonRef.current?.focus({ preventScroll: true });
+  };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  // A layer of the app's keyboard stack (ui/layers) while open: a dialog that holds the bar (a plugin
+  // page in a Modal) then leaves Tab and Escape to the panel, which is outside its DOM, instead of
+  // pulling focus back into itself (which would close the panel) or closing on Escape.
+  const order = useLayerOrder(open && !sheet);
   useEffect(() => {
     if (!open || sheet) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const id = Symbol('filters');
+    const pop = pushLayer(id, order.current ?? undefined);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isTopLayer(id)) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeRef.current(); return; }
+      // Tab cycles inside the panel: past its last control, native Tab would leave the body for
+      // the browser, or for the page behind a Modal whose own trap now skips this layer.
+      const panel = panelRef.current;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.key !== 'Tab' || !panel || !active || !panel.contains(active)) return;
+      const items = focusableIn(panel);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey ? active === first || active === panel : active === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    // Focus that lands outside the panel and its button closes it: a dialog opened from the row
+    // (the + opens New thread) takes focus, and the panel, on the dropdown layer, would cover it.
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as Node | null;
+      if (!t || panelRef.current?.contains(t) || buttonRef.current?.contains(t)) return;
+      setOpen(false);
+    };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('focusin', onFocusIn);
+    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocusIn); pop(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sheet]);
 
   const h = compact ? 44 : lg ? 36 : 32;
+  // Where the popover goes, in window coordinates: h + 6 px under the row's top, flush with its
+  // right edge, 300 px wide or the row's width if less. Measured before paint, again on a resize or a scroll.
+  // Known limit: a row that moves for another reason while the panel is open (a banner appears above
+  // it) leaves the panel where it was until the next resize or scroll.
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState<{ top: number; left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || sheet) { setAt(null); return; }
+    const place = () => {
+      const r = rowRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.min(300, r.width);
+      const next = { top: r.top + h + 6, left: r.right - width, width };
+      setAt((p) => (p && p.top === next.top && p.left === next.left && p.width === next.width ? p : next));
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+  }, [open, sheet, h]);
+  const placed = at !== null;
+  useEffect(() => {
+    const el = panelRef.current;
+    if (open && !sheet && placed && el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  }, [open, sheet, placed]);
   const bh = buttonHeight ?? h;
   // Icon alone: the dense row (`compact`) or the caller's choice (`iconOnly`).
   const bare = compact || iconOnly;
   const button = (
-    <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} title={iconOnly ? 'Filters' : undefined} onClick={() => setOpen((v) => !v)}
+    <button ref={buttonRef} type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} title={iconOnly ? 'Filters' : undefined} onClick={() => setOpen((v) => !v)}
       style={{
         height: bh, padding: compact ? 0 : iconOnly ? (n ? '0 6px' : 0) : '0 10px', width: bare && !n ? bh : undefined, minWidth: bare ? bh : undefined, justifyContent: 'center', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: bare ? 3 : 6, cursor: 'pointer',
         fontSize: fontVar(lg ? 14 : 13), borderRadius: lg || buttonHeight ? 'var(--radius-md)' : 'var(--radius-sm)',
@@ -126,7 +199,7 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
       {facets.map((f) => <Section key={f.id} facet={f} few={facets.length <= 2} lg={lg} />)}
       <div style={{ position: 'sticky', bottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', borderTop: '1px solid var(--color-border)', background: 'var(--color-elevated)' }}>
         <button type="button" onClick={clear} disabled={!n} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13), color: 'var(--color-text-secondary)', cursor: n ? 'pointer' : 'default', opacity: n ? 1 : 0.5 }}>Clear</button>
-        <button type="button" onClick={() => setOpen(false)} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13.5), fontWeight: 500, color: 'var(--color-accent)', cursor: 'pointer' }}>{doneLabel}</button>
+        <button type="button" onClick={close} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13.5), fontWeight: 500, color: 'var(--color-accent)', cursor: 'pointer' }}>{doneLabel}</button>
       </div>
     </div>
   );
@@ -139,7 +212,7 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexShrink: 0, ...style }}>
-      <div data-filterbar-row="" data-testid={rowTestId} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, ...rowStyle }}>
+      <div ref={rowRef} data-filterbar-row="" data-testid={rowTestId} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, ...rowStyle }}>
         {onQueryChange && (
           <span style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
             <MagnifyingGlass aria-hidden size={lg ? 16 : 14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)', pointerEvents: 'none' }} />
@@ -150,13 +223,19 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
         {!onQueryChange && leading}
         {buttonHost === undefined ? actions : buttonHost ? createPortal(actions, buttonHost) : null}
         {/* Anchored to the row, not the button, so a narrow row (the desktop's left panel) keeps the
-            whole panel inside it: right-aligned, never wider than the row. */}
-        {open && !sheet && <>
-          <div onClick={() => setOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 90 }} />
-          <div role="dialog" aria-label="Filters" data-variant="popover" style={{ position: 'absolute', top: h + 6, right: 0, zIndex: 91, width: 300, maxWidth: '100%', boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
+            whole panel inside it: right-aligned, never wider than the row. Drawn in document.body: the
+            desktop callers blur the bar's backdrop, and backdrop-filter makes a stacking context and
+            a containing block for fixed boxes. Inside it, the list's positioned row icons painted
+            over the panel, and the backdrop covered only the bar, so a press on the list did not
+            close it. On the dropdown layer, as a dropdown opens above the dialog that holds it (a
+            plugin page with a FilterBar in a Modal); a dialog opened from the row takes focus, and
+            focus outside the panel closes it. */}
+        {open && !sheet && at && createPortal(<>
+          <div data-testid="filters-backdrop" onMouseDown={(e) => e.preventDefault()} onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
+          <div ref={panelRef} role="dialog" aria-label="Filters" data-variant="popover" tabIndex={-1} style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 'var(--z-dropdown)', outline: 'none', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
             {body}
           </div>
-        </>}
+        </>, document.body)}
       </div>
       {n > 0 && !open && (
         <div data-testid="applied-filters" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', ...pillsStyle }}>
@@ -177,18 +256,29 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   );
 }
 
+/** Whether a facet filters now: a single pick, or at least one value of a multi-select. */
+const isPicked = (f: FilterFacet) => (f.values ? f.values.length > 0 : f.value !== null);
+/** Whether one choice is pressed; null is the All row. */
+const isPressed = (f: FilterFacet, value: string | null) => (f.values ? (value === null ? !f.values.length : f.values.includes(value)) : f.value === value);
+/** The current pick in words: the All label, one label, or the labels joined ("Alpha, Beta"). */
+function labelOf(f: FilterFacet): string {
+  const name = (v: string) => f.options.find((o) => o.value === v)?.label ?? v;
+  if (f.values) return f.values.length ? f.values.map(name).join(', ') : f.allLabel ?? 'All';
+  return f.value === null ? f.allLabel ?? 'All' : name(f.value);
+}
+
 /** One facet in the panel: a header that names the current pick, and the choices under it when unfolded. */
 function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: boolean }) {
-  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || f.value !== null));
+  const [open, setOpen] = useState(() => f.defaultOpen ?? (few || isPicked(f)));
   const [q, setQ] = useState('');
   const allLabel = f.allLabel ?? 'All';
-  const summary = f.value === null ? allLabel : f.options.find((o) => o.value === f.value)?.label ?? f.value;
+  const summary = labelOf(f);
   const searchable = f.display !== 'segmented' && (f.searchable ?? f.options.length > 8);
   const needle = q.trim().toLowerCase();
-  // The picked option always stays, even when the search would hide it.
-  const shown = needle ? f.options.filter((o) => o.value === f.value || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
+  // The picked options always stay, even when the search would hide them.
+  const shown = needle ? f.options.filter((o) => isPressed(f, o.value) || `${o.label} ${o.note ?? ''}`.toLowerCase().includes(needle)) : f.options;
   const row = (value: string | null, label: string, note?: string, count?: number) => {
-    const pressed = f.value === value;
+    const pressed = isPressed(f, value);
     return (
       <button key={value ?? '__all__'} type="button" aria-pressed={pressed} aria-label={label} onClick={() => f.onChange(value)}
         style={{
@@ -207,7 +297,7 @@ function Section({ facet: f, few, lg }: { facet: FilterFacet; few: boolean; lg: 
       <button type="button" aria-expanded={open} aria-label={`${f.title}: ${summary}`} onClick={() => setOpen((v) => !v)}
         style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: lg ? 46 : 40, padding: '0 12px 0 14px', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
         <span style={{ fontSize: fontVar(lg ? 14.5 : 13.5), fontWeight: 600, color: 'var(--color-text-primary)', flexShrink: 0 }}>{f.title}</span>
-        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: f.value !== null ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+        <span style={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: fontVar(lg ? 13.5 : 12.5), color: isPicked(f) ? 'var(--color-accent)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
         <CaretDown size={14} weight="bold" style={{ color: 'var(--color-text-tertiary)', flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 120ms' }} />
       </button>
       {open && f.display === 'segmented' && (

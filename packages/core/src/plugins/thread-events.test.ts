@@ -78,6 +78,14 @@ describe('ThreadEvents (2026-11-07)', () => {
     expect(out).toEqual([{ type: 'thread:turn', terminalId: 't1', sessionId: 's1', harness: 'claude-code', at: new Date(now).toISOString(), ms: 5000, inputTokens: 1200, outputTokens: 60, costUsd: 0.01, outcome: 'idle', declared: true, summary: 'did it' }]);
   });
 
+  it('a compaction is not usage: a turn that saw only a compaction still has partial token data', () => {
+    te.onHarnessEvent(identity('turn.started'));
+    te.onHarnessEvent(identity('usage.observed', { measurements: [{ model: '', source: 'structured', kind: 'compaction', input: 0, output: 0, cacheRead: 0, cacheCreate: 0 }] }));
+    now += 1000;
+    te.onHarnessEvent(identity('turn.completed', { outcome: 'idle', detail: {} }));
+    expect(out.find((e) => e.type === 'thread:turn')).toMatchObject({ inputTokens: null, outputTokens: null, costUsd: null, partial: true });
+  });
+
   it('a Stop hook ends a CLI turn started by UserPromptSubmit with partial token data', () => {
     te.onHookPayload('claude', 't1', { hook_event_name: 'UserPromptSubmit', prompt: 'go' });
     now += 3000;

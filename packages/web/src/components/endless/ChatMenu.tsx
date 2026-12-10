@@ -8,11 +8,13 @@ import { usePluginRegistry, usePluginViews } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginView } from '../../plugins/PluginView';
 import { can } from '../../lib/profile';
-import { friendlyModelName } from '../../lib/modelName';
+import { chatHarnessTag, chatModelName } from './chatHarness';
 import { Modal } from '../common/Modal';
 import { SIZES, FlyOut, MenuRow, MenuTiles, moveFocus, rule, captionBase, type MenuTile } from '../sidebar/menuParts';
 import { useAccountRing, useChatAccount } from './ChatAccount';
 import { fontVar } from '../../lib/fontSize';
+import { ToolCallsRender } from '../tabs/chat/ToolCallsToggleLazy';
+import { CHAT_TOOL_CALLS_ID } from '../../lib/toolCallsMode';
 
 /** Where the desktop fly-out opens. */
 export type ChatMenuAt = { x: number; y: number };
@@ -41,9 +43,9 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   };
 
   const tiles: MenuTile[] = [
-    { key: 'model', Glyph: Cpu, label: 'Model', name: 'Model and effort', value: friendlyModelName(model), disabled: !settings, onClick: run(() => usePickerRequest.getState().request('chat')) },
+    { key: 'model', Glyph: Cpu, label: 'Model', name: 'Model and effort', value: [chatHarnessTag(settings), chatModelName(settings)].filter(Boolean).join(' · ') || undefined, disabled: !settings, onClick: run(() => usePickerRequest.getState().request('chat')) },
     { key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch the Chat account', value: [account.label, ring.used === null ? null : `${ring.used}%`].filter(Boolean).join(' · '), onClick: run(onAccount) },
-    { key: 'memory', Glyph: Brain, label: 'Memory', name: 'Memory', onClick: run(onMemory) },
+    { key: 'memory', Glyph: Brain, label: 'Context', name: 'Chat context', onClick: run(onMemory) },
   ];
   const row = (key: string, Glyph: Icon, label: string, onClick: () => void, hint?: string, trailing?: React.ReactNode) => (
     <MenuRow key={key} z={z} id={`chat-menu-hint-${key}`} Glyph={Glyph} label={label} onClick={onClick} hint={hint} trailing={trailing} />
@@ -55,6 +57,7 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   const body = (
     <>
       {row('projects', Folders, 'Projects', run(onProjects), 'Counts, documents, and threads that need you')}
+      <ToolCallsRender threadId={CHAT_TOOL_CALLS_ID}>{(a) => <MenuRow z={z} id="chat-menu-hint-tool-calls" Glyph={a.Icon} label={a.label} hint={a.hint} onClick={() => { a.toggle(); onClose(); }} />}</ToolCallsRender>
       {views.length > 0 && can('settings.plugins') && (
         <div role="group" aria-label="Plugins" style={{ display: 'flex', flexDirection: 'column' }}>
           <div aria-hidden style={{ ...captionBase, ...z.caption }}>Plugins</div>

@@ -2,9 +2,13 @@ import { untrustedBlock } from '../security/untrusted-text.js';
 import { harnessCapabilities } from '../providers/capabilities.js';
 import type { Router } from 'express';
 import { needs, keyRoute, policyRouter, requireOwnerProof, ownerOnlyStrict } from '../auth/route-policy.js';
-import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, createBodyRule, directRule, messageRule, readRule, readSessionRule, selfRule } from '../auth/key-rules.js';
+import { principalOf } from '../auth/request-principal.js';
+import { allowRule, answerRule, chatAnswerRule, chatMessageRule, chatQuestionReadRule, chatTargetRule, archiveRule, CHAT_SENDER_LINE, createBodyRule, directRule, messageRule, peerSenderLine, readRule, readSessionRule, selfRule, withSenderLine } from '../auth/key-rules.js';
 import type { SessionService } from '../sessions/service.js';
 import { isPtyType } from '../db/terminals.js';
+import { parseThreadOrigin } from '../sessions/thread-origin.js';
+import { turnSourceOfMessage } from '../sessions/turn-source.js';
+import { privsep } from '../privsep/config.js';
 import { TAB_ONLY_TYPES, THREAD_TYPES } from '../providers/agent-types.js';
 import type { EventBroadcaster } from '../ws/events.js';
 import type { StatusService } from '../status/service.js';
@@ -12,7 +16,7 @@ import { redactKeysDeep } from '../auth/redact-keys.js';
 import { collectAllItems, exportFileName, renderThreadMarkdown } from '../conversation/export.js';
 
 /** The tool name in a thread export's header. */
-const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode' };
+const EXPORT_TOOL_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', antigravity: 'Antigravity' };
 import { modelSupportsTools } from '../settings/model-capabilities.js';
 import { clientMessage } from '../http/client-message.js';
 import path from 'node:path';
@@ -73,8 +77,37 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   router.post('/sessions/:id/terminals', keyRoute({ thread: createBodyRule('thread'), chat: createBodyRule('chat') }), requireOwnerProof, async (req, res) => {
     try {
       // A `skipPermissions` field in the body is ignored: it was stored and never read. Agents run with approvals off by design.
-      const { type, label, workingDir, externalId, queued, task } = req.body;
-      let { config } = req.body;
+      const { type, label, externalId, queued, task } = req.body;
+      let { config, workingDir } = req.body;
+      // Who started the thread from outside the box (sessions/thread-origin.ts): a top-level `origin`,
+      // checked strictly. Absent: a normal thread. Only a new agent thread takes one.
+      const originCheck = parseThreadOrigin(req.body.origin);
+      if (!originCheck.ok) return res.status(400).json({ error: originCheck.error });
+      const origin = originCheck.origin;
+      if (origin && (queued || req.body.handoffFrom !== undefined || typeof type !== 'string' || !isPtyType(type))) {
+        return res.status(400).json({ error: 'origin is for a new agent thread: not a tab, a queued thread or a handoff' });
+      }
+      // "Hand off to" through the New Thread dialog (2026-11-28): `handoffFrom` names the source thread.
+      // The new thread gets the source's folder, the normal title of a new thread (the link to the
+      // source is its only handoff marker), Pretty, and the replay in its system
+      // prompt (no message: it waits for the user's first one); the model, account and harness checks below are the ones of any new thread.
+      let handoff: Awaited<ReturnType<typeof sessionService.prepareHandoff>> | null = null;
+      if (req.body.handoffFrom !== undefined) {
+        // The owner only: the replay holds the source thread's whole recent history.
+        let kind = 'none';
+        try { kind = principalOf(req).kind; } catch { /* no principal: a test app */ }
+        if (kind !== 'owner' && kind !== 'none') return res.status(403).json({ error: 'Only the owner can hand off a thread' });
+        if (typeof req.body.handoffFrom !== 'string' || queued || externalId) return res.status(400).json({ error: 'A handoff takes a source thread id, and no queue or resume' });
+        try {
+          handoff = await sessionService.prepareHandoff(req.body.handoffFrom, typeof type === 'string' ? type : '');
+        } catch (e: any) {
+          return res.status([400, 404, 409, 422].includes(e?.status) ? e.status : 400).json({ error: clientMessage(e) || 'Handoff failed' });
+        }
+        if (handoff.sessionId !== req.params.id) return res.status(400).json({ error: 'The source thread is in another project' });
+        const base = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+        config = { ...base, ...handoff.config };
+        workingDir = handoff.workingDir;
+      }
       // Company models (os/company-model.ts): which login a new Claude Code thread runs on. Without the
       // platform's modelAccess nothing changes; a company model it does not grant is refused.
       if (type === 'claude-code' && !(config && config.signIn)) {
@@ -113,10 +146,10 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
           broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
           return res.status(201).json(terminal);
         }
-        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config);
+        const terminal = sessionService.createTerminal(req.params.id, type, label, undefined, workingDir, externalId, config, origin);
         broadcaster?.broadcast({ type: 'terminal:created', terminal });
         broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: req.params.id });
-        res.status(201).json(terminal);
+        res.status(201).json(handoff ? { ...terminal, handoff: handoff.stats } : terminal);
       } else {
         const tab = sessionService.createTab(req.params.id, type, label, config);
         broadcaster?.broadcast({ type: 'terminal:created', terminal: tab });
@@ -290,7 +323,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   // message to a stream-json session. Back-compat: a plain `text` string still works;
   // `content` additionally accepts a string OR an array of content blocks (e.g. a real
   // base64 image block, so an attached image reaches the model as a picture it can SEE).
-  // Optional `source: 'user' | 'coordinator'` tags WHO sent the turn (for the UI-facing echo
+  // Optional `source: 'user' | 'coordinator' | 'viewer' | 'mcp'` tags WHO sent the turn (for the UI-facing echo
   // only — never forwarded to the CLI); a bare 'user' send to a typed agent also notifies its
   // coordinator, since that's the one path where a human message could silently override
   // what the coordinator thinks it told the agent to do.
@@ -333,19 +366,30 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       const from = res.locals.fromProject as { sessionId: string; terminalId: string; thread?: string | null; overseer?: boolean } | undefined;
       // A worker thread writes to its overseer: its text is data, under a line that names the thread (SEC-25).
       const fromThread = res.locals.fromThread as { terminalId: string } | undefined;
-      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label) : payload;
+      // A same-project peer, or Chat, writes to a thread it did not start: one daemon line names the sender (v4.19.0).
+      const fromPeer = res.locals.fromPeer as { terminalId: string; label: string | null } | undefined;
+      const fromChat = res.locals.fromChat === true;
+      const body = fromThread ? markThreadMessage(payload, fromThread.terminalId, sessionService.getTerminal(fromThread.terminalId)?.label)
+        : fromPeer ? withSenderLine(payload, peerSenderLine(fromPeer.terminalId, fromPeer.label))
+        : fromChat ? withSenderLine(payload, CHAT_SENDER_LINE)
+        : payload;
       const logAs = canned === true ? 'canned' : undefined;
+      // Who starts this turn, for the host (sessions/turn-source.ts): from the principal, never from the
+      // body alone. `source: "user"` counts only with the owner's credential; a thread key is that thread.
+      let principal: { kind: string; terminalId?: string } | null = null;
+      try { principal = principalOf(req) as { kind: string; terminalId?: string }; } catch { principal = null; }
+      const turnSource = turnSourceOfMessage(principal, source, privsep() !== null);
       const sent = from
         ? sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs, {
           name: sessionService.get(from.sessionId)?.name ?? from.sessionId, terminalId: from.terminalId, thread: from.thread, overseer: from.overseer,
-        })
-        : sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs);
+        }, turnSource)
+        : sessionService.sendThreadMessage(req.params.terminalId, body, source, logAs, undefined, turnSource);
       // Delivered: from here a copy with the same key is a duplicate, whatever the bookkeeping below does.
       if (key) messageKeys.remember(scope, key, { status: 204 });
       // Plugins hear every prompt with who sent it; the thread namer and the coordinator hear the owner's only.
       // They hear the text the receiver sees (the wrapped body, the sender line): a CLI thread's hook reports
       // that text again, and only an exact match is consumed (coach fix T1).
-      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread ? 'thread' : source === 'user' ? 'user' : 'coordinator');
+      sessionService.noteUserPrompt(req.params.terminalId, sent.delivered ?? payload, from || fromThread || fromPeer || fromChat ? 'thread' : source === 'user' ? 'user' : 'coordinator');
       if (source === 'user') sessionService.noteUserMessageToAgent(req.params.terminalId, payload); // tell the coordinator
       // A structured send flips to working off its own stream events; a PTY write has no such
       // signal, so mark it here exactly like the /input route does for a submitted line.
@@ -565,8 +609,9 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   });
 
   // GET /api/codex/model-efforts — the efforts each Codex model takes, as the running app-server reports them
-  // (they differ by model). `live` is null when no Codex app-server is running; the client then uses the
-  // built-in table (providers/codex-efforts.ts). `defaults` is the effort each model runs at when none is sent.
+  // (they differ by model), over the installed CLI's model cache (providers/codex-models.ts). `live` is null when
+  // neither has a list; the client then uses the built-in table (providers/codex-efforts.ts). `defaults` is the
+  // effort each model runs at when none is sent.
   router.get('/codex/model-efforts', async (_req, res) => {
     try { const live = await sessionService.codexModelEfforts(); res.json({ live, defaults: live ? sessionService.codexModelDefaults() : null }); }
     catch (e: any) { res.status(400).json({ error: clientMessage(e) }); }
@@ -641,6 +686,21 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       res.json(terminal);
     } catch (e: any) {
       res.status(e?.status === 422 ? 422 : 400).json({ error: e?.message || 'Branch failed' });
+    }
+  });
+
+  // POST /api/terminals/:terminalId/handoff { type } — "Hand off to": a new thread on another harness
+  // with a budgeted replay of this thread's history as its first message (handoff/builder.ts).
+  router.post('/terminals/:terminalId/handoff', ownerOnlyStrict, async (req, res) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : '';
+    try {
+      const { terminal, handoff } = await sessionService.handoffTerminal(req.params.terminalId, type);
+      broadcaster?.broadcast({ type: 'terminal:created', terminal });
+      broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: terminal.sessionId });
+      res.json({ ...terminal, handoff });
+    } catch (e: any) {
+      const status = [400, 404, 409, 422].includes(e?.status) ? e.status : 400;
+      res.status(status).json({ error: e?.message || 'Handoff failed' });
     }
   });
 
@@ -754,12 +814,20 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
     }
   });
 
-  // POST /api/terminals/:terminalId/move — move tab to another project
-  router.post('/terminals/:terminalId/move', (req, res) => {
-    const { sessionId } = req.body;
-    if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
+  // POST /api/terminals/:terminalId/move — move tab to another project. A thread in its project's
+  // folder takes the new project's folder (files stay where they were written); 409 while it works
+  // or waits for an answer. See SessionService.moveTab.
+  router.post('/terminals/:terminalId/move', async (req, res) => {
+    const { sessionId } = req.body ?? {};
+    if (typeof sessionId !== 'string' || !sessionId) return res.status(400).json({ error: 'sessionId is required' });
     const previous = sessionService.getTerminal(req.params.terminalId);
-    const terminal = sessionService.moveTab(req.params.terminalId, sessionId);
+    let terminal: Awaited<ReturnType<typeof sessionService.moveTab>>;
+    try {
+      terminal = await sessionService.moveTab(req.params.terminalId, sessionId);
+    } catch (e: any) {
+      const status = [404, 409, 500].includes(e?.status) ? e.status : 400;
+      return res.status(status).json({ error: clientMessage(e) });
+    }
     if (!terminal) return res.status(404).json({ error: 'Terminal not found' });
     if (previous && previous.sessionId !== terminal.sessionId) {
       broadcaster?.broadcast({ type: 'session:tabs-changed', sessionId: previous.sessionId });

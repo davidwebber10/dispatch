@@ -43,6 +43,21 @@ describe('the header row', () => {
     expect(usePickerRequest.getState().owner).toBe('chat');
   });
 
+  it('shows a Fast mark only while fast mode is on for a model that has it', () => {
+    useEndless.setState({ settings: { model: null, effort: null, defaultModel: 'opus', accountId: null, fast: true, fastAvailable: true } } as never);
+    const { unmount } = render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.getByTestId('chat-fast')).toHaveTextContent('Fast');
+    expect(screen.getByTestId('chat-title')).toHaveAccessibleName(/fast mode on$/);
+    unmount();
+    useEndless.setState({ settings: { model: 'sonnet', effort: null, defaultModel: 'opus', accountId: null, fast: true, fastAvailable: false } } as never);
+    const second = render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.queryByTestId('chat-fast')).toBeNull();
+    second.unmount();
+    useEndless.setState({ settings: { model: null, effort: null, defaultModel: 'opus', accountId: null, fast: false, fastAvailable: true } } as never);
+    render(<ChatHeader threadsOpen={false} {...handlers()} />);
+    expect(screen.queryByTestId('chat-fast')).toBeNull();
+  });
+
   it('shows the dot and "Working" only while a turn runs', () => {
     useEndless.setState({ turn: { status: 'running', error: null } } as never);
     render(<ChatHeader threadsOpen={false} {...handlers()} />);
@@ -75,11 +90,11 @@ describe('the header row', () => {
 
   it('search opens in the row and closes again', () => {
     render(<ChatHeader threadsOpen={false} {...handlers()} />);
-    expect(screen.queryByRole('textbox', { name: 'Search memory' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Search memory' }));
-    expect(screen.getByRole('textbox', { name: 'Search memory' })).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Search chat' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search chat' }));
+    expect(screen.getByRole('textbox', { name: 'Search chat' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Close search' }));
-    expect(screen.queryByRole('textbox', { name: 'Search memory' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Search chat' })).toBeNull();
   });
 });
 
@@ -93,7 +108,7 @@ describe('the ⋯ menu', () => {
     open();
     const menu = screen.getByRole('menu', { name: 'Chat options' });
     const tiles = within(within(menu).getByRole('group', { name: 'Quick actions' })).getAllByRole('button');
-    expect(tiles.map((t) => t.textContent)).toEqual(['ModelOpus', 'AccountUltra 1 · 59%', 'Memory']);
+    expect(tiles.map((t) => t.textContent)).toEqual(['ModelOpus', 'AccountUltra 1 · 59%', 'Context']);
     expect(within(within(menu).getByRole('group', { name: 'Plugins' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox3', 'Zed']);
     const text = menu.textContent ?? '';
     expect(text).not.toMatch(/Usage and account|Chat instructions/);

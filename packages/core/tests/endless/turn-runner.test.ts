@@ -5,13 +5,14 @@ import { EndlessStore } from '../../src/endless/store.js';
 import { ViewKeeper } from '../../src/endless/view-keeper.js';
 import { Compactor } from '../../src/endless/compactor.js';
 import { appendLogged, type LogInput } from '../../src/endless/log.js';
-import { TurnRunner, type EndlessEvent } from '../../src/endless/turn-runner.js';
+import { TurnRunner, formatTurnTiming, type EndlessEvent, type TurnTiming, type TurnDone } from '../../src/endless/turn-runner.js';
+import { TURN_ENV } from '../../src/endless/claude-args.js';
 import { PLACEHOLDER } from '../../src/endless/view.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
 import { FakeManager, texts } from './fake-manager.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 
-function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string } = {}) {
+function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void } = {}) {
   const db = new Database(':memory:');
   initSchema(db);
   const store = new EndlessStore(db);
@@ -29,6 +30,7 @@ function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegist
     systemPrompt: () => 'SYS', statusBlock: (p) => `<status>\nnow: X; project ${p ?? 'none'}\n</status>`,
     projectName: (id) => (id ? `name-${id}` : null), log, emit: (e) => { events.push(e); opts.onEmit?.(e); },
     readImage: opts.readImage ?? (() => ({ mimeType: 'image/png', data: 'AAAA' })), waitMs: opts.waitMs ?? 50, graceMs: 10, keys: opts.keys ? () => opts.keys : undefined, loginEnv: opts.loginEnv,
+    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone,
   });
   return { store, views, compactor, summarizer, fake, events, log, runner };
 }
@@ -159,6 +161,27 @@ describe('TurnRunner', () => {
       ['echo', 'B', 'tu_2'],
       ['echo', 'A', 'tu_1'],
     ]);
+  });
+
+  // Owner 2026-11-28 ("should say failed"): a failed tool result keeps its error flag in the log, so Chat
+  // draws it as a failed call. A tool server (MCP) error has no text sign, only the flag.
+  it('logs a failed tool result with its error flag, and a result that worked with none', async () => {
+    const t = setup();
+    t.runner.send({ text: 'go', project: null, media: [] });
+    await settle();
+    t.fake.emitEvent({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+      { type: 'tool_use', id: 'tu_a', name: 'mcp__GoogleAnalytics__ga_run_report', input: { property: 'p/1' } },
+      { type: 'tool_use', id: 'tu_b', name: 'Read', input: { file_path: '/a' } },
+    ] } });
+    t.fake.emitEvent({ type: 'user', parent_tool_use_id: null, message: { content: [
+      { type: 'tool_result', tool_use_id: 'tu_a', content: [{ type: 'text', text: 'Permission denied for property p/1' }], is_error: true },
+      { type: 'tool_result', tool_use_id: 'tu_b', content: 'a\nb\nc' },
+    ] } });
+    await finish(t);
+    const echoes = Array.from({ length: t.store.count() }, (_, i) => t.store.get(i)!).filter((m) => m.kind === 'echo');
+    expect(echoes.map((m) => [m.ref, m.isError])).toEqual([['tu_a', true], ['tu_b', undefined]]);
+    // The flag survives a page read, the path the web takes.
+    expect(t.store.page({ limit: 10 }).messages.filter((m) => m.kind === 'echo').map((m) => m.isError)).toEqual([true, undefined]);
   });
 
   it('clips tool output to 30,000 characters', async () => {
@@ -821,3 +844,161 @@ describe('the tools of a Chat turn (2026-11-13)', () => {
   });
 });
 
+
+// Review 2026-11-28: every turn logs where its time went, so the compactor wait is measured too.
+describe('TurnRunner turn timing', () => {
+  it('marks the settle wait, the spawn, the CLI init and the first model output, from the message arrival', async () => {
+    let clock = 1000;
+    const timings: TurnTiming[] = [];
+    const t = setup({ now: () => clock, onTiming: (x) => timings.push(x) });
+    t.runner.send({ text: 'hi', project: null, media: [] });
+    clock = 1005;
+    await settle();
+    clock = 2000;
+    t.fake.emitEvent({ type: 'system', subtype: 'init', mcp_servers: [] });
+    clock = 3500;
+    reply(t, 'hello');
+    clock = 3600;
+    reply(t, 'again'); // a later event does not move the first-output mark
+    clock = 4000;
+    await finish(t);
+    expect(timings).toHaveLength(1);
+    expect(timings[0]).toMatchObject({ settled: 5, spawned: 5, init: 1000, firstOutput: 2500, reduced: false, failed: false });
+    expect(timings[0].settleTimedOut).toBeUndefined();
+    expect(timings[0].ended).toBeGreaterThanOrEqual(3000);
+  });
+
+  it('flags a settle wait that timed out (a summary that never came)', async () => {
+    const timings: TurnTiming[] = [];
+    const t = setup({ onTiming: (x) => timings.push(x) });
+    vi.spyOn(t.compactor, 'waitForSettled').mockResolvedValue(false); // the wait gave up
+    t.runner.send({ text: 'hi', project: null, media: [] });
+    await settle();
+    await finish(t);
+    expect(timings[0].settleTimedOut).toBe(true);
+    expect(timings[0].spawned).toBeGreaterThanOrEqual(timings[0].settled!);
+  });
+
+  it('reports a failed turn, and a turn stopped in the wait has no spawn mark', async () => {
+    const timings: TurnTiming[] = [];
+    const t = setup({ onTiming: (x) => timings.push(x) });
+    t.runner.send({ text: 'one', project: null, media: [] });
+    await settle();
+    t.fake.emitExit(1);
+    await t.runner.whenIdle();
+    expect(timings[0]).toMatchObject({ failed: true });
+    expect(timings[0].init).toBeUndefined();
+
+    const s = setup({ onTiming: (x) => timings.push(x) });
+    vi.spyOn(s.compactor, 'waitForSettled').mockReturnValue(new Promise(() => {})); // the wait never ends
+    s.runner.send({ text: 'two', project: null, media: [] });
+    await settle();
+    s.runner.stop();
+    await s.runner.whenIdle();
+    expect(timings[1]).toMatchObject({ failed: false });
+    expect(timings[1].spawned).toBeUndefined();
+  });
+
+  it('a throwing onTiming never fails the turn', async () => {
+    const t = setup({ onTiming: () => { throw new Error('boom'); } });
+    t.runner.send({ text: 'hi', project: null, media: [] });
+    await settle();
+    await finish(t);
+    expect(t.events.at(-1)).toEqual({ type: 'endless:turn', status: 'idle' });
+  });
+
+  it('formats one log line, with a dash for a mark the turn never reached', () => {
+    expect(formatTurnTiming({ settled: 12, spawned: 15.4, init: 4210, firstOutput: 6400, ended: 9100, reduced: false, failed: false }))
+      .toBe('[endless] turn timing: settle 12 ms, spawn 15 ms, init 4210 ms, first output 6400 ms, end 9100 ms');
+    expect(formatTurnTiming({ settled: 30000, settleTimedOut: true, ended: 30001, reduced: true, failed: true }))
+      .toBe('[endless] turn timing: settle 30000 ms (timed out), spawn -, init -, first output -, end 30001 ms, report turn, failed');
+  });
+
+  it('spawns the turn with the wider MCP connection batch', async () => {
+    const t = setup();
+    t.runner.send({ text: 'hi', project: null, media: [] });
+    await settle();
+    expect(t.fake.spawned[0].opts.env).toMatchObject(TURN_ENV);
+    expect(t.fake.spawned[0].opts.env!.MCP_SERVER_CONNECTION_BATCH_SIZE).toBe('20');
+    await finish(t);
+  });
+});
+
+// ── 4.22.0 plan, task 6: the end of each turn, for the "Chat replied" notification ──────────────
+describe('TurnRunner onTurnDone', () => {
+  const make = (over: { onTurnDone?: (t: TurnDone) => void } = {}) => {
+    const done: TurnDone[] = [];
+    const t = setup({ onTurnDone: over.onTurnDone ?? ((d) => { done.push(d); }) });
+    return { t, done };
+  };
+
+  it('onTurnDone gives the last reply row of the turn', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'first'); reply(t, 'The answer is 42.'); await finish(t);
+    const row = [...Array(t.store.count()).keys()].map((i) => t.store.get(i)!).filter((m) => m.kind === 'unii').pop()!;
+    expect(done).toEqual([{ stopped: false, reply: { i: row.i, text: 'The answer is 42.' } }]);
+  });
+
+  it('a reply split over several rows gives the first row and the whole text', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    const long = 'x'.repeat(70_000);
+    reply(t, long); await finish(t);
+    const rows = [...Array(t.store.count()).keys()].map((i) => t.store.get(i)!).filter((m) => m.kind === 'unii');
+    expect(rows.length).toBeGreaterThan(1);
+    expect(done).toEqual([{ stopped: false, reply: { i: rows[0].i, text: long } }]);
+  });
+
+  it('onTurnDone says stopped, with no error, for a turn that the owner stopped', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'partial');
+    expect(t.runner.stop()).toBe(true);
+    await t.runner.whenIdle();
+    expect(done).toHaveLength(1);
+    expect(done[0].stopped).toBe(true);
+    expect(done[0].error).toBeUndefined();
+  });
+
+  it('onTurnDone carries the error of a failed turn, also when the process never started', async () => {
+    const { t, done } = make();
+    (t.fake as any).spawn = () => { throw new Error('spawn claude ENOENT'); };
+    t.runner.send({ text: 'q', project: null, media: [] });
+    await t.runner.whenIdle();
+    expect(t.events.at(-1)).toMatchObject({ type: 'endless:turn', status: 'failed' });
+    expect(done).toEqual([{ stopped: false, error: expect.any(String), reply: null }]);
+  });
+
+  it('a failed turn that replied first carries both the error and the reply', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'partial');
+    t.fake.emitExit(1);
+    await t.runner.whenIdle();
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ stopped: false, error: expect.any(String), reply: { text: 'partial' } });
+  });
+
+  it('a listener that throws does not stop the endless:turn event', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { t } = make({ onTurnDone: () => { throw new Error('listener broke'); } });
+      t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+      reply(t, 'hi'); await finish(t);
+      expect(t.events.at(-1)).toEqual({ type: 'endless:turn', status: 'idle' });
+      expect(t.runner.status).toBe('idle');
+    } finally { warn.mockRestore(); }
+  });
+
+  it('a second turn with no reply gives reply null', async () => {
+    const { t, done } = make();
+    t.runner.send({ text: 'one', project: null, media: [] }); await settle();
+    reply(t, 'first answer'); await finish(t);
+    t.runner.send({ text: 'two', project: null, media: [] }); await settle();
+    await finish(t);
+    expect(done).toHaveLength(2);
+    expect(done[0].reply?.text).toBe('first answer');
+    expect(done[1]).toEqual({ stopped: false, reply: null });
+  });
+});

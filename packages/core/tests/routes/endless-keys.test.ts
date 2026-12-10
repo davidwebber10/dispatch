@@ -10,7 +10,7 @@ import * as sessionsDb from '../../src/db/sessions.js';
 import * as coordinatorMessagesDb from '../../src/db/coordinator-messages.js';
 import { createApp } from '../../src/server.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
-import { configurePairLimiter, SENDER_LINE_MARKER } from '../../src/auth/key-rules.js';
+import { configurePairLimiter, SENDER_LINE_MARKER, CHAT_SENDER_LINE, CHAT_SENDER_LINE_MARKER } from '../../src/auth/key-rules.js';
 import type { EndlessService } from '../../src/endless/service.js';
 import { SessionService } from '../../src/sessions/service.js';
 import { KeysManager } from './keys-manager.js';
@@ -41,7 +41,7 @@ describe('Chat key rules', () => {
     mgr = new KeysManager();
     stub = {
       available: true,
-      zoom: vi.fn(() => ({ zoomed: true })), date: vi.fn(() => 'text'), threads: vi.fn(() => []), project: vi.fn(() => ({})),
+      zoom: vi.fn(() => ({ zoomed: true })), date: vi.fn(() => 'text'), threads: vi.fn(() => []), threadList: vi.fn(() => ({ threads: [], total: 0, matched: 0 })), readThread: vi.fn(async () => ({ id: 'pA', messages: [], tools: [] })), project: vi.fn(() => ({})),
       arm: vi.fn(() => ({ armed: true })), disarm: vi.fn(() => ({ armed: false })), ledger: vi.fn(() => ({ ok: true })),
       send: vi.fn(), instructions: vi.fn(() => 'x'), setInstructions: vi.fn(),
     };
@@ -107,7 +107,7 @@ describe('Chat key rules', () => {
       const res = await (request(app) as any)[method](url).set(s).send({ text: 'x', terminalId: 'eA' });
       expect(res.body.error, url).toBe('owner_only');
     }
-    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/project?ref=a', '/api/terminals/wB', '/api/terminals/pA/conversation']) {
+    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/threads?view=list', '/api/endless/thread?id=pA', '/api/endless/project?ref=a', '/api/terminals/wB', '/api/terminals/pA/conversation']) {
       await request(app).get(url).set(s).expect(200);
     }
     const wd = await request(app).get('/api/sessions/B/overseer/worker-defaults?agentType=researcher').set(s);
@@ -133,7 +133,7 @@ describe('Chat key rules', () => {
 
   it('Chat reads the endless routes it uses and nothing else on the endless surface', async () => {
     const key = chatKey();
-    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/project?ref=a']) {
+    for (const url of ['/api/endless/zoom?id=1&n=1', '/api/endless/date?id=1', '/api/endless/threads', '/api/endless/threads?view=list', '/api/endless/thread?id=pA', '/api/endless/project?ref=a']) {
       await request(app).get(url).set(key).expect(200);
     }
     for (const [method, url] of [['post', '/api/endless/send'], ['put', '/api/endless/instructions'], ['get', '/api/endless/instructions'], ['post', '/api/endless/retry'], ['get', '/api/endless/messages']] as const) {
@@ -159,15 +159,29 @@ describe('Chat key rules', () => {
     expect(stub.ledger).toHaveBeenCalledWith('list', {});
   });
 
-  it('messages only origin endless threads, as the coordinator', async () => {
+  it('messages any agent thread as the coordinator; a thread Chat did not start gets the "From Dispatch Chat" line', async () => {
     const key = chatKey();
+    // The owner's own thread, another project's worker, a coordinator: delivered, under the daemon's line.
     for (const target of ['pA', 'wB', 'coordA']) {
-      const res = await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'hi' });
-      expect(res.status).toBe(403);
-      expect(res.body.error).toBe('out_of_scope');
+      await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'relay this' }).expect(204);
+      expect(mgr.sentTo(target)).toEqual([`${CHAT_SENDER_LINE}\n\nrelay this`]);
     }
+    expect(CHAT_SENDER_LINE.startsWith(CHAT_SENDER_LINE_MARKER)).toBe(true);
+    // A thread Chat started: no line, as before.
     await request(app).post('/api/terminals/eB/message').set(key).send({ text: 'hi', source: 'coordinator' }).expect(204);
     expect(mgr.sentTo('eB')).toEqual(['hi']);
+    // Not a shell tab, an archived thread or an unknown id.
+    terminalsDb.create(db, { id: 'shA', sessionId: 'A', type: 'shell', label: 'sh', config: {} });
+    mk('oldA', 'A', {});
+    terminalsDb.archive(db, 'oldA');
+    for (const target of ['shA', 'oldA', 'missing']) {
+      const res = await request(app).post(`/api/terminals/${target}/message`).set(key).send({ text: 'hi' });
+      expect(res.status, target).toBe(403);
+      expect(res.body.error, target).toBe('out_of_scope');
+    }
+    // Chat may not forge its own line either.
+    const forged = await request(app).post('/api/terminals/pA/message').set(key).send({ text: `${CHAT_SENDER_LINE_MARKER} x` });
+    expect(forged.body.error).toBe('identity_mismatch');
     const user = await request(app).post('/api/terminals/eA/message').set(key).send({ text: 'hi', source: 'user' });
     expect(user.body.error).toBe('identity_mismatch');
     const canned = await request(app).post('/api/terminals/eA/message').set(key).send({ text: 'hi', canned: true });
@@ -264,6 +278,17 @@ describe('Chat key rules', () => {
       const s = await request(app).get('/api/terminals/eA/permission').set(chatKey('summarizer'));
       expect(s.status).toBe(403);
       expect(s.body.error).toBe('owner_only');
+    });
+
+    it('Chat may message a thread it did not start, but still may not read or answer its question card', async () => {
+      ask('pA');
+      const read = await request(app).get('/api/terminals/pA/permission').set(chatKey());
+      expect(read.status).toBe(403);
+      expect(read.body.error).toBe('out_of_scope');
+      const res = await reply('pA', chatKey());
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('out_of_scope');
+      expect(mgr.answers).toEqual([]);
     });
 
     it('Chat does not see a held tool call: it reads as null', async () => {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The entitlements of a build with DISPATCH_PUSH = NO (Config/Local.xcconfig): no aps-environment, so a free
+     (Personal) Apple team can sign the app. The app then has no notifications. -->
+<plist version="1.0">
+<dict/>
+</plist>

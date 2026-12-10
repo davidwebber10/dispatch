@@ -1,0 +1,51 @@
+{
+ "messages": [
+  {
+   "i": 1,
+   "kind": "user",
+   "text": "What did the Chat pill thread do?",
+   "size": 33,
+   "project": null,
+   "ref": null,
+   "media": [],
+   "createdAt": 1796810400000,
+   "projectName": null,
+   "clientId": "scene-1"
+  },
+  {
+   "i": 2,
+   "kind": "work",
+   "text": "[Chat pill thread] report: Chat now lists the Dispatch threads that Chat started (`startedBy === 'chat'`), each with its bell and its state.\n\n1. Step 1 of the work: the list, the bell and the tests (`pnpm test` passes).\n2. Step 2 of the work: the list, the bell and the tests (`pnpm test` passes).\n3. Step 3 of the work: the list, the bell and the tests (`pnpm test` passes).\n4. Step 4 of the work: the list, the bell and the tests (`pnpm test` passes).\n5. Step 5 of the work: the list, the bell and the tests (`pnpm test` passes).\n6. Step 6 of the work: the list, the bell and the tests (`pnpm test` passes).\n7. Step 7 of the work: the list, the bell and the tests (`pnpm test` passes).\n8. Step 8 of the work: the list, the bell and the tests (`pnpm test` passes).\n9. Step 9 of the work: the list, the bell and the tests (`pnpm test` passes).\n10. Step 10 of the work: the list, the bell and the tests (`pnpm test` passes).\n11. Step 11 of the work: the list, the bell and the tests (`pnpm test` passes).\n12. Step 12 of the work: the list, the bell and the tests (`pnpm test` passes).\n\nThe last line of the report.",
+   "size": 1113,
+   "project": "6f688d86-a381-4fcb-adef-a62e219df460",
+   "ref": "d282bc9e-7cd8-44c9-bfea-2bf60aa5df47",
+   "media": [],
+   "createdAt": 1796810404000,
+   "projectName": null
+  },
+  {
+   "i": 3,
+   "kind": "work",
+   "text": "[Release note 4.22.0] report: Done. The note is in docs/releases.",
+   "size": 65,
+   "project": "6f688d86-a381-4fcb-adef-a62e219df460",
+   "ref": "t-note",
+   "media": [],
+   "createdAt": 1796810408000,
+   "projectName": null
+  },
+  {
+   "i": 4,
+   "kind": "unii",
+   "text": "[Chat pill thread](/p/6f688d86-a381-4fcb-adef-a62e219df460/t/d282bc9e-7cd8-44c9-bfea-2bf60aa5df47) has the work. It is done, and the tests pass.",
+   "size": 144,
+   "project": null,
+   "ref": null,
+   "media": [],
+   "createdAt": 1796810412000,
+   "projectName": null
+  }
+ ],
+ "hasMore": false,
+ "hasMoreAfter": false
+}

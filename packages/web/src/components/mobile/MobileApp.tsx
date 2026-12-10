@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Gear, CaretLeft, CaretRight, ChartBar, ChatCircleDots, TerminalWindow, DotsSixVertical } from '@phosphor-icons/react';
-import { PROJECTS_ICON, THREADS_ICON } from '../common/viewIcons';
+import { viewIcon } from '../common/viewIcons';
 import { ConnectionStatus } from '../layout/ConnectionStatus';
 import { BrandSwitcher } from '../layout/BrandSwitcher';
 import { AlertBell } from '../layout/AlertBell';
@@ -10,6 +10,7 @@ import { UsageBanner } from '../layout/UsageBanner';
 import { UpdateDot } from '../update/UpdateDot';
 import { PuzzlePiece } from '@phosphor-icons/react';
 import { LeafHeaderTitle } from './LeafHeaderTitle';
+import { isAutomationThread } from '../common/AutomationTag';
 import type { Icon } from '@phosphor-icons/react';
 import { usePluginRegistry, usePromotedViews, anyBadge, useInspectorTabs } from '../../plugins/registry';
 import { pluginIcon, tabIcon } from '../../plugins/sdk';
@@ -25,10 +26,10 @@ import { useShownStatus } from '../../stores/connection';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { ProjectCard } from '../sidebar/ProjectCard';
 import { SortMenu } from '../sidebar/SortMenu';
-import { AllAgentsView } from '../agents/AllAgentsView';
+import { AllAutomationsView } from '../agents/LazyAllAutomationsView';
 import { AllThreadsView } from './AllThreadsView';
 import { PHONE_HEADER_BTN, PHONE_HEADER_ICON_SIZE, PhoneHeaderPlus } from './PhoneHeaderButtons';
-import { useProjectsView } from '../../stores/projectsView';
+import { PROJECTS_VIEWS, shownProjectsViews, useProjectsView, useShownProjectsView } from '../../stores/projectsView';
 import { NewProjectModal } from '../sidebar/NewProjectModal';
 import { FilesPane } from '../inspector/FilesPane';
 import { TabHost } from '../tabs/LazyTabHost';
@@ -92,7 +93,7 @@ export function MobileApp() {
   // The Projects tab shows either the project list or every thread across projects (2026-10-28,
   // replaced the Pinned tab). Remembered per device.
   // Projects ⇄ Threads: one switch shared with the desktop's left panel (stores/projectsView.ts).
-  const projectsView = useProjectsView((st) => st.view);
+  const projectsView = useShownProjectsView();
   const setProjectsView = useProjectsView.getState().setView;
   // Dispatch mode (mobile): the coordinator view opens as a full-screen overlay
   // over the active project (mirrors browseFiles). Closing returns to the project.
@@ -203,7 +204,11 @@ export function MobileApp() {
           onPick: (tab) => setPluginSheet({ key: p.key, terminalId: tab.id, sessionId: tab.sessionId }),
         }))} />
       <PluginTabSheet tabKey={pluginSheet?.key ?? null} terminalId={pluginSheet?.terminalId ?? null} sessionId={pluginSheet?.sessionId ?? null} onClose={() => setPluginSheet(null)} />
-      <header style={{ position: 'relative', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
+      {/* Sticky, not relative (owner, 2026-11-28: "fix the gradient at the top"). iOS 26 lays a soft
+          dark scroll-edge band over the top of a web app and dims the header under it, unless a
+          fixed or sticky element with an opaque background touches the top edge: then WebKit draws a
+          hard edge in that element's color. The header stays in flow, so nothing moves. */}
+      <header data-testid="phone-app-header" style={{ position: 'sticky', top: 0, zIndex: 'var(--z-sticky)', height: `calc(${PHONE_HEADER_H} + env(safe-area-inset-top))`, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', paddingTop: 'env(safe-area-inset-top)', background: 'var(--color-pane)' }}>
         {level === 0 ? (
           <>
             <BrandSwitcher variant="header" />
@@ -213,7 +218,7 @@ export function MobileApp() {
                 50px; fontSize stays 16 — anything smaller makes iOS zoom the page on focus. */}
             {bottomTab === 'projects' && (
               <>
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={projectsView === 'threads' ? 'Search threads' : 'Search projects'}
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={projectsView === 'threads' ? 'Search threads' : projectsView === 'automations' ? 'Search automations' : 'Search projects'}
                   style={{ flex: 1, minWidth: 0, height: 36, padding: '0 12px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', fontSize: fontVarInput(16) }} />
                 {projectsView === 'projects' && <SortMenu
                   value={projectSort}
@@ -225,7 +230,8 @@ export function MobileApp() {
                 />}
                 {projectsView === 'projects' && <PhoneHeaderPlus label="New project" onClick={() => setNewProject(true)} />}
                 {/* The Threads list puts its Filters and + here, as Projects does (owner, 2026-11-27). */}
-                {projectsView === 'threads' && <div ref={setThreadsHeaderSlot} data-testid="threads-header-slot" style={{ display: 'contents' }} />}
+                {/* Automations does the same (2026-11-28); one slot, remounted with the view. */}
+                {projectsView !== 'projects' && <div key={projectsView} ref={setThreadsHeaderSlot} data-testid={`${projectsView}-header-slot`} style={{ display: 'contents' }} />}
               </>
             )}
           </>
@@ -236,6 +242,7 @@ export function MobileApp() {
                 <span style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   <span aria-hidden style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: statusColor, marginRight: 5, verticalAlign: 1 }} />
                   {leafAccount ? shortAccountLabel(leafAccount.label) : ''}
+                  {isAutomationThread(leafTab) && <span data-automation-tag>{leafAccount ? ' · ' : ''}Automation</span>}
                 </span>
               )} />
           ) : pluginScreen ? (
@@ -301,12 +308,12 @@ export function MobileApp() {
             ) : bottomTab.startsWith('plugin:') && can('settings.plugins') ? (
               <PluginView viewKey={bottomTab} />
             ) : bottomTab === 'agents' ? (
-              <AllAgentsView onOpenAgent={openAgentFromList} />
+              <AllAutomationsView onOpenAgent={openAgentFromList} />
             ) : (
             <>
-            {/* Projects ⇄ Threads: a segmented switch at the top of the tab. */}
+            {/* Projects ⇄ Threads ⇄ Automations: a segmented switch at the top of the tab. */}
             <div role="tablist" aria-label="Projects view" style={{ display: 'flex', margin: '8px 10px 2px', padding: 3, background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', flexShrink: 0 }}>
-              {([['projects', 'Projects'], ['threads', 'Threads']] as const).map(([key, label]) => {
+              {shownProjectsViews().map(([key, label]) => {
                 const on = projectsView === key;
                 return (
                   <button key={key} type="button" role="tab" aria-selected={on} onClick={() => setProjectsView(key)}
@@ -316,7 +323,9 @@ export function MobileApp() {
                 );
               })}
             </div>
-            {projectsView === 'threads' ? (
+            {projectsView === 'automations' ? (
+              <AllAutomationsView onOpenAgent={openAgentFromList} query={query} headerActionsHost={threadsHeaderSlot} />
+            ) : projectsView === 'threads' ? (
               <AllThreadsView onOpenThread={openThreadFromList} query={query} headerActionsHost={threadsHeaderSlot} />
             ) : (
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain', touchAction: 'pan-y', padding: '6px 4px 12px' }}>
@@ -324,15 +333,17 @@ export function MobileApp() {
                   Only while this list shows: the rail keeps level 0 mounted under a project or a thread. */}
               <SortableList
                 items={sortedProjects}
-                disabled={!!query}
+                // Only the Custom sort is an order a hand sets (owner 2026-11-28): any other sort
+                // hides the grip and turns the drag off. A search fixes the order too.
+                disabled={!!query || projectSort !== 'custom'}
                 handle
-                onReorder={(orderedIds) => { if (projectSort !== 'custom') setProjectSort('custom'); void useProjects.getState().reorder(orderedIds); }}
+                onReorder={(orderedIds) => { void useProjects.getState().reorder(orderedIds); }}
                 renderItem={(p, { dragging, handle }) => {
                   const tabs = byProject[p.id] ?? [];
                   const working = p.status === 'working' || tabs.some((t) => t.status === 'working');
                   // The grip (owner 2026-11-27): a press and hold on the row never lifted it on a phone,
                   // because the finger scrolled the list and the browser cancelled the pointer. The row
-                  // now moves from this grip, which keeps the pointer. A search hides it: the order is fixed then.
+                  // now moves from this grip, which keeps the pointer. A search or a non-custom sort hides it.
                   const { ref: gripRef, style: gripStyle, ...gripProps } = handle ?? { ref: undefined, style: undefined };
                   const showGrip = !!handle || dragging;
                   return (
@@ -382,7 +393,8 @@ export function MobileApp() {
 
           {/* Level 2 — the thread terminal or the agent dashboard */}
           <div style={{ ...slot, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative', ['--composer-safe-bottom' as string]: '0px' }}>
-            {/* Only a real drop: a healthy connection needs no label (useShownStatus waits 1.5 s). */}
+            {/* Only a real drop: a healthy connection needs no label (useShownStatus waits 1.5 s). Not over a Grok
+                thread: an adapter quirk of its TUI on a phone, which sits flush to the top (fc2646d9). */}
             {leaf === 'tab' && leafTabId && connection !== 'open' && findTerminal(byProject, leafTabId)?.type !== 'grok' && (
               <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 5, pointerEvents: 'none', display: 'flex', alignItems: 'center', lineHeight: 1, background: 'color-mix(in srgb, var(--color-base) 60%, transparent)', borderRadius: 'var(--radius-md)', padding: '5px 9px', backdropFilter: 'blur(4px)' }}>
                 <ConnectionStatus shown={connection} />
@@ -403,7 +415,7 @@ export function MobileApp() {
         <div data-testid="bottom-tabs" style={{ flexShrink: 0, display: 'flex', borderTop: '1px solid var(--color-border)', background: 'var(--color-pane)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
           {/* The first tab follows the Projects ⇄ Threads switch: its label and icon name
               whichever list it opens to. */}
-          {([['projects', projectsView === 'threads' ? 'Threads' : 'Projects', projectsView === 'threads' ? THREADS_ICON : PROJECTS_ICON], ...(can('endless') ? [['chat', 'Chat', ChatCircleDots] as const] : []), ...(can('analytics') ? [['analytics', 'Analytics', ChartBar] as const] : []), ...(can('settings.plugins') ? promotedViews.map((v) => [v.key, v.label, pluginIcon(v.icon)] as const) : []), ...(anyPlugin && can('settings.plugins') ? [['plugins', 'Plugins', PuzzlePiece] as const] : []), ['settings', 'Settings', Gear]] as readonly (readonly [BottomTab, string, Icon])[]).map(([key, label, Icon]) => {
+          {([['projects', PROJECTS_VIEWS.find(([k]) => k === projectsView)![1], viewIcon(projectsView)], ...(can('endless') ? [['chat', 'Chat', ChatCircleDots] as const] : []), ...(can('analytics') ? [['analytics', 'Analytics', ChartBar] as const] : []), ...(can('settings.plugins') ? promotedViews.map((v) => [v.key, v.label, pluginIcon(v.icon)] as const) : []), ...(anyPlugin && can('settings.plugins') ? [['plugins', 'Plugins', PuzzlePiece] as const] : []), ['settings', 'Settings', Gear]] as readonly (readonly [BottomTab, string, Icon])[]).map(([key, label, Icon]) => {
             const on = bottomTab === key || (key === 'plugins' && bottomTab.startsWith('plugin:') && !promotedViews.some((v) => v.key === bottomTab));
             return (
               <button key={key} onClick={() => onTab(key)}
@@ -428,7 +440,7 @@ export function MobileApp() {
       )}
 
       {newProject && <NewProjectModal open onClose={() => setNewProject(false)} />}
-      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id) => openAgent(id)} />}
+      {editing && <EditAgentModal scheduleId={editing.scheduleId} presetProjectId={editing.preset} onClose={() => useAgentUI.getState().closeEdit()} onSaved={(id, pid) => (level === 0 && pid ? openAgentFromList(pid, id) : openAgent(id))} />}
       <PluginDialogs onAgentSaved={(id) => openAgent(id)} onThreadCreated={(pid, id) => openThreadFromList(pid, id)} />
 
       {browseFiles && project && (

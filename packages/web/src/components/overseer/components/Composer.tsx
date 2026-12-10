@@ -195,9 +195,10 @@ export function Composer() {
 
   // Return and the ↑ both land here (PillComposer handles the keys, Shift+Return and IME).
   const handleSend = useCallback(() => {
-    if (slash.interceptSend()) return; // a typed command is Dispatch's to run, never the model's
+    if (slash.interceptSend()) return false; // a typed command is Dispatch's to run, never the model's
     sendDirective(composer);
     clearComposer();
+    return true;
   }, [sendDirective, composer, clearComposer, slash]);
 
   // Drag-and-drop + paste image upload — route dropped/pasted files through the SAME

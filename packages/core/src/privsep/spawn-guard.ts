@@ -14,8 +14,14 @@
 // in NEVER_INHERITED are removed from its environment. In the forked child the runtime calls
 // setgroups(0), setgid and setuid before exec; the kernel then clears every capability. There is
 // no way to ask for a child that runs as the daemon user.
+//
+// When the image has the workload program (cfg.workloadExec, docker/hosted/workload-exec.c), every
+// child also starts through it: it installs a seccomp filter (no ptrace, process_vm_readv/writev or
+// pidfd_getfd) and executes the real program in the same process. So one workload cannot reach into
+// another workload of the same user, for example to copy the connection a thread's key is bound to.
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import type { PrivsepConfig } from './config.js';
 import { NEVER_INHERITED } from './secrets.js';
@@ -36,6 +42,64 @@ export function scrubEnv<T extends Record<string, string | undefined>>(env: T): 
 
 const isOptions = (a: unknown): a is Record<string, unknown> =>
   a !== null && typeof a === 'object' && !Array.isArray(a);
+
+/**
+ * True when `file` names a program a child could start: a path with a slash to an executable file, or a
+ * name found on `envPath`. The guard wraps only such a start: for anything else the spawn fails as it
+ * did before (ENOENT), instead of the wrapper failing later with exit 127.
+ */
+export function resolvesToProgram(file: unknown, envPath: string | undefined, cwd?: unknown, isExec: (p: string) => boolean = isExecutableFile): boolean {
+  if (typeof file !== 'string' || !file) return false;
+  if (file.includes('/')) return isExec(path.resolve(typeof cwd === 'string' ? cwd : process.cwd(), file));
+  for (const dir of (envPath ?? '').split(':')) {
+    if (dir && isExec(path.join(dir, file))) return true;
+  }
+  return false;
+}
+
+function isExecutableFile(p: string): boolean {
+  try { const st = fs.statSync(p); return st.isFile() && (st.mode & 0o111) !== 0; } catch { return false; }
+}
+
+const pathOfPairs = (pairs: unknown): string | undefined => {
+  if (!Array.isArray(pairs)) return process.env.PATH;
+  const hit = (pairs as string[]).find((p) => typeof p === 'string' && p.startsWith('PATH='));
+  return hit ? hit.slice(5) : undefined;
+};
+
+/** A `shell` option on a separated box: the workload program in its `-c` mode. A shell of the caller's choice is refused. */
+function shellThrough(wrapper: string, shell: unknown): string {
+  if (shell === true || shell === undefined || shell === wrapper || shell === '/bin/sh') return wrapper;
+  throw new Error('privilege separation: a spawn with a shell other than /bin/sh is not supported on this box');
+}
+
+/**
+ * The arguments of a synchronous spawn, started through the workload program (`wrapper FILE ARGV0
+ * ARG...`, or the wrapper as the shell). Without a wrapper, unchanged.
+ */
+export function wrapSyncArgs(name: string, args: readonly unknown[], wrapper: string | null | undefined): unknown[] {
+  if (!wrapper) return [...args];
+  const out = [...args];
+  let at = -1;
+  for (let i = 1; i < out.length; i++) if (isOptions(out[i])) { at = i; break; }
+  const opts: Record<string, unknown> = at >= 0 ? { ...(out[at] as Record<string, unknown>) } : {};
+  if (name === 'execSync') {
+    opts.shell = shellThrough(wrapper, opts.shell);
+    return [out[0], opts];
+  }
+  if (opts.shell !== undefined && opts.shell !== false) {
+    opts.shell = shellThrough(wrapper, opts.shell);
+    if (at >= 0) out[at] = opts; else out.push(opts);
+    return out;
+  }
+  const file = out[0];
+  const envPath = isOptions(opts.env) ? (opts.env as Record<string, string | undefined>).PATH : process.env.PATH;
+  if (!resolvesToProgram(file, envPath, opts.cwd)) return out;
+  const argv = Array.isArray(out[1]) ? (out[1] as unknown[]) : [];
+  const argv0 = typeof opts.argv0 === 'string' ? opts.argv0 : file;
+  delete opts.argv0;
+  return [wrapper, [file, argv0, ...argv], opts];
+}
 
 /**
  * The argument list of a synchronous spawn with the identity forced into its options object
@@ -65,7 +129,8 @@ export interface GuardTargets {
 const INSTALLED = Symbol.for('dispatch.privsep.spawnGuard');
 
 /** Replace the entry points on the given module objects. Idempotent per module object. */
-export function installSpawnGuardOn(cfg: Pick<PrivsepConfig, 'agentUid' | 'agentGid'>, t: GuardTargets): void {
+export function installSpawnGuardOn(cfg: Pick<PrivsepConfig, 'agentUid' | 'agentGid' | 'workloadExec'>, t: GuardTargets): void {
+  const wrapper = cfg.workloadExec ?? null;
   const cp = t.cp as typeof childProcess & { [INSTALLED]?: true };
   if (!cp[INSTALLED]) {
     const proto = cp.ChildProcess.prototype as unknown as { spawn: (options: Record<string, unknown>) => unknown };
@@ -75,12 +140,17 @@ export function installSpawnGuardOn(cfg: Pick<PrivsepConfig, 'agentUid' | 'agent
       o.uid = cfg.agentUid;
       o.gid = cfg.agentGid;
       if (Array.isArray(o.envPairs)) o.envPairs = scrubEnvPairs(o.envPairs as string[]);
+      // Every workload starts through the workload program (its seccomp filter), when the image has it.
+      if (wrapper && o.file !== wrapper && resolvesToProgram(o.file, pathOfPairs(o.envPairs), o.cwd)) {
+        o.args = [wrapper, o.file, ...(Array.isArray(o.args) && o.args.length ? o.args : [o.file])];
+        o.file = wrapper;
+      }
       return original.call(this, o);
     };
     for (const name of SYNC_ENTRY_POINTS) {
       const fn = cp[name] as (...a: unknown[]) => unknown;
       (cp as unknown as Record<string, unknown>)[name] = function guardedSync(this: unknown, ...args: unknown[]) {
-        return fn.apply(this, forceIdentityArgs(args, cfg));
+        return fn.apply(this, forceIdentityArgs(wrapSyncArgs(name, args, wrapper), cfg));
       };
     }
     cp[INSTALLED] = true;
@@ -97,7 +167,14 @@ export function installSpawnGuardOn(cfg: Pick<PrivsepConfig, 'agentUid' | 'agent
         const base = isOptions(options) ? options : {};
         const next: Record<string, unknown> = { ...base, uid: cfg.agentUid, gid: cfg.agentGid };
         if (isOptions(base.env)) next.env = scrubEnv(base.env as Record<string, string | undefined>);
-        const term = (original as (...a: unknown[]) => unknown).call(pty, file, args, next);
+        let f = file;
+        let a = args;
+        const envPath = isOptions(base.env) ? (base.env as Record<string, string | undefined>).PATH : process.env.PATH;
+        if (wrapper && (Array.isArray(args) || args === undefined) && resolvesToProgram(file, envPath, base.cwd)) {
+          f = wrapper;
+          a = [file, file, ...((args as unknown[] | undefined) ?? [])];
+        }
+        const term = (original as (...a: unknown[]) => unknown).call(pty, f, a, next);
         // The slave device belongs to whoever opened it (the daemon). Programs that reopen their
         // terminal by path need it to be the agent's.
         const slave = (term as { _pty?: unknown })._pty;

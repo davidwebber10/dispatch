@@ -14,14 +14,16 @@ import { useDispatchName } from '../../stores/settings';
 import { can, pluginViewAllowed } from '../../lib/profile';
 import { useNavigation } from '../../stores/navigation';
 import { useOsConnections } from '../../stores/osConnections';
-import { THREADS_ICON } from '../common/viewIcons';
-import { ChartBar, ChatCircleDots, Network, Timer, PlugsConnected } from '@phosphor-icons/react';
+import { AUTOMATIONS_ICON, THREADS_ICON } from '../common/viewIcons';
+import { useMemoryOn } from '../../stores/memory';
+import { Brain, ChartBar, ChatCircleDots, Network, PlugsConnected } from '@phosphor-icons/react';
 
 // A hosted workspace (and the business preview) wears the Polywood OS shell: OsLeftRail in place of the
 // icon rail, holding `rail` (the Threads | Projects list). A local install keeps the icon rail.
 export function AppShell({ children, rail }: { children: ReactNode; rail?: ReactNode }) {
   // The OS rail's entries, from the profile feature map (the rail's lazy chunk imports no app store).
   const view = useUI((s) => s.view);
+  const memoryOn = useMemoryOn();
   const activeProject = useProjects((s) => s.activeId);
   const dispatchName = useDispatchName();
   const pluginViews = usePluginViews();
@@ -32,10 +34,11 @@ export function AppShell({ children, rail }: { children: ReactNode; rail?: React
   const nav = os ? [
     { key: 'threads', icon: THREADS_ICON, label: 'Threads', active: view === 'workspace', onSelect: () => go('workspace') },
     ...(can('endless') ? [{ key: 'chat', icon: ChatCircleDots, label: 'Chat', active: view === 'chat', onSelect: () => go('chat') }] : []),
+    ...(can('memory') && memoryOn ? [{ key: 'memory', icon: Brain, label: 'Memory', active: view === 'memory', onSelect: () => go('memory') }] : []),
     ...(can('control-plane') && activeProject ? [{ key: 'control', icon: Network, label: dispatchName, active: false, onSelect: () => { go('workspace'); useTabs.getState().openDispatch(activeProject); } }] : []),
     ...(can('analytics') ? [{ key: 'analytics', icon: ChartBar, label: 'Analytics', active: view === 'analytics', onSelect: () => go('analytics') }] : []),
     // Automations across every project (the list the phone shows), then the Inbox and the other plugin screens.
-    ...(can('automations') ? [{ key: 'automations', icon: Timer, label: 'Automations', active: view === 'automations', onSelect: () => go('automations') }] : []),
+    ...(can('automations') ? [{ key: 'automations', icon: AUTOMATIONS_ICON, label: 'Automations', active: view === 'automations', onSelect: () => go('automations') }] : []),
     ...pluginViews.filter((v) => pluginViewAllowed(v.key)).map((v) => ({ key: v.key, icon: pluginIcon(v.icon), label: v.label, active: view === v.key, onSelect: () => go(v.key as View) })),
     // Company connections (hosted only): Settings > Accounts, where the panel and its Connect cards live.
     ...(osHosted ? [{ key: 'connections', icon: PlugsConnected, label: 'Connections', active: false, onSelect: () => useNavigation.getState().navigate({ view: 'settings', section: 'accounts' }) }] : []),

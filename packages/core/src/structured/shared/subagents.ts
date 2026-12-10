@@ -21,6 +21,20 @@ export type SubagentHarness = 'claude-code' | 'codex';
 /** The states of a subagent that still runs (it keeps the thread `working`). */
 export const RUNNING_STATES: ReadonlySet<SubagentState> = new Set(['starting', 'working', 'needs_input']);
 
+const KNOWN_STATES: ReadonlySet<string> = new Set<SubagentState>(['starting', 'working', 'needs_input', 'failed', 'stopped', 'done', 'lost']);
+
+/**
+ * The state a listed subagent reads, for every harness. `liveKnows`: the live session tracks it now.
+ * A state the list does not know (a frame of an older daemon, or none) reads `done`; a running one the
+ * live session does not know reads `stopped` (the session it ran in ended under it). Only the live
+ * session says a subagent runs.
+ */
+export function listedState(state: unknown, liveKnows: boolean): SubagentState {
+  if (typeof state !== 'string' || !KNOWN_STATES.has(state)) return 'done';
+  const s = state as SubagentState;
+  return !liveKnows && RUNNING_STATES.has(s) ? 'stopped' : s;
+}
+
 export interface SubagentInfo {
   id: string;
   /** The subagent that started this one (nesting), or null when the main agent did. */
@@ -106,6 +120,47 @@ export function resultText(content: unknown): string {
 
 /** What a stop of one subagent did. */
 export type StopAgentResult = 'stopped' | 'not-found' | 'not-running' | 'unsupported';
+
+/**
+ * What a harness can do with its subagents: the ONE description every view reads, so no view tests a
+ * harness name. Each structured manager that reports subagents declares its own (its adapter); a
+ * manager with no `subagentSupport` has no subagents (NO_SUBAGENT_SUPPORT).
+ */
+export interface SubagentSupport {
+  /** The harness reports subagents (the list, their states, their steps). */
+  subagents: boolean;
+  /** One running subagent can be stopped on its own (`stopSubagent`). */
+  stop: boolean;
+  /**
+   * How a person's message reaches a subagent. `via-parent`: no harness takes a person's text into a
+   * subagent directly, so the message goes to the thread's main agent, which passes it on with the
+   * harness's own tool (Claude Code `SendMessage`, Codex `followup_task`). false: it cannot.
+   */
+  message: 'via-parent' | false;
+  /** The main-thread message that asks the main agent to pass `text` on to `agent`; null: this agent cannot be named yet. */
+  relayMessage?(agent: SubagentInfo, text: string): string | null;
+}
+
+export const NO_SUBAGENT_SUPPORT: SubagentSupport = { subagents: false, stop: false, message: false };
+
+/** What a view may offer for one subagent now (the flags of the list route). */
+export interface SubagentCan { stop: boolean; message: boolean }
+
+export function subagentCan(support: SubagentSupport, agent: SubagentInfo, live: boolean): SubagentCan {
+  return {
+    stop: support.stop && live && RUNNING_STATES.has(agent.state),
+    message: support.message !== false && !!support.relayMessage && support.relayMessage(agent, '') !== null,
+  };
+}
+
+/**
+ * The relay text, the same frame for every harness: the person's words under one line that names the
+ * subagent and the tool that reaches it. `how` is the harness's own instruction ("SendMessage with to: …").
+ */
+export function relayToSubagentText(agent: SubagentInfo, how: string, text: string): string {
+  const name = agent.title.replace(/["\n\]]/g, ' ').trim() || 'the subagent';
+  return `[For your subagent "${name}": pass the message below on to it with ${how}. If it has finished, that continues it. Do not answer it yourself.]\n\n${text}`;
+}
 
 /**
  * The input that hands a finished subagent's result to the main agent (Codex: the daemon starts that

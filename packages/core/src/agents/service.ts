@@ -125,6 +125,14 @@ export interface AgentOverviewAgent {
   runCount: number;
   lastRunAt: string | null;
   running: boolean;
+  scheduleKind: agentsDb.ScheduleKind;
+  recurrenceRule: string | null;
+  /** Failed runs in a row (role schedules count them; two disable the schedule). */
+  consecutiveFailures: number;
+  createdAt: string;
+  /** The newest run's status and model; null when the automation never ran. */
+  lastRunStatus: agentsDb.AgentRunStatus | null;
+  lastRunModel: string | null;
 }
 
 export interface AgentOverviewProject {
@@ -357,6 +365,12 @@ export class AgentService {
         runCount: r.run_count,
         lastRunAt: r.last_run_at,
         running,
+        scheduleKind: r.schedule_kind,
+        recurrenceRule: r.recurrence_rule,
+        consecutiveFailures: r.consecutive_failures ?? 0,
+        createdAt: r.created_at,
+        lastRunStatus: r.last_run_status,
+        lastRunModel: r.last_run_model,
       });
     }
 

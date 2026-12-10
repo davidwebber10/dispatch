@@ -69,12 +69,20 @@ describe('<DevicesList>', () => {
     expect(within(screen.getByTestId('device-page')).getByText(/access token/i)).toBeInTheDocument();
   });
 
-  it('says why own-Tailscale devices are not listed, under the list', async () => {
+  it('with the Tailscale switch on, says why those devices are not listed, under the list', async () => {
+    vi.mocked(api.getDevices).mockResolvedValue(list());
+    render(<DevicesList now={() => NOW} reload={reload} tailscaleOn />);
+    const note = await screen.findByTestId('devices-note');
+    expect(note).toHaveTextContent('Tailscale devices that the switch lets in are not listed, and a revoke does not stop them.');
+    expect(note).toHaveTextContent('Manage them in the Tailscale admin console.');
+  });
+
+  it('with the Tailscale switch off (the default), says nothing about Tailscale', async () => {
     vi.mocked(api.getDevices).mockResolvedValue(list());
     render(<DevicesList now={() => NOW} reload={reload} />);
-    const note = await screen.findByTestId('tailscale-note');
-    expect(note).toHaveTextContent('Devices on your Tailscale need no sign-in and are not listed.');
-    expect(note).toHaveTextContent('Manage them in the Tailscale admin console.');
+    await screen.findAllByTestId('device-row');
+    expect(screen.queryByTestId('devices-note')).not.toBeInTheDocument();
+    expect(screen.queryByText(/tailscale/i)).not.toBeInTheDocument();
   });
 
   it('labels a device from before the device list', async () => {

@@ -32,6 +32,8 @@ export interface StatusHooksContext {
   keyed?: boolean;
   /** Absolute path to the Codex notify helper script (POSTs the notify payload). */
   codexHelperPath: string;
+  /** Claude: the share tool gate's PreToolUse COMMAND hook line (share/gate-hook.ts). */
+  gateCommand?: string;
   /** Absolute path to the Grok hook helper script (POSTs the hook payload from stdin). */
   grokHelperPath?: string;
 }
@@ -60,14 +62,22 @@ export interface StatusHooksInjection {
   codexNotifyArgs?: string[];
   /** Per-thread GROK_HOME, exported into the spawn env. Holds this thread's plugin. */
   grokHomeDir?: string;
+  /** The thread has the share tool gate: its system prompt says what shared-viewer text is (share review 2, H3). */
+  shareGate?: boolean;
 }
 
 export interface SessionProvider {
   name: string;
   displayName: string;
   telemetry: ProviderTelemetry;
-  structured: { protocol: 'claude-json' | 'codex-rpc'; disabledBy?: string }
+  structured: { protocol: 'claude-json' | 'codex-rpc' | 'agy-json'; disabledBy?: string }
     | { protocol: 'acp'; dialect: 'grok' | 'opencode'; disabledBy?: string };
+  /**
+   * False when a thread of this harness cannot have its key bound to that thread alone
+   * (privsep/key-binding.ts): another thread of the box could then act as it. The person's turns of such
+   * a thread go to the host as `user-unbound`, never `user` (sessions/turn-source.ts). Absent: bound.
+   */
+  keyBound?: boolean;
   statusStrategy?: 'hooks' | 'pty-timing';
   /**
    * True when this CLI lets the caller NAME the session up front, rather than making us
@@ -122,6 +132,8 @@ export interface SessionProvider {
    * `autoMemoryDirectory` (Claude only) points the session's auto memory at that folder via
    * `--settings {"autoMemoryDirectory": …}`: the overseer's own memory folder (overseer
    * memory scope spec 2026-10-07, Unit 1). Omitted → the CLI's per-project memory folder.
+   * `antigravityDir` (Antigravity only) is the per-thread folder with the system prompt and the MCP
+   * servers, passed as `--add-dir` (providers/antigravity-home.ts).
    */
-  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null } }): { command: string; args: string[] };
+  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null }; gateHook?: { command: string } }): { command: string; args: string[] };
 }

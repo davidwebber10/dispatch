@@ -3,11 +3,12 @@ import { modelFromFrame } from '../../../lib/modelName';
 import { useActiveModel } from '../../../stores/activeModel';
 import type { ConvItem, PendingPermission } from '../../../api/types';
 import { openStructuredSocket } from '../../../api/structured-socket';
-import { safeJson, flattenContent, imageItemFromBlock, imagesFromContent, userOrNotice, errorText, daemonSystemItems, SENT_MARK } from './convItems';
+import { safeJson, flattenContent, imageItemFromBlock, imagesFromContent, userOrNotice, errorText, daemonSystemItems, SENT_MARK, viewerNameOf } from './convItems';
 import { threadViewCache } from '../../../lib/threadViewCache';
 import { shownThisTurn, withSeq, type ChatHistory } from './useChatHistory';
 import type { ApiRetry, AuthRequired, CompactResult } from './useStructuredChat';
 import type { ChatBusy } from './useChatBusy';
+import { nextRevealed } from './reveal';
 
 // The live socket of a structured chat and the fold of its events into the timeline. Moved out of
 // useStructuredChat.ts unchanged (W3-C, move-only split).
@@ -58,24 +59,10 @@ function appendWithEchoMatch(prev: ConvItem[], add: ConvItem[]): ConvItem[] {
  * JSON. Deltas are buffered here and applied to the items in a single rAF flush
  * (see below) so a burst of tokens costs ~one render per frame, not per token.
  * `revealed` is how much of `text` has been shown so far for assistant/thinking
- * blocks — see REVEAL_CATCHUP below; unused for tool blocks. */
+ * blocks — see REVEAL_CATCHUP in reveal.ts; unused for tool blocks. */
 interface BlockRec { key: string; kind: 'assistant' | 'thinking' | 'tool'; jsonAccum?: string; text?: string; revealed?: number }
 
-/** Reveal pacing for streamed prose (assistant/thinking text). Confirmed via
- * instrumented reproduction that neither the ws client nor the daemon buffer
- * stream_event deltas (structured-socket.ts forwards onmessage synchronously;
- * the daemon's readline/emit/ws.send chain has no timers or queues) — the CLI
- * itself delivers text in bursts of roughly a sentence every several hundred ms
- * rather than a steady per-token trickle. Snapping straight to each burst reads
- * as choppy pop-in even though the render itself is cheap (no dropped frames).
- * Each frame closes CATCHUP of the remaining gap (min 1 char), so a typical
- * ~100-char burst reveals over ~150-250ms — smoothed, but never far behind the
- * data that already arrived. Tool-call JSON isn't prose and stays un-animated. */
-const REVEAL_CATCHUP = 0.3;
-function nextRevealed(revealed: number, targetLen: number): number {
-  const gap = targetLen - revealed;
-  return gap <= 0 ? targetLen : revealed + Math.max(1, Math.ceil(gap * REVEAL_CATCHUP));
-}
+// Reveal pacing (REVEAL_CATCHUP, nextRevealed): reveal.ts, shared with the share viewer page.
 
 export function useChatSocket(args: {
   terminalId: string;
@@ -196,7 +183,7 @@ export function useChatSocket(args: {
           const file = fileFromInput(accum); // resolves once accum is complete JSON
           return { ...it, toolInput: accum, ...(file ? { toolFile: file } : {}) };
         }
-        // assistant / thinking: reveal the accumulated text gradually (see REVEAL_CATCHUP)
+        // assistant / thinking: reveal the accumulated text gradually (see REVEAL_CATCHUP in reveal.ts)
         // instead of snapping to it, so a bursty delta doesn't pop in all at once.
         return { ...it, text: (rec.text ?? '').slice(0, rec.revealed ?? 0) };
       }));
@@ -223,6 +210,27 @@ export function useChatSocket(args: {
       // W3-D: the items of a finished event carry its journal sequence; a sequence the view has is not added twice.
       const seq = journalRef.current.seqRef.current;
       if (add.length) setItems((p) => appendWithEchoMatch(p, withSeq(p, add, seq)));
+    };
+
+    // A streamed block is finished by an event with a journal sequence (a Codex or ACP stop with
+    // `seq`, a Claude whole frame): the block's item takes that `seq`, as the same item from the
+    // journal has it. Without it a message that streamed in live had no seq until a reload, and the
+    // share presence anchors on seq (timeline/shareAnchor.ts): a viewer's pointer over new text was
+    // never drawn in the owner's chat (share pointer stops, owner 2026-12-01). A seq the view has
+    // already is never given to a second item.
+    const stampSeq = (keys: Set<string>, seq: number | undefined) => {
+      if (seq === undefined || keys.size === 0) return;
+      setItems((p) => {
+        if (p.some((it) => it.seq === seq)) return p;
+        let changed = false;
+        const next = p.map((it) => {
+          const key = it.blockKey ?? it.uuid;
+          if (it.seq !== undefined || !((key && keys.has(key)) || (it.uuid && keys.has(it.uuid)))) return it;
+          changed = true;
+          return { ...it, seq };
+        });
+        return changed ? next : p;
+      });
     };
 
     // W2-I: the stale items (the view cache at open, or the items kept through a reconnect) go the moment
@@ -457,6 +465,11 @@ export function useChatSocket(args: {
           // return to the thread mid-reply, they were dropped above and the reply stayed missing
           // until a reload. The whole text wins over the streamed one; a missed block is added,
           // unless this turn already shows the same text (a REST page read after it was written).
+          // A stop with a journal sequence (Codex, ACP) finishes its block: the item takes the seq.
+          if (se.type === 'content_block_stop') {
+            const rec = blockMapRef.current.get(se.index);
+            if (rec) stampSeq(new Set([rec.key]), journalRef.current.seqRef.current);
+          }
           if (se.type === 'content_block_stop' && typeof se.final_text === 'string') {
             const finalText: string = se.final_text;
             const rec = blockMapRef.current.get(se.index);
@@ -472,6 +485,7 @@ export function useChatSocket(args: {
             blockMapRef.current.set(se.index, { key, kind: 'assistant', text: finalText, revealed: finalText.length });
             recoveredRef.current.add(key);
             setItems((p) => (shownThisTurn(p, finalText) ? p : [...p, { kind: 'assistant', text: finalText, uuid: key }]));
+            stampSeq(new Set([key]), journalRef.current.seqRef.current);
             return;
           }
 
@@ -497,6 +511,25 @@ export function useChatSocket(args: {
           // stable identity. Threaded onto every item below so loadOlder's dedup/anchor can
           // use real identity instead of a lossy content fingerprint.
           const uuid = typeof event.uuid === 'string' ? event.uuid : undefined;
+          // A HELPER AGENT'S FRAME (subagents-v1, `parent_tool_use_id`) is not part of the message that
+          // streams: it gives its tool calls only (the same rows as lib/convFold.ts gives a reload), and it
+          // never touches the stream's blocks. Before (owner 2026-12-02), a helper frame that came while the
+          // main text streamed went through the reconcile below: with another message id it took EVERY open
+          // block of the stream and gave them the helper's uuid, so the flush (keyed by the block's key)
+          // found the text item no more, and the answer froze at its first delta ("The") until a reload.
+          if (event.parent_tool_use_id != null) {
+            const steps = event.message.content.filter((b: any) => b?.type === 'tool_use' && typeof b.id === 'string');
+            if (!steps.length) return;
+            const seq = journalRef.current.seqRef.current;
+            setItems((p) => {
+              const have = new Set(p.filter((i) => i.kind === 'tool' && i.toolId).map((i) => i.toolId));
+              const add: ConvItem[] = steps.filter((b: any) => !have.has(b.id)).map((b: any) => ({
+                kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}),
+              }));
+              return add.length ? appendWithEchoMatch(p, withSeq(p, add, seq)) : p;
+            });
+            return;
+          }
           // Streaming mode: text/thinking ALREADY rendered from deltas — ignore those to
           // avoid duplication. Reconcile each tool_use's parsed input from the authoritative
           // whole event, and append any block we never saw start (a tool, or — see
@@ -552,7 +585,8 @@ export function useChatSocket(args: {
               .map((b: any, index: number) => ({ b, index: base + index }))
               .filter(({ b, index }: { b: any; index: number }) => b.type === 'tool_use'
                 || ((b.type === 'text' || b.type === 'thinking') && !blockMapRef.current.has(index) && !streamedSame(b)));
-            if (appendable.length || (uuid && blockKeys.size)) {
+            const seq = journalRef.current.seqRef.current;
+            if (appendable.length || blockKeys.size) {
               setItems((p) => {
                 // DEFENSE-IN-DEPTH (replay/REST overlap): if this message's real uuid is already
                 // rendered by an item OUTSIDE this stream burst (a REST-hydrated copy), drop the
@@ -577,15 +611,28 @@ export function useChatSocket(args: {
                   }
                   return Object.keys(patch).length ? { ...it, ...patch } : it;
                 });
+                // The frame's journal sequence goes to its block (its item, kept or added below). Only
+                // when the blocks of this frame are known (the message id matched, or one block), and
+                // never a seq the view has already.
+                const own = sameMessage || blockKeys.size + appendable.length <= 1;
+                const stamp = seq !== undefined && own && !next.some((it) => it.seq === seq) ? seq : undefined;
+                if (stamp !== undefined) {
+                  for (let i = 0; i < next.length; i++) {
+                    const it = next[i];
+                    const key = it.blockKey ?? it.uuid;
+                    if (it.seq === undefined && key && blockKeys.has(key)) next[i] = { ...it, seq: stamp };
+                  }
+                }
                 for (const { b } of appendable) {
                   if (b.type === 'tool_use') {
-                    if (!haveIds.has(b.id)) next.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}) });
+                    if (!haveIds.has(b.id)) next.push({ kind: 'tool', toolName: b.name, toolId: b.id, toolInput: safeJson(b.input), toolFile: b.input?.file_path ?? b.input?.path, ...(uuid ? { uuid } : {}), ...(stamp !== undefined ? { seq: stamp } : {}) });
+                    else if (stamp !== undefined) { const at = next.findIndex((it) => it.kind === 'tool' && it.toolId === b.id && it.seq === undefined); if (at >= 0) next[at] = { ...next[at], seq: stamp }; }
                     continue;
                   }
                   // text / thinking whose content_block_start the replay cut (see appendable).
                   const text = b.type === 'thinking' ? (b.thinking ?? b.text ?? '') : (b.text ?? '');
                   if (!text) continue; // an empty block would render as a blank bubble
-                  next.push({ kind: b.type === 'thinking' ? 'thinking' : 'assistant', text, ...(uuid ? { uuid } : {}) });
+                  next.push({ kind: b.type === 'thinking' ? 'thinking' : 'assistant', text, ...(uuid ? { uuid } : {}), ...(stamp !== undefined ? { seq: stamp } : {}) });
                 }
                 return next;
               });
@@ -623,13 +670,15 @@ export function useChatSocket(args: {
           const uuid = typeof event.uuid === 'string' ? event.uuid : undefined;
           // A sent message (the daemon's `dispatch_sent` echo) shows as written, never classified.
           const sent = event[SENT_MARK] === true;
+          // A shared viewer's prompt carries their name (share a thread live, 2026-12-01).
+          const viewerName = viewerNameOf(event);
           const add: ConvItem[] = [];
           if (typeof content === 'string') {
             // A plain human turn rebuilt from the transcript backfill (resume after a daemon
             // restart) stores `content` as a STRING, not an array. Handle it so the user's own
             // messages aren't dropped on reconnect — assistant turns are always array-shaped,
             // which is why only the user's bubbles went missing after a restart.
-            if (content.trim()) { const it = userOrNotice(content, source, uuid, sent); if (it) add.push(it); }
+            if (content.trim()) { const it = userOrNotice(content, source, uuid, sent, viewerName); if (it) add.push(it); }
           } else if (Array.isArray(content)) {
             for (const b of content) {
               if (b.type === 'tool_result') {
@@ -642,7 +691,7 @@ export function useChatSocket(args: {
                 add.push(...imagesFromContent(b.content, sessionIdRef.current));
               } else if (b.type === 'text' && b.text) {
                 // P0a: the backend buffers/echoes the user's own turn as a text block.
-                const it = userOrNotice(b.text, source, uuid, sent);
+                const it = userOrNotice(b.text, source, uuid, sent, viewerName);
                 if (it) add.push(it);
               } else if (b.type === 'image') {
                 // A human-attached image on the user's own turn — tag it so surfaces can

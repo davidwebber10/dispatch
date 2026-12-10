@@ -1,0 +1,36 @@
+{
+  "Node": {
+    "ID": 1001,
+    "StableID": "nMASKED1CNTRL",
+    "Name": "laptop.tail1a2b.ts.net.",
+    "User": 7,
+    "Key": "nodekey:0000000000000000000000000000000000000000000000000000000000000000",
+    "KeyExpiry": "2027-01-01T00:00:00Z",
+    "DiscoKey": "discokey:0000000000000000000000000000000000000000000000000000000000000000",
+    "Addresses": [
+      "100.64.0.2/32",
+      "fd7a:115c:a1e0::2/128"
+    ],
+    "AllowedIPs": [
+      "100.64.0.2/32",
+      "fd7a:115c:a1e0::2/128"
+    ],
+    "Endpoints": [],
+    "Hostinfo": {
+      "OS": "iOS"
+    },
+    "Created": "2026-01-01T00:00:00Z",
+    "MachineAuthorized": true,
+    "Capabilities": [],
+    "CapMap": {},
+    "ComputedName": "laptop",
+    "ComputedNameWithHost": "laptop (iPhone)"
+  },
+  "UserProfile": {
+    "ID": 7,
+    "LoginName": "me@example.com",
+    "DisplayName": "Owner",
+    "ProfilePicURL": ""
+  },
+  "CapMap": {}
+}

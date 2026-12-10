@@ -1,4 +1,4 @@
-import { TerminalWindow } from '@phosphor-icons/react';
+import { Planet, TerminalWindow } from '@phosphor-icons/react';
 import { fontVar } from '../../lib/fontSize';
 
 const ACCENT = 'var(--color-accent)';
@@ -45,6 +45,11 @@ function OpenCodeMark({ size }: { size: number }) {
   );
 }
 
+/** Antigravity: the house icon set, in the harness's own color. */
+function AntigravityMark({ size }: { size: number }) {
+  return <Planet aria-hidden="true" size={size} weight="bold" color="var(--color-cyan)" style={{ display: 'block' }} />;
+}
+
 /** The plain shell has no brand, so it uses the house icon set like every other glyph. */
 function TerminalMark({ size }: { size: number }) {
   return <TerminalWindow size={size} weight="regular" color="var(--color-text-secondary)" style={{ display: 'block' }} />;
@@ -55,6 +60,7 @@ export const HARNESS_MARK: Record<string, (p: { size: number }) => JSX.Element> 
   codex: OpenAIMark,
   grok: GrokMark,
   opencode: OpenCodeMark,
+  antigravity: AntigravityMark,
   terminal: TerminalMark,
 };
 

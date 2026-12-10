@@ -2,7 +2,8 @@ import { lazy, Suspense, useMemo, type ComponentType } from 'react';
 import { usePluginRegistry, type PluginSettingsSection } from '../../plugins/registry';
 import { pluginIcon } from '../../plugins/sdk';
 import { PluginBoundary } from '../../plugins/PluginBoundary';
-import { PaintBrush, Bell, Microphone, Robot, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap } from '@phosphor-icons/react';
+import { PaintBrush, Bell, Microphone, Robot, ChatCircle, Gauge, PlugsConnected, Key, Wrench, DeviceMobile, HardDrives, Info, UserCircle, PuzzlePiece, GraduationCap, ShareNetwork, Brain } from '@phosphor-icons/react';
+import { WaveformIcon } from '../common/WaveformIcon';
 import type { Icon } from '@phosphor-icons/react';
 import { Spinner } from '../common/Spinner';
 import { can, type Feature } from '../../lib/profile';
@@ -30,7 +31,9 @@ export function preloadSettingsSections(): void { void import('./allSections').c
 const AppearanceSection = lazySection('AppearanceSection');
 const NotificationsSection = lazySection('NotificationsSection');
 const DictationSection = lazySection('DictationSection');
+const VoiceSection = lazySection('VoiceSection');
 const AgentsSection = lazySection('AgentsSection');
+const ChatSection = lazySection('ChatSection');
 const AccountsSection = lazySection('AccountsSection');
 const UsageLimitsSection = lazySection('UsageLimitsSection');
 const IntegrationsSection = lazySection('IntegrationsSection');
@@ -38,9 +41,13 @@ const SecretsSection = lazySection('SecretsSection');
 const ToolsSection = lazySection('ToolsSection');
 const AccessSection = lazySection('AccessSection');
 const ServersSection = lazySection('ServersSection');
+const SharingSection = lazySection('SharingSection');
 const PluginsSection = lazySection('PluginsSection');
 const SkillsSection = lazySection('SkillsSection');
 const AboutSection = lazySection('AboutSection');
+// Memory's code is its own chunk, shared with the desktop Memory view (not part of the sections chunk).
+const MemoryImpl = lazy(() => import('../memory/MemoryView').then((m) => ({ default: m.MemorySection })));
+const MemorySection = () => <Suspense fallback={sectionFallback}><MemoryImpl /></Suspense>;
 
 /**
  * The settings sections, declared once and rendered by both shells:
@@ -53,9 +60,9 @@ const AboutSection = lazySection('AboutSection');
  * (at most 32 characters, so it never wraps on a phone) under the label in the phone's list.
  */
 export type SettingsSectionKey =
-  | 'appearance' | 'notifications' | 'dictation'
-  | 'agents' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
-  | 'devices' | 'servers' | 'plugins' | 'skills' | 'about';
+  | 'appearance' | 'notifications' | 'dictation' | 'voice' | 'memory'
+  | 'agents' | 'chat' | 'accounts' | 'usage' | 'integrations' | 'secrets' | 'tools'
+  | 'devices' | 'servers' | 'sharing' | 'plugins' | 'skills' | 'about';
 
 export type SettingsGroup = 'YOU' | 'AGENTS' | 'THIS MAC' | 'PLUGINS';
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = ['YOU', 'AGENTS', 'THIS MAC'];
@@ -76,8 +83,12 @@ export type SettingsSection = {
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'appearance', group: 'YOU', label: 'Appearance', blurb: 'Theme, accent, text, density', icon: PaintBrush, Component: AppearanceSection, feature: 'settings.appearance' },
   { key: 'notifications', group: 'YOU', label: 'Notifications', blurb: 'Push alerts and which ones', icon: Bell, Component: NotificationsSection, feature: 'settings.notifications' },
+  { key: 'memory', group: 'YOU', label: 'Memory', blurb: 'What threads keep', icon: Brain, Component: MemorySection, feature: 'memory' },
   { key: 'dictation', group: 'YOU', label: 'Dictation', blurb: 'Speech-to-text provider', icon: Microphone, Component: DictationSection, feature: 'settings.dictation' },
+  // Voice is Chat's voice mode: it shows to the people who see Chat. The icon is the Talk key's.
+  { key: 'voice', group: 'YOU', label: 'Voice', blurb: 'Talk to Chat out loud', icon: WaveformIcon, Component: VoiceSection, feature: 'endless' },
   { key: 'agents', group: 'AGENTS', label: 'Agents', blurb: 'Defaults for each harness', icon: Robot, Component: AgentsSection, feature: 'settings.agents' },
+  { key: 'chat', group: 'AGENTS', label: 'Chat', blurb: 'Fast mode for Chat replies', icon: ChatCircle, Component: ChatSection, feature: 'endless' },
   { key: 'accounts', group: 'AGENTS', label: 'Accounts', blurb: 'Signed-in accounts', icon: UserCircle, Component: AccountsSection, feature: 'accounts' },
   { key: 'usage', group: 'AGENTS', label: 'Usage limits', blurb: 'Warnings and current use', icon: Gauge, Component: UsageLimitsSection, feature: 'settings.usage' },
   { key: 'integrations', group: 'AGENTS', label: 'Integrations', blurb: 'MCP tools for your agents', icon: PlugsConnected, Component: IntegrationsSection, feature: 'settings.integrations' },
@@ -85,6 +96,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: 'tools', group: 'AGENTS', label: 'Tools', blurb: 'CLI tools and sign-ins', icon: Wrench, Component: ToolsSection, feature: 'settings.tools' },
   { key: 'devices', group: 'THIS MAC', label: 'Devices & access', blurb: 'Sign in a phone, your devices', icon: DeviceMobile, Component: AccessSection, feature: 'settings.devices' },
   { key: 'servers', group: 'THIS MAC', label: 'Servers', blurb: 'Other Dispatch machines', icon: HardDrives, Component: ServersSection, feature: 'settings.servers' },
+  { key: 'sharing', group: 'THIS MAC', label: 'Sharing', blurb: 'Share a live thread by link', icon: ShareNetwork, Component: SharingSection, feature: 'share' },
   { key: 'plugins', group: 'THIS MAC', label: 'Plugins', blurb: 'Plugins and marketplaces', icon: PuzzlePiece, Component: PluginsSection, feature: 'settings.plugins' },
   { key: 'skills', group: 'THIS MAC', label: 'Skills', blurb: 'Texts every thread gets', icon: GraduationCap, Component: SkillsSection, feature: 'settings.skills' },
   { key: 'about', group: 'THIS MAC', label: 'About & updates', blurb: 'Version, updates, setup', icon: Info, Component: AboutSection, feature: 'settings.about' },

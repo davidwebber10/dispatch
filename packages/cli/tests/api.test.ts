@@ -221,9 +221,10 @@ describe('dispatch status counts', () => {
 
   test('prints the no-credential counts when the daemon answers', async () => {
     const { ctx, apiFetch } = ctxOf({ daemon, probe: () => true });
-    apiFetch.mockResolvedValueOnce(res(200, stats));
+    // `status` first asks the daemon for the Tailscale switch, then for the counts.
+    apiFetch.mockResolvedValueOnce(res(200, { mode: 'off', userspace: false })).mockResolvedValueOnce(res(200, stats));
     await runCommand(['status'], ctx);
-    expect(apiFetch.mock.calls[0][0]).toBe('http://localhost:3456/api/access/no-credential-stats');
+    expect(apiFetch.mock.calls.map((c) => c[0])).toEqual(['http://localhost:3456/api/access/tailscale', 'http://localhost:3456/api/access/no-credential-stats']);
     expect(headerOf(apiFetch as any).Authorization).toBe('Bearer owner-tok');
     const text = out.join('\n');
     expect(text).toMatch(/browser 12/);

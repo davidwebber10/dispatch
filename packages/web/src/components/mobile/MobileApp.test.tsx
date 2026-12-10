@@ -256,10 +256,12 @@ describe('MobileApp — an old saved Board view preference', () => {
 // scrolled the list and the browser cancelled the pointer. Each row now has a grip that keeps
 // the pointer, and the rest of the row stays a plain tap target.
 describe('MobileApp projects list: the drag grip', () => {
-  function seedTwo() {
+  function seedTwo(sort: string = 'custom') {
+    localStorage.setItem('dispatch:sort', sort);
     useProjects.setState({ sessions: [{ id: 's1', name: 'dispatch' }, { id: 's2', name: 'explorer' }] as any });
     seedThreadAt('/', { type: 'shell', config: {} });
   }
+  afterEach(() => localStorage.removeItem('dispatch:sort'));
 
   it('gives each project row a grip that keeps the pointer, outside the row button', () => {
     seedTwo();
@@ -290,6 +292,29 @@ describe('MobileApp projects list: the drag grip', () => {
     fireEvent.change(screen.getByPlaceholderText('Search projects'), { target: { value: 'disp' } });
     expect(screen.queryByTestId('phone-project-grip')).toBeNull();
     expect(screen.getByText('dispatch')).toBeInTheDocument();
+  });
+
+  // Owner 2026-11-28: only the Custom sort is an order a hand can set. Under any other sort the
+  // grip goes, the row cannot move, and the row keeps its full padding (no gap where the grip was).
+  it.each(['recent', 'alpha'])('the %s sort hides the grip and turns the drag off', (sort) => {
+    seedTwo(sort);
+    render(<MobileApp />);
+    expect(screen.queryByTestId('phone-project-grip')).toBeNull();
+    expect(document.querySelector('[aria-roledescription="sortable"]')).toBeNull();
+    const button = within(screen.getAllByTestId('phone-project-row')[0]).getByRole('button');
+    expect(button.style.padding).toBe('15px 12px');
+  });
+
+  it('a switch back to Custom brings the grip back, and a switch away hides it', () => {
+    seedTwo('recent');
+    render(<MobileApp />);
+    expect(screen.queryByTestId('phone-project-grip')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sort' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Custom/ }));
+    expect(screen.getAllByTestId('phone-project-grip')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Sort' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Most recent/ }));
+    expect(screen.queryByTestId('phone-project-grip')).toBeNull();
   });
 });
 

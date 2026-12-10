@@ -106,11 +106,14 @@ export function businessMayDrive(thread: { type: string; config: Record<string, 
  *   - a harness with no transport named: made structured, the chat form.
  * A new chat thread is saved with `approvals: 'smart'` (os/approvals.ts).
  */
+const NO_HANDOFF = 'Handing a thread to another tool is not available in your workspace.';
 export const threadCreate: BusinessCheck = (req) => {
   const body = (req.body ?? {}) as { type?: unknown; config?: Record<string, unknown> | null };
   const type = typeof body.type === 'string' ? body.type : '';
   if (type === 'shell') return { message: NO_TERMINAL };
   if (type === 'browser') return { message: NO_BROWSER };
+  // "Hand off to" starts a thread on another harness, as Branch does: not in a business workspace.
+  if ((body as { handoffFrom?: unknown }).handoffFrom !== undefined) return { message: NO_HANDOFF };
   if (!isPtyType(type)) return null; // notes, file, or an invalid type (the route answers 400 for that)
   if (!BUSINESS_HARNESSES.includes(type)) return { message: NO_HARNESS };
   const config = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
@@ -205,7 +208,7 @@ export function businessGuard(method: string): RequestHandler {
 // ── WebSockets ───────────────────────────────────────────────────────────────────────────────────────
 
 export interface SocketRoute {
-  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy';
+  id: 'events' | 'structured' | 'terminal' | 'terminal-legacy' | 'share' | 'voice-audio';
   /** Matched against the PATH (no query, mount prefix stripped), anchored at both ends. */
   path: RegExp;
   business: 'allow' | 'refuse';
@@ -220,6 +223,10 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { id: 'structured', path: /^\/api\/terminals\/([^/]+)\/structured-ws$/, business: 'allow' },
   { id: 'terminal', path: /^\/api\/terminals\/([^/]+)\/ws$/, business: 'refuse' },
   { id: 'terminal-legacy', path: /^\/api\/sessions\/([^/]+)\/terminal$/, business: 'refuse' },
+  // Share a thread live (spec 2026-12-01): the owner's presence and drafts for a shared thread.
+  { id: 'share', path: /^\/api\/terminals\/([^/]+)\/share\/ws$/, business: 'refuse' },
+  // 4.18.0: the audio of a pipeline voice session (Cartesia, ElevenLabs, Deepgram). Owner only, as every voice route.
+  { id: 'voice-audio', path: /^\/api\/voice\/session\/([^/]+)\/audio$/, business: 'allow' },
 ];
 
 /** The socket a path names, with its id parameter; null when it names none. */

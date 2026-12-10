@@ -2,7 +2,9 @@ import { useThreadStatus } from '../stores/threadStatus';
 import { useProjects } from '../stores/projects';
 import { useTabs } from '../stores/tabs';
 import { useLedgerCard } from '../stores/ledgerCard';
+import { useMemory } from '../stores/memory';
 import { useUsageLimits } from '../stores/usageLimits';
+import { useShares } from '../stores/shares';
 import { resyncWithBootstrap } from './bootstrap';
 
 /**
@@ -47,8 +49,11 @@ export async function resyncAfterReconnect(): Promise<void> {
     await Promise.all([
       ...ids.map((id) => useTabs.getState().loadTabs(id).catch(() => { /* project gone — skip it */ })),
       useLedgerCard.getState().reloadAll(),
+      useMemory.getState().reloadAll(),
       useUsageLimits.getState().load(),
       useThreadStatus.getState().loadStalls(),
+      // A share:changed missed while down never replays (share a thread live, 2026-12-01).
+      useShares.getState().resync(),
     ]);
   });
 }

@@ -183,6 +183,55 @@ describe('the table covers the live app', () => {
   });
 });
 
+// A host that owns automations runs each one as an ordinary chat thread (sessions/thread-origin.ts). It
+// needs create (with `origin`), read, status, journal and interrupt; the box's own automations stay refused.
+describe('business: a host automation run is an ordinary chat thread', () => {
+  afterAll(() => closeKits());
+
+  test('the rows: the thread routes a run uses are allowed; box automations stay refused', () => {
+    const S = '/api/sessions/:id';
+    const T = '/api/terminals/:terminalId';
+    expect(BUSINESS_ROUTES[`POST ${S}/terminals`]).toMatchObject({ rule: 'thread.create' });
+    expect(typeof BUSINESS_ROUTES[`POST ${S}/terminals`].business).toBe('function');
+    for (const id of [`GET ${S}/terminals`, `GET ${T}`, `GET ${T}/status`, `GET ${T}/journal`, `POST ${T}/interrupt`, 'GET /api/chats']) {
+      expect(BUSINESS_ROUTES[id]?.business, id).toBe('allow');
+    }
+    for (const [id, rule] of [
+      ['POST /api/agents/schedules', 'automation.create'],
+      ['PATCH /api/agents/schedules/:id', 'automation.update'],
+      ['POST /api/agents/schedules/:id/run-now', 'automation.run'],
+      ['POST /api/roles/:name/enable', 'role.enable'],
+      ['POST /api/watches', 'watch.create'],
+    ] as const) {
+      expect(BUSINESS_ROUTES[id], id).toMatchObject({ rule, business: 'refuse' });
+    }
+  });
+
+  test('a thread create WITH an origin passes the business gate, is saved as a smart chat thread, and keeps its origin', async () => {
+    const k = build('business');
+    const { default: request } = await import('supertest');
+    const s = await k.server();
+    const sid = k.daemon.services.sessionService.create({ name: 'p', provider: 'claude-code', workingDir: fs.mkdtempSync(path.join(os.tmpdir(), 'gate-proj-')) }).id;
+    const origin = { kind: 'automation', id: 'weekly-digest', runId: 'run_1' };
+    const r = await request(s).post(`/api/sessions/${sid}/terminals`).send({ type: 'claude-code', label: 'Weekly digest', config: { transport: 'structured', approvals: 'smart' }, origin });
+    expect(r.status).toBe(201);
+    expect(r.body.origin).toEqual(origin);
+    const cfg = JSON.parse(terminalsDb.getById(k.db, r.body.id)!.config ?? '{}');
+    expect(cfg).toMatchObject({ transport: 'structured', approvals: 'smart' });
+    // The calls the host watches and stops the run with.
+    for (const p of [`/api/terminals/${r.body.id}`, `/api/terminals/${r.body.id}/status`, `/api/terminals/${r.body.id}/journal?after=0&limit=200`, `/api/sessions/${sid}/terminals`]) {
+      const got = await request(s).get(p);
+      expect(got.body?.code, p).toBeUndefined();
+      expect(got.status, p).toBe(200);
+    }
+    expect((await request(s).post(`/api/terminals/${r.body.id}/interrupt`).send({})).body?.code).toBeUndefined();
+    // An origin does not open a way around the gate: an unsafe config is still refused.
+    const unsafe = await request(s).post(`/api/sessions/${sid}/terminals`).send({ type: 'claude-code', config: { transport: 'structured', approvals: 'auto' }, origin });
+    expect(unsafe.status).toBe(403);
+    expect(unsafe.body.rule).toBe('thread.create');
+  });
+});
+
 describe.each(['business', 'developer'] as const)('no spelling of a path changes the verdict (%s)', (profile) => {
   let k: Kit;
   let port: number;
@@ -268,7 +317,7 @@ describe('WebSockets: the same table, the same spellings', () => {
   const urlOf = (re: RegExp): string => re.source.replace(/^\^|\$$/g, '').replace(/\\\//g, '/').replace(/\(\[\^\/\]\+\)/g, 'p1');
 
   test('the socket table is the whole list, and every row is anchored at both ends', () => {
-    expect(SOCKET_ROUTES.map((s) => s.id).sort()).toEqual(['events', 'structured', 'terminal', 'terminal-legacy']);
+    expect(SOCKET_ROUTES.map((s) => s.id).sort()).toEqual(['events', 'share', 'structured', 'terminal', 'terminal-legacy', 'voice-audio']);
     for (const s of SOCKET_ROUTES) { expect(s.path.source.startsWith('^')).toBe(true); expect(s.path.source.endsWith('$')).toBe(true); expect(s.path.flags).toBe(''); }
   });
 

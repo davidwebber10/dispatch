@@ -4,18 +4,19 @@ import { api } from '../../../api/client';
 import type { Terminal } from '../../../api/types';
 import { Button } from '../../ui';
 import { fontVar } from '../../../lib/fontSize';
+import { featuresOf, isAgentType } from '../../../lib/harnessFeatures';
 
 /**
- * "This thread was interrupted": a Grok or OpenCode chat that a restart stopped mid-turn. These
- * harnesses cannot resume a turn by themselves (Claude and Codex continue on their own after a
- * restart), so the person presses Continue. The stamp is `config.interruptedAt` (core os/continuity.ts).
+ * "This thread was interrupted": a chat that a restart stopped mid-turn, on a harness that cannot resume a
+ * turn by itself (core's `features.resumesTurn` is off: Grok, OpenCode, Antigravity today), so the person
+ * presses Continue. The stamp is `config.interruptedAt` (core os/continuity.ts).
  */
 export function InterruptedCard({ tab }: { tab: Terminal }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
   const [error, setError] = useState<string | null>(null);
   const cfg = (tab.config ?? {}) as Record<string, unknown>;
   if (state === 'done' || typeof cfg.interruptedAt !== 'string') return null;
-  if (tab.type !== 'grok' && tab.type !== 'opencode') return null;
+  if (!isAgentType(tab.type) || featuresOf(tab.type).resumesTurn) return null;
   const go = async () => {
     setState('busy'); setError(null);
     try { await api.continueThread(tab.id); setState('done'); }

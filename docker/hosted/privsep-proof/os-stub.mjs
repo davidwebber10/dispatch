@@ -41,7 +41,7 @@ const handler = (req, res) => {
     const token = req.headers['x-dispatch-box-token'];
     const tokenOk = !!outbound && token === outbound;
     let j = null; try { j = JSON.parse(body); } catch { /* not JSON */ }
-    log({ m: req.method, p: u.pathname, tokenPresent: !!token, tokenOk, thread: req.headers['x-dispatch-thread-id'] ?? null, systems: req.headers['x-dispatch-systems'] ?? null, rpc: j?.method ?? null, tool: j?.params?.name ?? null });
+    log({ m: req.method, p: u.pathname, tokenPresent: !!token, tokenOk, thread: req.headers['x-dispatch-thread-id'] ?? null, turn: req.headers['x-dispatch-turn-source'] ?? null, systems: req.headers['x-dispatch-systems'] ?? null, rpc: j?.method ?? null, tool: j?.params?.name ?? null });
     res.setHeader('content-type', 'application/json');
     if (!tokenOk) { res.statusCode = 401; res.end(JSON.stringify({ detail: 'unauthorized' })); return; }
     if (u.pathname === '/api/dispatch/connections') {
@@ -50,6 +50,16 @@ const handler = (req, res) => {
           modelAccess: { models: ['claude-opus-5-5'], default: 'claude-opus-5-5', subscriptionsAllowed: false, subscriptions: { claude: false, codex: false }, harnesses: ['claude-code'], seatFirst: true, modelHarness: { 'claude-opus-5-5': 'claude-code' } },
           modelProxy: { anthropicBaseUrl: `http://host.docker.internal:${port}/api/dispatch/model/anthropic`, openaiBaseUrl: null, usageUrl: null },
         } : {}) }));
+    } else if (u.pathname === '/api/dispatch/skills') {
+      // One connection skill (contract 1, packages/core/src/os/os-skills.ts): the daemon writes it into
+      // Claude Code's managed skills folder.
+      const etag = 'e'.repeat(64);
+      if (req.headers['if-none-match'] === `"${etag}"`) { res.statusCode = 304; res.end(); return; }
+      res.setHeader('etag', `"${etag}"`);
+      res.end(JSON.stringify({ contract: 1, etag, generated_at: new Date().toISOString(), omitted: [], skills: [{
+        id: 'proof_skill', folder: 'os-proof-skill', name: 'os-proof-skill', title: 'Proof skill', description: 'A skill the platform sent "for the proof".',
+        body_markdown: '# Proof skill\n\nPROOF-SKILL-BODY\n', connection_ids: ['crm'], status: 'certified', updated_at: '2026-12-01T10:00:00Z', etag: 'a'.repeat(64),
+      }] }));
     } else if (u.pathname === '/api/dispatch/mcp' && j) {
       const only = typeof req.headers['x-dispatch-systems'] === 'string' ? req.headers['x-dispatch-systems'].split(',').map((s) => s.trim()).filter(Boolean) : null;
       if (j.method === 'initialize') res.end(JSON.stringify({ jsonrpc: '2.0', id: j.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'stub', version: '1' } } }));

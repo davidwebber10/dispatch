@@ -6,6 +6,9 @@ import { useProjects } from '../../stores/projects';
 import type { AgentSchedule, CreateScheduleInput } from '../../api/types';
 import { Select } from '../common/Select';
 import { fontVar } from '../../lib/fontSize';
+import { HARNESSES } from '../../lib/harnesses';
+
+const AUTOMATION_HARNESSES = HARNESSES.filter((h) => h.features.automations);
 
 type Mode = 'manual' | 'interval' | 'daily' | 'weekly' | 'cron';
 const MODES: Mode[] = ['manual', 'interval', 'daily', 'weekly', 'cron'];
@@ -63,7 +66,7 @@ const seg = (active: boolean): React.CSSProperties => ({ padding: '6px 12px', bo
 /** Fields a plugin fills for a new automation (coach spec section 4.1): the person reviews them and saves. */
 export interface AutomationPrefill { prompt?: string; cron?: string; name?: string }
 
-export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, onSaved }: { scheduleId: string | null; presetProjectId?: string | null; prefill?: AutomationPrefill; onClose: () => void; onSaved?: (id: string) => void }) {
+export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, onSaved }: { scheduleId: string | null; presetProjectId?: string | null; prefill?: AutomationPrefill; onClose: () => void; onSaved?: (id: string, projectId: string) => void }) {
   const existing = useAgents((s) => s.schedules.find((x) => x.id === scheduleId)) ?? null;
   const sessions = useProjects((s) => s.sessions);
 
@@ -92,7 +95,7 @@ export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, 
       };
       const saved = existing ? await api.updateSchedule(existing.id, payload) : await api.createSchedule(payload);
       await useAgents.getState().loadSchedules();
-      if (saved?.id) { await useAgents.getState().select(saved.id); onSaved?.(saved.id); }
+      if (saved?.id) { await useAgents.getState().select(saved.id); onSaved?.(saved.id, projectId); }
       onClose();
     } finally { setBusy(false); }
   }
@@ -103,8 +106,9 @@ export function EditAgentModal({ scheduleId, presetProjectId, prefill, onClose, 
         <Select ariaLabel="Project" value={projectId} onChange={setProjectId} options={sessions.map((s) => ({ value: s.id, label: s.name }))} style={{ height: 34, fontSize: fontVar(13) }} />
         <input style={input} placeholder="Automation name" value={name} onChange={(e) => setName(e.target.value)} />
         <div style={{ display: 'inline-flex', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', padding: 3, width: 'fit-content' }}>
-          {(['claude-code', 'codex'] as const).map((p) => (
-            <button key={p} onClick={() => setProvider(p)} style={seg(provider === p)}>{p === 'claude-code' ? 'Claude Code' : 'Codex'}</button>
+          {/* Every harness that can run an automation (catalog `features.automations`). */}
+          {AUTOMATION_HARNESSES.map((h) => (
+            <button key={h.type} onClick={() => setProvider(h.type as AgentSchedule['provider'])} style={seg(provider === h.type)}>{h.label}</button>
           ))}
         </div>
         <textarea placeholder="Instructions / trigger prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ ...input, height: 94, padding: 12, fontFamily: 'var(--font-mono)', resize: 'vertical' }} />

@@ -17,6 +17,16 @@
 // Pure functions only: no I/O here.
 import type { McpServerSpec } from '../mcp/injection.js';
 
+/**
+ * Claude Code's own limit for ONE tool call of a company-system server (the per-server `timeout` of its
+ * MCP config, in ms). Without it, Claude Code ends a call to an HTTP server after 60 s (its per-request
+ * timer: the greatest of 60 s, the server's tool timeout and MCP_TIMEOUT, which Dispatch sets to 30 s),
+ * before the box's own wait for OS (tools-proxy.ts OS_TOOL_CALL_TIMEOUT_MS, 110 s) can end the call
+ * with its plain answer. 120 s: longer than the box's wait, so the box always answers first.
+ * Codex needs nothing: its default per-tool timeout is 300 s (codex-rs 0.167.0, DEFAULT_TOOL_TIMEOUT).
+ */
+export const OS_HARNESS_TOOL_TIMEOUT_MS = 120_000;
+
 /** OS's own system (the connections tool). */
 export const OS_SELF_SYSTEM = 'os';
 /** The server name of OS's own system. */
@@ -117,22 +127,42 @@ export function osServerSpecs(input: OsServerSpecInput): McpServerSpec[] {
 /**
  * Name collisions. A server that is not an OS system (the person's own, an integration, a plugin,
  * Dispatch's own) keeps its name; an OS server with the same name becomes `os-<name>`. `taken`: more
- * names in use outside `specs` (the person's own Claude config). Returns a new list.
+ * names in use outside `specs` (the person's own Claude config, the names reserved on this box). Names
+ * compare without letter case, so no other server's name differs from an OS server's only in case: a
+ * hosted box allows every tool of an OS server by its name (os/approvals.ts osServerAllowRule).
+ * Returns a new list.
  */
 export function resolveOsServerNames(specs: readonly McpServerSpec[], taken: Iterable<string> = []): McpServerSpec[] {
-  const used = new Set<string>(taken);
-  for (const s of specs) if (!s.osSystem) used.add(s.name);
+  const used = new Set<string>([...taken].map((n) => n.toLowerCase()));
+  for (const s of specs) if (!s.osSystem) used.add(s.name.toLowerCase());
   const out: McpServerSpec[] = [];
   for (const s of specs) {
     if (!s.osSystem) { out.push(s); continue; }
     let name = s.name;
-    if (used.has(name)) name = `os-${s.name}`;
-    for (let i = 2; used.has(name); i++) name = `os-${s.name}-${i}`;
-    used.add(name);
+    if (used.has(name.toLowerCase())) name = `os-${s.name}`;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `os-${s.name}-${i}`;
+    used.add(name.toLowerCase());
     out.push(name === s.name ? s : { ...s, name });
   }
   return out;
 }
+
+// ── Names that only a server that is NOT a company system may have, on this box ──
+// A hosted box allows every tool of a company-system server by the server's name (os/approvals.ts).
+// The business allow rules live in ONE file for the whole box (os/hosted-mcp-policy.ts), so a name must
+// not be a company-system server in one thread and another server (Dispatch's own, a plugin's, the
+// platform's own) in another. Every non-OS server name a spawn has is kept here for the daemon's life:
+// a company-system server never takes one (it becomes `os-<name>`), and an allow rule that names one is
+// dropped from the box's file.
+const nonOsNames = new Set<string>();
+/** Keep the names of the non-OS servers among `specs` (lower case). */
+export function reserveNonOsServerNames(specs: readonly McpServerSpec[]): void {
+  for (const s of specs) if (!s.osSystem) nonOsNames.add(s.name.toLowerCase());
+}
+/** Every non-OS server name seen on this box since the daemon started (lower case). */
+export function reservedNonOsServerNames(): readonly string[] { return [...nonOsNames]; }
+/** Tests only. */
+export function resetReservedNonOsServerNames(): void { nonOsNames.clear(); }
 
 /** The names of the OS servers in a spec list (what smart approvals treat as company tools). */
 export function osServerNames(specs: readonly McpServerSpec[]): string[] {
@@ -199,10 +229,10 @@ export function gatewayInfo(): { instructions: string | null; tools: Map<string,
 /**
  * Harnesses that do not put an MCP server's `instructions` into the model's context, so the box adds
  * the text to their system prompt instead. Measured 2026-11-11 by capturing the model request: Claude
- * Code 2.1.322 and Codex 0.167 send the instructions; OpenCode 1.19 and Grok could not be measured,
+ * Code 2.1.322 and Codex 0.167 send the instructions; OpenCode 1.19, Grok and Antigravity were not measured,
  * so they get the prompt copy (a copy too many costs tokens; a copy too few loses the rules).
  */
-export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['opencode', 'grok'];
+export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['opencode', 'grok', 'antigravity'];
 
 // ── Which servers smart approvals count as company tools ───────────────────────
 // The names change per thread (collisions) and per person (systems), so the spawner sets them here

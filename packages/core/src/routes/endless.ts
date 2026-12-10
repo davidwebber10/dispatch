@@ -3,9 +3,11 @@ import type { Router } from 'express';
 import { keyRoute, policyRouter, ownerOnlyStrict } from '../auth/route-policy.js';
 import { allowRule, chatArmRule } from '../auth/key-rules.js';
 import { LedgerError } from '../overseer/ledger-service.js';
-import { EndlessService, UserError } from '../endless/service.js';
+import { EndlessService, UserError, CLIENT_ID_RE } from '../endless/service.js';
 import { DocTimeoutError } from '../docs/service.js';
 import { setFileHeaders } from '../http/active-content.js';
+import { isSignedOutProvider } from '../endless/signed-out.js';
+import { ThreadRefError } from '../endless/thread-read.js';
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const int = (v: unknown, fallback: number, min: number, max: number): number => {
@@ -35,15 +37,32 @@ export function createEndlessRouter(svc: EndlessService): Router {
     const project = str(req.query.project);
     const limit = int(req.query.limit, 50, 1, 200);
     if (req.query.around !== undefined) { res.json(svc.around(int(req.query.around, 0, 0, Number.MAX_SAFE_INTEGER), limit, project)); return; }
+    // The newer page of a window (4.22.0, capability `chat-after-page`): the rows after `after`, oldest first.
+    if (req.query.after !== undefined) { res.json(svc.after({ after: int(req.query.after, 0, 0, Number.MAX_SAFE_INTEGER), limit, project })); return; }
     const before = req.query.before !== undefined ? int(req.query.before, 0, 0, Number.MAX_SAFE_INTEGER) : undefined;
     res.json(svc.page({ before, limit, project }));
   });
 
   router.post('/send', ownerOnlyStrict, (req, res) => {
-    const { text, project, images, files } = req.body ?? {};
+    const { text, project, images, files, clientId, purpose } = req.body ?? {};
+    // 4.22.0: an optional clientId (the iPhone app). A Retry with the same id inside 10 minutes starts no turn.
+    if (clientId !== undefined && (typeof clientId !== 'string' || !CLIENT_ID_RE.test(clientId))) {
+      res.status(400).json({ error: 'clientId must be 1 to 64 characters: letters, digits, _ or -' });
+      return;
+    }
+    // An optional purpose: 'memory' is a question from the Memory view. Its turn's usage has the surface `memory`.
+    if (purpose !== undefined && purpose !== 'memory') {
+      res.status(400).json({ error: "purpose must be 'memory' when it is given" });
+      return;
+    }
     try {
-      svc.send({ text: typeof text === 'string' ? text : '', project: str(project), images: Array.isArray(images) ? images : [], files: Array.isArray(files) ? files : [] });
-      res.status(202).json({ ok: true });
+      const r = svc.send({
+        text: typeof text === 'string' ? text : '', project: str(project), images: Array.isArray(images) ? images : [], files: Array.isArray(files) ? files : [],
+        ...(typeof clientId === 'string' ? { clientId } : {}),
+        ...(purpose === 'memory' ? { purpose } : {}),
+      });
+      if (r === 'duplicate') res.status(200).json({ ok: true, duplicate: true });
+      else res.status(202).json({ ok: true });   // D4: the first send stays 202
     } catch (err) { fail(res, err); }
   });
 
@@ -58,6 +77,29 @@ export function createEndlessRouter(svc: EndlessService): Router {
   });
 
   router.get('/state', (_req, res) => { res.json(svc.state()); });
+
+  // Chat's sign-in pill (endless/signed-out.ts). `signed-in`: a sign-in flow of the page finished for that
+  // account (the CLI login and Codex have no daemon hook of their own). `dismiss`: the X, until the next failure.
+  const signedOutBody = (req: any, res: any): { provider: 'claude' | 'codex'; accountId: string } | null => {
+    const { provider, accountId } = req.body ?? {};
+    if (!isSignedOutProvider(provider) || typeof accountId !== 'string' || !accountId) {
+      res.status(400).json({ error: 'send a provider (claude or codex) and an accountId' });
+      return null;
+    }
+    return { provider, accountId };
+  };
+  router.post('/signed-out/signed-in', ownerOnlyStrict, (req, res) => {
+    const b = signedOutBody(req, res);
+    if (!b) return;
+    svc.signedOut.signedIn(b.provider, b.accountId);
+    res.json({ signedOut: svc.signedOut.list() });
+  });
+  router.post('/signed-out/dismiss', ownerOnlyStrict, (req, res) => {
+    const b = signedOutBody(req, res);
+    if (!b) return;
+    svc.signedOut.dismiss(b.provider, b.accountId);
+    res.json({ signedOut: svc.signedOut.list() });
+  });
 
   router.get('/search', (req, res) => {
     res.json({ results: svc.search(String(req.query.q ?? ''), str(req.query.project), int(req.query.limit, 50, 1, 200)) });
@@ -94,7 +136,30 @@ export function createEndlessRouter(svc: EndlessService): Router {
       res.json({ counts: await svc.docs.counts(ids) });
     } catch (err) { fail(res, err); }
   });
-  router.get('/threads', readKey, (_req, res) => { res.json(svc.threads()); });
+  // With no query: every thread (the old answer). With any query (memory-mcp sends view=list): a filtered,
+  // newest-first list with totals (Chat list_threads, 2026-12-08: the full list was about 101k characters).
+  router.get('/threads', readKey, (req, res) => {
+    if (!Object.keys(req.query).length) { res.json(svc.threads()); return; }
+    const q = (k: string) => (typeof req.query[k] === 'string' ? String(req.query[k]) : undefined);
+    try {
+      res.json(svc.threadList({
+        project: q('project'), status: q('status'), since: q('since'), query: q('query'),
+        limit: q('limit') ? Number(q('limit')) : undefined, all: q('all') === '1' || q('all') === 'true',
+      }));
+    } catch (err) {
+      if (err instanceof ThreadRefError) res.status(400).json({ error: err.message });
+      else fail(res, err);
+    }
+  });
+  // One thread's newest messages for Chat's read_thread and read_agent. The id may be a unique prefix.
+  router.get('/thread', readKey, async (req, res) => {
+    try {
+      res.json(await svc.readThread(String(req.query.id ?? ''), req.query.tail != null ? Number(req.query.tail) : undefined));
+    } catch (err) {
+      if (err instanceof ThreadRefError) res.status(/^No thread/.test(err.message) ? 404 : 400).json({ error: err.message });
+      else fail(res, err);
+    }
+  });
   router.get('/project', readKey, (req, res) => {
     try { res.json(svc.project(String(req.query.ref ?? ''))); } catch (err) { fail(res, err); }
   });
@@ -127,13 +192,14 @@ export function createEndlessRouter(svc: EndlessService): Router {
     res.json({ ok: true });
   });
 
-  // Chat-wide model, effort and account. One setting for all of Chat; a change applies from the next turn.
+  // Chat-wide harness, model, effort, account and fast mode. One setting for all of Chat; a change applies from the next turn.
   router.get('/settings', (_req, res) => { res.json(svc.chatSettings()); });
   router.put('/settings', ownerOnlyStrict, (req, res) => {
-    const { model, effort, accountId } = req.body ?? {};
+    const { harness, model, effort, accountId, fast } = req.body ?? {};
     const ok = (v: unknown) => v === undefined || v === null || typeof v === 'string';
-    if (!ok(model) || !ok(effort) || !ok(accountId)) { res.status(400).json({ error: 'model, effort and accountId must be strings or null' }); return; }
-    try { svc.setChatSettings({ model, effort, accountId }); res.json(svc.chatSettings()); } catch (err) { fail(res, err); }
+    if (!ok(harness) || !ok(model) || !ok(effort) || !ok(accountId)) { res.status(400).json({ error: 'harness, model, effort and accountId must be strings or null' }); return; }
+    if (fast !== undefined && typeof fast !== 'boolean') { res.status(400).json({ error: 'fast must be true or false' }); return; }
+    try { svc.setChatSettings({ harness, model, effort, accountId, fast }); res.json(svc.chatSettings()); } catch (err) { fail(res, err); }
   });
 
   router.get('/media/:name', (req, res) => {

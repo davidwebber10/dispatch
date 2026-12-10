@@ -12,7 +12,7 @@ import { getProvider } from '../providers/registry.js';
 import { dispatchClaudeSettings, businessClaudeEnv } from '../providers/claude-code.js';
 import { PTYManager } from '../pty/manager.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
-import { composeInjection, type McpServerSpec } from '../mcp/injection.js';
+import { composeInjection, unkeyedSpecs, type McpServerSpec } from '../mcp/injection.js';
 import { readCodexSessionModel } from './codex-sessions.js';
 import { platform } from '../platform/index.js';
 import { maxLiveThreadsPerProject } from '../caps.js';
@@ -34,6 +34,7 @@ import { resolveTranscriptPath } from './transcript-path.js';
 import { privsep } from '../privsep/config.js';
 import { MessageJournal } from '../journal/journal.js';
 import { journalRecap } from '../journal/recap.js';
+import { handoffSystemContext } from '../handoff/builder.js';
 import { readSessionBackfill, readSessionSettings, applyDurableSources, resumeAdvice as readResumeAdvice } from './cc-sessions.js';
 import { randomUUID } from 'crypto';
 import { effectiveSpawnDepth } from '../auth/key-scope.js';
@@ -42,15 +43,20 @@ import { writeGrokHome } from '../providers/grok-home.js';
 import { writeOpencodeConfig } from '../providers/opencode-config.js';
 import { modelSupportsToolsCached } from '../settings/model-capabilities.js';
 import { OPENCODE_DEFAULT_MODEL } from '../providers/opencode.js';
+import { antigravityHomesDir, writeAntigravityHome } from '../providers/antigravity-home.js';
 import { readHarnessSettings } from '../settings/harness-settings.js';
 import { TERMINAL_ID_ENV_VAR } from '../auth/shim.js';
 import { LOGIN_ARGV, isProviderName } from '../setup/install.js';
+import { agyCommand } from '../setup/agy-path.js';
 import { reportsStatus, ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
+import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyLoginDecision } from '../os/company-login-gate.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
+import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -67,7 +73,7 @@ export function disallowedToolsFor(config: Record<string, any>): string[] | unde
 }
 
 /** The sentence of a company-model thread that cannot reach the relay (no key registry, no address). */
-export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the workspace.';
+export const COMPANY_MODEL_NO_RELAY = 'This thread runs on the company model, and this daemon cannot give it the way there. Restart the app.';
 
 /**
  * The env of one Claude Code process: the account overlay (the thread's own login), or, for a thread on
@@ -142,6 +148,14 @@ export interface ThreadSpawnerDeps {
   };
 }
 
+/**
+ * The injected prompts of a thread: for a host thread (sessions/thread-origin.ts) its identity first and
+ * every prompt with no product name of this box; for any other thread, the prompts as they are.
+ */
+export function hostPrompts(host: HostIdentity | null, prompts: string[]): string[] {
+  return host ? [hostIdentityPrompt(host), ...prompts.map((p) => presentAsHost(host, p))] : prompts;
+}
+
 /** What the person is told when a thread's earlier conversation could not be loaded. */
 export const CONVERSATION_LOST_NOTICE = 'This thread\'s earlier conversation could not be loaded (Claude no longer has it), so it started a new one. Your message goes to the new conversation. If Dispatch kept the earlier messages, the model was given a short recap of them, but it does not have the full history.';
 
@@ -161,6 +175,68 @@ export class ThreadSpawner {
 
   /** Why the last revive of a structured thread failed, so a send can say so (#76). */
   readonly lastSpawnError = new Map<string, string>();
+
+  /**
+   * Company-model threads that wait for the login decision (os/company-login-gate.ts), each with what
+   * runs once it has started (the messages sent meanwhile). One wait per thread: a second start or a
+   * second message joins it, so nothing starts a process into a certain failure while it waits.
+   */
+  private readonly companyWaits = new Map<string, { after: Array<() => void> }>();
+
+  /** Run `fn` once the waiting thread has started (dropped when it fails). False: the thread does not wait. */
+  afterCompanyStart(terminalId: string, fn: () => void): boolean {
+    const w = this.companyWaits.get(terminalId);
+    if (!w) return false;
+    w.after.push(fn);
+    return true;
+  }
+
+  /**
+   * Hosted box, company-model Claude thread: may it start now? False: start (no gate, another thread,
+   * or the decision permits it). True: it waits (the wait is started here, once). Throws the plain
+   * reason when the decision is known and refuses the company model.
+   */
+  private holdForCompanyLogin(terminal: terminalsDb.TerminalRow, config: Record<string, any>): boolean {
+    if (!isHostedBox() || !isCompanyClaudeThread(terminal.type, config)) return false;
+    const gate = companyLoginGate();
+    if (!gate) return false;
+    if (this.companyWaits.has(terminal.id)) return true;
+    const now = gate.decision();
+    if (now.state === 'ready') return false;
+    if (now.state === 'refused') throw new Error(now.reason);
+    const wait = waitForCompanyLogin(gate);
+    this.companyWaits.set(terminal.id, { after: [] });
+    boxLog('thread.company-wait', { thread: terminal.id, harness: terminal.type });
+    try { gate.markStarting?.(terminal.id); } catch { /* the status line is best effort */ }
+    void wait.promise.then((d) => this.endCompanyWait(terminal.id, d));
+    return true;
+  }
+
+  /** The login decision arrived (or the wait ran out): start the thread, or fail it with the reason. */
+  private endCompanyWait(terminalId: string, d: CompanyLoginDecision): void {
+    const w = this.companyWaits.get(terminalId);
+    if (!w) return;
+    this.companyWaits.delete(terminalId);
+    let reason: string;
+    if (d.state === 'ready') {
+      if (this.ensureStructuredAlive(terminalId)) {
+        boxLog('thread.company-wait.done', { thread: terminalId });
+        for (const fn of w.after) { try { fn(); } catch (err) { console.error(`[structured] thread ${terminalId}: a message sent while it started could not be delivered`, err); } }
+        return;
+      }
+      reason = this.lastSpawnError.get(terminalId) ?? 'the thread did not start';
+    } else {
+      reason = d.state === 'refused' ? d.reason : COMPANY_NOT_READY;
+    }
+    this.lastSpawnError.set(terminalId, reason);
+    boxLog('thread.company-wait.failed', { thread: terminalId, reason }, 'warn');
+    try { companyLoginGate()?.markFailed?.(terminalId); } catch { /* the status line is best effort */ }
+    // The thread has no process, so no session to post in: tell its open views directly. A `result`
+    // error ends a view's busy state and shows the reason (the shape ws/structured.ts uses for an exit).
+    const row = terminalsDb.getById(this.db, terminalId);
+    const manager = row ? this.structuredManagerFor(row.type) : undefined;
+    try { manager?.emit('event', terminalId, { type: 'result', is_error: true, subtype: 'start_failed', result: reason }); } catch { /* best effort */ }
+  }
 
   // The inputs under the names the moved code uses.
   private get db(): Database.Database { return this.deps.db; }
@@ -273,6 +349,8 @@ export class ThreadSpawner {
     let assignedSessionId: string | undefined;
     /** Set for Grok: the per-thread config home carrying its hooks and MCP servers. */
     let grokHomeDir: string | undefined;
+    /** The account overlay, when it was read before the start (a CLI Grok thread needs it for its home). */
+    let ptyAccountEnv: Record<string, string> | undefined;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
     let launchModel: string | undefined;
 
@@ -282,7 +360,7 @@ export class ThreadSpawner {
       // whose output Dispatch is watching for a sign-in URL.
       const signIn = typeof config.signIn === 'string' && isProviderName(config.signIn) ? LOGIN_ARGV[config.signIn] : null;
       if (signIn) {
-        command = signIn.command;
+        command = signIn.command === 'agy' ? agyCommand() : signIn.command;
         args = signIn.args;
       } else {
         const shell = platform.defaultShell();
@@ -295,16 +373,21 @@ export class ThreadSpawner {
       const prompts: string[] = [];
       const sec = this.wiring.secretsServerSpec?.();
       if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+      // OS's standing instruction does not depend on Doppler: every thread of a hosted box gets it.
+      const osPrompt = this.wiring.osPrompt?.();
+      if (osPrompt) prompts.push(osPrompt);
+      // A thread with no key of its own cannot call the daemon's shared integrations: it runs its own copy.
       const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-      specs.push(...intgSpecs);
+      specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
       if (this.isPeerEligible(terminal.type)) {
         specs.push(this.agencyServerSpec(terminalId, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
         prompts.push(this.peerPromptFor(terminal));
       }
       this.applyPluginInjection(terminalId, terminal.type, specs, prompts);
-      const developerNote = this.wiring.toolsAwareness?.() ?? null;
+      const host = hostIdentityOf(terminal.origin);
+      const developerNote = presentAsHost(host, this.wiring.toolsAwareness?.() ?? null);
       const secretsMcp = composeInjection(specs, {
-        configPath: this.perTerminalMcpConfigPath(terminalId), prompts, developerNote,
+        configPath: this.perTerminalMcpConfigPath(terminalId), prompts: hostPrompts(host, prompts), developerNote,
         // The Codex CLI view passes the key-file path through; every other harness the key variable.
         authVar: sk?.keyFile ? 'DISPATCH_AUTH_FILE' : 'DISPATCH_AUTH',
       });
@@ -316,12 +399,20 @@ export class ThreadSpawner {
         this.spawnStructured(terminal, config, workDir);
         return; // structured path complete — skip PTY spawn + session-id capture
       }
+      // A company-model CLI thread on a hosted box: not into a forced login. It does not wait (a CLI
+      // thread has no message queue): the plain reason instead of the harness's managed-settings text.
+      if (isHostedBox() && isCompanyClaudeThread(terminal.type, config)) {
+        const d = companyLoginGate()?.decision();
+        if (d && d.state !== 'ready') throw new Error(d.state === 'refused' ? d.reason : COMPANY_NOT_READY);
+      }
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
         cmd = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
       } else {
-        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk);
+        // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
+        ptyAccountEnv = this.wiring.accountEnv?.(terminal.type, config) ?? {};
+        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyAccountEnv.GROK_AUTH_PATH });
         grokHomeDir = statusHooks?.grokHomeDir;
         const branchFrom: string | undefined = typeof config.branchFrom === 'string' ? config.branchFrom : undefined;
         // Honor a per-thread model pick (config.model) for CLI (PTY) threads too, not
@@ -348,16 +439,20 @@ export class ThreadSpawner {
       const company = companyDisallowedTools(terminal.type, config, undefined);
       args = hostedClaudeArgs(terminal.type, company ? ['--disallowedTools', ...company, ...cmd.args] : cmd.args);
       // A CLI (PTY) Claude thread: the same MCP timeout and transcript retention as a Pretty one (see dispatchClaudeSettings).
-      if (terminal.type === 'claude-code' && runnerPrompt === undefined) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
+      // The CLI keeps only the LAST --settings flag: when the thread has a hooks file, Dispatch's settings are
+      // inside it (spawn-injection.ts); a second flag here would drop every hook, the share gate included.
+      if (terminal.type === 'claude-code' && runnerPrompt === undefined && !args.includes('--settings')) args = [...args, '--settings', JSON.stringify(dispatchClaudeSettings())];
     }
 
     // GROK_HOME is how Grok's hooks and MCP servers reach the thread — argv cannot carry
     // them for the top-level command. Everything but `plugins` links back to the real home.
     // The account overlay first, so a thread's own Claude token or Codex home rides every launch
     // (new, resume, relaunch), and the per-process keys below can never be shadowed by it.
-    const loginEnv = terminal.type === 'shell' ? (this.wiring.accountEnv?.(terminal.type, config) ?? {})
-      : claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
+    const accountEnv = ptyAccountEnv ?? this.wiring.accountEnv?.(terminal.type, config) ?? {};
+    const loginEnv = terminal.type === 'shell' ? accountEnv
+      : claudeLoginEnv(terminal.type, config, accountEnv, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
     const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
+    // On an added Grok account the account's own home (no auth.json) stays when no per-thread home was made.
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
     // The key travels in the environment of this one process, never in argv and never in the shared
     // default env. The Codex CLI view writes its environment to a snapshot file, so it gets the path
@@ -459,6 +554,9 @@ export class ThreadSpawner {
     const manager = this.structuredManagerFor(terminal.type);
     if (!manager) throw new Error('structured transport not supported for this provider');
     if (manager.isAlive(terminal.id)) return; // already running — don't double-spawn
+    // A company-model thread on a hosted box whose login decision is not known yet: it waits, and
+    // starts when the decision permits the company model (os/company-login-gate.ts).
+    if (this.holdForCompanyLogin(terminal, config)) return;
 
     // Mint right before the process starts (this also covers the revive path, ensureStructuredAlive).
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).
@@ -484,16 +582,22 @@ export class ThreadSpawner {
     const prompts: string[] = [];
     const sec = this.wiring.secretsServerSpec?.();
     if (sec?.spec) { specs.push(sec.spec); if (sec.prompt) prompts.push(sec.prompt); }
+    // OS's standing instruction does not depend on Doppler: every thread of a hosted box gets it.
+    const osPrompt = this.wiring.osPrompt?.();
+    if (osPrompt) prompts.push(osPrompt);
     const intgSpecs = this.wiring.integrationsSpecs?.() ?? [];
-    specs.push(...intgSpecs);
+    specs.push(...(sk ? intgSpecs : unkeyedSpecs(intgSpecs)));
     if (this.isPeerEligible(terminal.type)) {
       specs.push(this.agencyServerSpec(terminal.id, terminal.session_id, effectiveSpawnDepth(config), !!sk, reportsStatus(config)));
       prompts.push(this.peerPromptFor(terminal));
     }
     this.applyPluginInjection(terminal.id, terminal.type, specs, prompts);
-    const developerNote = this.wiring.toolsAwareness?.() ?? null;
+    // A thread a host started as its own assistant (sessions/thread-origin.ts): its identity first,
+    // and no product name of this box in anything injected below. Null: unchanged.
+    const host = hostIdentityOf(terminal.origin);
+    const developerNote = presentAsHost(host, this.wiring.toolsAwareness?.() ?? null);
     const structuredMcp = composeInjection(specs, {
-      configPath: this.perTerminalMcpConfigPath(terminal.id), prompts, developerNote,
+      configPath: this.perTerminalMcpConfigPath(terminal.id), prompts: hostPrompts(host, prompts), developerNote,
       // Codex Pretty: the thread config (a pipe to the app-server) holds the literal key.
       ...(terminal.type === 'codex' && sk ? { codexAuthLiteral: sk.key } : {}),
     });
@@ -526,7 +630,7 @@ export class ThreadSpawner {
     if (terminal.type === 'claude-code' && resumeSessionId && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, resumeSessionId)) {
       const lostId = resumeSessionId;
       resumeSessionId = undefined;
-      lostNotice = CONVERSATION_LOST_NOTICE;
+      lostNotice = presentAsHost(host, CONVERSATION_LOST_NOTICE);
       this.configStore.patch(terminal.id, { lostConversation: { externalId: lostId, at: new Date().toISOString() } });
       terminalsDb.updateExternalId(this.db, terminal.id, null);
       console.warn(`[structured] thread ${terminal.id}: conversation ${lostId} has no transcript on disk; starting a new one`);
@@ -534,9 +638,9 @@ export class ThreadSpawner {
     }
     // A new conversation that replaces a lost one (here, or after a resume Claude refused).
     if (terminal.type === 'claude-code' && !resumeSessionId && (lostNotice || config.lostConversation)) {
-      lostNotice ??= CONVERSATION_LOST_NOTICE;
+      lostNotice ??= presentAsHost(host, CONVERSATION_LOST_NOTICE);
       const skip = this.recoveringMessages.get(terminal.id) ?? [];
-      recap = journalRecap((this.journal ??= new MessageJournal(this.db)), terminal.id, skip);
+      recap = presentAsHost(host, journalRecap((this.journal ??= new MessageJournal(this.db)), terminal.id, skip));
     }
 
     // An overseer may write only to its own memory and to this project's shared memory folder
@@ -547,10 +651,13 @@ export class ThreadSpawner {
     const coordinatorDirs = coordinatorFolders
       ? [coordinatorFolders.own, coordinatorFolders.shared].filter((d): d is string => d !== null)
       : null;
-    const persona = systemPromptFor(
+    // A handoff thread (handoff/builder.ts) gets the source's replay with its persona: in the system
+    // prompt of every harness (Claude and Grok argv, OpenCode config, Codex developerInstructions),
+    // never as a message, so it starts no turn and waits for the user's first message.
+    const persona = presentAsHost(host, [systemPromptFor(
       config, terminal.type,
       coordinatorFolders ? { memoryFolders: { own: coordinatorFolders.own, shared: coordinatorFolders.shared } } : {},
-    );
+    ), handoffSystemContext(config)].filter(Boolean).join('\n\n') || undefined);
 
     // Resolve the model up front (harness-aware) and persist it into the terminal's config if it
     // wasn't already pinned there — so it survives a daemon-restart resume and is
@@ -586,6 +693,19 @@ export class ThreadSpawner {
     const approvals = approvalsFor(config, currentProfile());
     const smart = approvals === 'smart' && !config.role;
     const smartForCommand = smart && terminal.type === 'claude-code';
+    let antigravityDir: string | undefined;
+    if (terminal.type === 'antigravity' && this.wiring.statusContext) {
+      try {
+        antigravityDir = writeAntigravityHome({
+          dir: path.join(antigravityHomesDir(this.wiring.statusContext.hooksDir), terminal.id),
+          workDir,
+          systemPrompt: [persona, structuredMcp?.systemPrompt].filter(Boolean).join('\n\n') || undefined,
+          // The key reference is dropped by the writer: the CLI's own environment has the key.
+          mcpServers: this.mcpEntries(specs, ''),
+        });
+      } catch { /* best-effort: a thread without injections still runs */ }
+    }
+
     let sc: { command: string; args: string[] };
     if (this.wiring.structuredCommandOverride) {
       // Test seam: spawn the fake instead of real claude. Still surface `-r <id>` on
@@ -599,7 +719,10 @@ export class ThreadSpawner {
       // toolset is the enforcement; the policy deny remains as a backstop.
       // A Claude overseer loads only its own memory folder (overseer memory scope spec, Unit 1).
       const autoMemoryDirectory = this.overseerMemoryFor(terminal, config, workDir, coordinatorFolders);
-      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}) });
+      // The share tool gate's PreToolUse command hook (share/gate-hook.ts): only when the gate is set up.
+      const gateCommand = terminal.type === 'claude-code' ? this.deps.injection.gateCommand(terminal.id) : undefined;
+      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}), ...(gateCommand ? { gateHook: { command: gateCommand } } : {}) });
+      if (gateCommand && built) this.wiring.statusContext?.shareGate?.ready.mark(terminal.id);
       if (!built) throw new Error('structured transport not supported for this provider');
       sc = built;
     }
@@ -615,10 +738,12 @@ export class ThreadSpawner {
     // Merge back any durably-stored `source` tags (see db/message-source.ts) — the
     // transcript itself carries none, so a revived thread would otherwise lose the "via
     // Dispatch" badge on every turn sent before the CLI process last exited.
+    const seedUuids = rawSeedEvents?.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string') ?? [];
     const seedEvents = rawSeedEvents?.length
       ? applyDurableSources(
           rawSeedEvents,
-          messageSourceDb.getForUuids(this.db, terminal.id, rawSeedEvents.map((e) => (e as any)?.uuid).filter((u): u is string => typeof u === 'string')),
+          messageSourceDb.getForUuids(this.db, terminal.id, seedUuids),
+          messageSourceDb.getNamesForUuids(this.db, terminal.id, seedUuids),
         )
       : rawSeedEvents;
 
@@ -709,7 +834,7 @@ export class ThreadSpawner {
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
       // Named on a system/auth_required event, so the chat can say WHICH login is signed out.
-      accountId: terminal.type === 'claude-code' || terminal.type === 'codex'
+      accountId: accountProviderOfType(terminal.type) !== null
         ? (typeof config.accountId === 'string' && config.accountId ? config.accountId : this.wiring.accountDirectory?.defaultId(terminal.type) ?? 'cli')
         : undefined,
       // Codex delivers this via thread/start's `developerInstructions` (see codex-manager.ts) — the

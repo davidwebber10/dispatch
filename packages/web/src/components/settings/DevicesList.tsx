@@ -13,8 +13,8 @@ import { fontVar } from '../../lib/fontSize';
  * Settings → Devices & access: signed-in devices (network exposure spec, 8.1 and 8.2).
  *
  * One row per browser or phone that signed in. Revoke ends that one device and no other. A
- * browser on the computer itself, or on the owner's own Tailscale, needs no sign-in and has no
- * row. "Signed in before the device list" rows are browsers that held the old shared cookie:
+ * browser on the computer itself needs no sign-in and has no row; so does a device of the owner's
+ * Tailscale while the Tailscale switch is on (TailscaleAccessGroup), and only then. "Signed in before the device list" rows are browsers that held the old shared cookie:
  * Dispatch gives each one its own cookie the next time it opens the app.
  *
  * 2026-11-07 (docs/design/settings-layout.md): a "Signed-in devices" group of list rows; each
@@ -55,8 +55,10 @@ function EmptyGroup({ title, children }: { title: string; children: React.ReactN
 
 type Confirm = { kind: 'revoke'; device: DeviceInfo } | { kind: 'legacy' } | null;
 
-export function DevicesList({ now = Date.now, reload = () => { void reloadFresh(); }, openId: openProp, onOpen, onClose, onRenamed, backLink = true, extra }: {
+export function DevicesList({ now = Date.now, reload = () => { void reloadFresh(); }, openId: openProp, onOpen, onClose, onRenamed, backLink = true, extra, tailscaleOn = false }: {
   now?: () => number; reload?: () => void;
+  /** The Tailscale switch lets devices in with no sign-in (they are then not in this list). */
+  tailscaleOn?: boolean;
   /** The open device's page, when the parent keeps it (AccessSection, for phone history); else local. */
   openId?: string | null; onOpen?: (id: string, name: string) => void; onClose?: () => void;
   /** A device was renamed on its own page (the phone header shows the new name). */
@@ -197,12 +199,13 @@ export function DevicesList({ now = Date.now, reload = () => { void reloadFresh(
     );
   }
 
-  const footer = (
-    <span data-testid="tailscale-note">
+  // Each sentence only when it is true (security review 2, design 1): the Tailscale one only while the switch is on.
+  const footer = data.currentDeviceId === null || tailscaleOn ? (
+    <span data-testid="devices-note">
       {data.currentDeviceId === null && 'This browser needs no sign-in, so it is not listed. '}
-      Devices on your Tailscale need no sign-in and are not listed. Manage them in the Tailscale admin console.
+      {tailscaleOn && 'Tailscale devices that the switch lets in are not listed, and a revoke does not stop them. Manage them in the Tailscale admin console.'}
     </span>
-  );
+  ) : undefined;
 
   return (
     <>
@@ -210,7 +213,7 @@ export function DevicesList({ now = Date.now, reload = () => { void reloadFresh(
         <section role="group" aria-label="Signed-in devices" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ minHeight: 22, display: 'flex', alignItems: 'center', padding: '0 4px' }}><span style={{ ...sectionLabel, textTransform: 'uppercase' }}>Signed-in devices</span></div>
           <EmptyState>No device has signed in yet. Make a code to sign in a phone.</EmptyState>
-          <div style={{ padding: '0 4px', fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-text-tertiary)' }}>{footer}</div>
+          {footer && <div style={{ padding: '0 4px', fontSize: fontVar(11.5), lineHeight: 1.5, color: 'var(--color-text-tertiary)' }}>{footer}</div>}
         </section>
       ) : (
         <SettingsGroup title="Signed-in devices" footer={footer}>

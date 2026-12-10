@@ -16,6 +16,7 @@ import { initSchema } from '../../src/db/schema.js';
 import { MessageJournal } from '../../src/journal/journal.js';
 import { JournalRecorder } from '../../src/journal/recorder.js';
 import { ClaudeStructuredSessionManager } from '../../src/structured/manager.js';
+import { CodexStructuredSessionManager } from '../../src/structured/codex-manager.js';
 import { createSubagentsRouter } from '../../src/routes/subagents.js';
 import { readSidechainEvents, readSessionBackfill } from '../../src/sessions/cc-sessions.js';
 import { encodeClaudeProjectDir } from '../../src/platform/encode.js';
@@ -110,7 +111,9 @@ describe('the sidechain transcript (Claude)', () => {
     expect(JSON.stringify(readSessionBackfill(workDir, 'sess-1'))).not.toContain('sidechain');
     // The agent journal route: no journal rows for it, so `history` is the sidechain.
     const a = express();
-    const manager = { listSubagents: () => [{ id: 'toolu_X', parentId: null, harness: 'claude-code', title: 'Look', state: 'done', nativeId: 'abc123' }], isAlive: () => true } as unknown as IStructuredManager;
+    const manager = { listSubagents: () => [{ id: 'toolu_X', parentId: null, harness: 'claude-code', title: 'Look', state: 'done', nativeId: 'abc123' }], isAlive: () => true,
+      // The Claude adapter's own read (the route has no harness test): its sidechain file, from the thread's row.
+      readSubagentHistory: ClaudeStructuredSessionManager.prototype.readSubagentHistory } as unknown as IStructuredManager;
     a.use('/api', createSubagentsRouter({ journal: journal(), thread: () => ({ type: 'claude-code', externalId: 'sess-1', workingDir: workDir }), manager: () => manager }));
     const res = await request(a).get('/api/terminals/t1/agents/toolu_X/journal');
     expect(res.body.items).toEqual([]);
@@ -193,6 +196,26 @@ describe('the subagent routes', () => {
     expect((await request(app({ journal: j, thread, manager: () => manager })).get('/api/terminals/nope/agents')).status).toBe(404);
   });
 
+  it('a busy recorded thread (61 subagents: 54 done, 6 stopped, 1 working) counts 1 running; an unknown state reads done', async () => {
+    // Recorded from a real Pretty thread (owner, 2026-12-09: the pill read "61 subagents" while 1 ran).
+    // Its lifecycle frames only: titles renamed, prompts, results and native ids taken out.
+    const j = journal();
+    const frames = fs.readFileSync(fixture('busy-thread'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    for (const f of frames) j.append('t1', { kind: 'notice', payload: f });
+    // A frame from an older daemon with no state the list knows: its turn is over, so it is done.
+    j.append('t1', { kind: 'notice', payload: { type: 'system', subtype: 'subagent', id: 'odd', parentId: null, harness: 'claude-code', title: 'Odd', state: 'unknown-state' } });
+    j.append('t1', { kind: 'notice', payload: { type: 'system', subtype: 'subagent', id: 'none', parentId: null, harness: 'claude-code', title: 'None' } });
+    const last = frames[frames.length - 1] as SubagentInfo;
+    const manager = { listSubagents: () => [{ ...last }], isAlive: () => true } as unknown as IStructuredManager;
+    const thread = () => ({ type: 'claude-code', externalId: null, workingDir: null });
+    const res = await request(app({ journal: j, thread, manager: () => manager })).get('/api/terminals/t1/agents');
+    expect(res.body.agents).toHaveLength(63);
+    expect(new Set(res.body.agents.map((a: any) => a.id)).size).toBe(63);
+    expect(res.body.running).toBe(1);
+    expect(res.body.agents.filter((a: any) => a.state === 'working').map((a: any) => a.id)).toEqual([last.id]);
+    expect(res.body.agents.filter((a: any) => ['odd', 'none'].includes(a.id)).map((a: any) => a.state)).toEqual(['done', 'done']);
+  });
+
   it('stop answers the manager: stopped 200, not found 404, not running 409, unsupported 501; stop-all returns its lists', async () => {
     const verdicts: Record<string, string> = { A: 'stopped', B: 'not-found', C: 'not-running', D: 'unsupported' };
     const manager = {
@@ -209,6 +232,43 @@ describe('the subagent routes', () => {
     expect(all.body).toEqual({ stopped: ['A'], unsupported: ['D'], mainInterrupted: true });
     const none = app({ thread: () => ({ type: 'claude-code', externalId: null, workingDir: null }), manager: () => undefined });
     expect((await request(none).post('/api/terminals/t1/agents/A/stop')).status).toBe(409);
+  });
+
+  it('harness-neutral flags: the list carries the adapter support and per-agent can; no support means no subagents', async () => {
+    const thread = () => ({ type: 'any-harness', externalId: null, workingDir: null });
+    const relayed: string[] = [];
+    const support = { subagents: true, stop: true, message: 'via-parent' as const, relayMessage: (a: SubagentInfo, t: string) => (a.nativeId ? `to ${a.nativeId}: ${t}` : null) };
+    const manager = { subagentSupport: support, isAlive: () => true, listSubagents: () => [{ ...info('A', 'working'), nativeId: 'n-a' }, info('B', 'done')] } as unknown as IStructuredManager;
+    const a = app({ thread, manager: () => manager, send: (_id, text) => relayed.push(text) });
+    const list = await request(a).get('/api/terminals/t1/agents');
+    expect(list.body.support).toEqual({ subagents: true, stop: true, message: 'via-parent' });
+    expect(list.body.agents.map((x: any) => [x.id, x.can])).toEqual([['A', { stop: true, message: true }], ['B', { stop: false, message: false }]]);
+    // A message goes to the main agent, framed by the adapter; one it cannot name is refused.
+    const sent = await request(a).post('/api/terminals/t1/agents/A/message').send({ text: 'check the tests too' });
+    expect(sent.status).toBe(200);
+    expect(sent.body).toEqual({ delivered: 'via-parent' });
+    expect(relayed).toEqual(['to n-a: check the tests too']);
+    expect((await request(a).post('/api/terminals/t1/agents/B/message').send({ text: 'x' })).status).toBe(409);
+    expect((await request(a).post('/api/terminals/t1/agents/A/message').send({ text: ' ' })).status).toBe(400);
+    expect((await request(a).post('/api/terminals/t1/agents/Z/message').send({ text: 'x' })).status).toBe(404);
+    // A harness with no adapter: no subagents, nothing offered.
+    const none = await request(app({ thread, manager: () => ({ isAlive: () => true }) as unknown as IStructuredManager })).get('/api/terminals/t1/agents');
+    expect(none.body.support).toEqual({ subagents: false, stop: false, message: false });
+    expect(none.body.agents).toEqual([]);
+  });
+
+  it('the Claude Code and Codex adapters relay through their own tool, by the agent\'s native id', () => {
+    const agent = { ...info('toolu_1', 'done'), title: 'Count "files"', nativeId: 'abc123' };
+    const claude = new ClaudeStructuredSessionManager().subagentSupport;
+    expect(claude).toMatchObject({ subagents: true, stop: true, message: 'via-parent' });
+    const c = claude.relayMessage!(agent, 'also count dirs')!;
+    expect(c).toContain('SendMessage (to: "abc123")');
+    expect(c).toContain('subagent "Count  files"');
+    expect(c.endsWith('\n\nalso count dirs')).toBe(true);
+    expect(claude.relayMessage!({ ...agent, nativeId: undefined }, 'x')).toBeNull();
+    const codex = new CodexStructuredSessionManager().subagentSupport;
+    expect(codex).toMatchObject({ subagents: true, stop: true, message: 'via-parent' });
+    expect(codex.relayMessage!({ ...agent, nativeId: '/root/count_files' }, 'x')).toContain('followup_task (target: "/root/count_files")');
   });
 
   it('end to end on recorded Claude frames: the agent journal pages one subagent; its history falls back to the sidechain transcript', async () => {

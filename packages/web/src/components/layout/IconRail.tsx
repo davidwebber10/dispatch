@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ChartBar, ChatCircleDots, Eye, Gear } from '@phosphor-icons/react';
-import { PROJECTS_ICON, THREADS_ICON } from '../common/viewIcons';
-import { useProjectsView } from '../../stores/projectsView';
+import { Brain, ChartBar, ChatCircleDots, Eye, Gear } from '@phosphor-icons/react';
+import { THREADS_ICON, viewIcon } from '../common/viewIcons';
+import { PROJECTS_VIEWS, useShownProjectsView } from '../../stores/projectsView';
 import type { Icon } from '@phosphor-icons/react';
 import { BrandSwitcher } from './BrandSwitcher';
 import { useUI, type View } from '../../stores/ui';
@@ -13,6 +13,7 @@ import { usePluginViews, usePluginRegistry } from '../../plugins/registry';
 import { can, pluginViewAllowed, type Feature } from '../../lib/profile';
 import { pluginIcon } from '../../plugins/sdk';
 import { fontVar } from '../../lib/fontSize';
+import { useMemoryOn } from '../../stores/memory';
 
 function RailItem({ icon: I, label, active, onClick, title, badge = 0, dot = false }: {
   icon: Icon; label: string; active: boolean; onClick: () => void; title: string; badge?: number;
@@ -52,6 +53,7 @@ function RailItem({ icon: I, label, active, onClick, title, badge = 0, dot = fal
 const NAV: { view: View; label: string; icon: Icon; feature?: Feature }[] = [
   { view: 'workspace', label: 'Threads', icon: THREADS_ICON },
   { view: 'chat', label: 'Chat', icon: ChatCircleDots, feature: 'endless' },
+  { view: 'memory', label: 'Memory', icon: Brain, feature: 'memory' },
   { view: 'analytics', label: 'Analytics', icon: ChartBar, feature: 'analytics' },
 ];
 
@@ -62,11 +64,12 @@ const NAV: { view: View; label: string; icon: Icon; feature?: Feature }[] = [
  */
 export function IconRail() {
   const view = useUI((s) => s.view);
+  const memoryOn = useMemoryOn();
   const setView = useUI((s) => s.setView);
   // Plugin screens sit after the built-in ones (docs/superpowers/specs/2026-11-07-plugins-design.md).
   const pluginViews = usePluginViews();
   // The first item is named after the Projects ⇄ Threads switch (2026-11-07).
-  const projectsView = useProjectsView((s) => s.view);
+  const projectsView = useShownProjectsView();
   const badges = usePluginRegistry((s) => s.badges);
   // The open thread's account (2026-11-09): its usage ring is marked "This thread".
   const activeId = useTabs((s) => s.activeTabId);
@@ -94,7 +97,7 @@ export function IconRail() {
       padding: '10px 0 8px', gap: 4, background: 'var(--color-pane)', borderRight: '1px solid var(--color-border)',
     }}>
       <div style={{ marginBottom: 10 }}><BrandSwitcher /></div>
-      {NAV.filter((n) => !n.feature || can(n.feature)).map((n) => n.view === 'workspace' ? { ...n, label: projectsView === 'threads' ? 'Threads' : 'Projects', icon: projectsView === 'threads' ? THREADS_ICON : PROJECTS_ICON } : n).map((n) => (
+      {NAV.filter((n) => (!n.feature || can(n.feature)) && (n.view !== 'memory' || memoryOn)).map((n) => n.view === 'workspace' ? { ...n, label: PROJECTS_VIEWS.find(([k]) => k === projectsView)![1], icon: viewIcon(projectsView) } : n).map((n) => (
         <RailItem key={n.view} icon={n.icon} label={n.label} title={n.label}
           active={view === n.view} onClick={() => setView(n.view)} />
       ))}

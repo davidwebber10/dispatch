@@ -1,0 +1,31 @@
+{
+ "projects": [
+  {
+   "id": "9a282711-98a6-4288-a1f6-126be9990c80",
+   "name": "Reports",
+   "folder": "/fixture/home/work",
+   "live": 0,
+   "needsYou": 0,
+   "openItems": 0,
+   "lastReport": "[Fix login] notice: The build is done.",
+   "messages": 7
+  }
+ ],
+ "threads": [
+  {
+   "id": "1dbf76a9-0d20-4641-99c1-ccf732a33cbf",
+   "project": "9a282711-98a6-4288-a1f6-126be9990c80",
+   "label": "Fix login",
+   "harness": "claude-code",
+   "state": "idle",
+   "startedBy": "user",
+   "via": null,
+   "startedAt": "2026-12-09T13:58:52.592Z",
+   "lastActivityAt": "2026-12-09T13:58:57.130Z",
+   "question": null,
+   "structured": true,
+   "model": "claude-opus-fixture"
+  }
+ ],
+ "truncated": false
+}

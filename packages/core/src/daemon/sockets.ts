@@ -6,6 +6,8 @@ import { socketAllowedForProfile, socketRouteOf, type ProfileSource } from '../p
 import { upgradePathIsCanonical } from '../http/canonical-path.js';
 import type { AccessGate } from '../auth/access-gate.js';
 import type { DeviceStore } from '../auth/devices.js';
+import type { TailscaleModeService } from '../auth/tailscale-mode.js';
+import type { TailscalePath } from '../auth/access-gate.js';
 import { refuseKeyUpgrade } from '../auth/request-principal.js';
 import { looksLikeBrowser } from '../auth/route-policy.js';
 import { createClientWss } from '../ws/client-wss.js';
@@ -26,6 +28,10 @@ export interface DaemonSockets {
   events: WebSocketServer;
   terminal: WebSocketServer;
   structured: WebSocketServer;
+  /** Share a thread live: the owner's presence and drafts (share/service.ts ownerSocket). */
+  share: WebSocketServer;
+  /** 4.18.0: the audio of a pipeline voice session (PCM16 frames both ways). */
+  voice: WebSocketServer;
   all: WebSocketServer[];
 }
 
@@ -34,7 +40,9 @@ export function createDaemonSockets(): DaemonSockets {
   const events = createClientWss(wsMaxPayload(), { deflate: true }); // JSON text: permessage-deflate (ws/client-wss.ts)
   const terminal = createClientWss(wsTerminalMaxPayload()); // typed and pasted input comes through this one
   const structured = createClientWss(wsMaxPayload(), { deflate: true });
-  return { events, terminal, structured, all: [events, terminal, structured] };
+  const share = createClientWss(wsMaxPayload());
+  const voice = createClientWss(256 * 1024); // audio frames of about 40 ms: no deflate
+  return { events, terminal, structured, share, voice, all: [events, terminal, structured, share, voice] };
 }
 
 export interface UpgradeInputs {
@@ -49,12 +57,18 @@ export interface UpgradeInputs {
   threadFacts?: (id: string) => { type: string; config: Record<string, unknown> } | null;
   accessGate: AccessGate | undefined;
   devices: DeviceStore | undefined;
+  /** The owner's Tailscale switch: a narrower value closes each socket that only a Tailscale rule let in. */
+  tailscaleMode?: TailscaleModeService;
   sessionService: SessionService;
   statusService: StatusService;
   ptyManager: PtyLike;
   terminalMonitor: TerminalMonitor;
   /** The fallback manager of the structured socket. */
   claudeManager: IStructuredManager;
+  /** Share a thread live: the owner's presence socket. Absent: the socket opens and closes at once. */
+  share?: { ownerSocket(ws: import('ws').WebSocket, terminalId: string, allowInput?: boolean): void };
+  /** 4.18.0: hand a voice audio socket to the voice service (voice/service.ts attachAudio). */
+  voiceAudio?: (sessionId: string, ws: import('ws').WebSocket) => void;
 }
 
 /**
@@ -86,6 +100,15 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
   });
   devices?.onEndLegacy(() => { for (const s of legacySockets.keys()) s.destroy(); legacySockets.clear(); });
   devices?.onRevoke((id) => { for (const s of deviceSockets.get(id) ?? []) s.destroy(); deviceSockets.delete(id); });
+  // Sockets that a Tailscale rule let in with no credential. The HTTP side asks the switch at each request; an open
+  // socket asks nothing more, so a narrower switch closes the ones it no longer admits.
+  const tailscaleSockets = new Map<Duplex, TailscalePath>();
+  const admits = (mode: string, path: TailscalePath) => !(mode === 'off' || (mode === 'serve' && path === 'direct'));
+  i.tailscaleMode?.onChange((mode) => {
+    for (const [s, path] of tailscaleSockets) {
+      if (!admits(mode, path)) { tailscaleSockets.delete(s); s.destroy(); }
+    }
+  });
 
   const handleUpgrade = async (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     // Node removes its own error listener before 'upgrade' fires, and ws adds one only inside
@@ -141,6 +164,16 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
         }
       }
       if (deviceId) trackDeviceSocket(deviceId, socket);
+      if (d.via !== 'credential' && d.tailscalePath) {
+        // The switch can change while the decision waits for the Tailscale CLI; its onChange then ran before this
+        // socket was in the map (security review 2, finding 4). Ask the value again now.
+        if (i.tailscaleMode && !admits(i.tailscaleMode.get(), d.tailscalePath)) {
+          socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+          return;
+        }
+        tailscaleSockets.set(socket, d.tailscalePath);
+        socket.once('close', () => tailscaleSockets.delete(socket));
+      }
     }
     // No key opens a WebSocket (spec 6.4): the browser owns these sockets.
     if (refuseKeyUpgrade(request)) {
@@ -178,6 +211,17 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
           (tid) => sessionService.getPendingPermission(tid),
           i.statusService, // W3-C: the status header and the live status frame
         );
+      });
+    } else if (target.route.id === 'share') {
+      sockets.share.handleUpgrade(request, socket, head, (ws) => {
+        if (i.share && id) i.share.ownerSocket(ws, id, allowInput);
+        else ws.close(1011, 'sharing is not available');
+      });
+    } else if (target.route.id === 'voice-audio') {
+      sockets.voice.handleUpgrade(request, socket, head, (ws) => {
+        // The owner's microphone: a credential-free program may not send it (it may only watch a terminal).
+        if (!allowInput || !id || !i.voiceAudio) { ws.close(4403, 'not allowed'); return; }
+        i.voiceAudio(id, ws);
       });
     } else if (target.route.id === 'terminal' || target.route.id === 'terminal-legacy') {
       sockets.terminal.handleUpgrade(request, socket, head, (ws) => {

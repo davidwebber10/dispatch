@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch for iPhone: screens</title>
+<script src="icons.js"></script>
+<style>
+:root{
+  --bg:#09090B; --surface:#131315; --raised:#1A1A1D; --raised2:#222226;
+  --hair:rgba(255,255,255,.07); --hair2:rgba(255,255,255,.11);
+  --text:#EFEFF2; --body:#D6D6DB; --sec:#8E8E96; --dim:#5F5F67; --faint:#3C3C43;
+  --accent:#6FB4C0; --accent-ink:#06262B; --accent-soft:rgba(111,180,192,.13); --accent-line:rgba(111,180,192,.32);
+  --red:#F0616D; --amber:#E8B04B; --green:#3ECF6A;
+  --sans:-apple-system,"SF Pro Text","SF Pro Display",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#000;color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased}
+body{display:flex;flex-wrap:wrap;gap:40px;padding:40px;justify-content:center}
+body.one{padding:0;gap:0;display:block}
+figure{display:flex;flex-direction:column;gap:14px;align-items:center}
+figcaption{font:500 13px var(--mono);color:var(--sec);letter-spacing:.04em;text-transform:uppercase}
+body.one figcaption{display:none}
+body.one figure{display:block;width:402px}
+.phone{width:402px;height:874px;background:var(--bg);position:relative;overflow:hidden;border-radius:56px;display:flex;flex-direction:column}
+body.one .phone{border-radius:0}
+svg{display:block}
+.i{display:inline-flex;font-size:22px;line-height:0}
+
+/* status bar */
+.sb{height:58px;flex:none;display:flex;align-items:flex-end;justify-content:space-between;padding:0 34px 8px 42px;font:600 17px var(--sans);letter-spacing:-.01em;position:relative;z-index:5}
+.sb .island{position:absolute;left:50%;top:13px;transform:translateX(-50%);width:124px;height:36px;border-radius:20px;background:#000}
+.sb .r{display:flex;gap:6px;align-items:center}
+.bars{display:flex;gap:2.5px;align-items:flex-end;height:12px}.bars b{width:3.2px;background:#fff;border-radius:1px}
+.bars b:nth-child(1){height:4px}.bars b:nth-child(2){height:6.5px}.bars b:nth-child(3){height:9px}.bars b:nth-child(4){height:12px}
+.batt{width:27px;height:13px;border-radius:4.5px;border:1.2px solid rgba(255,255,255,.45);padding:1.5px;position:relative}
+.batt::after{content:"";position:absolute;right:-3.6px;top:3.6px;width:1.8px;height:4.5px;background:rgba(255,255,255,.45);border-radius:0 1px 1px 0}
+.batt i{display:block;height:100%;width:78%;background:#fff;border-radius:2.4px}
+.home{position:absolute;left:50%;bottom:8px;width:140px;height:5px;border-radius:3px;background:rgba(255,255,255,.34);transform:translateX(-50%);z-index:30}
+
+/* top bar */
+.top{flex:none;height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 20px;position:relative;z-index:4}
+.conn{display:flex;align-items:center;gap:9px;font:500 15px var(--sans);color:var(--body);letter-spacing:-.01em}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(62,207,106,.14)}
+.dot.amber{background:var(--amber);box-shadow:0 0 0 4px rgba(232,176,75,.14)}
+.conn small{font:400 13px var(--sans);color:var(--dim)}
+.tb{display:flex;gap:10px}
+.gbtn{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.055);box-shadow:inset 0 0 0 1px var(--hair);display:grid;place-items:center;color:var(--body);position:relative}
+.gbtn .i{font-size:21px}
+.badge{position:absolute;top:-3px;right:-3px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font:700 11.5px var(--sans);display:grid;place-items:center;box-shadow:0 0 0 2.5px var(--bg)}
+.badge.q{background:var(--raised2);color:var(--body);box-shadow:0 0 0 2.5px var(--bg), inset 0 0 0 1px var(--hair2)}
+
+/* transcript */
+.tfade{position:absolute;left:0;right:0;top:110px;height:54px;background:linear-gradient(to bottom,var(--bg),rgba(9,9,11,0));z-index:3;pointer-events:none}
+.tx{flex:1;overflow:hidden;padding:6px 20px 0;display:flex;flex-direction:column;gap:20px;position:relative}
+.tx.end{justify-content:flex-end;padding-bottom:132px}
+.day{align-self:center;font:500 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim)}
+.me{align-self:flex-end;max-width:82%;background:var(--raised);box-shadow:inset 0 0 0 1px var(--hair);padding:11px 16px;border-radius:22px 22px 7px 22px;font-size:17px;line-height:1.38;color:var(--text);letter-spacing:-.012em}
+.ai{font-size:17px;line-height:1.5;color:var(--body);letter-spacing:-.012em;display:flex;flex-direction:column;gap:11px}
+.ai b{color:var(--text);font-weight:600}
+.ai ol{padding-left:0;list-style:none;display:flex;flex-direction:column;gap:7px;counter-reset:n}
+.ai ol li{counter-increment:n;display:grid;grid-template-columns:24px 1fr}
+.ai ol li::before{content:counter(n);font:500 13px var(--mono);color:var(--accent);padding-top:3.5px}
+.ai code{font:400 14.5px var(--mono);background:var(--raised);padding:2px 6px;border-radius:6px;color:var(--text)}
+.tool{display:flex;align-items:center;gap:9px;font:400 13.5px var(--mono);color:var(--sec);letter-spacing:-.01em}
+.tool .i{font-size:15px;color:var(--dim)}
+.tool .c{margin-left:auto;font-size:13px;color:var(--faint)}
+.card{background:var(--surface);box-shadow:inset 0 0 0 1px var(--hair);border-radius:18px;padding:14px 16px;display:grid;grid-template-columns:38px 1fr auto;gap:13px;align-items:center}
+.glyph{width:38px;height:38px;border-radius:11px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center}
+.glyph .i{font-size:20px}
+.card h4{font:600 15.5px var(--sans);letter-spacing:-.015em;color:var(--text)}
+.card p{font:400 13.5px var(--sans);color:var(--sec);margin-top:2px;display:flex;align-items:center;gap:7px}
+.pulse{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.card .i.go{color:var(--faint);font-size:16px}
+.pre{background:var(--surface);box-shadow:inset 0 0 0 1px var(--hair);border-radius:14px;overflow:hidden}
+.pre header{display:flex;justify-content:space-between;align-items:center;padding:9px 12px 9px 14px;font:500 11.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--hair)}
+.pre header span{display:flex;gap:6px;align-items:center;color:var(--sec);text-transform:none;letter-spacing:0;font:500 13px var(--sans)}
+.pre header .i{font-size:15px}
+.pre pre{font:400 14px/1.55 var(--mono);padding:12px 14px;color:var(--text);white-space:pre-wrap}
+.pre pre em{font-style:normal;color:var(--accent)}
+.caret{display:inline-block;width:9px;height:19px;border-radius:2px;background:var(--accent);vertical-align:-3px;margin-left:2px}
+.think{display:flex;align-items:center;gap:9px;font:500 13.5px var(--sans);color:var(--sec)}
+.think span{width:16px;height:16px;border-radius:50%;border:2px solid var(--accent-line);border-top-color:var(--accent)}
+
+
+/* tool calls: the Pretty look (G) kept for the phone. Fold row, rail rows, shelf. */
+.fold{display:grid;grid-template-columns:20px 1fr 12px;gap:11px;align-items:start;margin:-4px -20px;padding:7px 20px}
+.fold .fi{font-size:19px;color:var(--dim);padding-top:1px}
+.fold .fc{font-size:12px;color:var(--dim);padding-top:5px}
+.fold .fc.open{transform:rotate(90deg);transform-origin:50% 62%}
+.spin{width:17px;height:17px;border-radius:50%;border:2px solid var(--accent-line);border-top-color:var(--accent);margin-top:2.5px}
+.fold>div{position:relative;min-width:0}
+.mq{overflow:hidden;white-space:nowrap;font:400 15.5px/22px var(--sans);height:22px;color:var(--sec);letter-spacing:-.01em}
+.mq.live{font-weight:500;color:var(--text)}
+.mq.fr{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
+.mq.fb{-webkit-mask-image:linear-gradient(to right,transparent,#000 26px,#000 calc(100% - 26px),transparent)}
+.mq span{display:inline-block;vertical-align:top}
+.fmeta{display:flex;align-items:center;gap:10px;margin-top:5px;font:400 12px var(--mono);color:var(--dim);letter-spacing:-.01em}
+.fmeta .add{color:#9FD8AE}
+.fmeta .kinds{display:flex;gap:6px}.fmeta .kinds .i{font-size:13px}
+.fmeta .warn{color:var(--amber);background:rgba(232,176,75,.13);padding:1px 8px;border-radius:9px;font-weight:500}
+.touch{position:absolute;left:118px;top:-15px;width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.34),0 0 0 9px rgba(255,255,255,.045);z-index:9}
+.trail{position:absolute;left:172px;top:10px;width:112px;height:3px;border-radius:2px;background:linear-gradient(to left,rgba(255,255,255,.3),rgba(255,255,255,0));z-index:9}
+.strip{position:relative;margin:-12px -20px 0;padding:2px 0}
+.strip::before{content:"";position:absolute;left:29.25px;top:22px;bottom:22px;width:1.5px;border-radius:1px;background:rgba(104,104,111,.6)}
+.trow{display:flex;align-items:center;gap:10px;height:38px;padding:0 20px}
+.trow .ri{width:20px;height:24px;flex:none;display:grid;place-items:center;background:var(--bg);position:relative;z-index:1;color:var(--sec);font-size:16px}
+.trow .tt{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14.5px var(--sans);color:var(--body);letter-spacing:-.01em}
+.trow .tt small{font:400 14.5px var(--sans);color:var(--dim)}
+.trow .ts{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 12.5px var(--mono);color:var(--dim)}
+.trow .ch{flex:none;display:flex;gap:8px;font:500 12px var(--mono);color:var(--dim)}
+.ch .add{color:#9FD8AE}.ch .del{color:var(--red)}.ch .warn{color:var(--amber)}
+.trow.on{background:rgba(255,255,255,.035)}.trow.on .tt{color:var(--text)}
+.shelf{margin:2px 20px 8px 49px;border-radius:12px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--hair2);overflow:hidden;position:relative;z-index:1}
+.shelf .tabs{display:flex;align-items:center;gap:2px;padding:6px 8px 0;background:var(--surface)}
+.shelf .tabs span{padding:6px 13px;font:400 13px var(--sans);color:var(--sec);border-radius:8px 8px 0 0}
+.shelf .tabs span.on{background:var(--raised);color:var(--text);font-weight:600}
+.shelf .tabs a{margin-left:auto;display:flex;align-items:center;gap:5px;color:var(--accent);font:500 13px var(--sans);padding:4px 6px}
+.shelf .tabs a .i{font-size:14px}
+.shelf pre{font:400 12.5px/1.6 var(--mono);padding:11px 13px;color:var(--body);white-space:pre-wrap;word-break:break-word}
+.shelf pre .k{color:#C678DD}.shelf pre .g{color:#98C379}.shelf pre .y{color:var(--amber)}.shelf pre .m{color:var(--dim)}.shelf pre .x{color:var(--red)}
+.shelf .dl{display:block;font:400 12.5px/1.6 var(--mono);padding:0 13px;white-space:pre;overflow:hidden;color:var(--sec)}
+.shelf .dl.a{background:rgba(62,207,106,.1);color:#BDE6C8}.shelf .dl.d{background:rgba(240,97,109,.1);color:#F0AEB3}
+.shelf .dh{font:400 12px var(--mono);color:var(--dim);padding:9px 13px 7px}
+
+/* composer */
+.fade{position:absolute;left:0;right:0;bottom:0;height:170px;background:linear-gradient(to bottom,rgba(9,9,11,0),var(--bg) 46%);z-index:6;pointer-events:none}
+.comp{position:absolute;left:12px;right:12px;bottom:30px;z-index:10;background:rgba(30,30,34,.82);backdrop-filter:blur(30px) saturate(1.6);border-radius:28px;box-shadow:inset 0 0 0 1px var(--hair2),inset 0 1px 0 rgba(255,255,255,.07),0 18px 40px rgba(0,0,0,.55);padding:14px 10px 10px 18px}
+.comp .ph{font-size:17px;color:var(--dim);letter-spacing:-.012em;padding:1px 0 14px;line-height:1.35}
+.comp .ph.t{color:var(--text)}
+.comp .row{display:flex;align-items:center;gap:8px}
+.cbtn{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--body);background:rgba(255,255,255,.07)}
+.cbtn .i{font-size:19px}
+.cbtn.plus{margin-left:-8px}
+.pill{height:36px;display:flex;align-items:center;gap:7px;padding:0 13px;border-radius:18px;font:500 14px var(--sans);color:var(--sec);letter-spacing:-.01em}
+.pill .i{font-size:12px;color:var(--dim)}
+.pill b{color:var(--body);font-weight:500}
+.sp{flex:1}
+.send{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink)}
+.send .i{font-size:19px}
+.send.off{background:rgba(255,255,255,.07);color:var(--dim)}
+.send.stop{background:var(--text);color:#000}.send.stop .i{font-size:15px}
+.voice{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--accent);background:var(--accent-soft)}
+.voice .i{font-size:20px}
+.atts{display:flex;gap:9px;padding:0 0 12px}
+.att{height:58px;border-radius:13px;position:relative;box-shadow:inset 0 0 0 1px var(--hair2)}
+.att.img{width:58px;background:linear-gradient(135deg,#2c4a52,#162329 55%,#3b2f46)}
+.att.file{padding:0 14px 0 11px;display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.05);font:500 14px var(--sans);color:var(--body)}
+.att.file small{display:block;font:400 12px var(--mono);color:var(--dim);margin-top:2px}
+.att.file .i{color:var(--accent);font-size:22px}
+.att u{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;background:#3a3a40;display:grid;place-items:center;color:#fff;text-decoration:none;box-shadow:0 0 0 2px #1e1e22}
+.att u .i,.att.file u .i{font-size:10px;color:#fff}
+.menu{position:absolute;left:14px;bottom:186px;width:236px;z-index:12;background:rgba(38,38,43,.9);backdrop-filter:blur(34px) saturate(1.7);border-radius:20px;box-shadow:inset 0 0 0 1px var(--hair2),0 22px 60px rgba(0,0,0,.6);padding:6px}
+.menu div{display:flex;align-items:center;justify-content:space-between;padding:13px 14px;font-size:17px;letter-spacing:-.012em}
+.menu div+div{border-top:1px solid var(--hair)}
+.menu .i{font-size:21px;color:var(--sec)}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.42);z-index:8}
+
+/* sheets */
+.sheet{position:absolute;left:0;right:0;bottom:0;z-index:20;background:#151517;border-radius:34px 34px 0 0;box-shadow:inset 0 1px 0 var(--hair2),0 -20px 60px rgba(0,0,0,.6);padding:10px 20px 40px}
+.grab{width:38px;height:5px;border-radius:3px;background:rgba(255,255,255,.2);margin:0 auto 18px}
+.sheet h2{font:700 24px var(--sans);letter-spacing:-.03em;margin-bottom:18px}
+.lab{font:500 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:20px 4px 9px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:rgba(255,255,255,.055);border-radius:13px;padding:3px}
+.seg span{height:36px;display:grid;place-items:center;border-radius:10px;font:500 15px var(--sans);color:var(--sec)}
+.seg span.on{background:#2C2C31;color:var(--text);box-shadow:inset 0 0 0 1px var(--hair2),0 2px 6px rgba(0,0,0,.3)}
+.list{background:rgba(255,255,255,.04);border-radius:16px;box-shadow:inset 0 0 0 1px var(--hair)}
+.li{display:flex;align-items:center;gap:12px;padding:14px 16px;min-height:54px}
+.li+.li{box-shadow:0 -1px 0 var(--hair)}
+.li .n{font:500 16.5px var(--sans);letter-spacing:-.015em}
+.li .n small{display:block;font:400 13px var(--sans);color:var(--sec);margin-top:2px;letter-spacing:0}
+.li .u{margin-left:auto;font:500 13px var(--mono);color:var(--sec);letter-spacing:-.02em;white-space:nowrap}
+.li .u i{font-style:normal;color:var(--faint);padding:0 3px}
+.li .u.hot{color:var(--red)}.li .u.warm{color:var(--amber)}
+.li .ck{width:22px;color:var(--accent);display:flex;justify-content:flex-end}.li .ck .i{font-size:18px}
+.sw{margin-left:auto;width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative}
+.sw::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.3)}
+
+/* inbox */
+.big{padding:10px 20px 4px;display:flex;justify-content:space-between;align-items:flex-end}
+.big h1{font:700 34px var(--sans);letter-spacing:-.035em}
+.chips{display:flex;gap:8px;padding:14px 20px 6px}
+.chip{height:34px;padding:0 15px;border-radius:17px;display:flex;align-items:center;gap:7px;font:500 14.5px var(--sans);color:var(--sec);box-shadow:inset 0 0 0 1px var(--hair2)}
+.chip.on{background:var(--text);color:#000;box-shadow:none}
+.chip b{font:600 12.5px var(--mono)}
+.rows{padding:8px 20px;display:flex;flex-direction:column}
+.r{display:grid;grid-template-columns:44px 1fr auto;gap:14px;padding:15px 0;align-items:center}
+.r+.r{box-shadow:0 -1px 0 var(--hair)}
+.k{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;background:rgba(255,255,255,.055);color:var(--body)}
+.k .i{font-size:22px}
+.k.t{background:var(--accent-soft);color:var(--accent)}
+.r h4{font:600 16.5px var(--sans);letter-spacing:-.018em;color:var(--text)}
+.r.read h4{font-weight:500;color:var(--body)}
+.r p{font:400 14.5px var(--sans);color:var(--sec);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:236px}
+.r .m{font:400 12px var(--mono);color:var(--dim);margin-top:5px;letter-spacing:-.01em}
+.r .x{display:flex;flex-direction:column;align-items:flex-end;gap:9px;font:400 12.5px var(--sans);color:var(--dim)}
+.un{width:9px;height:9px;border-radius:50%;background:var(--accent)}
+.fab{position:absolute;left:20px;right:20px;bottom:34px;height:54px;border-radius:27px;background:rgba(30,30,34,.86);backdrop-filter:blur(30px);box-shadow:inset 0 0 0 1px var(--hair2),0 18px 40px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;gap:10px;font:600 16.5px var(--sans);letter-spacing:-.015em;z-index:10}
+.fab .i{color:var(--accent);font-size:20px}
+.back{display:flex;align-items:center;gap:4px;font:400 17px var(--sans);color:var(--accent);letter-spacing:-.012em}
+.back .i{font-size:20px}
+.det{padding:12px 20px;display:flex;flex-direction:column;gap:16px}
+.det h1{font:700 27px/1.15 var(--sans);letter-spacing:-.032em}
+.det .from{display:flex;align-items:center;gap:8px;font:400 13px var(--mono);color:var(--sec)}
+.det .note{font-size:16.5px;line-height:1.45;color:var(--body);letter-spacing:-.012em}
+.cmd{background:var(--surface);box-shadow:inset 0 0 0 1px var(--hair);border-radius:16px;padding:14px 12px 14px 16px;display:flex;align-items:center;gap:12px}
+.cmd code{font:400 14.5px/1.5 var(--mono);color:var(--text);flex:1;overflow-wrap:anywhere}
+.cmd code em{font-style:normal;color:var(--accent)}
+.copy{height:36px;padding:0 13px;border-radius:18px;background:rgba(255,255,255,.07);display:flex;align-items:center;gap:7px;font:500 14px var(--sans);color:var(--body);flex:none}
+.copy .i{font-size:16px}
+.copy.done{background:var(--accent-soft);color:var(--accent)}
+.cwd{font:400 12.5px var(--mono);color:var(--dim);padding:0 4px}
+
+/* voice */
+.vc{flex:1;display:flex;flex-direction:column;align-items:center;position:relative;background:radial-gradient(120% 60% at 50% 38%,rgba(111,180,192,.16),rgba(9,9,11,0) 70%)}
+.vc .close{align-self:flex-start;margin:4px 0 0 16px}
+.orbw{margin-top:86px;width:236px;height:236px;position:relative;display:grid;place-items:center}
+.ring{position:absolute;border-radius:50%;border:1px solid rgba(111,180,192,.22)}
+.ring.a{inset:0}.ring.b{inset:-34px;border-color:rgba(111,180,192,.11)}.ring.c{inset:-70px;border-color:rgba(111,180,192,.055)}
+.orb{width:176px;height:176px;border-radius:50%;background:radial-gradient(circle at 34% 28%,#d3f1f5 0%,#86c9d3 22%,#4f97a4 52%,#1d4a53 100%);box-shadow:0 0 90px rgba(111,180,192,.5),inset 0 -18px 40px rgba(0,0,0,.28)}
+.vst{margin-top:92px;font:600 28px var(--sans);letter-spacing:-.03em}
+.vsub{margin-top:10px;font:400 16px/1.45 var(--sans);color:var(--sec);text-align:center;max-width:290px;letter-spacing:-.01em}
+.vmeta{margin-top:18px;font:500 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.vctl{position:absolute;bottom:58px;display:flex;gap:26px;align-items:center}
+.vb{width:66px;height:66px;border-radius:50%;background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px var(--hair2);display:grid;place-items:center;color:var(--text)}
+.vb .i{font-size:27px}
+.vb.end{width:78px;height:78px;background:var(--red);color:#fff;box-shadow:0 12px 34px rgba(240,97,109,.35)}.vb.end .i{font-size:32px}
+
+/* threads sheet */
+.th{display:grid;grid-template-columns:38px 1fr auto;gap:13px;align-items:center;padding:13px 16px}
+.th+.th{box-shadow:0 -1px 0 var(--hair)}
+.th h4{font:600 16px var(--sans);letter-spacing:-.016em}
+.th p{font:400 13.5px/1.35 var(--sans);color:var(--sec);margin-top:2px}
+.th p.q{color:var(--amber)}
+.glyph.a{background:rgba(232,176,75,.13);color:var(--amber)}
+.glyph.d{background:rgba(255,255,255,.055);color:var(--sec)}
+.th .bell{color:var(--faint)}.th .bell.on{color:var(--accent)}.th .bell .i{font-size:20px}
+
+/* pairing */
+.pair{flex:1;display:flex;flex-direction:column;align-items:center;padding:34px 30px 0;text-align:center}
+.mark{width:64px;height:64px;border-radius:19px;background:linear-gradient(145deg,#8fd0db,#4a8e9a);display:grid;place-items:center;color:#06262B;box-shadow:0 14px 34px rgba(111,180,192,.3)}
+.mark .i{font-size:34px}
+.pair h1{font:700 30px/1.12 var(--sans);letter-spacing:-.035em;margin-top:26px}
+.pair>p{font:400 16.5px/1.45 var(--sans);color:var(--sec);margin-top:10px;max-width:300px;letter-spacing:-.01em}
+.scan{margin-top:34px;width:268px;height:268px;border-radius:34px;background:radial-gradient(circle at 50% 40%,#1c1c20,#0d0d10);position:relative;box-shadow:inset 0 0 0 1px var(--hair)}
+.scan s{position:absolute;width:44px;height:44px;border:3.5px solid var(--accent);text-decoration:none}
+.scan s:nth-child(1){left:22px;top:22px;border-right:0;border-bottom:0;border-radius:16px 0 0 0}
+.scan s:nth-child(2){right:22px;top:22px;border-left:0;border-bottom:0;border-radius:0 16px 0 0}
+.scan s:nth-child(3){left:22px;bottom:22px;border-right:0;border-top:0;border-radius:0 0 0 16px}
+.scan s:nth-child(4){right:22px;bottom:22px;border-left:0;border-top:0;border-radius:0 0 16px 0}
+.scan .i{position:absolute;inset:0;display:grid;place-items:center;font-size:92px;color:rgba(255,255,255,.07)}
+.hint{margin-top:22px;font:500 12px var(--mono);letter-spacing:.05em;color:var(--sec)}
+.hint b{color:var(--text);font-weight:500}
+.alt{position:absolute;bottom:52px;left:0;right:0;text-align:center;font:500 16.5px var(--sans);color:var(--accent);letter-spacing:-.012em}
+
+/* connection sheet */
+.stat{display:flex;align-items:center;gap:14px;padding:2px 2px 4px}
+.stat .big2{width:52px;height:52px;border-radius:16px;background:rgba(62,207,106,.12);color:var(--green);display:grid;place-items:center}
+.stat .big2 .i{font-size:27px}
+.stat h3{font:700 21px var(--sans);letter-spacing:-.03em}
+.stat p{font:400 14.5px var(--sans);color:var(--sec);margin-top:2px}
+.kv{display:flex;justify-content:space-between;padding:14px 16px;font-size:16px;letter-spacing:-.012em}
+.kv+.kv{box-shadow:0 -1px 0 var(--hair)}
+.kv span:last-child{color:var(--sec);font:400 14px var(--mono)}
+
+/* lock screen */
+.lock{flex:1;background:radial-gradient(130% 70% at 20% 0%,#27444b 0%,#111a1f 45%,#07080a 100%);display:flex;flex-direction:column;align-items:center}
+.lock .date{margin-top:38px;font:600 20px var(--sans);color:rgba(255,255,255,.78);letter-spacing:-.01em}
+.lock .time{font:600 96px/1 var(--sans);letter-spacing:-.05em;color:rgba(255,255,255,.92);margin-top:2px}
+.ns{position:absolute;left:10px;right:10px;bottom:118px;display:flex;flex-direction:column;gap:8px}
+.nt{background:rgba(52,56,60,.62);backdrop-filter:blur(30px) saturate(1.5);border-radius:24px;padding:13px 16px 14px 13px;display:grid;grid-template-columns:40px 1fr;gap:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.nt .ic{width:40px;height:40px;border-radius:10px;background:linear-gradient(145deg,#8fd0db,#4a8e9a);display:grid;place-items:center;color:#06262B}
+.nt .ic .i{font-size:22px}
+.nt h5{display:flex;justify-content:space-between;font:600 15.5px var(--sans);letter-spacing:-.015em}
+.nt h5 span{font:400 13.5px var(--sans);color:rgba(255,255,255,.5)}
+.nt p{font:400 15.5px/1.3 var(--sans);color:rgba(255,255,255,.86);margin-top:1px;letter-spacing:-.012em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lq{position:absolute;bottom:44px;left:46px;right:46px;display:flex;justify-content:space-between}
+.lq span{width:50px;height:50px;border-radius:50%;background:rgba(60,64,68,.6);display:grid;place-items:center;color:#fff}
+.lq .i{font-size:23px}
+</style>
+</head>
+<body>
+
+<!-- 1 Chat -->
+<figure><div class="phone" data-s="1">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end">
+    <div class="ai"><p>Yes. The usage figure now shows beside each account, and it turns red at 95%.</p></div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+    <div class="day">Today</div>
+    <div class="me">Can the account menu ship today? What is left?</div>
+    <div class="ai">
+      <p>The menu is done. <b>Two things are left:</b></p>
+      <ol><li>A test of Grok usage with a second account.</li><li>The release note for 4.22.0.</li></ol>
+      <p>I started a thread to write the note.</p>
+    </div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 21s · 5 steps · 4 read</div><div class="fmeta"><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="ChartBar"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+    <div class="card"><div class="glyph"><span class="i" data-i="TreeStructure"></span></div><div><h4>Release note 4.22.0</h4><p><span class="pulse"></span>Running · 2 min</p></div><span class="i go" data-i="CaretRight"></span></div>
+    <div class="me">Notify me when it is done.</div>
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>1 · Chat</figcaption></figure>
+
+<!-- 2 Streaming -->
+<figure><div class="phone" data-s="2">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end">
+    <div class="card"><div class="glyph"><span class="i" data-i="TreeStructure"></span></div><div><h4>Release note 4.22.0</h4><p><span class="pulse"></span>Running · 2 min</p></div><span class="i go" data-i="CaretRight"></span></div>
+    <div class="me">Notify me when it is done.</div>
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+    <div class="me">How do I pair a second phone?</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 6s · 1 step · 1 read</div><div class="fmeta"><span class="kinds"><span class="i" data-i="FileText"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+    <div class="ai">
+      <p>Make a pairing code on the Mac. The code works one time and lasts 5 minutes.</p>
+      <div class="pre"><header>bash<span><span class="i" data-i="Copy"></span>Copy</span></header><pre><em>./bin/dispatch</em> access --link mini.tail1a2b.ts.net</pre></div>
+      <p>Then open the app on the new phone and scan the code. The phone shows in <b>Settings › Devices</b>, and you can<span class="caret"></span></p>
+    </div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send stop"><span class="i" data-i="f:Stop"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>2 · A reply arrives</figcaption></figure>
+
+<!-- 3 Attach -->
+<figure><div class="phone" data-s="3">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tx end" style="padding-bottom:236px">
+    <div class="me">Notify me when it is done.</div>
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+  </div>
+  <div class="scrim"></div>
+  <div class="menu" style="bottom:214px">
+    <div>Photos<span class="i" data-i="Image"></span></div>
+    <div>Camera<span class="i" data-i="Camera"></span></div>
+    <div>Files<span class="i" data-i="Folder"></span></div>
+  </div>
+  <div class="comp">
+    <div class="atts"><div class="att img"><u><span class="i" data-i="X"></span></u></div><div class="att file"><span class="i" data-i="FileText"></span><div>q4-plan.pdf<small>1.2 MB</small></div><u><span class="i" data-i="X"></span></u></div></div>
+    <div class="ph t">Compare this screen with the plan</div>
+    <div class="row"><div class="cbtn plus" style="background:var(--text);color:#000"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send"><span class="i" data-i="ArrowUp"></span></div></div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>3 · Attach</figcaption></figure>
+
+<!-- 4 Model and account -->
+<figure><div class="phone" data-s="4">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top"><div class="conn"><span class="dot"></span>Mac mini</div></div>
+  <div class="tx"></div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="seg"><span class="on">Claude</span><span>Codex</span></div>
+    <div class="lab">Model</div>
+    <div class="list">
+      <div class="li"><div class="n">Fable 5.2</div><div class="ck" style="margin-left:auto"><span class="i" data-i="Check"></span></div></div>
+      <div class="li"><div class="n">Opus 5.5</div></div>
+      <div class="li"><div class="n">Sonnet 5.5</div></div>
+    </div>
+    <div class="lab">Account</div>
+    <div class="list">
+      <div class="li"><div class="n">Ultra 1</div><div class="u">5h 41%<i>·</i>wk 59%</div><div class="ck"></div></div>
+      <div class="li"><div class="n">Team</div><div class="u">5h 8%<i>·</i>wk 22%</div><div class="ck"><span class="i" data-i="Check"></span></div></div>
+      <div class="li"><div class="n">Ultra 2</div><div class="u hot">5h 96%<i>·</i>wk 71%</div><div class="ck"></div></div>
+    </div>
+    <div class="lab">Effort</div>
+    <div class="seg"><span>Low</span><span>Medium</span><span class="on">High</span></div>
+    <div class="list" style="margin-top:14px"><div class="li"><span class="i" data-i="f:Lightning" style="color:var(--accent);font-size:19px"></span><div class="n">Fast mode</div><div class="sw"></div></div></div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>4 · Model and account</figcaption></figure>
+
+<!-- 5 Inbox -->
+<figure><div class="phone" data-s="5">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top"><div class="back"><span class="i" data-i="CaretLeft"></span>Chat</div><div class="tb"><div class="gbtn"><span class="i" data-i="MagnifyingGlass"></span></div></div></div>
+  <div class="big"><h1>Inbox</h1></div>
+  <div class="chips"><div class="chip on">All</div><div class="chip">Unread <b>3</b></div></div>
+  <div class="rows">
+    <div class="r"><div class="k t"><span class="i" data-i="Terminal"></span></div><div><h4>Install the app on your iPhone</h4><p>Two commands, in order</p><div class="m">Dispatch · iOS build</div></div><div class="x">9:38<span class="un"></span></div></div>
+    <div class="r"><div class="k t"><span class="i" data-i="Image"></span></div><div><h4>Screens of the account menu</h4><p>4 images, phone and desktop</p><div class="m">Dispatch · Menu usage</div></div><div class="x">9:12<span class="un"></span></div></div>
+    <div class="r"><div class="k t"><span class="i" data-i="Key"></span></div><div><h4>APNs key ID</h4><p>A secret. Open it to see it</p><div class="m">Dispatch · Notifications</div></div><div class="x">8:50<span class="un"></span></div></div>
+    <div class="r read"><div class="k"><span class="i" data-i="Link"></span></div><div><h4>Release 4.21.0</h4><p>github.com › releases › v4.21.0</p><div class="m">Dispatch · Release</div></div><div class="x">Mon</div></div>
+    <div class="r read"><div class="k"><span class="i" data-i="GitDiff"></span></div><div><h4>Fix for the stuck status</h4><p>3 files changed</p><div class="m">Dispatch · Diagnose</div></div><div class="x">Sun</div></div>
+    <div class="r read"><div class="k"><span class="i" data-i="Table"></span></div><div><h4>Usage by account, November</h4><p>42 rows</p><div class="m">Analytics · Deep dive</div></div><div class="x">Sat</div></div>
+  </div>
+  <div class="fade" style="height:130px"></div>
+  <div class="fab"><span class="i" data-i="Lock"></span>Send a secret</div>
+  <div class="home"></div>
+</div><figcaption>5 · Inbox</figcaption></figure>
+
+<!-- 6 Inbox item -->
+<figure><div class="phone" data-s="6">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top"><div class="back"><span class="i" data-i="CaretLeft"></span>Inbox</div><div class="tb"><div class="gbtn"><span class="i" data-i="DotsThree"></span></div></div></div>
+  <div class="det">
+    <div class="from"><span class="i" data-i="Terminal" style="font-size:15px;color:var(--accent)"></span>Dispatch · iOS build · 9:38</div>
+    <h1>Install the app on your iPhone</h1>
+    <p class="note">Connect the iPhone to the Mac. Run the two commands in order.</p>
+    <div class="cwd">~/Sites/dispatch/apps/ios</div>
+    <div class="cmd"><code><em>./scripts/setup.sh</em></code><div class="copy done"><span class="i" data-i="Check"></span>Copied</div></div>
+    <div class="cmd"><code><em>./scripts/install.sh</em></code><div class="copy"><span class="i" data-i="Copy"></span>Copy</div></div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>6 · An Inbox item</figcaption></figure>
+
+<!-- 7 Voice -->
+<figure><div class="phone" data-s="7">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="vc">
+    <div class="gbtn close"><span class="i" data-i="CaretDown"></span></div>
+    <div class="orbw"><div class="ring c"></div><div class="ring b"></div><div class="ring a"></div><div class="orb"></div></div>
+    <div class="vst">Listening</div>
+    <div class="vsub">“Start a thread that writes the release note, and tell me when it is done.”</div>
+    <div class="vmeta">Chat · 0:42</div>
+    <div class="vctl"><div class="vb"><span class="i" data-i="MicrophoneSlash"></span></div><div class="vb end"><span class="i" data-i="f:PhoneDisconnect"></span></div><div class="vb"><span class="i" data-i="SpeakerHigh"></span></div></div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>7 · Voice</figcaption></figure>
+
+<!-- 8 Threads -->
+<figure><div class="phone" data-s="8">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top"><div class="conn"><span class="dot"></span>Mac mini</div></div>
+  <div class="tx"></div>
+  <div class="scrim"></div>
+  <div class="sheet" style="padding-bottom:46px">
+    <div class="grab"></div>
+    <h2>Threads</h2>
+    <div class="lab" style="margin-top:0;color:var(--amber)">Needs you</div>
+    <div class="list"><div class="th"><div class="glyph a"><span class="i" data-i="Question"></span></div><div><h4>Grok account test</h4><p class="q">Which Grok account do I sign in?</p></div><div class="bell on"><span class="i" data-i="f:Bell"></span></div></div></div>
+    <div class="lab">Running</div>
+    <div class="list">
+      <div class="th"><div class="glyph"><span class="i" data-i="TreeStructure"></span></div><div><h4>Release note 4.22.0</h4><p>Fable 5.2 · 2 min</p></div><div class="bell on"><span class="i" data-i="f:Bell"></span></div></div>
+      <div class="th"><div class="glyph"><span class="i" data-i="TreeStructure"></span></div><div><h4>APNs sender</h4><p>Opus 5.5 · 14 min</p></div><div class="bell"><span class="i" data-i="Bell"></span></div></div>
+    </div>
+    <div class="lab">Finished</div>
+    <div class="list">
+      <div class="th"><div class="glyph d"><span class="i" data-i="Check"></span></div><div><h4>Menu usage figure</h4><p>Finished 9:12</p></div><div class="bell"><span class="i" data-i="Bell"></span></div></div>
+      <div class="th"><div class="glyph d"><span class="i" data-i="Check"></span></div><div><h4>Recon: Chat contract</h4><p>Finished 8:40</p></div><div class="bell"><span class="i" data-i="Bell"></span></div></div>
+    </div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>8 · Threads</figcaption></figure>
+
+<!-- 9 Pair -->
+<figure><div class="phone" data-s="9">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="pair">
+    <div class="mark"><span class="i" data-i="f:Tray"></span></div>
+    <h1>Connect to your Mac</h1>
+    <p>Scan the code that Dispatch shows on your Mac.</p>
+    <div class="scan"><s></s><s></s><s></s><s></s><span class="i" data-i="QrCode"></span></div>
+    <div class="hint">Settings › Devices › <b>Add a device</b></div>
+  </div>
+  <div class="alt">Type the address</div>
+  <div class="home"></div>
+</div><figcaption>9 · First start</figcaption></figure>
+
+<!-- 10 Connection -->
+<figure><div class="phone" data-s="10">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top"><div class="conn"><span class="dot"></span>Mac mini</div></div>
+  <div class="tx"></div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="stat"><div class="big2"><span class="i" data-i="f:CheckCircle"></span></div><div><h3>Connected</h3><p>Mac mini · Dispatch 4.22.0</p></div></div>
+    <div class="lab">Connection</div>
+    <div class="list">
+      <div class="kv"><span>Route</span><span>Built-in Tailscale</span></div>
+      <div class="kv"><span>Response</span><span>38 ms</span></div>
+      <div class="kv"><span>Tailscale app</span><span>Not needed</span></div>
+      <div class="kv"><span>Notifications</span><span>On</span></div>
+    </div>
+    <div class="lab">This iPhone</div>
+    <div class="list">
+      <div class="kv"><span>Signed in as</span><span>iPhone app</span></div>
+      <div class="kv"><span style="color:var(--red)">Disconnect this iPhone</span><span></span></div>
+    </div>
+  </div>
+  <div class="home"></div>
+</div><figcaption>10 · Connection</figcaption></figure>
+
+<!-- 11 Lock screen -->
+<figure><div class="phone" data-s="11">
+  <div class="lock">
+    <div class="sb" style="width:100%"><span></span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+    <div class="date">Tuesday, December 8</div>
+    <div class="time">9:41</div>
+  </div>
+  <div class="ns">
+    <div class="nt"><div class="ic"><span class="i" data-i="f:Tray"></span></div><div><h5>Dispatch · Release note 4.22.0<span>now</span></h5><p>The release note is written. It is in your Inbox for a check.</p></div></div>
+    <div class="nt"><div class="ic"><span class="i" data-i="f:Tray"></span></div><div><h5>Chat<span>2m</span></h5><p>The menu is done. Two things are left: a test of Grok usage with a second account, and the release note.</p></div></div>
+    <div class="nt"><div class="ic"><span class="i" data-i="f:Tray"></span></div><div><h5>Inbox<span>9m</span></h5><p>Install the app on your iPhone</p></div></div>
+  </div>
+  <div class="lq"><span><span class="i" data-i="f:Flashlight"></span></span><span><span class="i" data-i="f:Camera"></span></span></div>
+  <div class="home"></div>
+</div><figcaption>11 · Notifications</figcaption></figure>
+
+<figure><div class="phone" data-s="12">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end" style="padding-bottom:150px">
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="spin"></span><div><div class="mq live fr"><span>Running pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/sidebar/NewThreadModal.test.tsx</span></div><div class="fmeta"><span>34s · 6 steps</span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send stop"><span class="i" data-i="f:Stop"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>12 · Work in progress</figcaption></figure>
+
+<figure><div class="phone" data-s="13">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end" style="padding-bottom:150px">
+    <div class="ai"><p>I will. Your phone gets a notification when the thread reports.</p></div>
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="spin"></span><div><div class="mq live fb"><span style="transform:translateX(-330px)">Running pnpm vitest run src/components/common/SearchSelect.test.tsx src/components/sidebar/NewThreadModal.test.tsx</span></div><div class="trail"></div><div class="touch"></div><div class="fmeta"><span>34s · 6 steps</span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="send stop"><span class="i" data-i="f:Stop"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>13 · Drag the line</figcaption></figure>
+
+<figure><div class="phone" data-s="14">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx end">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc" data-i="CaretRight"></span></div>
+    <div class="ai"><p>Done. Each account now shows its usage at the right of its row, and the figure is red at 95% or more.</p><p>The first test run failed on one old assertion. I fixed it, and <b>62 tests pass</b>.</p></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>14 · Work done</figcaption></figure>
+
+<figure><div class="phone" data-s="15">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+    <div class="ai"><p>Done. Each account now shows its usage at the right of its row, and the figure is red at 95% or more.</p><p>The first test run failed on one old assertion. I fixed it, and <b>62 tests pass</b>.</p></div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>15 · Tap to open the steps</figcaption></figure>
+
+<figure><div class="phone" data-s="16">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="trow on"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="shelf"><div class="tabs"><span>Input</span><span class="on">Output</span></div><pre><span class="m">Exit code 1</span>
+ <span class="x">FAIL</span> SearchSelect.test.tsx
+  <span class="x">×</span> draws a row with a label and a hint
+    <span class="m">expected</span> <span class="g">2</span> <span class="m">children, received</span> <span class="x">3</span>
+
+ <span class="m">Tests</span>  <span class="x">1 failed</span> | <span class="g">61 passed</span> (62)
+ <span class="m">Time</span>   4.31s</pre></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>16 · Tap a step for its details</figcaption></figure>
+
+<figure><div class="phone" data-s="17">
+  <div class="sb"><span>9:41</span><div class="island"></div><div class="r"><div class="bars"><b></b><b></b><b></b><b></b></div><div class="batt"><i></i></div></div></div>
+  <div class="top">
+    <div class="conn"><span class="dot"></span>Mac mini</div>
+    <div class="tb">
+      <div class="gbtn"><span class="i" data-i="TreeStructure"></span><span class="badge q">2</span></div>
+      <div class="gbtn"><span class="i" data-i="Tray"></span><span class="badge">3</span></div>
+    </div>
+  </div>
+  <div class="tfade"></div>
+  <div class="tx">
+    <div class="me">Put the usage figure in the account menu, and run the tests.</div>
+    <div class="fold"><span class="i fi" data-i="f:CheckCircle"></span><div><div class="mq">Worked 48s · 7 steps · 2 read · 2 edited</div><div class="fmeta"><span class="warn">1 failed</span><span class="add">+16 −4</span><span class="kinds"><span class="i" data-i="FileText"></span><span class="i" data-i="MagnifyingGlass"></span><span class="i" data-i="PencilSimple"></span><span class="i" data-i="TerminalWindow"></span></span></div></div><span class="i fc open" data-i="CaretRight"></span></div>
+    <div class="strip">
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span>229 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="FileText"></span><span class="tt">Read NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span>809 lines</span></span></div>
+      <div class="trow"><span class="ri i" data-i="MagnifyingGlass"></span><span class="tt">Searched for useUsageLimits</span><span class="ts">packages/web/src</span><span class="ch"><span>14 matches</span></span></div>
+      <div class="trow on"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited SearchSelect.tsx</span><span class="ts">components/common</span><span class="ch"><span class="add">+12</span><span class="del">−3</span></span></div>
+      <div class="shelf"><div class="tabs"><span class="on">Changes</span><a><span class="i" data-i="FileText"></span>View file</a></div><div class="dh">SearchSelect.tsx · line 208</div><span class="dl"> &lt;li key={o.value} role="option"&gt;</span><span class="dl d">−  &lt;span&gt;{o.label}&lt;/span&gt;</span><span class="dl a">+  &lt;span className="row"&gt;</span><span class="dl a">+    &lt;span&gt;{o.label}&lt;/span&gt;</span><span class="dl a">+    {o.meta &amp;&amp; &lt;Meta text={o.meta} /&gt;}</span><span class="dl a">+  &lt;/span&gt;</span><span class="dl">   {o.hint &amp;&amp; &lt;Hint text={o.hint} /&gt;}</span><span class="dl" style="padding-bottom:9px"> &lt;/li&gt;</span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span class="warn">exit 1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="PencilSimple"></span><span class="tt">Edited NewThreadModal.tsx</span><span class="ts">components/sidebar</span><span class="ch"><span class="add">+4</span><span class="del">−1</span></span></div>
+      <div class="trow"><span class="ri i" data-i="TerminalWindow"></span><span class="tt">Run the menu tests</span><span class="ts">pnpm vitest run src/components</span><span class="ch"><span>62 lines out</span></span></div>
+    </div>
+  </div>
+  <div class="fade"></div>
+  <div class="comp"><div class="ph">Message</div><div class="row"><div class="cbtn plus"><span class="i" data-i="Plus"></span></div><div class="pill"><b>Fable 5.2</b><span class="i" data-i="CaretDown"></span></div><div class="sp"></div><div class="voice"><span class="i" data-i="f:Waveform"></span></div></div></div>
+  <div class="home"></div>
+</div><figcaption>17 · An edit, as a diff</figcaption></figure>
+
+<script>
+document.querySelectorAll('[data-i]').forEach(function (el) { el.innerHTML = window.ICONS[el.dataset.i] || ''; });
+var s = new URLSearchParams(location.search).get('s');
+if (s) { document.body.classList.add('one'); document.querySelectorAll('figure').forEach(function (f) { if (f.querySelector('.phone').dataset.s !== s) f.remove(); }); }
+</script>
+</body>
+</html>

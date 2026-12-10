@@ -1,12 +1,12 @@
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { AccessSection, pairLink, PAIR_ADDRESS_KEY, isLoopbackHost, phoneAddress } from './AccessSection';
+import { AccessSection, pairLink, PAIR_ADDRESS_KEY, isLoopbackHost, phoneAddress, isUsableAddress, cleanAddress } from './AccessSection';
 import { api, ApiError } from '../../api/client';
 
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn() } }));
 vi.mock('../../api/client', async (orig) => {
   const real = await orig<typeof import('../../api/client')>();
-  return { ...real, api: { ...real.api, makePairCode: vi.fn(), getAccessAddresses: vi.fn().mockResolvedValue({ tailscale: [], lan: [] }), getDevices: vi.fn().mockResolvedValue({ devices: [], currentDeviceId: null, legacyOpen: false }), getPushSubscriptions: vi.fn().mockResolvedValue({ subscriptions: [] }) } };
+  return { ...real, api: { ...real.api, makePairCode: vi.fn(), getAccessAddresses: vi.fn().mockResolvedValue({ tailscale: [], lan: [] }), getTailscaleAccess: vi.fn().mockResolvedValue({ mode: 'off', mayWiden: true, running: true }), setTailscaleAccess: vi.fn(), getDevices: vi.fn().mockResolvedValue({ devices: [], currentDeviceId: null, legacyOpen: false }), getPushSubscriptions: vi.fn().mockResolvedValue({ subscriptions: [] }) } };
 });
 
 beforeEach(async () => {
@@ -14,6 +14,13 @@ beforeEach(async () => {
   ((await import('qrcode')).default.toDataURL as any).mockResolvedValue('data:image/png;base64,QR');
 });
 afterEach(() => { (api.makePairCode as any).mockReset(); vi.useRealTimers(); });
+
+/** "Make a code" waits for the address lookup on a localhost page (review 2, design 3). */
+async function readyMakeCode() {
+  const b = screen.getByRole('button', { name: 'Make a code' });
+  await waitFor(() => expect(b).not.toBeDisabled());
+  return b;
+}
 
 describe('pairLink', () => {
   it('puts the code in the fragment and trims a trailing slash', () => {
@@ -26,7 +33,7 @@ describe('<AccessSection>', () => {
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
     render(<AccessSection />);
     fireEvent.change(screen.getByLabelText('Address the phone will use'), { target: { value: 'https://d.example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByTestId('pair-code')).toHaveTextContent('ABCD-EFGH');
     expect(screen.getByText(/Expires in [45]:\d\d\. One use\./)).toBeInTheDocument();
     const QRCode = (await import('qrcode')).default;
@@ -42,7 +49,7 @@ describe('<AccessSection>', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 1500 });
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByTestId('pair-code')).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(screen.queryByTestId('pair-code')).not.toBeInTheDocument();
@@ -51,14 +58,15 @@ describe('<AccessSection>', () => {
   it('says so when codes are not available (hosted box: 404)', async () => {
     (api.makePairCode as any).mockRejectedValue(new ApiError('POST /api/access/pair-code failed: 404', 404));
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByRole('alert')).toHaveTextContent(/not available/);
   });
 
-  it('tells the user that a phone on the Tailscale address is not listed, and to use the Wi-Fi address to list it', () => {
+  it('the old "needs no sign-in" note is gone; the Tailscale group says what the switch does', async () => {
     render(<AccessSection />);
-    expect(screen.getByTestId('address-tailscale-note')).toHaveTextContent(
-      'A phone on the Tailscale address needs no sign-in and is not listed. Use the Wi-Fi address to list it.');
+    expect(screen.queryByTestId('address-tailscale-note')).not.toBeInTheDocument();
+    expect(await screen.findByRole('switch', { name: 'Let my Tailscale devices in without sign-in' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Each device signs in one time with a code, and you can revoke it.')).toBeInTheDocument();
   });
 
   it('never shows the token: the token details sit closed in a disclosure that points at the CLI', () => {
@@ -81,7 +89,7 @@ describe('<AccessSection>', () => {
   it('clears a live code from the screen', async () => {
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     await screen.findByTestId('pair-code');
     fireEvent.click(screen.getByRole('button', { name: 'Clear code' }));
     expect(screen.queryByTestId('pair-code')).toBeNull();
@@ -198,12 +206,153 @@ describe('<AccessSection> address for the phone', () => {
     expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBeNull();
   });
 
-  it('on a non-loopback origin, shows no note and does not look anything up', async () => {
+  it('on a non-loopback plain-http origin, shows no note and fills nothing in', async () => {
     setOrigin('http://192.168.4.60:3494/');
-    (api.getAccessAddresses as any).mockClear();
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: ['192.168.4.60'] });
     render(<AccessSection />);
+    await new Promise((r) => setTimeout(r, 30));
     expect(box().value).toBe('http://192.168.4.60:3494');
     expect(screen.queryByTestId('loopback-note')).not.toBeInTheDocument();
-    expect(api.getAccessAddresses).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument(); // no https origin: nothing to offer
+  });
+
+  it('on localhost, the Tailscale https origin comes first, with no daemon port, and the note names it', async () => {
+    setOrigin('http://localhost:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({
+      tailscale: ['100.96.27.65'], lan: ['192.168.4.60'], tailscaleHttps: ['https://mini.tail1a2b.ts.net', 'https://mini.tail1a2b.ts.net:8443'], tailscaleFunnel: [],
+    });
+    render(<AccessSection />);
+    await waitFor(() => expect(box().value).toBe('https://mini.tail1a2b.ts.net'));
+    expect(screen.getByTestId('loopback-note')).toHaveTextContent("this computer's Tailscale https address");
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+    expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBeNull();
+  });
+
+  it('a Funnel origin is never filled in: the plain Tailscale address is', async () => {
+    setOrigin('http://localhost:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: [], tailscaleFunnel: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    await waitFor(() => expect(box().value).toBe('http://100.96.27.65:3494'));
+  });
+
+  it('on a plain-http LAN page, offers the Tailscale https address as a button; a click saves it', async () => {
+    setOrigin('http://192.168.4.60:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: ['192.168.4.60'], tailscaleHttps: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    const hint = await screen.findByTestId('https-suggestion');
+    expect(box().value).toBe('http://192.168.4.60:3494'); // not changed until the owner says so
+    fireEvent.click(within(hint).getByRole('button', { name: 'Use the Tailscale https address' }));
+    expect(box().value).toBe('https://mini.tail1a2b.ts.net');
+    expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBe('https://mini.tail1a2b.ts.net');
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+  });
+
+  it('a saved plain-http address gets the same offer, also on localhost', async () => {
+    setOrigin('http://localhost:3494/');
+    localStorage.setItem(PAIR_ADDRESS_KEY, 'http://192.168.4.60:3494');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    expect(await screen.findByTestId('https-suggestion')).toBeInTheDocument();
+    expect(box().value).toBe('http://192.168.4.60:3494');
+  });
+
+  it('on an https page, the field keeps the page address and offers nothing', async () => {
+    setOrigin('https://mini.tail1a2b.ts.net/');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: ['https://mini.tail1a2b.ts.net:8443'] });
+    render(<AccessSection />);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(box().value).toBe('https://mini.tail1a2b.ts.net');
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+  });
+});
+
+describe('<AccessSection> review 2 design', () => {
+  it('design 3: on localhost with nothing chosen, the field is empty and Make a code waits until the address is in', async () => {
+    let answer!: (v: unknown) => void;
+    (api.getAccessAddresses as any).mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' }) as HTMLTextAreaElement;
+    expect(field.value).toBe('');
+    expect(field.placeholder).toBe('Finding an address…');
+    expect(screen.getByRole('button', { name: 'Make a code' })).toBeDisabled();
+    await act(async () => { answer({ tailscale: [], lan: [], tailscaleHttps: ['https://a-very-long-machine-name-here.tail1a2b3c4d.ts.net'] }); });
+    await waitFor(() => expect(field.value).toBe('https://a-very-long-machine-name-here.tail1a2b3c4d.ts.net'));
+    expect(screen.getByRole('button', { name: 'Make a code' })).not.toBeDisabled();
+  });
+
+  it('design 2: the field wraps a long address and types no new line', async () => {
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' }) as HTMLTextAreaElement;
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(field.style.overflowWrap).toBe('anywhere');
+    expect(field.style.resize).toBe('none');
+    fireEvent.change(field, { target: { value: 'https://a.example\n.com' } });
+    expect(field.value).toBe('https://a.example.com');
+  });
+
+  it('design 1: the devices note follows the Tailscale switch', async () => {
+    (api.getTailscaleAccess as any).mockResolvedValueOnce({ mode: 'serve', mayWiden: true, running: true });
+    render(<AccessSection />);
+    expect(await screen.findByText(/Tailscale devices that the switch lets in are not listed/)).toBeInTheDocument();
+  });
+});
+
+describe('the address check (security review 3, G)', () => {
+  it('isUsableAddress: http or https, a host, no user name or password', () => {
+    expect(isUsableAddress('https://mac.example.ts.net')).toBe(true);
+    expect(isUsableAddress('http://192.168.1.5:3456')).toBe(true);
+    for (const bad of ['', 'mac.local:3456', 'javascript:alert(1)', 'ftp://x.example', 'https://user:pw@x.example', 'https://user@x.example', 'http://']) {
+      expect(isUsableAddress(bad)).toBe(false);
+    }
+  });
+  it('cleanAddress removes tabs, line breaks, U+2028/U+2029 and bidi controls', () => {
+    expect(cleanAddress('https://a.example\t\r\n\u2028\u2029\u202E\u2066\u200F/x')).toBe('https://a.example/x');
+  });
+  it('a pasted address without a scheme: no code, one calm line; with https it may make a code', async () => {
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' });
+    fireEvent.change(field, { target: { value: 'mac.local:3456' } });
+    const button = screen.getByRole('button', { name: 'Make a code' });
+    expect(button).toBeDisabled();
+    expect(screen.getByTestId('address-invalid')).toHaveTextContent('Use an address that starts with http:// or https://.');
+    fireEvent.change(field, { target: { value: 'https://mac.example\u202E.ts.net' } });
+    expect((field as HTMLTextAreaElement).value).toBe('https://mac.example.ts.net');
+    expect(button).not.toBeDisabled();
+    expect(screen.queryByTestId('address-invalid')).toBeNull();
+  });
+});
+
+describe('the address check, review 4 E-1 to E-3', () => {
+  it.each([
+    ['https://good.example\\@evil.example', false],
+    ['https://user@good.example', false],
+    ['https://good.example⁄evil.example', false], // fraction slash
+    ['https://аpple.com', false], // Cyrillic a
+    ['https://good.example/?x=1', false],
+    ['https://good.example/#x', false],
+    ['http://0x7f.1:3456', false], // the parser writes 127.0.0.1
+    ['HTTPS://MAC.Example.TS.NET', true],
+    ['https://mac.example.ts.net/dispatch', true],
+    ['https://mac.example.ts.net:8443/', true],
+    ['https://mac.example.ts.net:443', true],
+    ['http://[::1]:3456', true],
+    ['http://192.168.1.5:3456', true],
+  ])('%s -> %s', (value, want) => {
+    expect(isUsableAddress(value)).toBe(want);
+  });
+
+  it('E-2: while a code is live, an edit to an unusable address removes the QR code and the address line', async () => {
+    (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
+    render(<AccessSection />);
+    const field = screen.getByLabelText('Address the phone will use');
+    fireEvent.change(field, { target: { value: 'https://d.example.com' } });
+    fireEvent.click(await readyMakeCode());
+    expect(await screen.findByAltText(/QR code/)).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: 'https://d.example.com\\@evil.example' } });
+    await waitFor(() => expect(screen.queryByAltText(/QR code/)).toBeNull());
+    expect(screen.queryByText(/Or open/)).toBeNull();
+    expect(screen.getByTestId('address-invalid')).toHaveTextContent('Use an address that starts with http:// or https://.');
+    fireEvent.change(field, { target: { value: 'https://d.example.com' } });
+    expect(await screen.findByAltText(/QR code/)).toBeInTheDocument();
   });
 });

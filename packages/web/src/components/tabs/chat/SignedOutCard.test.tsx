@@ -20,6 +20,14 @@ vi.mock('../../../api/client', () => ({
     accountsCodexLoginCancel: vi.fn(),
     createTerminal: vi.fn(),
     switchAccount: vi.fn(),
+    cliSignInStart: vi.fn(),
+    cliSignInStatus: vi.fn(),
+    cliSignInCode: vi.fn(),
+    cliSignInCancel: vi.fn(),
+    accountsAgyLogin: vi.fn(),
+    accountsAgyLoginStatus: vi.fn(),
+    accountsAgyLoginCode: vi.fn(),
+    accountsAgyLoginCancel: vi.fn(),
     listTerminals: vi.fn().mockResolvedValue([]),
   },
 }));
@@ -136,6 +144,59 @@ describe('SignedOutCard', () => {
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok', config: { signIn: 'grok' } }));
   });
 
+  it('Grok on an added account: the card names it and offers Switch account', () => {
+    useAccounts.setState({ view: { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } }, loading: false } as any);
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'g2' } })} auth={{ provider: 'grok', accountId: 'g2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText('Second is signed out')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument();
+  });
+
+  // Plan 2026-12-08 Task 10: the sign-in thread of a Grok account runs `grok login` on that account.
+  const grokView = { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } };
+
+  it('Grok on an added account: Sign in opens the sign-in thread of that account', async () => {
+    useAccounts.setState({ view: grokView, loading: false } as any);
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-3' });
+    const openTab = vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'g2' } })} auth={{ provider: 'grok', accountId: 'g2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok (Second)', config: { signIn: 'grok', accountId: 'g2' } }));
+    await waitFor(() => expect(openTab).toHaveBeenCalledWith('signin-3'));
+  });
+
+  it('Grok on the CLI login: Sign in opens the plain sign-in thread, as before', async () => {
+    useAccounts.setState({ view: grokView, loading: false } as any);
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-4' });
+    render(<SignedOutCard tab={tab({ type: 'grok', config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'grok', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Grok', config: { signIn: 'grok' } }));
+  });
+
+  // Plan 2026-12-08 Task 14: an Antigravity account signs in with its own routes (its HOME).
+  const agyView = { ...view, agy: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'a2', label: 'Google two', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, agy: 'cli' } };
+  const waiting = { id: 'x1', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/auth?x=1', error: null };
+
+  it('Antigravity on an added account: Sign in starts that account’s sign-in', async () => {
+    useAccounts.setState({ view: agyView, loading: false } as any);
+    (api.accountsAgyLogin as any).mockResolvedValue(waiting);
+    (api.accountsAgyLoginStatus as any).mockResolvedValue({ session: waiting });
+    render(<SignedOutCard tab={tab({ type: 'antigravity', config: { transport: 'structured', accountId: 'a2' } })} auth={{ provider: 'antigravity', accountId: 'a2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText('Google two is signed out')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    await waitFor(() => expect(api.accountsAgyLogin).toHaveBeenCalledWith('a2'));
+    expect(api.cliSignInStart).not.toHaveBeenCalled();
+  });
+
+  it('Antigravity on the CLI login: Sign in starts the CLI login’s sign-in, as before', async () => {
+    useAccounts.setState({ view: agyView, loading: false } as any);
+    (api.cliSignInStart as any).mockResolvedValue(waiting);
+    (api.cliSignInStatus as any).mockResolvedValue({ session: waiting });
+    render(<SignedOutCard tab={tab({ type: 'antigravity', config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'antigravity', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
+    await waitFor(() => expect(api.cliSignInStart).toHaveBeenCalledWith('agy'));
+    expect(api.accountsAgyLogin).not.toHaveBeenCalled();
+  });
+
   it('Switch account opens the existing AccountSwitchModal', async () => {
     render(<SignedOutCard tab={tab()} auth={{ provider: 'claude', accountId: 'work', reason: 'The login expired' }} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Switch account' }));
@@ -146,5 +207,55 @@ describe('SignedOutCard', () => {
     render(<SignedOutCard tab={tab({ config: { transport: 'structured', accountId: 'cli' } })} auth={{ provider: 'claude', accountId: 'work', reason: 'The login expired' }} onRetry={() => {}} />);
     expect(screen.getByText(/now runs on CLI login \(this computer\)/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+});
+
+// Review A1 (4.22.0): the frame's account is the sign-in target, also before the account list loads.
+// A sign-in for an added account must never start the CLI login's sign-in (that signs the second
+// account in over the first).
+describe('SignedOutCard: the account list is not loaded yet', () => {
+  const never = () => new Promise(() => {});
+  const b2Tab = (type: Terminal['type']) => tab({ type, config: { transport: 'structured', accountId: 'b2' } });
+
+  it('Antigravity on added account b2: Sign in starts the sign-in of b2, never the CLI login', async () => {
+    (api.getAccounts as any).mockReturnValue(never());
+    useAccounts.setState({ view: null, loading: false } as any);
+    (api.accountsAgyLogin as any).mockResolvedValue({ id: 'y', status: 'awaiting_code', url: 'https://accounts.google.com/o/oauth2/y', error: null });
+    (api.accountsAgyLoginStatus as any).mockResolvedValue({ session: null });
+    render(<SignedOutCard tab={b2Tab('antigravity')} auth={{ provider: 'antigravity', accountId: 'b2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /sign in/i }));
+    await waitFor(() => expect(api.accountsAgyLogin).toHaveBeenCalledWith('b2'));
+    expect(api.cliSignInStart).not.toHaveBeenCalled();
+  });
+
+  it('Grok on added account b2: Sign in makes the sign-in thread of b2', async () => {
+    (api.getAccounts as any).mockReturnValue(never());
+    useAccounts.setState({ view: null, loading: false } as any);
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-5' });
+    vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    render(<SignedOutCard tab={b2Tab('grok')} auth={{ provider: 'grok', accountId: 'b2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /sign in/i }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect((api.createTerminal as any).mock.calls[0][1].config).toEqual({ signIn: 'grok', accountId: 'b2' });
+  });
+
+  it('a frame with no account and no list: no sign-in control, a quiet loading line, and the list loads', async () => {
+    (api.getAccounts as any).mockReturnValue(never());
+    useAccounts.setState({ view: null, loading: false } as any);
+    render(<SignedOutCard tab={b2Tab('antigravity')} auth={{ provider: 'antigravity', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText('Loading accounts…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sign in/i })).toBeNull();
+    expect(api.cliSignInStart).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.getAccounts).toHaveBeenCalled());
+  });
+
+  it('a stale list that lacks the frame’s account loads again, and then names it', async () => {
+    const fresh = { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'b2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } };
+    (api.getAccounts as any).mockResolvedValue(fresh);
+    useAccounts.setState({ view: { ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }], defaults: { ...view.defaults, grok: 'cli' } }, loading: false } as any);
+    render(<SignedOutCard tab={b2Tab('grok')} auth={{ provider: 'grok', accountId: 'b2', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.queryByText(/now runs on/)).toBeNull();
+    expect(await screen.findByText('Second is signed out')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
   });
 });

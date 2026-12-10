@@ -162,14 +162,19 @@ const actionBtn = (t: Tokens, color: string, busy: boolean): React.CSSProperties
 });
 
 /** Stop — kill this agent's process. It stays in the rail (and the coordinator is told). */
-export function StopButton({ terminalId, scheme = 'scoped' }: { terminalId: string; scheme?: Scheme }) {
+export function StopButton({ terminalId, scheme = 'scoped', onStop, title = "Stop — end this agent's process (it stays in the rail)" }: {
+  terminalId: string; scheme?: Scheme;
+  /** Another stop (a thread's subagent: its own stop route). Absent: end the thread's process. */
+  onStop?: () => Promise<unknown>;
+  title?: string;
+}) {
   const t = SCHEMES[scheme];
   const [busy, setBusy] = useState(false);
 
   const onClick = async () => {
     if (busy) return;
     setBusy(true);
-    try { await api.stopTerminal(terminalId); }
+    try { await (onStop ? onStop() : api.stopTerminal(terminalId)); }
     catch { /* best-effort */ }
     finally { setBusy(false); }
   };
@@ -179,7 +184,7 @@ export function StopButton({ terminalId, scheme = 'scoped' }: { terminalId: stri
       type="button"
       onClick={onClick}
       disabled={busy}
-      title="Stop — end this agent's process (it stays in the rail)"
+      title={title}
       style={actionBtn(t, t.danger, busy)}
     >
       <Icon name="ph-stop" size={13} color={t.danger} />

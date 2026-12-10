@@ -69,10 +69,14 @@ fi
 # (packages/core/src/os/login-policy.ts). A start that is not root cannot write it, so it must find it.
 POLICY_DROPIN=/run/dispatch/claude-policy
 LOGIN_DROPIN="$POLICY_DROPIN/10-dispatch-login.json"
+# Claude Code's managed skills folder (/etc/claude-code/.claude/skills) leads here. Only the daemon (root)
+# writes it: the platform's connection skills (packages/core/src/os/os-skills.ts). Not emptied: the
+# daemon replaces its content from the platform's answer at start.
+MANAGED_SKILLS=/run/dispatch/claude-skills
 if [ "$(id -u)" = "0" ]; then
-  mkdir -p "$POLICY_DROPIN"
-  chown 0:0 /run/dispatch "$POLICY_DROPIN"
-  chmod 755 /run/dispatch "$POLICY_DROPIN"
+  mkdir -p "$POLICY_DROPIN" "$MANAGED_SKILLS"
+  chown 0:0 /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"
+  chmod 755 /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"
   find "$POLICY_DROPIN" -mindepth 1 -delete
   if [ "${DISPATCH_ALLOW_MODEL_GATEWAY:-}" != "1" ]; then
     install -o 0 -g 0 -m 644 "$POLICY_DIR/claude-login-dropin.json" "$LOGIN_DROPIN"
@@ -82,10 +86,10 @@ elif ! grep -q '"forceLoginMethod"' "$LOGIN_DROPIN" 2>/dev/null; then
   echo "       container as root (privilege separation), or keep the image's /run/dispatch. Refusing to start." >&2
   exit 1
 fi
-for d in /run/dispatch "$POLICY_DROPIN"; do
+for d in /run/dispatch "$POLICY_DROPIN" "$MANAGED_SKILLS"; do
   [ -e "$d" ] || continue
   if [ "$(stat -c '%u' "$d")" != "0" ] || [ $(( 0$(stat -c '%a' "$d") & 022 )) -ne 0 ]; then
-    echo "FATAL: $d must belong to root and be writable by root only (it holds harness policy). Refusing to start." >&2
+    echo "FATAL: $d must belong to root and be writable by root only (it holds harness policy or managed skills). Refusing to start." >&2
     exit 1
   fi
 done
@@ -135,7 +139,7 @@ export HOSTNAME="${DISPATCH_BOX_ID:-dispatch-box}"
 
 # --- Privilege separation (docs/hosted-privilege-separation.md) -----------------
 # When the container starts as root AND the task has a volume for the daemon's state, the daemon stays
-# root (six capabilities, no_new_privs) and starts every other process as `dispatch` (uid 1000). Its
+# root (six capabilities, seven with SYS_PTRACE for the thread-key binding; no_new_privs) and starts every other process as `dispatch` (uid 1000). Its
 # state lives in STATE_DIR, below a folder only root can enter; the two box secrets reach it through a
 # pipe and are in no environment a workload can read.
 #
@@ -183,14 +187,27 @@ start_separated() {
   fi
   unset DISPATCH_BOX_TOKEN OS_BOX_TOKEN
 
+  # Thread-key binding (packages/core/src/privsep/key-binding.ts): the daemon reads which process holds
+  # a connection (another user's /proc/<pid>/fd), which needs CAP_SYS_PTRACE. The task definition adds
+  # it (`linuxParameters.capabilities.add: ["SYS_PTRACE"]`). When the container has it, the daemon keeps
+  # it; a workload never holds it (the uid change clears every capability, and no_new_privs stops a
+  # program from gaining one). Without it the daemon starts as before and does not bind thread keys.
+  local caps="+chown,+dac_override,+fowner,+setgid,+setuid,+kill"
+  local bnd; bnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
+  if [ -n "$bnd" ] && [ $(( (16#$bnd >> 19) & 1 )) = 1 ]; then caps="$caps,+sys_ptrace"; fi
+  # The workload program (docker/hosted/workload-exec.c): the daemon starts every workload through it,
+  # so each one runs under a seccomp filter that refuses ptrace, process_vm_readv/writev and pidfd_getfd.
+  local wexec=/usr/local/libexec/dispatch-workload
+  [ -x "$wexec" ] || wexec=""
   echo "dispatch box: privilege separation is ON (daemon: root with a reduced capability set; workloads: uid $RUN_UID)"
   # --no-new-privs and the bounding set are inherited by every workload. A workload itself holds no
   # capability: the kernel clears them all when the uid changes from root.
   exec setpriv --no-new-privs --clear-groups --inh-caps=-all \
-      --bounding-set=-all,+chown,+dac_override,+fowner,+setgid,+setuid,+kill -- \
+      --bounding-set=-all,$caps -- \
     env -u DISPATCH_BOX_TOKEN -u OS_BOX_TOKEN \
       DISPATCH_PRIVSEP=1 DISPATCH_AGENT_UID="$RUN_UID" DISPATCH_AGENT_GID="$RUN_GID" \
       DISPATCH_STATE_DIR="$STATE_DIR" DISPATCH_AGENT_RUN_DIR="$AGENT_RUN_DIR" DISPATCH_SECRETS_FD=3 \
+      ${wexec:+DISPATCH_WORKLOAD_EXEC="$wexec"} \
       HOME="$HOME" USER=dispatch LOGNAME=dispatch SHELL=/bin/bash HOSTNAME="$HOSTNAME" \
     node /app/packages/core/dist/server.js
 }

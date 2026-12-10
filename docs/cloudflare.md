@@ -138,4 +138,6 @@ If you only need access from your own devices, install [Tailscale](https://tails
 the Mac and your phone/laptop, and reach the daemon directly at
 `http://<machine>.<tailnet>.ts.net:3456`. No domain or Cloudflare needed — but note this is
 plain HTTP, so the browser **won't offer PWA install** on those origins. Use the Cloudflare
-HTTPS hostname when you want to install the app.
+HTTPS hostname when you want to install the app. Each device signs in once with a code, unless you turn on
+**Settings → Devices & access → Tailscale** ([network-access.md](network-access.md)). `tailscale serve`
+gives an HTTPS address on the tailnet too.

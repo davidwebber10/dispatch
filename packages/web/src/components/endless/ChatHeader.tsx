@@ -4,7 +4,8 @@ import { THREADS_ICON as ThreadsIcon } from '../common/viewIcons';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useEndless } from '../../stores/endless';
 import { usePickerRequest } from '../../stores/pickerRequest';
-import { friendlyModelName } from '../../lib/modelName';
+import { chatHarnessTag, chatModelName } from './chatHarness';
+import { fastOn } from './fastMode';
 import { HEADER_BOX, HEADER_H } from '../layout/headerButton';
 import { ProviderRing } from '../layout/UsageChip';
 import type { ChipRing } from '../layout/usageGauge';
@@ -67,23 +68,27 @@ export function ChatHeader({ threadsOpen, onThreads, onMemory, onProjects }: { t
       </div>
     );
   }
-  const name = friendlyModelName(model);
+  // On Codex the line names the harness too: the account ring and the connectors are Claude's.
+  const name = [chatHarnessTag(settings), chatModelName(settings)].filter(Boolean).join(' · ');
   // While a turn runs the line says so; the effort comes back when it ends (the row has no room for both).
   const status = (busy ? ['Working', name] : [name, settings?.effort]).filter(Boolean).join(' · ');
   const threadsName = needs ? `Threads, ${needs} need${needs === 1 ? 's' : ''} you` : 'Threads';
   const words = ringWords(account.label, ring);
+  // Fast mode (Settings > Chat): a small mark after the model, only while the next reply runs fast.
+  const fast = fastOn(settings);
   return (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 2 }}>
-      <button type="button" data-testid="chat-title" aria-label={`Model and effort: ${status || 'loading'}`} title="Model and effort" disabled={!settings} onClick={() => usePickerRequest.getState().request('chat')}
+      <button type="button" data-testid="chat-title" aria-label={`Model and effort: ${status || 'loading'}${fast ? ', fast mode on' : ''}`} title="Model and effort" disabled={!settings} onClick={() => usePickerRequest.getState().request('chat')}
         style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.2, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', font: 'inherit', textAlign: 'left' }}>
         <span style={{ fontWeight: 600, fontSize: fontVar(15.5), color: 'var(--color-text-primary)' }}>Chat</span>
         <span style={{ display: 'flex', alignItems: 'center', gap: narrow ? 3 : 5, maxWidth: '100%', font: `400 ${fontVar(narrow ? 11 : 11.5)} var(--font-mono)`, color: busy ? 'var(--color-accent)' : 'var(--color-text-tertiary)', whiteSpace: 'nowrap' }}>
           {busy && <span data-testid="chat-working-dot" aria-hidden style={{ width: 7, height: 7, flexShrink: 0, borderRadius: '50%', background: 'var(--color-accent)' }} />}
           <span data-testid="chat-status" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{status}</span>
+          {fast && <span data-testid="chat-fast" title="Fast mode is on (Settings > Chat)" style={{ flexShrink: 0, font: `600 ${fontVar(9.5)}/1.4 var(--font-mono)`, letterSpacing: '0.5px', textTransform: 'uppercase', color: 'var(--color-status-yellow)', border: '1px solid var(--color-status-yellow)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>Fast</span>}
           {!(busy && narrow) && <CaretDown size={10} weight="bold" aria-hidden style={{ flexShrink: 0 }} />}
         </span>
       </button>
-      <button type="button" aria-label="Search memory" title="Search memory" onClick={() => setSearching(true)} style={iconButton}><MagnifyingGlass size={20} /></button>
+      <button type="button" aria-label="Search chat" title="Search chat" onClick={() => setSearching(true)} style={iconButton}><MagnifyingGlass size={20} /></button>
       <button type="button" aria-label={threadsName} title={needs ? `${needs} need${needs === 1 ? 's' : ''} you` : 'Threads that Chat started'} aria-pressed={mobile ? undefined : threadsOpen} onClick={onThreads}
         style={{ ...iconButton, ...(!mobile && threadsOpen ? { background: 'var(--color-elevated)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' } : null) }}>
         {/* The app's one Threads icon, filled while its column is open, as the tab bar and the rail fill the active one. */}

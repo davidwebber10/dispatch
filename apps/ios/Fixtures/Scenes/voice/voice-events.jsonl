@@ -1,0 +1,2 @@
+{"type": "voice:state", "id": "5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42", "state": "listening", "_afterMs": 300}
+{"type": "voice:send", "sessionId": "5b1c7f0e-2d4a-4c3e-9a61-0f2b8e7d1c42", "item": {"id": "drop-voice-1", "kind": "card", "title": "Start a thread that writes the release note, and tell me when it is done.", "at": 1796794787329}, "_afterMs": 100}

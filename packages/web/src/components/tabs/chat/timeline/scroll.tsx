@@ -16,7 +16,7 @@ import { fontVar } from '../../../../lib/fontSize';
  * (pre-paint): the stick lands before the browser paints each backfill frame, so the thread
  * opens ALREADY at the bottom instead of visibly scrolling top→bottom through its history.
  */
-export function StickToEndOnLoad({ terminalId, count, onReady }: { terminalId: string | null; count: number; onReady?: () => void }) {
+export function StickToEndOnLoad({ terminalId, count, onReady, paused = false }: { terminalId: string | null; count: number; onReady?: () => void; /** Another hook owns the scroll (a viewer following the owner): never snap to the end. */ paused?: boolean }) {
   const { scrollToEnd } = useMessageScroller();
   const { end } = useMessageScrollerScrollable(); // end === true ⇒ off-tail (content below the fold)
   const settledRef = useRef(false);
@@ -57,6 +57,7 @@ export function StickToEndOnLoad({ terminalId, count, onReady }: { terminalId: s
     // (e.g. 50) still sits in prevCountRef while the new backfill climbs 0→N<50. Re-arm so the
     // append burst exceeds prevCount and re-sticks. (Handles tab-switch + reconnect + replay.)
     if (count < prevCountRef.current) prevCountRef.current = -1;
+    if (paused) { prevCountRef.current = count; return; }
     if (settledRef.current) return;
     if (count > prevCountRef.current) {
       // Backfill / live append while still engaged → snap to the bottom. We scroll even
@@ -70,7 +71,7 @@ export function StickToEndOnLoad({ terminalId, count, onReady }: { terminalId: s
     // Count held steady AND we're parked off-tail → the user scrolled up themselves.
     // Disengage for the rest of this thread; native autoScroll owns follow-while-pinned now.
     if (end) settledRef.current = true;
-  }, [terminalId, count, end, scrollToEnd, onReady]);
+  }, [terminalId, count, end, scrollToEnd, onReady, paused]);
 
   useEffect(() => () => {
     if (quietTimerRef.current != null) clearTimeout(quietTimerRef.current);
@@ -153,14 +154,21 @@ export function LoadingOlderPill({ show }: { show: boolean }) {
   );
 }
 
-/** shadcn MessageScroller.Button — floating "jump to latest", shown only off-tail. */
-export function JumpButton() {
+/**
+ * shadcn MessageScroller.Button — floating "jump to latest", shown only off-tail.
+ * `docked`: a parent row places the button (Chat's float dock, to the right of the Threads
+ * pill), so the button drops its own absolute position.
+ */
+export function JumpButton({ docked = false }: { docked?: boolean } = {}) {
   const { end } = useMessageScrollerScrollable();
   if (!end) return null;
+  const place: React.CSSProperties = docked ? { flex: 'none' } : { position: 'absolute', right: 16, bottom: 16, zIndex: 5 };
   return (
     <MessageScroller.Button
       direction="end"
-      style={{ position: 'absolute', right: 16, bottom: 16, width: 40, height: 40, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', boxShadow: '0 8px 22px -6px var(--color-shadow)', cursor: 'pointer', zIndex: 5 }}
+      aria-label="Jump to latest"
+      data-testid="jump-to-latest"
+      style={{ ...place, width: 40, height: 40, padding: 0, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', boxShadow: '0 8px 22px -6px var(--color-shadow)', cursor: 'pointer' }}
     >
       <CaretDoubleDown size={18} weight="bold" />
     </MessageScroller.Button>

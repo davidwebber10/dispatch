@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, type Icon as PhosphorIcon } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel } from '../../api/types';
-import { HARNESSES, defaultModeFor, type Harness } from '../../lib/harnesses';
+import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel, ProviderStatus } from '../../api/types';
+import { HARNESSES, daemonDefaultModelFor, defaultModeFor, harnessModels, type Harness } from '../../lib/harnesses';
 import { DEFAULT_AUTO_ARCHIVE_MS, toDuration, fromDuration, type DurationUnit } from '../../lib/autoArchive';
 import {
   Toggle, SettingsPage, SettingsGroup, SettingsRow, SettingsSubPage, StatusMark,
@@ -19,6 +19,10 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { hostCopy } from '../../lib/hostCopy';
 import { Button, IconButton } from '../ui';
 import { fontVar } from '../../lib/fontSize';
+import { CliInstall } from '../setup/LazyCliSetup';
+import { CliAppSignIn } from '../setup/LazyCliSetup';
+import { IN_APP_SIGN_IN } from '../../lib/harnesses';
+import { can } from '../../lib/profile';
 
 /**
  * Settings → Agents (formerly Harnesses), redesigned 2026-11-07 (docs/design/settings-layout.md):
@@ -48,32 +52,42 @@ function archiveWords(ms: number): string {
   return `${value} ${value === 1 ? unit.replace(/s$/, '') : unit}`;
 }
 
-/** The models a harness offers: OpenCode's list is the curated setting, the others ship theirs. */
+/** The models a harness offers: OpenCode's list is the curated setting, Codex's the installed CLI's, the others ship theirs. */
 function modelsOf(h: Harness, data: HarnessSettingsResponse): { label: string; model: string | null }[] {
-  // The `?? []` covers a browser that refreshed onto this bundle before the daemon restarted onto the route that serves the list.
-  return h.id === 'opencode' ? data.opencodeModels ?? [] : h.models;
+  // harnessModels covers a browser that refreshed onto this bundle before the daemon restarted onto the route that serves the list.
+  return harnessModels(h, data);
 }
 
-/** The row's value: the default model's name. OpenCode always pins a real model, so its "unset" is the first of its list. */
+/** The row's value: the default model's name. A curated list (`features.models`: OpenCode) always pins a real model, so its "unset" is the first of its list. */
 function modelValue(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsResponse): string {
   const models = modelsOf(h, data);
-  if (!s.defaultModel) return h.id === 'opencode' ? models[0]?.label ?? 'None' : 'Default';
+  if (!s.defaultModel) return h.features.models === 'curated' ? models[0]?.label ?? 'None' : models.find((m) => m.model === null)?.label ?? 'Default';
   return models.find((m) => m.model === s.defaultModel)?.label ?? shortId(s.defaultModel);
 }
 
-/** The row's one line: how new threads open, the archive deadline, OpenCode's list size. */
+/** The row's one line: how new threads open, the archive deadline, a curated list's size. */
 function rowHint(h: Harness, s: HarnessSettingsEntry, data: HarnessSettingsResponse): React.ReactNode {
-  if (h.id === 'opencode' && !data.opencodeKey.present) return <StatusMark tone="yellow">No OpenRouter key yet</StatusMark>;
+  // The one API-key harness today (OpenCode) keeps its key state in `opencodeKey`.
+  if (h.features.signIn === 'api-key' && !data.opencodeKey.present) return <StatusMark tone="yellow">No OpenRouter key yet</StatusMark>;
   const parts = [
     h.modes.length > 1 ? `Opens in ${MODE_LABEL[s.defaultMode ?? defaultModeFor(h)]}` : `${MODE_LABEL[h.modes[0]]} only`,
     s.autoArchiveMs !== undefined ? `archives after ${archiveWords(s.autoArchiveMs)}` : null,
-    h.id === 'opencode' ? `${(data.opencodeModels ?? []).length} models` : null,
+    h.features.models === 'curated' ? `${(data.opencodeModels ?? []).length} models` : null,
   ];
   return parts.filter(Boolean).join(' · ');
 }
 
 export function AgentsSection() {
   const nav = useSubPage('agents');
+  // Which CLIs are on the computer that runs Dispatch. Nothing to show when the daemon cannot say.
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve(api.recheckProviders?.()).then((p) => { if (live && Array.isArray(p)) setProviders(p); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  const statusOf = (h: Harness) => providers.find((p) => p.name === h.provider);
+  const updateStatus = (status: ProviderStatus) => setProviders((prev) => prev.map((p) => (p.name === status.name ? status : p)));
   const [data, setData] = useState<HarnessSettingsResponse | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -94,7 +108,8 @@ export function AgentsSection() {
   if (open && data) {
     return (
       <div ref={nav.top}>
-        <HarnessPage h={open} data={data} err={err} put={put} setData={setData} setErr={setErr} onBack={nav.isMobile ? undefined : nav.close} />
+        <HarnessPage h={open} data={data} err={err} put={put} setData={setData} setErr={setErr} onBack={nav.isMobile ? undefined : nav.close}
+          status={statusOf(open)} onStatus={updateStatus} />
       </div>
     );
   }
@@ -110,10 +125,20 @@ export function AgentsSection() {
               const s = data.settings[h.type] ?? {};
               return (
                 <SettingsRow key={h.id} icon={markOf(h)} label={h.label} ariaLabel={h.label}
-                  hint={rowHint(h, s, data)} value={modelValue(h, s, data)} onClick={() => nav.open(h.id, h.label)} />
+                  hint={statusOf(h)?.installed === false ? <StatusMark tone="yellow">Not installed</StatusMark> : rowHint(h, s, data)}
+                  value={modelValue(h, s, data)} onClick={() => nav.open(h.id, h.label)} />
               );
             })}
         </SettingsGroup>
+        {can('setup') && agents.some((h) => statusOf(h)?.installed === false) && (
+          <SettingsGroup title="Not installed on this computer">
+            {agents.filter((h) => statusOf(h)?.installed === false).map((h) => (
+              <SettingsRow key={h.id} icon={markOf(h)} label={h.label}>
+                <CliInstall provider={h.provider!} label={h.label} onStatus={updateStatus} />
+              </SettingsRow>
+            ))}
+          </SettingsGroup>
+        )}
       </SettingsPage>
     </div>
   );
@@ -141,7 +166,8 @@ function ControlPlaneName() {
 }
 
 /** One harness's page: its defaults for new threads, then what only it has. */
-function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
+function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onStatus }: {
+  status: ProviderStatus | undefined; onStatus: (s: ProviderStatus) => void;
   h: Harness; data: HarnessSettingsResponse; err: string;
   put: (patch: Parameters<typeof api.putHarnessSettings>[0]) => Promise<void>;
   setData: (d: HarnessSettingsResponse) => void; setErr: (e: string) => void;
@@ -150,6 +176,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
   const s = data.settings[h.type] ?? {};
   const models = modelsOf(h, data);
   const isMobile = onBack === undefined;
+  const cliDefault = daemonDefaultModelFor(h, data);
   const autoDefault = MODE_LABEL[defaultModeFor(h)];
   return (
     <SettingsSubPage testId={`agent-detail-${h.id}`} icon={markOf(h)} title={h.label}
@@ -157,6 +184,8 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
       description="What a new thread of this harness starts with. You can change each one in the New Thread window."
       backLabel="Agents" onBack={onBack}>
       {err && <div role="alert" style={errText}>{err}</div>}
+
+      {can('setup') && status && <OnThisComputer h={h} status={status} onStatus={onStatus} />}
 
       <SettingsGroup title="New threads">
         <SettingsRow label="Default model">
@@ -167,7 +196,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
             value={s.defaultModel ?? ''}
             onChange={(v) => void put({ [h.type]: { defaultModel: v || null } })}
             options={[
-              { value: '', label: h.id === 'opencode' ? `List default (${models[0]?.label ?? '—'})` : 'Harness default' },
+              { value: '', label: h.features.models === 'curated' ? `List default (${models[0]?.label ?? '—'})` : cliDefault ? `Harness default (${cliDefault.label})` : 'Harness default' },
               ...models.filter((m) => m.model !== null).map((m) => ({ value: m.model!, label: m.label })),
             ]}
           />
@@ -190,6 +219,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
           onChange={(on, ms) => void put({ [h.type]: { autoArchiveMs: on ? ms : null } })} />
       </SettingsGroup>
 
+      {/* The harness's own settings panels (adapter UI: settings only that CLI has). */}
       {h.type === 'claude-code' && (
         <SettingsGroup title="While Claude works">
           <SettingsRow label="Skip agent status summaries"
@@ -216,6 +246,26 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack }: {
         </>
       )}
     </SettingsSubPage>
+  );
+}
+
+/** The CLI on the computer that runs Dispatch: install it, and sign in where Dispatch can drive that. */
+function OnThisComputer({ h, status, onStatus }: { h: Harness; status: ProviderStatus; onStatus: (s: ProviderStatus) => void }) {
+  const provider = h.provider!;
+  const words = !status.installed ? 'Not installed' : [
+    status.version ? `Version ${status.version}` : 'Installed',
+    status.signedIn === true ? 'signed in' : status.signedIn === false ? 'signed out' : null,
+  ].filter(Boolean).join(', ');
+  const recheck = () => { void api.recheckProviders(true).then((all) => { const s = all.find((p) => p.name === provider); if (s) onStatus(s); }).catch(() => {}); };
+  return (
+    <SettingsGroup title="On this computer">
+      <SettingsRow label={h.label} hint={words}>
+        {!status.installed && <CliInstall provider={provider} label={h.label} onStatus={onStatus} />}
+        {status.installed && status.signedIn !== true && IN_APP_SIGN_IN.includes(provider) && (
+          <CliAppSignIn provider={provider} label={h.label} onDone={recheck} />
+        )}
+      </SettingsRow>
+    </SettingsGroup>
   );
 }
 

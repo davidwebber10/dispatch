@@ -39,6 +39,12 @@ describe('checkBundle', () => {
     fs.writeFileSync(path.join(dist, 'index.html'), `<!doctype html><html><head><script src="theme-boot.js"></script><script type="module" crossorigin src="./assets/index-AAA.js"></script>${links.join('')}</head><body></body></html>`);
   }
 
+  it('holds the budgets the owner set (2026-12-10: entry 265_000, phone 301_000 and desktop 372_000 for Memory in release 4.23.0)', () => {
+    // A budget moves only on purpose: change this line with the number and its note in check-bundle.mjs.
+    expect(BUDGETS.firstPaintBrotli).toEqual({ phone: 301_000, desktop: 372_000 });
+    expect(BUDGETS.entryGzip).toBe(265_000);
+  });
+
   it('fails over the budget, passes under it', () => {
     build();
     const under = checkBundle(dist);
@@ -50,7 +56,7 @@ describe('checkBundle', () => {
     build({ sizes: { entry: BUDGETS.entryGzip + 5_000 } });
     const over = checkBundle(dist);
     expect(over.ok).toBe(false);
-    expect(over.errors.join('\n')).toMatch(/the entry chunk assets\/index-AAA\.js is \d+ bytes gzip: over the budget of 260000/);
+    expect(over.errors.join('\n')).toMatch(new RegExp(`the entry chunk assets/index-AAA\\.js is \\d+ bytes gzip: over the budget of ${BUDGETS.entryGzip}`));
   });
 
   it('reports the first-paint path of each width: its files, its sizes and the round trips', () => {
@@ -89,6 +95,17 @@ describe('checkBundle', () => {
     build({ phoneImports: ['_views-AAA.js'] });
     expect(checkBundle(dist).errors.some((e) => e.startsWith('phone: the first-paint path holds the "views" chunk (assets/views-AAA.js)'))).toBe(true);
     expect(checkBundle(dist).errors.some((e) => e.startsWith('desktop:'))).toBe(false);
+  });
+
+  it('fails when a path holds the voice chunk (4.18: the voice session loads on demand)', () => {
+    const voice = (m) => ({ ...m, 'src/components/voice/voiceChunk.ts': { file: file('assets/voice-AAA.js', 2000), name: 'voice', src: 'src/components/voice/voiceChunk.ts', isDynamicEntry: true, imports: ['index.html'] } });
+    build({ manifest: voice });
+    expect(checkBundle(dist).errors).toEqual([]);
+    build({ manifest: voice, phoneImports: ['src/components/voice/voiceChunk.ts'] });
+    expect(checkBundle(dist).errors.some((e) => e.startsWith('phone: the first-paint path holds src/components/voice/voiceChunk.ts'))).toBe(true);
+    // A "voice" chunk with no source module of its own (a shared group) must load on demand too.
+    build({ manifest: (m) => ({ ...m, '_voice-BBB.js': { file: file('assets/voice-BBB.js', 1000), name: 'voice' } }), phoneImports: ['_voice-BBB.js'] });
+    expect(checkBundle(dist).errors.some((e) => e.startsWith('phone: the first-paint path holds the "voice" chunk'))).toBe(true);
   });
 
   it('fails when the build has no "views" chunk for the desktop', () => {

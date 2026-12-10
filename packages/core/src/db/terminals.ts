@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3';
 
 import { THREAD_TYPES, type TerminalType as HarnessTerminalType } from '../providers/agent-types.js';
 import type { TerminalConfig } from '../sessions/thread-config.js';
+import { HANDOFF_REPLAY_KEY } from '../handoff/builder.js';
+import { originOfColumn, type ThreadOrigin } from '../sessions/thread-origin.js';
 
 /** A parsed config: the known keys typed (TerminalConfig), every other key of the row kept. */
 export type ParsedConfig = TerminalConfig & Record<string, any>;
@@ -33,6 +35,8 @@ export interface TerminalRow {
   archived_at: string | null;
   sort_order: number;
   label_source: string;
+  /** JSON of a ThreadOrigin (sessions/thread-origin.ts), or NULL: a thread started on the box. */
+  origin?: string | null;
 }
 
 export interface Terminal {
@@ -51,6 +55,8 @@ export interface Terminal {
   archivedAt: string | null;
   sortOrder: number;
   labelSource: 'user' | 'default' | 'auto';
+  /** Who started the thread from outside the box (sessions/thread-origin.ts), or null. */
+  origin: ThreadOrigin | null;
 }
 
 export function rowToTerminal(row: TerminalRow): Terminal {
@@ -72,10 +78,12 @@ export function rowToTerminal(row: TerminalRow): Terminal {
     status: row.status || 'waiting',
     createdAt: row.created_at,
     lastActivityAt: row.last_activity_at ?? row.created_at,
-    config,
+    // A handoff's replay (up to about 64 KB) is the daemon's, for the system prompt: never sent to a client.
+    config: HANDOFF_REPLAY_KEY in config ? (({ [HANDOFF_REPLAY_KEY]: _r, ...rest }) => rest)(config) : config,
     archivedAt: row.archived_at,
     sortOrder: row.sort_order ?? 0,
     labelSource: (row.label_source ?? 'user') as 'user' | 'default' | 'auto',
+    origin: originOfColumn(row.origin),
   };
 }
 
@@ -89,18 +97,19 @@ interface CreateInput {
   workingDir?: string;
   config?: Record<string, any>;
   labelSource?: 'user' | 'default';
+  origin?: ThreadOrigin | null;
 }
 
 export function create(db: Database.Database, input: CreateInput): string {
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO terminals (id, session_id, type, label, external_id, skip_permissions, working_dir, config, created_at, label_source)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO terminals (id, session_id, type, label, external_id, skip_permissions, working_dir, config, created_at, label_source, origin)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     input.id, input.sessionId, input.type, input.label,
     input.externalId ?? null, input.skipPermissions ? 1 : 0,
     input.workingDir ?? null, JSON.stringify(input.config ?? {}), now,
-    input.labelSource ?? 'user'
+    input.labelSource ?? 'user', input.origin ? JSON.stringify(input.origin) : null
   );
   return input.id;
 }
@@ -198,6 +207,10 @@ export function updateSortOrder(db: Database.Database, id: string, sortOrder: nu
 
 export function updateSessionId(db: Database.Database, id: string, sessionId: string): void {
   db.prepare('UPDATE terminals SET session_id = ? WHERE id = ?').run(sessionId, id);
+}
+
+export function updateWorkingDir(db: Database.Database, id: string, workingDir: string): void {
+  db.prepare('UPDATE terminals SET working_dir = ? WHERE id = ?').run(workingDir, id);
 }
 
 export function touchActivity(db: Database.Database, id: string): void {

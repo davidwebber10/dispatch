@@ -24,7 +24,7 @@ const MANY = 'items';
 
 /** A secret's text is removed this long after it was posted (also in mcp/kinds.mjs). */
 const SECRET_TTL_MS = 24 * 3_600_000;
-const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files'];
+const KINDS = ['command', 'link', 'code', 'secret', 'steps', 'diff', 'table', 'doc', 'text', 'images', 'files', 'card'];
 /** An http(s) URL, or null. Anything else (javascript:, file:, data:) is never a link. */
 const httpUrl = (s) => {
   try { const u = new URL(String(s).trim()); return u.protocol === 'http:' || u.protocol === 'https:' ? u : null; } catch { return null; }
@@ -123,11 +123,14 @@ export function looksLikeMarkdown(text, title = '') {
  * The history's filters (2026-11-07): a project, a source thread, and a search over the title, the
  * note, the text, the file names, the thread and the project. Exported for the tests.
  */
-export function filterPreviews(items, { project = null, thread = null, query = '' }, nameOf = () => undefined) {
+export function filterPreviews(items, { project = null, thread = null, query = '', unread = false, keep = null }, nameOf = () => undefined) {
   const q = query.trim().toLowerCase();
   return items.filter((p) => {
     if (project && p.sessionId !== project) return false;
     if (thread && p.terminalId !== thread) return false;
+    // Unread only (1.4.0). `keep` holds the items that were unread in this visit: one that a tap just
+    // marked read stays in place, so the list does not jump under the finger.
+    if (unread && p.seenAt && !(keep && keep.has(p.id))) return false;
     if (!q) return true;
     // A secret's value is never searched: typing a part of it must not tell whether it is there.
     const hay = [p.title, p.note, p.kind === 'secret' ? null : p.text, p.terminalLabel, nameOf(p.sessionId) ?? p.sessionName, ...(p.files || []).map((f) => f.name)].filter(Boolean).join('\n').toLowerCase();
@@ -140,6 +143,11 @@ export function projectsWithPreviews(items, nameOf = () => undefined) {
   const m = new Map();
   for (const p of items) { const r = m.get(p.sessionId) || { id: p.sessionId, name: nameOf(p.sessionId) ?? p.sessionName ?? p.sessionId, count: 0 }; r.count++; m.set(p.sessionId, r); }
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The ids of the unread items of a list (Mark all as read acts on these only). Exported for the tests. */
+export function unreadIds(items) {
+  return items.filter((p) => !p.seenAt && !p.secret).map((p) => p.id);
 }
 
 /** The threads that posted previews (in one project when one is chosen), with counts, by name. */
@@ -216,8 +224,25 @@ export default function activate(d) {
       get().upsert(next); // the badge drops at once
       try { await docs.set(`preview:${id}`, next); } catch { /* the next load corrects it */ }
     },
-    markAllSeen: async (sessionId) => {
-      for (const x of get().items.filter((x) => !x.seenAt && (!sessionId || x.sessionId === sessionId))) await get().markSeen(x.id);
+    // Mark all as read (1.4.0): the unread items among `ids`, at once. It returns the ids it changed,
+    // so Undo puts back exactly those and no item that was read before.
+    markAllSeen: async (ids) => {
+      const want = new Set(ids);
+      const at = new Date().toISOString();
+      const changed = get().items.filter((x) => want.has(x.id) && !x.seenAt).map((x) => ({ ...x, seenAt: at }));
+      if (!changed.length) return [];
+      const byId = new Map(changed.map((x) => [x.id, x]));
+      set({ items: get().items.map((x) => byId.get(x.id) || x) }); // the badge drops at once
+      await Promise.all(changed.map((x) => docs.set(`preview:${x.id}`, x).catch(() => { /* the next load corrects it */ })));
+      return changed.map((x) => x.id);
+    },
+    markUnseen: async (ids) => {
+      const want = new Set(ids);
+      const changed = get().items.filter((x) => want.has(x.id) && x.seenAt).map((x) => ({ ...x, seenAt: null }));
+      if (!changed.length) return;
+      const byId = new Map(changed.map((x) => [x.id, x]));
+      set({ items: get().items.map((x) => byId.get(x.id) || x) });
+      await Promise.all(changed.map((x) => docs.set(`preview:${x.id}`, x).catch(() => { /* the next load corrects it */ })));
     },
     remove: async (id) => {
       const p = get().items.find((x) => x.id === id);
@@ -235,21 +260,34 @@ export default function activate(d) {
     // The list view (1.3.0): 'rows' (default) or 'cards', kept in the plugin's settings so it stays across
     // reloads, restarts and devices. A pick made before the load answers wins. A save keeps the other keys:
     // the daemon's `migrated` flag is in the same value, and without it old previews are copied in again.
-    view: 'rows', picks: 0,
+    // Unread only (1.4.0) is kept the same way, beside the view: it stays when the owner leaves and comes back.
+    view: 'rows', unreadOnly: false, picks: 0,
     loadView: async () => {
       const before = get().picks;
       try {
         const saved = await settings.get({});
-        if (get().picks === before) set({ view: saved && saved.view === 'cards' ? 'cards' : 'rows' });
+        if (get().picks === before) set({ view: saved && saved.view === 'cards' ? 'cards' : 'rows', unreadOnly: !!(saved && saved.unreadOnly === true) });
       } catch { /* the next event or reload tries again */ }
+    },
+    savePrefs: async () => {
+      try {
+        const saved = await settings.get({});
+        const next = { ...(saved && typeof saved === 'object' ? saved : {}), view: get().view };
+        if (get().unreadOnly) next.unreadOnly = true; else delete next.unreadOnly; // off is the default: no key
+        await settings.set(next);
+      } catch { /* the choice still applies for this visit */ }
     },
     setView: async (view) => {
       set({ view, picks: get().picks + 1 });
-      try {
-        const saved = await settings.get({});
-        await settings.set({ ...(saved && typeof saved === 'object' ? saved : {}), view: get().view });
-      } catch { /* the view still changes for this visit */ }
+      await get().savePrefs();
     },
+    setUnreadOnly: async (unreadOnly) => {
+      set({ unreadOnly: !!unreadOnly, picks: get().picks + 1 });
+      await get().savePrefs();
+    },
+    // The item that the app asked to open (`inbox:open`, 4.17.0: Open in the voice pop-up). The list
+    // opens it when it has it, then clears it.
+    focus: null,
     openSheet: (sessionId) => set({ sheet: sessionId }),
     closeSheet: () => set({ sheet: null }),
   }));
@@ -263,6 +301,7 @@ export default function activate(d) {
   });
   // A thread used a secret, or the owner sent or deleted one (on another device): the list again. No value in the event.
   events.on('inbox:secrets', () => { void usePv.getState().loadSecrets(); });
+  events.on('inbox:open', (e) => { if (e && typeof e.id === 'string' && e.id) usePv.setState({ focus: e.id }); });
   events.on('plugin:settings', (e) => { if (e.id === ID) void usePv.getState().loadView(); });
   void usePv.getState().load();
   void usePv.getState().loadView();
@@ -312,7 +351,14 @@ export default function activate(d) {
     text: { label: 'Text', icon: 'text-t', color: 'var(--color-text-secondary)' },
     images: { label: 'Images', icon: 'image', color: 'var(--color-status-coral)' },
     files: { label: 'Files', icon: 'paperclip', color: 'var(--color-text-tertiary)' },
+    // A card (4.17.0): a title, a short body, label and value pairs and a link. The voice sends these (send_to_user).
+    card: { label: 'Card', icon: 'note', color: 'var(--color-blue)' },
   };
+  // An item that the voice sent during Talk (4.17.0, `source: 'voice'`) has the voice mark: the waveform in the voice's color.
+  const VOICE_TINT = 'var(--color-purple)';
+  const isVoice = (p) => !!p && p.source === 'voice';
+  const VoiceTag = () => h('span', { 'data-testid': 'inbox-voice-tag', title: 'Sent by voice during Talk', style: { display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, padding: '0 6px', borderRadius: 'var(--radius-pill)', background: `color-mix(in srgb, ${VOICE_TINT} 14%, transparent)`, color: VOICE_TINT, font: `600 ${rem(10.5)}/16px var(--font-sans)` } },
+    h(I('waveform'), { size: 11, weight: 'bold' }), 'Voice');
   // Copy: `label` is the text on the button, `aria` its name (default the label); `compact` is the icon alone.
   // The empty view (owner, 2026-11-13: "higher quality empty view: icon and center aligned with a bit
   // of top padding"). One look for the thread tab, the project sheet and the Inbox screen.
@@ -452,6 +498,16 @@ export default function activate(d) {
         preview.text && h(CopyButton, { text: preview.text, label: 'Copy CSV', aria: 'Copy table' })));
   }
 
+  /** A card (4.17.0): the body, the label and value pairs, and Open when it has a link. */
+  function CardBlock({ preview }) {
+    const u = httpUrl(preview.url);
+    const fields = Array.isArray(preview.fields) ? preview.fields.filter((f) => f && typeof f.label === 'string' && typeof f.value === 'string') : [];
+    return h('div', { 'data-testid': 'drop-card', style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+      preview.text && h('div', { style: { fontSize: rem(13.5), lineHeight: 1.5, color: 'var(--color-text-primary)', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } }, preview.text),
+      fields.length > 0 && h('div', { style: row }, ...fields.slice(0, 12).map((f, i) => h('span', { key: i, style: { display: 'inline-flex', gap: 5, padding: '3px 9px', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', fontSize: rem(12), color: 'var(--color-text-tertiary)' } }, f.label, h('span', { style: { color: 'var(--color-text-primary)', fontWeight: 500 } }, f.value)))),
+      u && h('div', null, h('a', { href: u.href, target: '_blank', rel: 'noopener noreferrer', style: solid }, h(I('arrow-square-out'), { size: 14 }), `Open ${u.hostname.replace(/^www\./, '')}`)));
+  }
+
   // What an open item shows, the same in both views and all three lists: the note, the kind's own block,
   // pictures as thumbnails, other files as chips; any file opens the viewer.
   function ItemBody({ preview }) {
@@ -477,6 +533,9 @@ export default function activate(d) {
       kind === 'steps' && h(StepsBlock, { preview }),
       kind === 'diff' && text && h(DiffBlock, { preview }),
       kind === 'table' && h(TableBlock, { preview }),
+      kind === 'card' && h(CardBlock, { preview }),
+      kind === 'images' && !preview.files.length && httpUrl(preview.url) && h('a', { href: httpUrl(preview.url).href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${preview.title}` },
+        h('img', { src: httpUrl(preview.url).href, alt: '', decoding: 'async', style: { display: 'block', width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } })),
       text && isDoc && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
         // The document rendered, cut at a height with a fade; tap it (or Read) for the whole thing.
         h('div', { 'data-testid': 'preview-doc', role: 'button', tabIndex: 0, 'aria-label': `Open ${docName}`, onClick: () => setReading(true), onKeyDown: (e) => { if (e.key === 'Enter') setReading(true); },
@@ -626,6 +685,8 @@ export default function activate(d) {
     : { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size }));
   // No lazy loading: Safari never starts a lazy image inside the sheet. The page of 20 bounds the count.
   const thumb = (f, size) => h('img', { src: `${fileUrl(f)}?thumb=480`, alt: '', decoding: 'async', style: { width: size, height: size, objectFit: 'cover', objectPosition: 'top', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } });
+  /** A picture that the voice sent by its web address (4.17.0): an `images` item with no file and an http(s) `url`. */
+  const webImageOf = (p, kind) => (kind === 'images' && !(p.files || []).length ? httpUrl(p.url) : null);
   const secretExpired = (p) => !!p.expired || !p.text || !!expireSecret(p);
   /** What one tap copies for an item, or null. */
   const copyOf = (p, kind) => {
@@ -653,6 +714,11 @@ export default function activate(d) {
   function QuickAction({ p, kind }) {
     const [viewing, setViewing] = useState(false);
     const images = imagesOf(p);
+    const webImage = webImageOf(p, kind);
+    if (!images.length && webImage) {
+      return h('a', { href: webImage.href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${p.title}`, onClick: () => seen(p), style: tapIcon },
+        h('img', { src: webImage.href, alt: '', decoding: 'async', style: { width: 40, height: 40, objectFit: 'cover', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } }));
+    }
     if (images.length) {
       return h(Fragment, null,
         h('button', { type: 'button', 'aria-label': images.length > 1 ? `Open ${images.length} images` : `Open ${images[0].f.name}`, onClick: () => { setViewing(true); seen(p); }, style: { ...tapIcon, position: 'relative' } },
@@ -692,7 +758,8 @@ export default function activate(d) {
       h(KindTile, { kind: kindFor(p), unseen }),
       h('span', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
         h('span', { 'data-inbox-title': '', style: { fontSize: rem(14), lineHeight: 1.35, fontWeight: unseen ? 700 : 500, color: 'var(--color-text-primary)', ...(open ? { overflowWrap: 'anywhere' } : oneLine) } }, p.title),
-        h('span', { style: { display: 'flex', gap: 8, ...metaFont } },
+        h('span', { style: { display: 'flex', alignItems: 'center', gap: 8, ...metaFont } },
+          isVoice(p) && h(VoiceTag),
           h('span', { style: { flex: 1, ...oneLine } }, meta),
           !open && h('span', { style: { flexShrink: 0, color: unseen ? 'var(--color-accent)' : 'var(--color-text-tertiary)' } }, clockOf(p.createdAt)))));
   }
@@ -708,6 +775,11 @@ export default function activate(d) {
     const tapOpen = { display: 'block', width: '100%', padding: 0, border: 'none', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' };
     const more = (text) => h('div', { style: { fontSize: rem(12), color: 'var(--color-link)', paddingTop: 2 } }, text);
     const action = copy && h(TapCopy, { copy, onDone: () => seen(p) });
+    const webImage = webImageOf(p, kind);
+    if (!images.length && webImage) {
+      return h('a', { href: webImage.href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${p.title}`, onClick: () => seen(p), style: { display: 'block' } },
+        h('img', { src: webImage.href, alt: '', decoding: 'async', style: { display: 'block', width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } }));
+    }
     if (images.length) {
       const some = images.slice(0, images.length > 5 ? 4 : 5);
       return h(Fragment, null,
@@ -784,6 +856,16 @@ export default function activate(d) {
     const projects = useProjects();
     const [openId, setOpenId] = useState(null);
     const toggle = (p) => { setOpenId((cur) => (cur === p.id ? null : p.id)); seen(p); };
+    // An item that the app asked to open: open it once this list has it (it can come after the ask).
+    const focus = usePv((s) => s.focus);
+    useEffect(() => {
+      if (!focus) return;
+      const p = items.find((x) => x.id === focus);
+      if (!p) return;
+      setOpenId(p.id);
+      seen(p);
+      usePv.setState({ focus: null });
+    }, [focus, items]);
     const metaOf = (p) => {
       const project = projects.find((x) => x.id === p.sessionId);
       const name = project ? project.name : p.sessionName;
@@ -818,8 +900,39 @@ export default function activate(d) {
       option('cards', 'Cards', 'cards', '0 var(--radius-md) var(--radius-md) 0'));
   }
 
+  /**
+   * Mark all as read (1.4.0): the unread items of the list on the screen, with its filters (all pages,
+   * not only the first 20). Then a notice with Undo for 10 seconds, which puts back exactly those items.
+   * Nothing shows when the list has no unread item and no Undo is open.
+   */
+  const UNDO_MS = 10000;
+  function MarkAllRead({ items, onMarked }) {
+    const ids = useMemo(() => unreadIds(items), [items]);
+    const [done, setDone] = useState(null); // { ids } while the Undo notice is open
+    useEffect(() => {
+      if (!done) return undefined;
+      const t = setTimeout(() => setDone(null), UNDO_MS);
+      return () => clearTimeout(t);
+    }, [done]);
+    if (done) {
+      const n = done.ids.length;
+      return h('div', { role: 'status', 'data-testid': 'inbox-marked', style: { ...row, justifyContent: 'flex-end', fontSize: rem(13), color: 'var(--color-text-secondary)', padding: '6px 0 2px' } },
+        `Marked ${n} ${n === 1 ? ONE : MANY} as read.`,
+        h('button', { type: 'button', onClick: () => { void usePv.getState().markUnseen(done.ids); setDone(null); },
+          style: { ...chip, height: 32, border: 'none', background: 'transparent', padding: '0 4px', color: 'var(--color-link)', fontWeight: 600 } }, 'Undo'));
+    }
+    if (!ids.length) return null;
+    const label = ids.length === 1 ? 'Mark 1 as read' : `Mark all ${ids.length} as read`;
+    return h('div', { style: { ...row, justifyContent: 'flex-end', padding: '6px 0 2px' } },
+      h('button', { type: 'button', 'data-testid': 'inbox-mark-all', 'aria-label': `Mark all ${MANY} in this view as read`, title: 'Mark all as read',
+        onClick: async () => { const changed = await usePv.getState().markAllSeen(ids); if (changed.length) { setDone({ ids: changed }); if (onMarked) onMarked(changed); } },
+        style: { ...chip, height: 32, fontSize: rem(12.5), color: 'var(--color-text-secondary)' } },
+        h(I('checks'), { size: 16 }), label));
+  }
+
   // ── the project's previews in a bottom sheet (phone and desktop) ─────────────────────────
-  // Load on open; mark seen on CLOSE, not open, so the unviewed dots show while you look.
+  // Load on open. Nothing is marked read here (2026-11-28): only a tap on one item marks that item
+  // read (`seen`), so opening, scrolling or closing the sheet leaves the unread ones unread.
   function Sheet() {
     const sessionId = usePv((s) => s.sheet);
     const items = useAllItems();
@@ -830,7 +943,6 @@ export default function activate(d) {
     useEffect(() => {
       if (!sessionId) return;
       void usePv.getState().load();
-      return () => { void usePv.getState().markAllSeen(sessionId); };
     }, [sessionId]);
     // The same page of 20 as the history (2026-11-09): every card at once crashed the page on an iPhone.
     // Hooks stay above the early return, so their order never changes.
@@ -843,6 +955,7 @@ export default function activate(d) {
         h('div', { style: row }, h(SendSecretButton, { onClick: () => setSending(true) })),
         sending && h(SendSecret, { sessionId, onClose: () => setSending(false) }),
         mine.length === 0 && h(EmptyState, { loading: !loaded, title: 'Nothing here yet', body: 'Threads in this project put commands, links, files and text here for you.' }),
+        mine.length > 0 && h(MarkAllRead, { items: mine }),
         mine.length > 0 && h(ItemList, { items: mine.slice(0, shown), showProject: false }),
         mine.length > shown && h('button', { type: 'button', onClick: () => setShown((n) => n + PAGE),
           style: { alignSelf: 'center', height: 34, padding: '0 16px', background: 'transparent', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', fontSize: rem(13), fontWeight: 500, cursor: 'pointer' } },
@@ -858,13 +971,23 @@ export default function activate(d) {
     const [project, setProject] = useState('');
     const [thread, setThread] = useState('');
     const [query, setQuery] = useState('');
-    useEffect(() => { void usePv.getState().load(); return () => { void usePv.getState().markAllSeen(); }; }, []);
+    // Leaving the view marks nothing read (2026-11-28): only a tap on an item does.
+    useEffect(() => { void usePv.getState().load(); }, []);
     const nameOf = (id) => (sessions.find((x) => x.id === id) || {}).name;
     const projects = useMemo(() => projectsWithPreviews(all, nameOf), [all, sessions]);
     const threads = useMemo(() => threadsWithPreviews(all, project || null), [all, project]);
     // A thread from another project stops applying when the project changes.
     useEffect(() => { if (thread && !threads.some((t) => t.id === thread)) setThread(''); }, [threads, thread]);
-    const items = useMemo(() => filterPreviews(all, { project: project || null, thread: thread || null, query }, nameOf), [all, project, thread, query, sessions]);
+    // Unread only (1.4.0): kept in the plugin's settings. `keep` is every item that was unread during this
+    // visit, so a tap that marks one read leaves it in place. Mark all as read and a new pick clear it.
+    const unreadOnly = usePv((s) => s.unreadOnly);
+    const keep = useRef(new Set());
+    const [keepGen, setKeepGen] = useState(0);
+    useEffect(() => { keep.current = new Set(); setKeepGen((n) => n + 1); }, [unreadOnly]);
+    for (const p of all) if (!p.seenAt) keep.current.add(p.id);
+    const unreadCount = useMemo(() => filterPreviews(all, { project: project || null, thread: thread || null, query, unread: true }, nameOf).length, [all, project, thread, query, sessions]);
+    const items = useMemo(() => filterPreviews(all, { project: project || null, thread: thread || null, query, unread: unreadOnly, keep: keep.current }, nameOf), [all, project, thread, query, sessions, unreadOnly, keepGen]);
+    const clearKeep = () => { keep.current = new Set(); setKeepGen((n) => n + 1); };
     // The filters are the app's FilterBar (2026-11-07): Project and Thread in its panel, the picks as
     // pills under the row. The search (1.3.0) is behind a magnifying glass: open, it has the row with
     // Cancel and Filters. Cancel and Escape clear it, so a closed search never hides an item.
@@ -877,14 +1000,18 @@ export default function activate(d) {
     }, [searching]);
     const closeSearch = () => { setSearching(false); setQuery(''); };
     const facets = [
-      { id: 'project', title: 'Project', allLabel: 'All projects', value: project || null, onChange: (v) => setProject(v || ''),
+      { id: 'project', title: 'Project', allLabel: 'All projects', defaultOpen: true, value: project || null, onChange: (v) => setProject(v || ''),
         options: projects.map((p) => ({ value: p.id, label: p.name, count: p.count })) },
-      { id: 'thread', title: 'Thread', allLabel: 'All threads', value: thread || null, onChange: (v) => setThread(v || ''),
+      { id: 'thread', title: 'Thread', allLabel: 'All threads', defaultOpen: true, value: thread || null, onChange: (v) => setThread(v || ''),
         options: threads.map((t) => ({ value: t.id, label: t.label, count: t.count })) },
+      // Unread only (1.4.0): a two-way choice, so its pill reads "Show: Unread" under the row like the others.
+      { id: 'show', title: 'Show', allLabel: 'All', value: unreadOnly ? 'unread' : null, display: 'segmented', defaultOpen: true,
+        onChange: (v) => { void usePv.getState().setUnreadOnly(v === 'unread'); },
+        options: [{ value: 'unread', label: 'Unread', count: unreadCount }] },
     ];
     // A page of 20 at a time (2026-11-09): with every card at once, 74 previews crashed the page on an iPhone.
     const [shown, setShown] = useState(PAGE);
-    useEffect(() => { setShown(PAGE); }, [project, thread, query]);
+    useEffect(() => { setShown(PAGE); }, [project, thread, query, unreadOnly]);
     const visible = useMemo(() => items.slice(0, shown), [items, shown]);
     // One row on a 390px phone: the magnifying glass, Filters, the view toggle, Send Secret. No title and
     // no description: the app's own header names the screen.
@@ -902,7 +1029,8 @@ export default function activate(d) {
               trailing: h(Fragment, null, h(ViewToggle), h(SendSecretButton, { onClick: () => setSending(true), style: { marginLeft: 'auto' } })) })),
         sending && h(SendSecret, { sessionId: project || null, onClose: () => setSending(false) }),
         all.length === 0 && h(EmptyState, { loading: !loaded, title: `Your ${NAME} is empty`, body: 'Ask a thread to send you a command, a link, a screenshot or a page. It lands here.' }),
-        all.length > 0 && items.length === 0 && h('div', { style: { fontSize: rem(13.5), color: 'var(--color-text-tertiary)', padding: '12px 0' } }, `No ${ONE} matches.`),
+        all.length > 0 && h(MarkAllRead, { items, onMarked: clearKeep }),
+        all.length > 0 && items.length === 0 && h('div', { style: { fontSize: rem(13.5), color: 'var(--color-text-tertiary)', padding: '12px 0' } }, unreadOnly ? `No unread ${MANY}.` : `No ${ONE} matches.`),
         items.length > 0 && h(ItemList, { items: visible, showProject: true, sticky: true }),
         items.length > shown && h('button', { type: 'button', onClick: () => setShown((n) => n + PAGE), style: { ...chip, alignSelf: 'center', height: 44, marginTop: 10 } },
           `Show older (${items.length - shown} more)`)));
@@ -915,9 +1043,8 @@ export default function activate(d) {
     const threads = useThreads();
     const loaded = usePv((s) => s.loaded);
     useEffect(() => {
+      // Leaving the tab marks nothing read (2026-11-28): only a tap on an item does.
       void usePv.getState().load();
-      if (!terminalId) return;
-      return () => { for (const x of usePv.getState().items) if (!x.seenAt && x.terminalId === terminalId) void usePv.getState().markSeen(x.id); };
     }, [terminalId]);
     const mine = useMemo(() => (terminalId ? all.filter((p) => p.terminalId === terminalId) : []), [all, terminalId]);
     // The same page of 20 as the history and the sheet (2026-11-09, I8): on the phone this tab opens in
@@ -936,6 +1063,7 @@ export default function activate(d) {
       project && h('div', { style: row }, h(SendSecretButton, { onClick: () => setSending(true) })),
       sending && project && h(SendSecret, { sessionId: project, terminalId, terminalLabel: thread ? thread.label : null, onClose: () => setSending(false) }),
       mine.length === 0 && h(EmptyState, { loading: !loaded, title: `No ${MANY} from this thread yet`, body: 'When this thread sends you a command, a link, a file or a screenshot, it shows here.' }),
+      mine.length > 0 && h(MarkAllRead, { items: mine }),
       mine.length > 0 && h(ItemList, { items: visible, showProject: false, inThread: true }),
       mine.length > shown && h('button', { type: 'button', onClick: () => setPage({ id: terminalId, shown: shown + PAGE }),
         style: { alignSelf: 'center', height: 34, padding: '0 16px', background: 'transparent', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', fontSize: rem(13), fontWeight: 500, cursor: 'pointer' } },

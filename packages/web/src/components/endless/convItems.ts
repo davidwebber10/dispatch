@@ -11,6 +11,7 @@
 import type { ConvItem, EndlessMessage } from '../../api/types';
 import { endlessMediaUrl } from '../../api/client';
 import { SPAWN_TOOL } from './spawn';
+import { parseVoiceRequest } from './voiceBrief';
 
 export const ZOOM_TOOL = /^mcp__memory__zoom\s/;
 /** A thread report (kind 'work') and an imported-memories note (kind 'note') ride as tool calls
@@ -61,7 +62,8 @@ function build(m: EndlessMessage, callOf: Map<number, number>): ConvItem[] {
   switch (m.kind) {
     case 'user':
       return [
-        { kind: 'user', text: m.text, uuid },
+        // A voice work request: the bubble is the brief. The talk is folded under it (timeline.tsx, VoiceTalk).
+        { kind: 'user', text: (m.ref === 'voice' ? parseVoiceRequest(m.text)?.brief : undefined) ?? m.text, uuid },
         ...m.media.filter(isImageMedia).map((name, k): ConvItem => ({ kind: 'image', imageUrl: endlessMediaUrl(name), imageFromUser: true, uuid: `${uuid}:${k}` })),
       ];
     case 'unii': return [{ kind: 'assistant', text: m.text, uuid }];
@@ -73,7 +75,7 @@ function build(m: EndlessMessage, callOf: Map<number, number>): ConvItem[] {
     }
     case 'echo': {
       const call = callOf.get(m.i);
-      return [{ kind: 'tool-result', text: m.text, toolId: call === undefined ? `chat:r${m.i}` : `chat:t${call}`, uuid }];
+      return [{ kind: 'tool-result', text: m.text, toolId: call === undefined ? `chat:r${m.i}` : `chat:t${call}`, uuid, ...(m.isError ? { isError: true } : {}) }];
     }
   }
 }

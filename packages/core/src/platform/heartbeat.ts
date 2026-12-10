@@ -34,6 +34,8 @@ export interface BoxHeartbeat {
     working: number;
     needsInput: number;
     error: number;
+    /** Of `working`: the threads of a host's automation run (sessions/thread-origin.ts). */
+    automationRuns?: number;
   };
   /**
    * The newest real activity (os/idle-info.ts): a person's message, a thread turn, an automation run.
@@ -113,6 +115,7 @@ export function collectHeartbeat(
       working: count('working'),
       needsInput: count('needs_input'),
       error: count('error'),
+      automationRuns: idle.automationRuns,
     },
     lastActivityAt: idle.lastActivityAt,
     automations: idle.automations,
