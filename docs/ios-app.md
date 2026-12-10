@@ -158,7 +158,9 @@ daemon). Tap the line at the top of Chat: the sheet starts with **Servers**.
   shows the text with **Send to** each server and **Discard**.
 - Limits: a new notification token reaches only the server in use until the next switch. To add a
   server that is reachable only through the built-in Tailscale node, the Tailscale app must be on,
-  or the server must have an https address, for the pairing.
+  or the server must have an https address, for the pairing. Each server that you add is a machine
+  that the app trusts on its network: on plain http it can pass on another server's proof of address.
+  Add only servers that you control.
 
 ### Dictate a message
 
