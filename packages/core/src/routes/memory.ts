@@ -78,7 +78,15 @@ export function createMemoryRouter(svc: MemoryService): Router {
     console.error('[memory] request failed:', err);
     res.status(500).json({ error: clientMessage(err) });
   };
+  /** A thread that is off the record does not use memory (security review 2026-12-10). True when refused. */
+  const offRecordRefused = (res: Response): boolean => {
+    const c = callerOf(res);
+    if (!c || !svc.offRecord(c.terminalId)) return false;
+    res.status(403).json({ error: 'This thread is off the record: it does not use memory.' });
+    return true;
+  };
   const handle = (status: number, run: (req: Request, res: Response) => unknown) => (req: Request, res: Response) => {
+    if (offRecordRefused(res)) return;
     try {
       const out = run(req, res);
       res.status(status).json(out ?? { ok: true });
@@ -275,6 +283,7 @@ export function createMemoryRouter(svc: MemoryService): Router {
     return svc.readLog(project, thread, from, to);
   }));
   router.post('/log/sql', readKey, async (req, res) => {
+    if (offRecordRefused(res)) return;
     try {
       const project = logProject(req, res);
       res.json(await svc.sqlLog(project, req.body?.query));

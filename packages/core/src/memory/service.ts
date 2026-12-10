@@ -21,7 +21,7 @@ import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderS
  *                2026-12-10; the route refuses a thread key). Never the Chat scope.
  *                Reads, searches and queries (read-only SQL) its own project's event log only.
  *                Never another project's scope or log. Never a page write. Refused when its thread is
- *                off the record, when memory is paused or off, or when its project is not remembered.
+ *                off the record (the route refuses it), when memory is off, or when its project is not remembered.
  */
 
 export interface MemoryProject { id: string; name: string; archived: boolean }

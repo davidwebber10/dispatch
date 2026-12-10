@@ -229,6 +229,18 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/log/describe').set(sum)).status).toBe(403);
   });
 
+  it('a thread that is off the record does not use memory (security review 2026-12-10)', async () => {
+    seed();
+    expect((await request(app).get('/api/memory/log/describe').set(key('cA'))).status).toBe(200);
+    expect((await request(app).put('/api/memory/threads/cA').send({ offRecord: true })).status).toBe(200);
+    expect((await request(app).get('/api/memory/log/describe').set(key('cA'))).status).toBe(403);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(key('cA'))).status).toBe(403);
+    expect((await request(app).post('/api/memory/log/sql').set(key('cA')).send({ query: 'SELECT 1' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/pages').set(key('cA'))).status).toBe(403);
+    // The person still reads.
+    expect((await request(app).get('/api/memory/log/projects')).status).toBe(200);
+  });
+
   it('a turn that a thread report started reads no log (security review 2026-12-10: a hostile report must not collect other projects\' tool output)', async () => {
     seed();
     const rep = chatKey('report');
