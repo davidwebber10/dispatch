@@ -11,6 +11,7 @@ import {
   isLoopbackName, normalizeHostHeader, originHostPort, type AccessConfig,
 } from './known-hosts.js';
 import { isTailscaleAddress, type TailscaleAccess } from './tailscale-access.js';
+import { serveOriginsFor } from './tailscale-serve.js';
 import { cfAccessVerifierFor, type CfAccessVerifier, type CloudflareAccessConfig } from './cf-access.js';
 
 /**
@@ -32,6 +33,8 @@ export interface GateRequest {
   forwardedProto?: string;
   /** The connection itself is TLS (the daemon serves https). */
   encrypted?: boolean;
+  /** req.socket.localPort: the daemon's own port. The serve rule admits only a serve origin that proxies to it. */
+  localPort?: number;
   host: string | undefined;
   origin: string | undefined;
   secFetchSite: string | undefined;
@@ -144,14 +147,37 @@ async function knownLocalHost(req: GateRequest, host: string, deps: GateDeps): P
   if (req.tailscaleUserLogin && req.tailscaleFunnel === undefined) { // Funnel: any value, even empty, means public
     const me = await deps.tailscale.self();
     if (me && me.login && req.tailscaleUserLogin.trim().toLowerCase() === me.login && (me.names.includes(host) || me.ips.includes(host))) {
-      // `tailscale serve` sets X-Forwarded-For to the tailnet client. Another local proxy that keeps
-      // the client's Host and merely forwards the identity header would carry a different address,
-      // so when the header is there it must name one of the owner's own devices.
-      // Any relay header without a verified X-Forwarded-For (Forwarded, X-Real-IP, CF-Connecting-IP) is refused.
-      if (!req.proxied) return 'serve';
-      if (!req.forwardedFor) return false;
-      return isTailscaleAddress(req.forwardedFor) && (await deps.tailscale.isOwnerPeer(req.forwardedFor)) ? 'serve' : false;
+      // Only the shape that `tailscale serve` itself sends (security review 3, B1). A same-origin page after a DNS
+      // rebind of this machine's name can set Tailscale-User-Login itself, so the login alone proves nothing:
+      // 1. X-Forwarded-Proto https (one value): an `--http` listener of serve never counts.
+      if (req.forwardedProto?.trim().toLowerCase() !== 'https') return false;
+      // 2. The Host is one of the https serve origins that proxy to THIS daemon's port (443 has no port in Host,
+      //    8443 has `:8443`). A Host with the daemon's own port, or the short name, is what a rebinding page has.
+      if (!(await isServeOriginHost(req, me.names, deps))) return false;
+      // 3. Serve sets one X-Forwarded-For: the tailnet client. It must be one of the owner's own devices. A relay
+      //    header without it (Forwarded, X-Real-IP, CF-Connecting-IP) is refused. `whois` runs last (cached).
+      if (!req.forwardedFor || !isTailscaleAddress(req.forwardedFor)) return false;
+      return (await deps.tailscale.isOwnerPeer(req.forwardedFor)) ? 'serve' : false;
     }
+  }
+  return false;
+}
+
+/**
+ * Is the Host header one of the https serve origins that lead to this daemon's port? It reads the cached serve config
+ * of the reader (60 s; no CLI process per request) and fails closed when there is none.
+ */
+async function isServeOriginHost(req: GateRequest, names: string[], deps: GateDeps): Promise<boolean> {
+  const port = req.localPort;
+  if (!port || !deps.tailscale.serveStatus || !req.host) return false;
+  const status = await deps.tailscale.serveStatus().catch(() => null);
+  if (!status) return false;
+  let given = req.host.trim().toLowerCase();
+  const m = /^(.*?)\.?(:\d+)?$/.exec(given);
+  if (m) given = `${m[1]}${m[2] === ':443' ? '' : (m[2] ?? '')}`;
+  for (const o of serveOriginsFor(status, port, names)) {
+    if (o.funnel) continue;
+    try { if (new URL(o.origin).host === given) return true; } catch { /* not a name */ }
   }
   return false;
 }
@@ -272,7 +298,7 @@ function soleForwarded(h: Headers): string | undefined {
 }
 
 function factsFrom(
-  req: { socket: { remoteAddress?: string; localAddress?: string; encrypted?: boolean }; headers: Headers },
+  req: { socket: { remoteAddress?: string; localAddress?: string; localPort?: number; encrypted?: boolean }; headers: Headers },
   isApi: boolean,
   isUpgrade: boolean,
 ): GateRequest {
@@ -282,6 +308,7 @@ function factsFrom(
     localAddress: req.socket.localAddress,
     forwardedProto: soleForwardedProto(h),
     encrypted: (req.socket as { encrypted?: boolean }).encrypted === true,
+    localPort: req.socket.localPort,
     host: one(h.host),
     origin: one(h.origin),
     secFetchSite: one(h['sec-fetch-site']),

@@ -24,8 +24,18 @@ const STATUS = JSON.stringify({
   Self: { UserID: 7, DNSName: 'mac.tail1.ts.net.', HostName: 'Mac', TailscaleIPs: ['100.64.0.9'] },
 });
 const WHOIS: Record<string, number> = { '100.64.0.2': 7, '100.64.0.3': 99 };
+/** The shape of the stand-in CLI's `https` state and of the owner's Mac: 443 and 8443 to the daemon (3456), 9000 elsewhere. */
+const SERVE = JSON.stringify({
+  TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true }, 9000: { HTTPS: true } },
+  Web: {
+    'mac.tail1.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } },
+    'mac.tail1.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } },
+    'mac.tail1.ts.net:9000': { Handlers: { '/': { Proxy: 'http://127.0.0.1:5173' } } },
+  },
+});
 const exec = async (_bin: string, args: string[]) => {
   if (args[0] === 'status') return STATUS;
+  if (args[0] === 'serve') return SERVE;
   if (args[0] === 'whois') { const u = WHOIS[args[2]]; if (u === undefined) throw new Error('no node'); return JSON.stringify({ Node: { User: u } }); }
   throw new Error('unknown');
 };
@@ -47,6 +57,7 @@ beforeEach(() => {
     delete req.headers['x-test-peer']; delete req.headers['x-test-local'];
     Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
     Object.defineProperty(req.socket, 'localAddress', { value: local, configurable: true });
+    Object.defineProperty(req.socket, 'localPort', { value: 3456, configurable: true }); // the daemon's own port
     next();
   });
   auth.install(app);
@@ -395,5 +406,26 @@ describe('security review 2', () => {
     // With the Cloudflare Access check on, an allowed host needs Cloudflare's assertion, which serve never sends.
     createAccessConfig(dir).setCloudflareAccess({ teamDomain: 'acme.cloudflareaccess.com', aud: 'a'.repeat(32) });
     expect((await a.tailscaleMode!.facts()).allowedTailnetHosts).toEqual([]);
+  });
+});
+
+describe('security review 3, B1 through the real wiring', () => {
+  const probe = (r: request.Test) => r.set('Host', 'mac.tail1.ts.net:3456').set('Tailscale-User-Login', 'me@example.com').set('Origin', 'http://mac.tail1.ts.net:3456');
+  test('the rebinding probe (loopback, Host with the daemon port, owner login, no X-Forwarded-For) gets 401 in serve and in direct', async () => {
+    for (const m of ['serve', 'direct'] as const) {
+      setMode(m);
+      expect((await probe(request(app).get('/api/x'))).status).toBe(401);
+      expect((await probe(request(app).post('/api/strict'))).status).toBe(401);
+    }
+  });
+  test('the real serve shape on 443 and on 8443 gets in with the switch on serve; on 9000 (another app) it does not', async () => {
+    setMode('serve');
+    const real = (host: string) => request(app).get('/api/x').set('Host', host).set('X-Forwarded-For', '100.64.0.2').set('X-Forwarded-Proto', 'https')
+      .set('Tailscale-User-Login', 'me@example.com').set('Origin', `https://${host}`);
+    expect((await real('mac.tail1.ts.net')).status).toBe(200);
+    expect((await real('mac.tail1.ts.net:8443')).status).toBe(200);
+    expect((await real('mac.tail1.ts.net:9000')).status).toBe(401);
+    setMode('off');
+    expect((await real('mac.tail1.ts.net')).status).toBe(401);
   });
 });

@@ -36,6 +36,8 @@ export function gatedTailscale(real: TailscaleAccess, mode: () => TailscaleMode)
   const gate = (allowed: (m: TailscaleMode) => boolean): TailscaleAccess => ({
     self: () => (allowed(mode()) ? real.self() : NOBODY.self()),
     isOwnerPeer: (addr) => (allowed(mode()) ? real.isOwnerPeer(addr) : NOBODY.isOwnerPeer(addr)),
+    // The serve rule matches the Host against the serve config (security review 3, B1).
+    serveStatus: () => (allowed(mode()) && real.serveStatus ? real.serveStatus() : Promise.resolve(null)),
   });
   return { serve: gate((m) => m !== 'off'), direct: gate((m) => m === 'direct') };
 }

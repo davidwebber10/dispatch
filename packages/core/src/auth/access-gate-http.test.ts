@@ -112,17 +112,27 @@ describe('relay headers seen from the wire', () => {
       tailscale: {
         self: async () => ({ userId: 1, login: 'me@example.com', names: ['mac.tail1.ts.net'], ips: [] }),
         isOwnerPeer: async (a) => a === '100.64.0.2',
+        serveStatus: async () => ({ TCP: { 443: { HTTPS: true } }, Web: { 'mac.tail1.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } } } }),
       },
       basePath: '',
     });
     const app = express();
-    app.use((req, _res, next) => { Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true }); next(); });
+    app.use((req, _res, next) => {
+      Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
+      Object.defineProperty(req.socket, 'localPort', { value: 3456, configurable: true }); // the daemon's port
+      next();
+    });
     app.use(gate.middleware);
     app.get('/api/x', (_req, res) => { res.json({ ok: true }); });
-    return request(app).get('/api/x').set('Host', 'mac.tail1.ts.net').set('Tailscale-User-Login', 'me@example.com').set(headers);
+    return request(app).get('/api/x').set('Host', 'mac.tail1.ts.net').set('Tailscale-User-Login', 'me@example.com')
+      .set({ 'X-Forwarded-Proto': 'https', ...headers }); // serve always sends https; each case below varies one header
   };
   test('a real serve request (single owner X-Forwarded-For) passes', async () => {
-    expect((await serve({ 'X-Forwarded-For': '100.64.0.2' })).status).toBe(200);
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': 'https' })).status).toBe(200);
+  });
+  test('the same with no X-Forwarded-Proto https is refused (security review 3, B1)', async () => {
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': '' })).status).toBe(401);
+    expect((await serve({ 'X-Forwarded-For': '100.64.0.2', 'X-Forwarded-Proto': 'http' })).status).toBe(401);
   });
   test.each([
     ['empty X-Forwarded-For', { 'X-Forwarded-For': '' }],

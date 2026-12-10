@@ -28,19 +28,30 @@ function deps(): GateDeps {
     tailscale: {
       self: async () => ({ userId: 1, login: 'me@example.com', names: ['mac.tail1.ts.net', 'mac'], ips: ['100.64.0.9'] }),
       isOwnerPeer: async (a) => ownerPeers.has(a ?? ''),
+      serveStatus: async () => serveStatusNow,
     },
   };
 }
+/** The shape of the owner's Mac (and of the stand-in CLI's `https` state): 443 and 8443 to the daemon, 9000 to another app. */
+const SERVE_STATUS = {
+  TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true }, 9000: { HTTPS: true } },
+  Web: {
+    'mac.tail1.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } },
+    'mac.tail1.ts.net:8443': { Handlers: { '/': { Proxy: 'http://localhost:3456' } } },
+    'mac.tail1.ts.net:9000': { Handlers: { '/': { Proxy: 'http://127.0.0.1:5173' } } },
+  },
+};
+let serveStatusNow: unknown = SERVE_STATUS;
 const req = (o: Partial<GateRequest>): GateRequest => ({
   remoteAddress: '127.0.0.1', host: 'localhost:3456', origin: undefined, secFetchSite: undefined,
   authorization: undefined, cookie: undefined, tailscaleUserLogin: undefined, tailscaleFunnel: undefined, proxied: false, forwardedFor: undefined,
-  isApi: true, isUpgrade: false, ...o,
+  localPort: 3456, isApi: true, isUpgrade: false, ...o,
 });
 const ok = (r: Partial<GateRequest>) => decide(req(r), deps()).then((d) => d.ok);
 const status = (r: Partial<GateRequest>) => decide(req(r), deps()).then((d) => (d.ok ? 200 : `${d.status}:${d.error}`));
 
 beforeEach(() => {
-  allowedHosts = []; allowedOrigins = []; ownerPeers = new Set(['100.64.0.2']);
+  allowedHosts = []; allowedOrigins = []; ownerPeers = new Set(['100.64.0.2']); serveStatusNow = SERVE_STATUS;
   cloudflareAccess = null; cfCalls = [];
   cfAnswer = (jwt) => (jwt === 'good.jwt.sig' ? { ok: true, email: 'me@example.com' } : { ok: false, reason: 'signature' });
 });
@@ -93,15 +104,15 @@ describe('WSL gateway peer', () => {
 
 describe('tailscale serve (loopback peer, ts.net Host)', () => {
   const serve = { host: 'mac.tail1.ts.net', remoteAddress: '127.0.0.1' };
-  test('identity header present: passes', async () => {
-    expect(await ok({ ...serve, tailscaleUserLogin: 'me@example.com', origin: 'https://mac.tail1.ts.net' })).toBe(true);
+  test('the identity header alone does not pass any more (security review 3, B1)', async () => {
+    expect(await ok({ ...serve, tailscaleUserLogin: 'me@example.com', origin: 'https://mac.tail1.ts.net' })).toBe(false);
   });
   test('no identity header: refused', async () => { expect(await ok(serve)).toBe(false); });
   test('identity header of someone else (shared tailnet): refused', async () => {
     expect(await ok({ ...serve, tailscaleUserLogin: 'stranger@other.com' })).toBe(false);
   });
   test('serve with X-Forwarded-For of an owner device passes; of any other address is refused (forged header behind Caddy)', async () => {
-    const id = { ...serve, tailscaleUserLogin: 'me@example.com', proxied: true };
+    const id = { ...serve, tailscaleUserLogin: 'me@example.com', proxied: true, forwardedProto: 'https' };
     expect(await ok({ ...id, forwardedFor: '100.64.0.2' })).toBe(true);
     expect(await ok({ ...id, forwardedFor: '203.0.113.9' })).toBe(false);
     expect(await ok({ ...id, forwardedFor: '100.64.0.3' })).toBe(false);
@@ -198,7 +209,7 @@ describe('relayed requests', () => {
   test('a relayed request still passes for an allow-host name and for tailscale serve', async () => {
     allowedHosts = ['proxy.example.com'];
     expect(await ok({ host: 'proxy.example.com', proxied: true })).toBe(true);
-    expect(await ok({ host: 'mac.tail1.ts.net', proxied: true, forwardedFor: '100.64.0.2', tailscaleUserLogin: 'me@example.com' })).toBe(true);
+    expect(await ok({ host: 'mac.tail1.ts.net', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https', tailscaleUserLogin: 'me@example.com' })).toBe(true);
   });
   test('a credential still passes when relayed', async () => {
     expect(await ok({ host: 'localhost:3456', proxied: true, authorization: `Bearer ${TOKEN}` })).toBe(true);
@@ -359,7 +370,7 @@ describe('Cloudflare Access check on an allow-listed host', () => {
   test('a Tailscale name that is also allow-listed still passes by its own identity', async () => {
     cloudflareAccess = CF;
     allowedHosts = ['mac.tail1.ts.net'];
-    expect(await status({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2' })).toBe(200);
+    expect(await status({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https' })).toBe(200);
   });
 
   test('a verifier that throws counts as not vouched', async () => {
@@ -381,7 +392,7 @@ describe('security review 1: the direct rule needs the tailnet local address (fi
   test('the direct rule reads its own reader: with that one closed, only the serve rule is left', async () => {
     const d = { ...deps(), tailscaleDirect: { self: async () => null, isOwnerPeer: async () => false } };
     expect((await decide(req({ ...owner, localAddress: '100.64.0.9' }), d)).ok).toBe(false);
-    const serve = req({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2' });
+    const serve = req({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https' });
     expect(await decide(serve, d)).toEqual({ ok: true, via: 'local', tailscalePath: 'serve' });
   });
   test('the decision names the Tailscale rule that admitted it', async () => {
@@ -398,7 +409,7 @@ describe('security review 1: the serve rule with no login (finding 6)', () => {
   });
   test('a v4-mapped X-Forwarded-For is a tailnet address too', async () => {
     ownerPeers.add('::ffff:100.64.0.2');
-    expect(await ok({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '::ffff:100.64.0.2' })).toBe(true);
+    expect(await ok({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '::ffff:100.64.0.2', forwardedProto: 'https' })).toBe(true);
   });
 });
 
@@ -460,5 +471,45 @@ describe('security review 1: the Origin scheme (finding 3)', () => {
   });
   test('the Vite dev server origin still passes', async () => {
     expect(await status({ host: 'localhost:3456', origin: 'http://localhost:5173', secFetchSite: 'same-origin' })).toBe(200);
+  });
+});
+
+describe('security review 3, B1: the serve rule admits only what tailscale serve sends', () => {
+  const real = { tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https' };
+  const directMode = (): GateDeps => deps(); // the test config's mode reads `direct`; the gate gets both readers
+  test('a real serve request on 443 and on 8443 is admitted, as HTTP and as a WebSocket upgrade', async () => {
+    expect(await status({ ...real, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe(200);
+    expect(await status({ ...real, host: 'mac.tail1.ts.net:8443', origin: 'https://mac.tail1.ts.net:8443' })).toBe(200);
+    expect(await status({ ...real, host: 'mac.tail1.ts.net:443', origin: 'https://mac.tail1.ts.net' })).toBe(200);
+    expect(await status({ ...real, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net', isUpgrade: true })).toBe(200);
+    expect(await status({ ...real, host: 'mac.tail1.ts.net:8443', origin: 'https://mac.tail1.ts.net:8443', isUpgrade: true })).toBe(200);
+  });
+  test('scenario 1 (DNS rebinding of the own name): Host with the daemon port, no X-Forwarded-For, http Origin: refused in serve and in direct', async () => {
+    const probe = { tailscaleUserLogin: 'me@example.com', host: 'mac.tail1.ts.net:3456', origin: 'http://mac.tail1.ts.net:3456' };
+    expect(await status(probe)).toBe('401:auth_required');
+    expect(await status({ ...probe, host: 'mac:3456', origin: 'http://mac:3456' })).toBe('401:auth_required');
+    // `direct` (the test deps carry the mode `direct`): a loopback peer is not a tailnet peer, so no other branch admits it.
+    expect((await decide(req({ ...probe, localAddress: '127.0.0.1' }), directMode())).ok).toBe(false);
+    // ...also with the headers that a same-origin page can set itself, except a real serve Host.
+    expect(await status({ ...probe, forwardedProto: 'https', proxied: true, forwardedFor: '100.64.0.2' })).toBe('401:auth_required');
+  });
+  test('scenario 2 (a plain-http serve listener): no X-Forwarded-Proto https is refused', async () => {
+    expect(await status({ ...real, forwardedProto: undefined, host: 'mac.tail1.ts.net', origin: 'http://mac.tail1.ts.net' })).toBe('401:auth_required');
+    expect(await status({ ...real, forwardedProto: 'http', host: 'mac.tail1.ts.net', origin: 'http://mac.tail1.ts.net' })).toBe('401:auth_required');
+  });
+  test('the short host name is refused', async () => {
+    expect(await status({ ...real, host: 'mac', origin: 'https://mac' })).toBe('401:auth_required');
+  });
+  test('the Host of a serve origin that proxies to ANOTHER local port is refused', async () => {
+    expect(await status({ ...real, host: 'mac.tail1.ts.net:9000', origin: 'https://mac.tail1.ts.net:9000' })).toBe('401:auth_required');
+  });
+  test('no X-Forwarded-For (the old !proxied branch) is refused', async () => {
+    expect(await status({ ...real, proxied: false, forwardedFor: undefined, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
+  });
+  test('fails closed with no serve config, and with no daemon port', async () => {
+    serveStatusNow = null;
+    expect(await status({ ...real, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
+    serveStatusNow = SERVE_STATUS;
+    expect(await status({ ...real, localPort: undefined, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
   });
 });
