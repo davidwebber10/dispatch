@@ -6,7 +6,7 @@ import { api, ApiError } from '../../api/client';
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn() } }));
 vi.mock('../../api/client', async (orig) => {
   const real = await orig<typeof import('../../api/client')>();
-  return { ...real, api: { ...real.api, makePairCode: vi.fn(), getAccessAddresses: vi.fn().mockResolvedValue({ tailscale: [], lan: [] }), getDevices: vi.fn().mockResolvedValue({ devices: [], currentDeviceId: null, legacyOpen: false }), getPushSubscriptions: vi.fn().mockResolvedValue({ subscriptions: [] }) } };
+  return { ...real, api: { ...real.api, makePairCode: vi.fn(), getAccessAddresses: vi.fn().mockResolvedValue({ tailscale: [], lan: [] }), getTailscaleAccess: vi.fn().mockResolvedValue({ mode: 'off', mayWiden: true, running: true }), setTailscaleAccess: vi.fn(), getDevices: vi.fn().mockResolvedValue({ devices: [], currentDeviceId: null, legacyOpen: false }), getPushSubscriptions: vi.fn().mockResolvedValue({ subscriptions: [] }) } };
 });
 
 beforeEach(async () => {
@@ -55,10 +55,11 @@ describe('<AccessSection>', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/not available/);
   });
 
-  it('tells the user that a phone on the Tailscale address is not listed, and to use the Wi-Fi address to list it', () => {
+  it('the old "needs no sign-in" note is gone; the Tailscale group says what the switch does', async () => {
     render(<AccessSection />);
-    expect(screen.getByTestId('address-tailscale-note')).toHaveTextContent(
-      'A phone on the Tailscale address needs no sign-in and is not listed. Use the Wi-Fi address to list it.');
+    expect(screen.queryByTestId('address-tailscale-note')).not.toBeInTheDocument();
+    expect(await screen.findByRole('switch', { name: 'Let my Tailscale devices in without sign-in' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Each device signs in one time with a code, and you can revoke it.')).toBeInTheDocument();
   });
 
   it('never shows the token: the token details sit closed in a disclosure that points at the CLI', () => {
@@ -248,11 +249,12 @@ describe('<AccessSection> address for the phone', () => {
     expect(box().value).toBe('http://192.168.4.60:3494');
   });
 
-  it('on an https page, does not look anything up', async () => {
+  it('on an https page, the field keeps the page address and offers nothing', async () => {
     setOrigin('https://mini.tail1a2b.ts.net/');
-    (api.getAccessAddresses as any).mockClear();
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: ['https://mini.tail1a2b.ts.net:8443'] });
     render(<AccessSection />);
+    await new Promise((r) => setTimeout(r, 30));
     expect(box().value).toBe('https://mini.tail1a2b.ts.net');
-    expect(api.getAccessAddresses).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
   });
 });

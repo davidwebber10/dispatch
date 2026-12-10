@@ -3,6 +3,7 @@ import { api, ApiError } from '../../api/client';
 import { BASE } from '../../lib/basePath';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { DevicesList } from './DevicesList';
+import { TailscaleAccessGroup } from './TailscaleAccessGroup';
 import { SettingsPage, SettingsGroup, SettingsRow, SettingsDisclosure, fieldFor, codeChip } from './ui';
 import { useSubPage } from './subPageNav';
 import { Button } from '../ui';
@@ -96,6 +97,9 @@ export function AccessSection() {
   const typed = useRef(hasChosenAddress());
   // A `tailscale serve` https address of this computer (with the base path), offered when the field holds plain http.
   const [tsHttps, setTsHttps] = useState<string | null>(null);
+  // For the Tailscale group: the first serve origin (no base path) and the raw TCP forwards to the daemon.
+  const [serveOrigin, setServeOrigin] = useState<string | null>(null);
+  const [tcpForward, setTcpForward] = useState<number[]>([]);
   const [pair, setPair] = useState<{ code: string; expiresAt: number } | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -125,15 +129,17 @@ export function AccessSection() {
     // (the page's own LAN or tailnet address, or one the user saved), so the https address is offered as a button.
     const fill = loopbackPage && !typed.current;
     const suggest = !fill && isPlainHttpAddress(address);
-    if (!fill && !suggest) return;
     let on = true;
+    // One lookup at open, in every case: the Tailscale group below needs the serve origins too.
     api.getAccessAddresses()
-      .catch(() => ({ tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[] }))
+      .catch(() => ({ tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[], tailscaleTcpForward: [] as number[] }))
       .then((r) => {
         if (!on) return;
         // An https origin has no daemon port of its own: `tailscale serve` ends TLS on 443 or the port it names.
         const https = r.tailscaleHttps?.[0];
-        if (https) setTsHttps(`${https}${BASE}`);
+        setServeOrigin(https ?? null);
+        setTcpForward(r.tailscaleTcpForward ?? []);
+        if (https && (fill || suggest)) setTsHttps(`${https}${BASE}`);
         if (!fill || typed.current) return;
         if (https) { setAddress(`${https}${BASE}`); setAuto('tailscale-https'); return; }
         const ts = r.tailscale[0];
@@ -188,8 +194,7 @@ export function AccessSection() {
     <div ref={page.top}>
     <SettingsPage intro={subPage ? undefined : 'A phone or another computer signs in once, with a code from here. This computer needs no sign-in.'}>
       {!subPage && (
-        <SettingsGroup title="Sign in a phone"
-          footer={<span data-testid="address-tailscale-note">A phone on the Tailscale address needs no sign-in and is not listed. Use the Wi-Fi address to list it.</span>}>
+        <SettingsGroup title="Sign in a phone">
           <SettingsRow label="Address the phone will use" hint="It goes into the QR code. Use one the phone can reach.">
             <input
               aria-label="Address the phone will use"
@@ -243,6 +248,7 @@ export function AccessSection() {
           </SettingsRow>
         </SettingsGroup>
       )}
+      {!subPage && <TailscaleAccessGroup httpsOrigin={serveOrigin} tcpForward={tcpForward} />}
       <DevicesList openId={page.openId} onOpen={page.open} onClose={page.close} onRenamed={page.retitle} backLink={page.backLink} extra={tokenDisclosure} />
     </SettingsPage>
     </div>

@@ -56,6 +56,10 @@ export interface PushSubscriptionInfo {
   lastSentAt: string | null;
 }
 
+/** Settings > Devices & access > Tailscale: off, https through `tailscale serve` only, or every tailnet address. */
+export type TailscaleMode = 'off' | 'serve' | 'direct';
+export interface TailscaleAccessState { mode: TailscaleMode; mayWiden: boolean; running: boolean }
+
 export class ApiError extends Error {
   /**
    * `code`: the server's machine-readable `{ code }`, when its answer had one. `serverMessage`: the server's
@@ -711,7 +715,11 @@ export const api = {
   // Signed-in devices (Settings → Devices & access). 404 on a hosted box.
   // Addresses a phone could use to reach this computer (a browser on it only knows `localhost`). Owner only.
   /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.22.4). */
-  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[] }>('/api/access/addresses'),
+  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[] }>('/api/access/addresses'),
+  /** The switch for the credential-free Tailscale path (4.22.4). 404 before it, and on a hosted box. */
+  getTailscaleAccess: () => req<TailscaleAccessState>('/api/access/tailscale'),
+  setTailscaleAccess: (mode: TailscaleMode) =>
+    req<{ mode: TailscaleMode; mayWiden: boolean }>('/api/access/tailscale', { method: 'PUT', body: body({ mode }) }),
   getDevices: () => req<DeviceList>('/api/access/devices'),
   renameDevice: (id: string, name: string) =>
     req<void>(`/api/access/devices/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ name }) }),
