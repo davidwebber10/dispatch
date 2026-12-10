@@ -387,9 +387,8 @@ final class ServerShelfTests: XCTestCase {
         noWrongCookie()
     }
 
-    /// Review B: the DELETEs of a tailnet server that is not active take the built-in node's route (the one node of the
-    /// shelf), not the direct route.
-    func testTheDeletesOfATailnetServerThatIsNotActiveTakeTheNode() async throws {
+    /// Two servers with tailnet addresses, the built-in node on and signed in, `main` on screen on the node's route.
+    private func twoTailnetServersOnTheNode() async throws -> (ServerShelf, CountingNodeRoute) {
         let tailnetB = "http://studio.tail1a2b.ts.net:3456"
         wires[b] = ServerWire(scene: "studio", host: "studio.tail1a2b.ts.net", cookie: Self.bCookie, deviceId: "dev-studio1",
                               store: store("dispatch.access.\(b)"))
@@ -404,6 +403,32 @@ final class ServerShelfTests: XCTestCase {
         await shelf.start()
         await waitFor(.seconds(5)) { shelf.active.clientRouteKind == .tailscale }
         XCTAssertEqual(shelf.active.clientRouteKind, .tailscale, "the node did not come up")
+        return (shelf, route)
+    }
+
+    /// Review 1, finding 1: after a switch the new server takes the node that is up already (no `onChange` comes).
+    func testASwitchWithTheNodeUpTakesTheNode() async throws {
+        let (shelf, _) = try await twoTailnetServersOnTheNode()
+        shelf.switchTo(b)
+        await waitFor(.seconds(5)) { shelf.active.clientRouteKind == .tailscale }
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertEqual(shelf.active.clientRouteKind, .tailscale, "Studio stays on the direct route")
+        noWrongCookie()
+    }
+
+    /// Review 1, finding 1: the same after a removal that puts the other server on screen.
+    func testARemovalWithTheNodeUpPutsTheNextServerOnTheNode() async throws {
+        let (shelf, _) = try await twoTailnetServersOnTheNode()
+        await shelf.disconnect(ServerID.first)
+        await waitFor(.seconds(5)) { shelf.active.environment.serverId == self.b && shelf.active.clientRouteKind == .tailscale }
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertEqual(shelf.active.clientRouteKind, .tailscale, "Studio stays on the direct route")
+    }
+
+    /// Review B: the DELETEs of a tailnet server that is not active take the built-in node's route (the one node of the
+    /// shelf), not the direct route.
+    func testTheDeletesOfATailnetServerThatIsNotActiveTakeTheNode() async throws {
+        let (shelf, route) = try await twoTailnetServersOnTheNode()
         let before = route.reads
         await shelf.disconnect(b)
         XCTAssertGreaterThan(route.reads, before, "the removal did not read the node's route")

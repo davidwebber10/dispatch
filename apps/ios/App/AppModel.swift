@@ -167,6 +167,9 @@ import DispatchKit
         phase = .ready
         // MARK: Tailscale
         setUpTailscale()                            // the node starts beside the first draw of the cache, not before it
+        // Review 1, finding 1: the shelf's node can be up already (a switch, a removal): no `onChange` comes for it, so
+        // the model takes the route of now before its first connect.
+        applyRoute()
         // A locked Keychain: keep everything and read again at the unlock or the next foreground.
         guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
         credentialLocked = false
