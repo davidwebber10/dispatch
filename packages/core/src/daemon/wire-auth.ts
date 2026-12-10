@@ -12,6 +12,7 @@ import { createDeviceStore, type DeviceStore } from '../auth/devices.js';
 import { reachableAddresses, type Reachable } from '../auth/reachable-addresses.js';
 import { createAccessConfig } from '../auth/known-hosts.js';
 import { createTailscaleAccess, type TailscaleAccess } from '../auth/tailscale-access.js';
+import { serveOriginsFor } from '../auth/tailscale-serve.js';
 import { platform } from '../platform/index.js';
 import { policyRouter, publicRoute } from '../auth/route-policy.js';
 import { mountRouter } from '../http/route-registry.js';
@@ -62,7 +63,8 @@ export interface AuthServices {
   /** Set with privilege separation: the owner credential counts only from a peer this accepts. */
   ownerPeerOk?: (remoteAddress: string | undefined) => boolean;
   /** Addresses a phone could use to reach this computer. Absent with `open` or without the network. */
-  reachableAddresses?: () => Promise<Reachable>;
+  /** `port`: the port this daemon listens on (the request's local port), to find the `tailscale serve` origins that lead here. */
+  reachableAddresses?: (port?: number) => Promise<Reachable>;
   /**
    * Add the auth middleware to the app, in the one order that is correct: the box gate, the sign-in
    * route, the access gate, then the principal check. Call it after the security headers and the
@@ -135,9 +137,12 @@ export function wireAuth(i: AuthInputs): AuthServices {
   return {
     keys, noCredentialStats, accessGate, pairCodes, devices, boxToken, ownerPeerOk,
     reachableAddresses: i.network
-      ? async () => {
-          const me = await tailscaleAccess.self().catch(() => null);
-          return reachableAddresses(me?.ips ?? [], platform.flavor === 'wsl');
+      ? async (port?: number) => {
+          const [me, serve] = await Promise.all([
+            tailscaleAccess.self().catch(() => null),
+            port && tailscaleAccess.serveStatus ? tailscaleAccess.serveStatus().catch(() => null) : Promise.resolve(null),
+          ]);
+          return reachableAddresses(me?.ips ?? [], platform.flavor === 'wsl', port ? serveOriginsFor(serve, port) : []);
         }
       : undefined,
     install(app) {

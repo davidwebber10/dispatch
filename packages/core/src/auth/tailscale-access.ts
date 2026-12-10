@@ -14,6 +14,8 @@ export interface TsSelf { userId: number; login: string | null; names: string[];
 export interface TailscaleAccess {
   self(): Promise<TsSelf | null>;
   isOwnerPeer(addr: string | undefined): Promise<boolean>;
+  /** The parsed `tailscale serve status --json`, or null (no CLI, no Tailscale, not JSON). Absent in stand-ins. */
+  serveStatus?(): Promise<unknown | null>;
 }
 
 export type TsExec = (bin: string, args: string[]) => Promise<string>;
@@ -126,5 +128,18 @@ export function createTailscaleAccess(opts: { exec?: TsExec; now?: () => number 
     return ok;
   }
 
-  return { self, isOwnerPeer };
+  let serveCache: { at: number; value: unknown | null } | null = null;
+  let serveInflight: Promise<unknown | null> | null = null;
+  function serveStatus(): Promise<unknown | null> {
+    if (serveCache && now() - serveCache.at < SELF_TTL_MS) return Promise.resolve(serveCache.value);
+    return (serveInflight ??= (async () => {
+      let value: unknown | null = null;
+      const out = await run(['serve', 'status', '--json']);
+      if (out) { try { value = JSON.parse(out); } catch { /* null */ } }
+      serveCache = { at: now(), value };
+      return value;
+    })().finally(() => { serveInflight = null; }));
+  }
+
+  return { self, isOwnerPeer, serveStatus };
 }

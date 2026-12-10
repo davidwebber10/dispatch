@@ -1,11 +1,23 @@
 import os from 'node:os';
 import { isTailscaleAddress } from './tailscale-access.js';
+import type { ServeOrigin } from './tailscale-serve.js';
 
 /**
  * Addresses another device (a phone) could use to reach this computer, for Settings > Devices & access.
  * A browser on this computer cannot learn them: it only knows `localhost`. Owner only.
  */
-export interface Reachable { tailscale: string[]; lan: string[] }
+export interface Reachable {
+  tailscale: string[];
+  lan: string[];
+  /**
+   * https origins of `tailscale serve` that lead to this daemon and stay in the tailnet (auth/tailscale-serve.ts),
+   * port 443 first. A phone's browser has a secure context there (the microphone works). Added in 4.22.4: an older
+   * page ignores it.
+   */
+  tailscaleHttps: string[];
+  /** The same for origins that Funnel opens to the public internet. Listed, never filled in for the owner. */
+  tailscaleFunnel: string[];
+}
 
 type Ifaces = ReturnType<typeof os.networkInterfaces>;
 
@@ -28,7 +40,7 @@ function lanRank(a: string): number {
  * the address would not work (spec 6.1). A `tailscaled` inside WSL does count. The WSL VM's own
  * address is no use to a phone, so no LAN address is offered there.
  */
-export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: boolean }): Reachable {
+export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: boolean; serve?: ServeOrigin[] }): Reachable {
   const all: { name: string; address: string }[] = [];
   for (const [name, list] of Object.entries(opts.ifaces)) {
     for (const i of list ?? []) {
@@ -39,9 +51,15 @@ export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: bool
   const tailscale = opts.tsIps.filter((ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && isTailscaleAddress(ip) && local.has(ip));
   const lan = opts.wsl ? [] : all.map((x) => x.address).filter((a) => !isTailscaleAddress(a))
     .sort((a, b) => lanRank(a) - lanRank(b));
-  return { tailscale, lan: [...new Set(lan)] };
+  // A serve origin works only while Tailscale runs here: the same test as the plain tailnet address.
+  const serve = tailscale.length ? (opts.serve ?? []) : [];
+  return {
+    tailscale, lan: [...new Set(lan)],
+    tailscaleHttps: serve.filter((o) => !o.funnel).map((o) => o.origin),
+    tailscaleFunnel: serve.filter((o) => o.funnel).map((o) => o.origin),
+  };
 }
 
-export function reachableAddresses(tsIps: string[], wsl: boolean): Reachable {
-  return pickReachable({ tsIps, ifaces: os.networkInterfaces(), wsl });
+export function reachableAddresses(tsIps: string[], wsl: boolean, serve: ServeOrigin[] = []): Reachable {
+  return pickReachable({ tsIps, ifaces: os.networkInterfaces(), wsl, serve });
 }

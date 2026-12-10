@@ -148,7 +148,7 @@ export interface ApiRouteDeps {
   /** Signed-in devices (Settings → Devices & access). Absent in `createApp` and on a hosted box: the device routes then answer 404. */
   devices?: DeviceStore;
   /** Addresses a phone could use to reach this computer (Settings > Devices & access). Absent in `createApp`: the route then answers empty lists. */
-  reachableAddresses?: () => Promise<Reachable>;
+  reachableAddresses?: (port?: number) => Promise<Reachable>;
   /** Cookie Path, for clearing a device's own cookie when it revokes itself. */
   cookiePath?: string;
   /** Re-reads the spawn env after a secrets or harness-settings write (daemon only). */
@@ -225,11 +225,13 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mountDeviceRoutes(top, d);
 
   // Owner only: the lists name this computer's network addresses. A browser on this computer only knows `localhost`.
-  top.get('/api/access/addresses', ownerOnly, (_req, res) => {
+  // The request's local port is the port this daemon listens on, also for a request that `tailscale serve` relayed.
+  top.get('/api/access/addresses', ownerOnly, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    (d.reachableAddresses?.() ?? Promise.resolve({ tailscale: [], lan: [] }))
+    const none = { tailscale: [], lan: [], tailscaleHttps: [], tailscaleFunnel: [] };
+    (d.reachableAddresses?.(req.socket.localPort) ?? Promise.resolve(none))
       .then((r) => res.json(r))
-      .catch(() => res.json({ tailscale: [], lan: [] }));
+      .catch(() => res.json(none));
   });
 
   mount('', top);
