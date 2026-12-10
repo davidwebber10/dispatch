@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { AccessSection, pairLink, PAIR_ADDRESS_KEY, isLoopbackHost, phoneAddress } from './AccessSection';
+import { AccessSection, pairLink, PAIR_ADDRESS_KEY, isLoopbackHost, phoneAddress, isUsableAddress, cleanAddress } from './AccessSection';
 import { api, ApiError } from '../../api/client';
 
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn() } }));
@@ -294,5 +294,30 @@ describe('<AccessSection> review 2 design', () => {
     (api.getTailscaleAccess as any).mockResolvedValueOnce({ mode: 'serve', mayWiden: true, running: true });
     render(<AccessSection />);
     expect(await screen.findByText(/Tailscale devices that the switch lets in are not listed/)).toBeInTheDocument();
+  });
+});
+
+describe('the address check (security review 3, G)', () => {
+  it('isUsableAddress: http or https, a host, no user name or password', () => {
+    expect(isUsableAddress('https://mac.example.ts.net')).toBe(true);
+    expect(isUsableAddress('http://192.168.1.5:3456')).toBe(true);
+    for (const bad of ['', 'mac.local:3456', 'javascript:alert(1)', 'ftp://x.example', 'https://user:pw@x.example', 'https://user@x.example', 'http://']) {
+      expect(isUsableAddress(bad)).toBe(false);
+    }
+  });
+  it('cleanAddress removes tabs, line breaks, U+2028/U+2029 and bidi controls', () => {
+    expect(cleanAddress('https://a.example\t\r\n\u2028\u2029\u202E\u2066\u200F/x')).toBe('https://a.example/x');
+  });
+  it('a pasted address without a scheme: no code, one calm line; with https it may make a code', async () => {
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' });
+    fireEvent.change(field, { target: { value: 'mac.local:3456' } });
+    const button = screen.getByRole('button', { name: 'Make a code' });
+    expect(button).toBeDisabled();
+    expect(screen.getByTestId('address-invalid')).toHaveTextContent('Use an address that starts with http:// or https://.');
+    fireEvent.change(field, { target: { value: 'https://mac.example\u202E.ts.net' } });
+    expect((field as HTMLTextAreaElement).value).toBe('https://mac.example.ts.net');
+    expect(button).not.toBeDisabled();
+    expect(screen.queryByTestId('address-invalid')).toBeNull();
   });
 });

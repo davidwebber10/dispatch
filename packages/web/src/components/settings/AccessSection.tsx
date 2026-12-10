@@ -84,6 +84,19 @@ export function isPlainHttpAddress(address: string): boolean {
   return /^http:\/\//i.test(address.trim());
 }
 
+/** Line breaks, tabs, the Unicode line and paragraph separators, and bidi controls: never part of an address. */
+const ADDRESS_JUNK = /[\r\n\t\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/g;
+export function cleanAddress(v: string): string {
+  return v.replace(ADDRESS_JUNK, '');
+}
+
+/** An address a QR code can carry: http or https, a host, and no user name or password. */
+export function isUsableAddress(address: string): boolean {
+  let u: URL;
+  try { u = new URL(address.trim()); } catch { return false; }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password;
+}
+
 /** The link the QR code carries: the address plus the code in the fragment, which browsers never send to a server. */
 export function pairLink(address: string, code: string): string {
   return `${address.trim().replace(/\/+$/, '')}/#code=${encodeURIComponent(code)}`;
@@ -119,7 +132,7 @@ function AddressField({ value, onChange, phone, pending }: { value: string; onCh
       aria-label="Address the phone will use"
       aria-busy={pending || undefined}
       value={value}
-      onChange={(e) => onChange(e.target.value.replace(/[\r\n]+/g, ''))}
+      onChange={(e) => onChange(cleanAddress(e.target.value))}
       onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
       spellCheck={false}
       autoCapitalize="off"
@@ -267,10 +280,13 @@ export function AccessSection() {
           </SettingsRow>
           <SettingsRow label="Sign-in code" hint="Works once, for 5 minutes."
             control={(
-              <Button variant="primary" size="sm" disabled={busy || (filling && !address.trim())} onClick={() => void makeCode()}>
+              <Button variant="primary" size="sm" disabled={busy || !isUsableAddress(address)} onClick={() => void makeCode()}>
                 {live ? 'New code' : 'Make a code'}
               </Button>
             )}>
+            {!filling && !isUsableAddress(address) && (
+              <div data-testid="address-invalid" style={note}>Use an address that starts with http:// or https://.</div>
+            )}
             {error && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</div>}
             {live && (
               <div
