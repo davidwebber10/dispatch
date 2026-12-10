@@ -1015,6 +1015,25 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-newer01.sig", "the newer cookie went")
     }
 
+    /// Review 5, R5-5: two sign-ins for one record, and the answer of the first (a stopped pairing) comes last: the
+    /// store keeps the cookie of the second sign-in (the late answer writes nothing, so the unpair leaves the store).
+    func testALateSignInOfAStoppedPairingDoesNotReplaceANewerCookie() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        try store("dispatch.access.\(id)").write("v2.dev-second1.sig")     // the second sign-in ended first
+        wire.releaseWhoami(with401: false)                                  // the answer of the first one comes now
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-second1.sig", "the late sign-in replaced the newer cookie")
+    }
+
     /// Review 4, F8 (a): for the time of the DELETE the server's store is not written with the dying cookie (the
     /// DELETE carries it from a store of its own, to the candidate's address only).
     func testTheUnpairOfAClosedAddDoesNotWriteTheServersStore() async throws {

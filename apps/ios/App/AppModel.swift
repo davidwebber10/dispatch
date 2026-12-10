@@ -204,10 +204,12 @@ import DispatchKit
         guard let candidate = environment.makeClient(.pairing(address), plan: plan, proofActive: appActive) else { return }
         // The cookie of this sign-in, for a best-effort unpair if the add screen closes before the end (finding 6). From
         // the sign-in itself, not from the store (review 2, N7: a close can clear the store right after the write).
-        let signInCookie: String? = try await candidate.login(code: normalized)
+        // Review 5, R5-5: the sign-in does not write the store; the cookie is kept only after the check of `stopped`.
+        let signInCookie: String? = try await candidate.login(code: normalized, keep: false)
         // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
         // iPhone if it answers; review 1, finding 6)
         guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
+        if let signInCookie { try environment.credentials.write(signInCookie) }
         // Review A1: two records never share a device id (a server that hands out another server's id is refused).
         if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
             environment.credentials.clear()
