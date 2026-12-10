@@ -16,6 +16,14 @@ export interface ServeOrigin {
   origin: string;
   /** Funnel opens this port to the public internet: it is not a tailnet-only address. */
   funnel: boolean;
+  /**
+   * Set (true) when a browser can make this origin's Host on the daemon's own port (security review 4, A-1): the serve
+   * port is the daemon's port, or serve is on 443 and the daemon listens on 80 or 443. The serve rule cannot tell such
+   * a serve request from a direct one, so it never counts, and Settings does not offer it.
+   */
+  clash?: boolean;
+  /** The serve port of this origin (443 when the origin has none). */
+  port?: number;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -85,7 +93,15 @@ export function serveOriginsFor(status: unknown, port: number, names?: string[])
   }
   return [...out.values()]
     .sort((a, b) => (a.port === 443 ? -1 : b.port === 443 ? 1 : a.port - b.port) || a.origin.localeCompare(b.origin))
-    .map(({ origin, funnel: f }) => ({ origin, funnel: f }));
+    .map(({ origin, funnel: f, port: p }) => (serveClashesWithDaemon(p, port) ? { origin, funnel: f, clash: true, port: p } : { origin, funnel: f }));
+}
+
+/**
+ * True when a browser can send a serve origin's Host straight to the daemon (security review 4, A-1): the serve https
+ * port is the daemon's own port, or serve is on 443 (no port in Host) and the daemon listens on 80 or 443.
+ */
+export function serveClashesWithDaemon(servePort: number, daemonPort: number): boolean {
+  return servePort === daemonPort || (servePort === 443 && (daemonPort === 80 || daemonPort === 443));
 }
 
 /**

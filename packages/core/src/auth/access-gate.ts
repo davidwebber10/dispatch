@@ -178,7 +178,8 @@ async function isServeOriginHost(req: GateRequest, names: string[], deps: GateDe
   const m = /^(.*?)\.?(:\d+)?$/.exec(given);
   if (m) given = `${m[1]}${m[2] === ':443' ? '' : (m[2] ?? '')}`;
   for (const o of serveOriginsFor(status, port, names)) {
-    if (o.funnel) continue;
+    // Funnel: public. A clash (security review 4, A-1): a page on http://<name>:<daemon port> sends the same Host.
+    if (o.funnel || o.clash) continue;
     try { if (new URL(o.origin).host === given) return true; } catch { /* not a name */ }
   }
   return false;

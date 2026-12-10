@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { proxiesToPort, serveOriginsFor, tcpForwardsTo } from '../../src/auth/tailscale-serve.js';
+import { proxiesToPort, serveClashesWithDaemon, serveOriginsFor, tcpForwardsTo } from '../../src/auth/tailscale-serve.js';
 import { createTailscaleAccess } from '../../src/auth/tailscale-access.js';
 
 // `tailscale serve status --json` captured on a Mac (4.22.3 era), machine and tailnet names replaced.
@@ -102,5 +102,25 @@ describe('security review 1 notes', () => {
     expect(tcpForwardsTo(cfg, 3456)).toEqual([5000, 5002]);
     expect(tcpForwardsTo(REAL, 3456)).toEqual([]);
     expect(tcpForwardsTo(null, 3456)).toEqual([]);
+  });
+});
+
+describe('security review 4, A-1: serveClashesWithDaemon', () => {
+  test('the same port, or 443 with a daemon on 80 or 443', () => {
+    expect(serveClashesWithDaemon(3456, 3456)).toBe(true);
+    expect(serveClashesWithDaemon(443, 80)).toBe(true);
+    expect(serveClashesWithDaemon(443, 443)).toBe(true);
+    expect(serveClashesWithDaemon(443, 3456)).toBe(false);
+    expect(serveClashesWithDaemon(8443, 3456)).toBe(false);
+  });
+  test('serveOriginsFor marks the clash and keeps the normal layout unmarked', () => {
+    const st = { TCP: { 443: { HTTPS: true }, 3456: { HTTPS: true } }, Web: {
+      'mac.t.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } },
+      'mac.t.ts.net:3456': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } },
+    } };
+    expect(serveOriginsFor(st, 3456)).toEqual([
+      { origin: 'https://mac.t.ts.net', funnel: false },
+      { origin: 'https://mac.t.ts.net:3456', funnel: false, clash: true, port: 3456 },
+    ]);
   });
 });

@@ -22,6 +22,11 @@ export interface Reachable {
    * A caller there looks local to the daemon. Settings warns about each.
    */
   tailscaleTcpForward: number[];
+  /**
+   * Serve https ports that a browser can reach as the daemon's own port too (security review 4, A-1). Their origins are
+   * not in `tailscaleHttps`: the serve rule never counts them. Settings shows one warning for each.
+   */
+  tailscaleServeClash: number[];
 }
 
 type Ifaces = ReturnType<typeof os.networkInterfaces>;
@@ -60,9 +65,10 @@ export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: bool
   const serve = tailscale.length ? (opts.serve ?? []) : [];
   return {
     tailscale, lan: [...new Set(lan)],
-    tailscaleHttps: serve.filter((o) => !o.funnel).map((o) => o.origin),
+    tailscaleHttps: serve.filter((o) => !o.funnel && !o.clash).map((o) => o.origin),
     tailscaleFunnel: serve.filter((o) => o.funnel).map((o) => o.origin),
     tailscaleTcpForward: tailscale.length ? (opts.tcpForward ?? []) : [],
+    tailscaleServeClash: [...new Set(serve.filter((o) => o.clash && !o.funnel).map((o) => o.port ?? 443))],
   };
 }
 

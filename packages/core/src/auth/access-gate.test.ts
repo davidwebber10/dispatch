@@ -523,3 +523,28 @@ describe('security review 3, A2: the residual of a proxy with no X-Forwarded-Pro
     expect(await status({ ...relayed, origin: 'http://dispatch.example.com', forwardedProto: 'https' })).toBe('403:origin_refused');
   });
 });
+
+describe('security review 4, A-1: a serve origin that a browser can reach on the daemon port never counts', () => {
+  const real = { tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https' };
+  const layout = (servePort: number, daemonPort: number) => ({
+    TCP: { [servePort]: { HTTPS: true } },
+    Web: { [`mac.tail1.ts.net:${servePort}`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${daemonPort}` } } } },
+  });
+  test('(a) serve https on the daemon port (3456 to 3456): refused', async () => {
+    serveStatusNow = layout(3456, 3456);
+    expect(await status({ ...real, localPort: 3456, host: 'mac.tail1.ts.net:3456', origin: 'https://mac.tail1.ts.net:3456' })).toBe('401:auth_required');
+  });
+  test('(b) daemon on port 80, serve on 443: refused', async () => {
+    serveStatusNow = layout(443, 80);
+    expect(await status({ ...real, localPort: 80, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
+  });
+  test('(c) daemon on port 443 in plain http, serve on 443: refused (also with :443 in Host)', async () => {
+    serveStatusNow = layout(443, 443);
+    expect(await status({ ...real, localPort: 443, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
+    expect(await status({ ...real, localPort: 443, host: 'mac.tail1.ts.net:443', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
+  });
+  test('the normal layout (daemon 3456, serve 443 and 8443) is still admitted', async () => {
+    expect(await status({ ...real, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe(200);
+    expect(await status({ ...real, host: 'mac.tail1.ts.net:8443', origin: 'https://mac.tail1.ts.net:8443' })).toBe(200);
+  });
+});
