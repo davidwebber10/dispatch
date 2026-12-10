@@ -28,7 +28,7 @@ const SCOPE_RE = /^(you|project:[A-Za-z0-9_-]{1,64})$/;
 
 /** A memory request that cannot be done; `status` is the HTTP status a route answers with. */
 export class MemoryError extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 409 = 400) { super(message); }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 502 | 503 | 504 = 400) { super(message); }
 }
 
 export const YOU: MemoryScope = 'you';

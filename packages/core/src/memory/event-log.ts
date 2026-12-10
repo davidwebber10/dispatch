@@ -403,6 +403,22 @@ export class EventLog {
     return { threads: rows.map(toThread), more: Math.max(0, total - rows.length), subagentThreads };
   }
 
+  /**
+   * The newest threads of a project's log, by `COALESCE(last_at, created_at)`, strictly older than `before`
+   * when given. Subagents' threads only with `subagents`. A thread with neither time comes last.
+   */
+  recent(project: string, limit: number, opts: { before?: string | null; subagents?: boolean } = {}): LogThread[] {
+    const db = this.handle(project, false);
+    if (!db) return [];
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (!opts.subagents) where.push('parent_thread IS NULL');
+    if (opts.before) { where.push('COALESCE(last_at, created_at) < ?'); args.push(opts.before); }
+    const rows = db.prepare(`SELECT * FROM threads ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY COALESCE(last_at, created_at) IS NULL, COALESCE(last_at, created_at) DESC, thread_id LIMIT ?`).all(...args, limit) as ThreadRow[];
+    return rows.map(toThread);
+  }
+
   /** What the log holds on disk: the file and its side files, the events, and the oldest event's date. */
   size(project: string): LogSize | null {
     const db = this.handle(project, false);

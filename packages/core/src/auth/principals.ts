@@ -12,7 +12,11 @@ export const KEY_PREFIX: Record<KeyKind, 'dtk_' | 'dck_' | 'dsk_' | 'dpk_'> = {
   // A plugin's own key (docs/superpowers/specs/2026-11-07-plugins-design.md, section 6).
   plugin: 'dpk_',
 };
-export type ChatStartedBy = 'user' | 'report' | 'summarizer';
+/**
+ * `ask`: the Memory tab's Ask process (memory/ask.ts). It has a rule only on the memory read routes
+ * (routes/memory.ts); every other route refuses it (auth/route-policy.ts keyRoute).
+ */
+export type ChatStartedBy = 'user' | 'report' | 'summarizer' | 'ask';
 declare const handleBrand: unique symbol;
 export type KeyHandle = string & { readonly [handleBrand]: true };
 export type KeyPrincipal =
