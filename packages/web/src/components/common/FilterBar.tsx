@@ -96,9 +96,21 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   const n = on.length;
   const clear = () => { for (const f of facets) if (isPicked(f)) f.onChange(null); onClear?.(); };
 
+  // The popover is drawn at the end of document.body, so Tab from the row no longer reaches it: focus
+  // moves into it when it opens, and back to the Filters button when it closes from inside.
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const close = () => {
+    const inside = !!panelRef.current?.contains(document.activeElement);
+    setOpen(false);
+    if (inside) buttonRef.current?.focus({ preventScroll: true });
+  };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
   useEffect(() => {
     if (!open || sheet) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, sheet]);
@@ -122,11 +134,16 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
     window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [open, sheet, h]);
+  const placed = at !== null;
+  useEffect(() => {
+    const el = panelRef.current;
+    if (open && !sheet && placed && el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  }, [open, sheet, placed]);
   const bh = buttonHeight ?? h;
   // Icon alone: the dense row (`compact`) or the caller's choice (`iconOnly`).
   const bare = compact || iconOnly;
   const button = (
-    <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} title={iconOnly ? 'Filters' : undefined} onClick={() => setOpen((v) => !v)}
+    <button ref={buttonRef} type="button" aria-expanded={open} aria-haspopup="dialog" aria-label={n ? `Filters, ${n} on` : 'Filters'} title={iconOnly ? 'Filters' : undefined} onClick={() => setOpen((v) => !v)}
       style={{
         height: bh, padding: compact ? 0 : iconOnly ? (n ? '0 6px' : 0) : '0 10px', width: bare && !n ? bh : undefined, minWidth: bare ? bh : undefined, justifyContent: 'center', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: bare ? 3 : 6, cursor: 'pointer',
         fontSize: fontVar(lg ? 14 : 13), borderRadius: lg || buttonHeight ? 'var(--radius-md)' : 'var(--radius-sm)',
@@ -149,7 +166,7 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
       {facets.map((f) => <Section key={f.id} facet={f} few={facets.length <= 2} lg={lg} />)}
       <div style={{ position: 'sticky', bottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', borderTop: '1px solid var(--color-border)', background: 'var(--color-elevated)' }}>
         <button type="button" onClick={clear} disabled={!n} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13), color: 'var(--color-text-secondary)', cursor: n ? 'pointer' : 'default', opacity: n ? 1 : 0.5 }}>Clear</button>
-        <button type="button" onClick={() => setOpen(false)} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13.5), fontWeight: 500, color: 'var(--color-accent)', cursor: 'pointer' }}>{doneLabel}</button>
+        <button type="button" onClick={close} style={{ background: 'none', border: 'none', padding: 0, fontSize: fontVar(13.5), fontWeight: 500, color: 'var(--color-accent)', cursor: 'pointer' }}>{doneLabel}</button>
       </div>
     </div>
   );
@@ -173,14 +190,15 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
         {!onQueryChange && leading}
         {buttonHost === undefined ? actions : buttonHost ? createPortal(actions, buttonHost) : null}
         {/* Anchored to the row, not the button, so a narrow row (the desktop's left panel) keeps the
-            whole panel inside it: right-aligned, never wider than the row. Drawn in document.body on
-            the dropdown layer: the desktop callers blur the bar's backdrop, and backdrop-filter makes
-            a stacking context and a containing block for fixed boxes. Inside it, the list's
-            positioned row markers (unread dots, status rings) painted over the panel, and the
-            backdrop covered only the bar, so a press on the list did not close it. */}
+            whole panel inside it: right-aligned, never wider than the row. Drawn in document.body: the
+            desktop callers blur the bar's backdrop, and backdrop-filter makes a stacking context and
+            a containing block for fixed boxes. Inside it, the list's positioned row icons painted
+            over the panel, and the backdrop covered only the bar, so a press on the list did not
+            close it. 90 / 91 sit under --z-overlay (100), so a dialog opened from the row (the +)
+            still covers the panel. */}
         {open && !sheet && at && createPortal(<>
-          <div data-testid="filters-backdrop" onClick={() => setOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
-          <div role="dialog" aria-label="Filters" data-variant="popover" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 'var(--z-dropdown)', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
+          <div data-testid="filters-backdrop" onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 90 }} />
+          <div ref={panelRef} role="dialog" aria-label="Filters" data-variant="popover" tabIndex={-1} style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 91, outline: 'none', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
             {body}
           </div>
         </>, document.body)}

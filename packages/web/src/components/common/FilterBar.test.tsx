@@ -124,6 +124,28 @@ describe('FilterBar', () => {
     expect(panel.style.left).toBe('0px');
   });
 
+  it('the popover sits under the dialog layer (--z-overlay is 100), so a dialog opened from the row covers it', () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    expect(Number(screen.getByRole('dialog', { name: 'Filters' }).style.zIndex)).toBeLessThan(100);
+    expect(Number(screen.getByTestId('filters-backdrop').style.zIndex)).toBeLessThan(100);
+  });
+
+  it('focus moves into the popover when it opens and back to Filters when Escape or Done closes it', () => {
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Filters' }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    screen.getByRole('button', { name: 'Alpha' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(document.activeElement).toBe(button);
+  });
+
   it('the sheet variant holds the same sections', () => {
     render(<Harness variant="sheet" />);
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
