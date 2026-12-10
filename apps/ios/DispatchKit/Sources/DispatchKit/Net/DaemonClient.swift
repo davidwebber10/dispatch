@@ -133,7 +133,8 @@ public actor DaemonClient {
     /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from
     /// `Set-Cookie` in the credential store. This client then counts as proven: the machine that answered made the
     /// credential (until the first drop of the proof).
-    public func login(code: String) async throws {
+    /// Returns the cookie value (review 2, N7: the caller keeps it, so a close in the next await cannot lose it).
+    @discardableResult public func login(code: String) async throws -> String {
         var r = plainRequest("POST", "/api/access/login")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["code": code])
@@ -142,6 +143,7 @@ public actor DaemonClient {
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
         try credentials.write(value)
         await proof.markProven(value)
+        return value
     }
 
     /// The value of `dispatch_access` in the Set-Cookie header(s) of an answer.

@@ -10,7 +10,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     let host: String
     let cookie: String
     private let inner: HTTPTransport
-    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false }
+    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false; var holdLogin = false }
     private let state = Mutex(State())
 
     init(scene: String, host: String, cookie: String, deviceId: String, store: CredentialStore) {
@@ -24,10 +24,12 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     /// Requests that carried a cookie of another server, or went to another host.
     var wrong: [String] { state.withLock { $0.wrong } }
     func holdWhoami() { state.withLock { $0.holdWhoami = true } }
+    /// The sign-in's answer waits until `releaseWhoami` (review 2, N7).
+    func holdLogin() { state.withLock { $0.holdLogin = true } }
     /// Each DELETE gets no answer (a server that is off).
     func silenceDeletes() { state.withLock { $0.silentDeletes = true } }
     func releaseWhoami(with401: Bool) {
-        let w = state.withLock { s in s.holdWhoami = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
+        let w = state.withLock { s in s.holdWhoami = false; s.holdLogin = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
         w.forEach { $0.resume() }
     }
 
@@ -37,7 +39,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
         let hold = state.withLock { s in
             s.requests.append("\(r.httpMethod ?? "GET") \(path)")
             if r.url?.host != host || (sent != nil && sent != "dispatch_access=\(cookie)") { s.wrong.append("\(r.url?.absoluteString ?? "") \(sent ?? "")") }
-            return path == "/api/whoami" && s.holdWhoami
+            return (path == "/api/whoami" && s.holdWhoami) || (path == "/api/access/login" && s.holdLogin)
         }
         return hold
     }
@@ -72,6 +74,8 @@ final class ServerShelfTests: XCTestCase {
     private var wires: [String: ServerWire] = [:]
     /// The relay of the shelf of `twoServers` (a cold start's tap comes through it).
     private lazy var relay = PushRelay()
+    /// Review 2, N7: an added server's store loses the value right after the sign-in writes it (as a close in that gap).
+    private var clearAfterSignIn = false
     /// The device id that a server that the add flow makes gets (a test can give one of another server).
     private var addedDevice: (String) -> String = { "dev-" + $0.prefix(8) }
 
@@ -119,8 +123,9 @@ final class ServerShelfTests: XCTestCase {
                 let d = addedDevice(storage.id)
                 (scene, host, cookie, device) = ("pairing", "new.example.com", "v2.\(d).sig", d)
             }
-            let credential = store(storage.credentialService)
-            let wire = wires[storage.id] ?? ServerWire(scene: scene, host: host, cookie: cookie, deviceId: device, store: credential)
+            let inner = store(storage.credentialService)
+            let credential: CredentialStore = storage.id == ServerID.first || storage.id == b ? inner : GapStore(inner: inner, clearAfterWrite: clearAfterSignIn)
+            let wire = wires[storage.id] ?? ServerWire(scene: scene, host: host, cookie: cookie, deviceId: device, store: inner)
             wires[storage.id] = wire
             storage.makeFolders()
             return AppEnvironment(serverId: storage.id, credentials: credential, defaults: storage.defaults, appDefaults: storage.roots.appDefaults,
@@ -612,6 +617,212 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.active.environment.serverId, b, "it switched the server")
     }
 
+    // MARK: - Review 2: N4 to N12
+
+    /// N4: two taps on "Send to" send one Reply, the one on the sheet.
+    func testTwoTapsOnSendToSendOneReply() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await shelf.reply("first", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        await shelf.reply("second", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let shown = try XCTUnwrap(shelf.unsentReply)
+        async let one = shelf.sendUnsent(shown, to: b)
+        async let two = shelf.sendUnsent(shown, to: b)
+        let results = await [one, two]
+        XCTAssertEqual(results.filter { $0 }.count, 1, "\(results)")
+        XCTAssertEqual(try XCTUnwrap(wires[b]).requests.filter { $0 == "POST /api/endless/send" }.count, 1)
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["second"])
+        XCTAssertNil(shelf.sendingUnsent)
+        // A Reply that is not the one on the sheet is not sent.
+        let stale = ServerShelf.UnsentReply(text: "second")
+        let sentStale = await shelf.sendUnsent(stale, to: b)
+        XCTAssertFalse(sentStale)
+    }
+
+    /// N4 and N12: "Send to" offers only paired servers; a server with no pairing now, or one that left, keeps the Reply.
+    func testSendToAServerWithNoPairingKeepsTheReply() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        await shelf.reply("keep me", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        XCTAssertEqual(shelf.unsentTargets.map(\.id), [ServerID.first, b])
+        store(try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService).clear()
+        shelf.rename(b, to: "Studio")                        // the rows read the storage again
+        XCTAssertEqual(shelf.unsentTargets.map(\.id), [ServerID.first])
+        let reply = try XCTUnwrap(shelf.unsentReply)
+        let toUnpaired = await shelf.sendUnsent(reply, to: b)
+        XCTAssertFalse(toUnpaired)
+        let toRemoved = await shelf.sendUnsent(reply, to: "d0d0d0d0-0000-4000-8000-000000000004")
+        XCTAssertFalse(toRemoved)
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["keep me"])
+    }
+
+    /// N12: one Reply has a size limit; the notification's title is kept (cut).
+    func testAnUnsentReplyHasASizeLimitAndKeepsItsTitle() async throws {
+        let shelf = try twoServers()
+        let long = String(repeating: "é", count: 3000)              // 6000 bytes
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        await shelf.reply(long, payload: payload(from: nil), note: PushNoteInfo(title: String(repeating: "T", count: 300), date: when),
+                          tasks: FakeBackgroundTasks())
+        let kept = try XCTUnwrap(shelf.unsentReply)
+        XCTAssertLessThanOrEqual(kept.text.utf8.count, ServerShelf.unsentTextLimit)
+        XCTAssertEqual(kept.text.count, ServerShelf.unsentTextLimit / 2)
+        XCTAssertEqual(kept.title?.count, ServerShelf.unsentTitleLimit)
+        XCTAssertEqual(kept.at, when)
+    }
+
+    /// N12: the last server's Disconnect removes the Replies that wait (no server is left for them).
+    func testTheLastDisconnectRemovesTheUnsentReplies() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        await shelf.reply("orphan", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let file = roots.support.appendingPathComponent("unsent-replies.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        await shelf.disconnect(b)
+        XCTAssertEqual(shelf.unsentReplies.count, 1, "a server is left")
+        await shelf.disconnect(ServerID.first)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        XCTAssertTrue(shelf.unsentReplies.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// N12: the strays go at a cold start too, not only at a foreground.
+    func testTheStraysGoAtTheStart() async throws {
+        let shelf = try twoServers()
+        var strays: [[String]] = []
+        shelf.removeStrays = { strays.append($0) }
+        await shelf.start()
+        XCTAssertEqual(strays.count, 1)
+        XCTAssertEqual(strays.first?.count, 2)
+    }
+
+    /// N8: a write that fails keeps the Reply in memory, also after the next foreground.
+    func testAFailedWriteKeepsTheReply() async throws {
+        let shelf = try twoServers()
+        // A folder where the file goes: every write of the file fails.
+        try FileManager.default.createDirectory(at: roots.support.appendingPathComponent("unsent-replies.json", isDirectory: true),
+                                                withIntermediateDirectories: true)
+        await shelf.reply("not lost", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["not lost"])
+        await shelf.cameToForeground()
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["not lost"])
+    }
+
+    /// N9: the sweep leaves the temporary cache that a model of this launch has open.
+    func testTheSweepLeavesAnOpenTemporaryCache() throws {
+        let tmp = roots.temporary
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let open = "chat-cache-\(UUID().uuidString).sqlite", old = "chat-cache-\(UUID().uuidString).sqlite"
+        for name in [open, open + "-wal", old, old + "-wal"] { try Data("x".utf8).write(to: tmp.appendingPathComponent(name)) }
+        ServerStorage.openTemporaryCaches.withLock { _ = $0.insert(open) }
+        defer { ServerStorage.openTemporaryCaches.withLock { _ = $0.remove(open) } }
+        ServerStorage.sweep(keeping: [ServerID.first], roots: roots)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(open).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(open + "-wal").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(old).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(old + "-wal").path))
+    }
+
+    /// N10: "Keep" of a server that is not active reads its facts again and puts its notifications back, through a
+    /// model that stops after it; the active server stays.
+    func testKeepOfAServerThatIsNotActive() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        let studio = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        wires[b] = ServerWire(scene: "studio", host: "studio.example.com", cookie: Self.bCookie, deviceId: "dev-studio1", store: store(studio.credentialService))
+        try XCTUnwrap(wires[b]).silenceDeletes()
+        await shelf.disconnect(b)
+        XCTAssertEqual(shelf.noAnswer?.id, b)
+        let before = try XCTUnwrap(wires[b]).requests.filter { $0 == "GET /api/host-context" }.count
+        shelf.keep(b)
+        await shelf.keeping?.value
+        XCTAssertGreaterThan(try XCTUnwrap(wires[b]).requests.filter { $0 == "GET /api/host-context" }.count, before)
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        noWrongCookie()
+    }
+
+    /// N5: the removal of the last server on the node signs the node out (no "node stays" line).
+    func testRemovingTheLastTailnetServerSignsTheNodeOut() async throws {
+        let (shelf, _, node) = try await twoTailnetServersWithTheirNode()
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set(Self.bAddress, forKey: AppModel.addressKey)   // b is https now
+        await shelf.disconnect(ServerID.first)
+        await shelf.nodeSignOut?.value
+        let signOuts = await node.signOuts
+        XCTAssertEqual(signOuts, 1)
+        XCTAssertNil(shelf.notice)
+        XCTAssertEqual(shelf.list.ids, [b])
+    }
+
+    /// N7: a close while the sign-in runs: the server is asked to forget this iPhone, with the cookie of that sign-in,
+    /// at that server's address only.
+    func testACloseDuringTheSignInUnpairs() async throws {
+        try await closeDuringTheSignIn(gap: false)
+    }
+
+    /// N7: the same when the close clears the store right after the sign-in wrote it (the gap before `pair` reads it).
+    func testACloseInTheGapAfterTheSignInUnpairs() async throws {
+        try await closeDuringTheSignIn(gap: true)
+    }
+
+    private func closeDuringTheSignIn(gap: Bool) async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        clearAfterSignIn = gap
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        wire.releaseWhoami(with401: false)
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertTrue(wire.requests.contains("DELETE /api/access/devices/\(addedDevice(id))"), "\(wire.requests)")
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read(), "the credential stayed")
+        let storage = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        XCTAssertNil(storage.defaults.string(forKey: AppModel.addressKey))
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        noWrongCookie()
+    }
+
+    /// A tap while the add screen is open, or while a server's pairing runs: the tap switches to its server and the
+    /// add screen stays the owner's (it is not taken by the tap).
+    func testATapDuringAnAddSwitchesAndKeepsTheAdd() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        shelf.beginAdding()
+        XCTAssertNotNil(shelf.adding)
+        await shelf.tapped(payload(from: Self.bCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertNotNil(shelf.adding, "the tap closed the add screen")
+        XCTAssertEqual(shelf.list.ids.count, 2, "the candidate is not in the list until it pairs")
+        shelf.cancelAdding()
+    }
+
+    /// A tap of a server during its Disconnect: once it left the list, the tap opens nothing.
+    func testATapOfAServerThatLeftOpensNothing() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        await shelf.disconnect(b)
+        await shelf.tapped(payload(from: Self.bCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertNil(shelf.active.push.open)
+    }
+
+    /// The names in the alerts and notes: each names the server that it is about.
+    func testTheNamesInTheAlertsAndNotes() {
+        XCTAssertEqual(ServerShelf.nodeStaysText("Studio"),
+                       "The built-in Tailscale stays on for your other servers. Studio may still be reachable from this iPhone on your tailnet. To end that, remove this iPhone in the Tailscale admin console.")
+        XCTAssertEqual(ServerName.takenText("Studio"), "Another server has the name Studio. Choose another name.")
+        XCTAssertEqual(SettingsModel.otherServerText("Studio"), "That address is another server in the app: Studio.")
+        XCTAssertEqual(ServerAdding.alreadyAddedText("Studio"), "This server is in the app already, as Studio.")
+    }
+
     // MARK: - Rename
 
     func testRenameKeepsNamesUnique() throws {
@@ -815,16 +1026,120 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(stores["dispatch.access.\(b)"]?.read(), Self.bCookie)
     }
 
-    /// An install of an older version has no list: nothing goes, and the list is written from now on.
-    func testTheSweepDoesNothingWhenTheListWasNeverWritten() async throws {
-        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
-        let kept = try leaveFiles(of: orphan, cookie: "v2.dev-orphan1.sig")
+    // MARK: The trust rule of the list (review 2, N1 to N3; `ServerShelf.ListRead`)
+
+    /// Never written: an install from before the list. No trace of an added server: the list is trusted and written
+    /// (`[main]`) at once, so "never written" does not last.
+    func testANeverWrittenListIsTrustedAndWritten() async throws {
         XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey))
         let shelf = ServerShelf(source: source, relay: PushRelay())
-        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first], "the first launch does not write the list")
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first])
         await shelf.start()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.cacheURL.path))
-        XCTAssertNotNil(stores["dispatch.access.\(orphan)"]?.read())
+        shelf.beginAdding()
+        XCTAssertNotNil(shelf.adding, "an add from a trusted list")
+        shelf.cancelAdding()
+    }
+
+    /// Written and read: a value of the list is real by itself, also when the protected-data test says no (review 2,
+    /// N2 part 1: a locked iPhone, a value that the process read before).
+    func testAListThatWasReadIsTrustedWithoutTheProtectedDataTest() async throws {
+        _ = try twoServers()
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+    }
+
+    /// No value, but a credential of an added server: the list is "not readable", never "never written" (review 2,
+    /// N2 part 2). Nothing is saved and nothing is swept.
+    func testNoListWithACredentialOfAnAddedServerIsNotTrusted() async throws {
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        try store("dispatch.access.\(orphan)").write("v2.dev-orphan1.sig")
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey), "the short list was saved")
+        await shelf.start()
+        XCTAssertNotNil(stores["dispatch.access.\(orphan)"]?.read(), "a sweep from a list that was not read")
+        shelf.beginAdding()
+        XCTAssertNil(shelf.adding)
+    }
+
+    /// The same with a folder of an added server only.
+    func testNoListWithAFolderOfAnAddedServerIsNotTrusted() async throws {
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        let s = try XCTUnwrap(ServerStorage(id: orphan, roots: roots))
+        s.makeFolders()
+        try Data("x".utf8).write(to: s.cacheURL)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        await shelf.start()
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cacheURL.path))
+    }
+
+    /// No value and no protected data (a prewarm, no trace readable): not trusted. At the unlock with no trace it is
+    /// "never written": trusted and written.
+    func testNoListBeforeTheUnlockIsTrustedAtTheUnlock() async throws {
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        await shelf.start()
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey))
+        dataAvailable = true
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first])
+    }
+
+    /// Review 2, N3: when the list becomes trusted the active model is made again: its settings (the owner's name)
+    /// are read from the real defaults, not from the empty ones of the prewarm.
+    func testTheModelOfThePrewarmIsMadeAgainAtTheUnlock() async throws {
+        _ = try twoServers()
+        dataAvailable = false
+        appDefaults.locked = true
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let first = shelf.active
+        XCTAssertNotEqual(first.macName, "Mac mini", "the prewarm read the owner's name")
+        await shelf.start()
+        appDefaults.locked = false
+        dataAvailable = true
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertFalse(shelf.active === first, "the model of the prewarm stayed")
+        XCTAssertTrue(first.stopped)
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertEqual(shelf.active.macName, "Mac mini")
+    }
+
+    /// Review 2, N1: while the list is not trusted a Reply, a tap, a banner and a foreground use no server.
+    func testNothingRoutesWhileTheListIsNotTrusted() async throws {
+        _ = try twoServers()
+        dataAvailable = false
+        appDefaults.locked = true
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        var strays: [[String]] = []
+        shelf.removeStrays = { strays.append($0) }
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        // A Reply of Studio's untagged notification: with a short list "one server" would be main.
+        await shelf.reply("for studio", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        XCTAssertFalse(try XCTUnwrap(wires[ServerID.first]).requests.contains("POST /api/endless/send"), "the Reply went to main")
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["for studio"])
+        // A tap of main's own tag: no navigation from a list that was not read.
+        await shelf.tapped(payload(from: Self.mainCookie))
+        XCTAssertNil(shelf.active.push.open)
+        // A banner of Studio: shown (the app cannot tell).
+        XCTAssertTrue(shelf.showsBanner(payload(from: Self.bCookie)))
+        // A foreground: Studio's notifications are not taken for strays.
+        await shelf.cameToForeground()
+        XCTAssertEqual(strays, [])
+        XCTAssertFalse(shelf.listTrusted)
+        // The unlock: the routes work again.
+        appDefaults.locked = false
+        dataAvailable = true
+        await shelf.cameToForeground()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(strays.count, 1)
+        XCTAssertEqual(strays.first?.count, 2, "both servers' tags")
     }
 
     /// Before the first unlock the list reads as empty: no sweep, no save of the short list. At the unlock the real
@@ -891,6 +1206,37 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
         XCTAssertEqual(try shelf.active.environment.credentials.read(), Self.mainCookie)
         XCTAssertEqual(shelf.list.active, ServerID.first)
+    }
+
+    /// Review 2, note: no server of the list can be made: `main` of the same source (the test's store, not the
+    /// Keychain), and the list is not trusted (never saved with a server that is not in it).
+    func testNoServerOfTheListUsesMainOfTheSameSource() throws {
+        _ = try twoServers(active: b)
+        roots.appDefaults.set([b], forKey: ServerShelf.idsKey)
+        let inner = source
+        let failing = ServerShelf.Source(roots: inner.roots) { [unowned self] storage in
+            storage.id == self.b ? nil : inner.environment(storage)
+        }
+        let shelf = ServerShelf(source: failing, relay: PushRelay())
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertTrue(shelf.active.environment.credentials is MemoryCredentialStore, "the live Keychain")
+        XCTAssertEqual(try shelf.active.environment.credentials.read(), Self.mainCookie)
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [b])
+    }
+
+    /// Review 2, note: the contract of the live probe. It answers true where its file can be read or written (after
+    /// the first unlock, also when the iPhone is locked), and false where it cannot (as before the first unlock).
+    func testTheProtectedDataProbe() throws {
+        let folder = root.appendingPathComponent("probe", isDirectory: true)
+        XCTAssertTrue(ProtectedDataProbe.firstUnlockDone(in: folder))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(ProtectedDataProbe.fileName).path))
+        XCTAssertTrue(ProtectedDataProbe.firstUnlockDone(in: folder), "a second read")
+        // A folder that cannot exist (its parent is a file): the probe can neither read nor write.
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("a-file")
+        try Data("x".utf8).write(to: file)
+        XCTAssertFalse(ProtectedDataProbe.firstUnlockDone(in: file.appendingPathComponent("inside", isDirectory: true)))
     }
 
     func testResetStateRemovesEveryServer() throws {
@@ -964,10 +1310,10 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(wires[ServerID.first]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsA)
         XCTAssertEqual(wires[b]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsB)
         XCTAssertNil(shelf.active.composerCache.value(ComposerModel.draftKey))
-        XCTAssertEqual(shelf.unsentReplies, ["lost", "lost too"], "a second Reply replaced the first")
-        XCTAssertEqual(shelf.unsentReply, "lost")
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["lost", "lost too"], "a second Reply replaced the first")
+        XCTAssertEqual(shelf.unsentReply?.text, "lost")
         shelf.discardUnsent()
-        XCTAssertEqual(shelf.unsentReply, "lost too")
+        XCTAssertEqual(shelf.unsentReply?.text, "lost too")
         shelf.discardUnsent()
         XCTAssertNil(shelf.unsentReply)
         noWrongCookie()
@@ -984,17 +1330,18 @@ final class ServerShelfTests: XCTestCase {
         shelf.showsUnsent = false                                    // the owner swiped the sheet down
         XCTAssertNil(shelf.unsentReply)
         await shelf.cameToForeground()
-        XCTAssertEqual(shelf.unsentReply, "first", "the sheet did not show again at the foreground")
+        XCTAssertEqual(shelf.unsentReply?.text, "first", "the sheet did not show again at the foreground")
 
         let again = ServerShelf(source: source, relay: relay)       // a new launch
-        XCTAssertEqual(again.unsentReplies, ["first", "second"])
-        XCTAssertEqual(again.unsentReply, "first")
+        XCTAssertEqual(again.unsentReplies.map(\.text), ["first", "second"])
+        XCTAssertEqual(again.unsentReply?.text, "first")
         await again.start()
-        await again.sendUnsent(to: b)
+        let sent = await again.sendUnsent(try XCTUnwrap(again.unsentReply), to: b)
+        XCTAssertTrue(sent)
         await waitFor(.seconds(3)) { self.wires[self.b]!.requests.contains("POST /api/endless/send") }
         XCTAssertTrue(wires[b]!.requests.contains("POST /api/endless/send"), "\(wires[b]!.requests)")
-        XCTAssertEqual(again.unsentReplies, ["second"])
-        XCTAssertEqual(again.unsentReply, "second")
+        XCTAssertEqual(again.unsentReplies.map(\.text), ["second"])
+        XCTAssertEqual(again.unsentReply?.text, "second")
         XCTAssertEqual(again.active.environment.serverId, ServerID.first, "Send to switched the server")
     }
 
@@ -1003,7 +1350,7 @@ final class ServerShelfTests: XCTestCase {
         let tasks = FakeBackgroundTasks()
         for i in 0..<(ServerShelf.unsentLimit + 3) { await shelf.reply("r\(i)", payload: payload(from: nil), tasks: tasks) }
         XCTAssertEqual(shelf.unsentReplies.count, ServerShelf.unsentLimit)
-        XCTAssertEqual(shelf.unsentReplies.first, "r3")
+        XCTAssertEqual(shelf.unsentReplies.first?.text, "r3")
     }
 
     func testABannerOfAnUnknownTagNeverShows() throws {
@@ -1055,6 +1402,20 @@ final class ServerShelfTests: XCTestCase {
 
 /// The app's defaults before the first unlock: every read gives nothing, and a write while locked is counted (and
 /// dropped), as iOS does with a file that it cannot open yet.
+/// A credential store that can lose its value right after the first write (review 2, N7: `cancelAdding` clears it in
+/// the gap between the sign-in's write and the next line of `pair`).
+final class GapStore: CredentialStore, @unchecked Sendable {
+    let inner: MemoryCredentialStore
+    private var clearNext: Bool
+    init(inner: MemoryCredentialStore, clearAfterWrite: Bool) { self.inner = inner; clearNext = clearAfterWrite }
+    func read() throws -> String? { inner.read() }
+    func write(_ value: String) throws {
+        try inner.write(value)
+        if clearNext { clearNext = false; inner.clear() }
+    }
+    func clear() { inner.clear() }
+}
+
 final class LockableDefaults: UserDefaults, @unchecked Sendable {
     var locked = false
     private(set) var writesWhileLocked: [String] = []

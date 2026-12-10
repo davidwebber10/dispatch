@@ -202,9 +202,9 @@ import DispatchKit
         tailscaleRemoveNotice = nil
         let plan = try await makePlan(route)
         guard let candidate = environment.makeClient(.pairing(address), plan: plan, proofActive: appActive) else { return }
-        try await candidate.login(code: normalized)
-        // The cookie of this sign-in, for a best-effort unpair if the add screen closes before the end (finding 6).
-        let signInCookie = (try? environment.credentials.read()).flatMap { $0 }
+        // The cookie of this sign-in, for a best-effort unpair if the add screen closes before the end (finding 6). From
+        // the sign-in itself, not from the store (review 2, N7: a close can clear the store right after the write).
+        let signInCookie: String? = try await candidate.login(code: normalized)
         // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
         // iPhone if it answers; review 1, finding 6)
         guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
@@ -345,6 +345,20 @@ import DispatchKit
             removed = false
         }
         return removed
+    }
+
+    /// "Keep" of a server that is not active (review 2, N10): its facts, then the token again (the Disconnect may have
+    /// removed it while the device removal failed). A model that is not on screen; the caller stops it.
+    func registerPushAgain(token: Data?) async {
+        guard let cookie = (try? environment.credentials.read()).flatMap({ $0 }),
+              let id = AddressProof.deviceId(cookieValue: cookie), address != nil,
+              let plan = try? await makePlan(route) else { return }
+        let c = environment.makeClient(.first, plan: plan, proofActive: appActive)
+        guard let c else { return }
+        let f = await c.facts(deviceId: id, responseTime: nil)
+        guard !stopped else { return }
+        await push.resume(client: c, facts: f)
+        if let token { await push.tokenArrived(token) }
     }
 
     /// The line of the pairing screen after a Disconnect that the Mac did not answer.
@@ -749,7 +763,9 @@ import DispatchKit
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
         if let c = try? ChatCache(url: url) { return c }
         // The launch sweep of `ServerStorage` removes it (review A6).
-        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent("chat-cache-\(UUID().uuidString).sqlite"))
+        let name = "chat-cache-\(UUID().uuidString).sqlite"
+        ServerStorage.openTemporaryCaches.withLock { _ = $0.insert(name) }     // review 2, N9: the sweep leaves it
+        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name))
     }
 
     // MARK: Tailscale

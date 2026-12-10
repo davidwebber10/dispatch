@@ -87,7 +87,8 @@ public enum ServerName {
         var space = false
         for u in text.unicodeScalars {
             let c = u.properties.generalCategory
-            if c == .control || c == .format { continue }
+            // Review 2, N11: also every default-ignorable code point (U+3164 HANGUL FILLER is a letter that draws nothing).
+            if c == .control || c == .format || u.properties.isDefaultIgnorableCodePoint { continue }
             if c == .lineSeparator || c == .paragraphSeparator || u.properties.isWhitespace {
                 space = true
                 continue

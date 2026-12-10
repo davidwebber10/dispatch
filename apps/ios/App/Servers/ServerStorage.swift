@@ -1,5 +1,5 @@
 import Foundation
-import UIKit
+import Synchronization
 import DispatchKit
 
 /// Where ONE server keeps its state. One value gives all of it for one checked id (the credential, the defaults, the
@@ -51,7 +51,7 @@ struct ServerStorage {
                              let names = (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
                              return names.filter { $0.hasPrefix("dispatch.server.") && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
                          },
-                         protectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable })
+                         protectedDataAvailable: { ProtectedDataProbe.firstUnlockDone(in: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) })
         }
     }
 
@@ -159,6 +159,9 @@ struct ServerStorage {
     /// `ids` go (an add that was cancelled or that a crash ended writes a credential before its record exists), and
     /// the storage of `main` when the list has no `main` (a removal of `main` that a stop cut short; review 1,
     /// finding 7). The caller passes only a list that it really read (`ServerShelf.sweepIfTrusted`).
+    /// The names of the temporary caches that models of this launch opened (`AppModel.openCache`).
+    static let openTemporaryCaches = Mutex<Set<String>>([])
+
     static func sweep(keeping ids: [String], roots: Roots) {
         let keep = Set(ids)
         let fm = FileManager.default
@@ -179,9 +182,34 @@ struct ServerStorage {
         for name in (try? fm.contentsOfDirectory(atPath: roots.caches.path)) ?? [] where name.hasPrefix("media-") {
             if !keep.contains(String(name.dropFirst("media-".count))) { try? fm.removeItem(at: roots.caches.appendingPathComponent(name)) }
         }
-        // The temporary caches of `openCache` (a cache file that SQLite could not open).
+        // The temporary caches of `openCache` (a cache file that SQLite could not open) of an earlier launch. One that a
+        // model of this launch has open stays (review 2, N9).
+        let open = openTemporaryCaches.withLock { $0 }
         for name in (try? fm.contentsOfDirectory(atPath: roots.temporary.path)) ?? [] where name.hasPrefix("chat-cache-") {
+            let base = ["-wal", "-shm"].reduce(name) { n, suffix in n.hasSuffix(suffix) ? String(n.dropLast(suffix.count)) : n }
+            guard !open.contains(base) else { continue }
             try? fm.removeItem(at: roots.temporary.appendingPathComponent(name))
+        }
+    }
+}
+
+/// Was the iPhone unlocked one time since it started? (Review 2, note.) The app's defaults and its files use the class
+/// "until first user authentication": before the first unlock they cannot be read; after it they can, also while the
+/// iPhone is locked. So the probe is a small file of that class: it reads (or, the first time, writes) only after the
+/// first unlock. It needs no `UIApplication` (the shelf is made in `DispatchApp.init`), and a locked iPhone after the
+/// first unlock answers true (`isProtectedDataAvailable` is false each time the iPhone is locked).
+enum ProtectedDataProbe {
+    static let fileName = ".dispatch-unlock-probe"
+
+    static func firstUnlockDone(in folder: URL) -> Bool {
+        let url = folder.appendingPathComponent(fileName)
+        if (try? Data(contentsOf: url)) != nil { return true }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("1".utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return (try? Data(contentsOf: url)) != nil
+        } catch {
+            return false
         }
     }
 }

@@ -124,6 +124,9 @@ public actor PushRegistrar {
         do { try await api.unregisterDevice() }
         catch {
             Self.log.error("APNs device removal failed: \(Self.reason(error), privacy: .public)")
+            // Review 2, N10: the answer may be lost after the daemon deleted the token: the next `register` sends it
+            // again (the daemon takes the same token twice).
+            sent = nil
             return false
         }
         forget()

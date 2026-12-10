@@ -104,6 +104,18 @@ import Testing
         #expect(store.all.isEmpty)
     }
 
+    /// Review 2, N10: the daemon may have deleted the token before the answer was lost: the next register of the same
+    /// token in this launch sends it again.
+    @Test func aRemovalWithALostAnswerSendsTheTokenAgain() async {
+        let api = FakePushAPI()
+        let r = PushRegistrar(api: api, store: MemoryKeyValueStore())
+        await r.register(token: Data([1, 2]), environment: .sandbox, hasCapability: true)
+        api.box.withLock { $0.unregisterError = .unreachable(.timedOut) }
+        #expect(await r.unregister() == false)
+        await r.register(token: Data([1, 2]), environment: .sandbox, hasCapability: true)
+        #expect(api.registered.count == 2)
+    }
+
     @Test func theDeviceIdOfALaunchBeforeIsKept() async {
         let store = MemoryKeyValueStore()
         store.set(PushRegistrar.deviceIdKey, "dev-old")

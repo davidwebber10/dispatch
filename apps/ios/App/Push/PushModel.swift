@@ -53,6 +53,9 @@ import DispatchKit
     @ObservationIgnored private let registrar: PushRegistrar
     @ObservationIgnored private let reporter: PresenceReporter
     @ObservationIgnored private var token: Data?
+    /// The APNs token of this launch (the same for every server of the app): "Keep" of a server that is not active
+    /// registers it there (review 2, N10).
+    var deviceToken: Data? { token }
     @ObservationIgnored private var hasAPNS = false
     @ObservationIgnored private var active = false
     /// `connected` ran for this pairing (late facts may then register the token).

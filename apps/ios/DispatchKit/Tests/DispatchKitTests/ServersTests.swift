@@ -112,6 +112,17 @@ import Testing
         #expect(pushServer(from: a, servers: [PushServerCandidate(id: "main", tag: nil), servers[1]]) == .none)   // no credential
     }
 
+    /// Review 2, N11: a letter that draws nothing (and every other default-ignorable code point) goes, so "Mac mini"
+    /// with an invisible tail is the same name.
+    @Test func invisibleCharactersThatAreLettersGo() {
+        for invisible in ["\u{3164}", "\u{115F}", "\u{1160}", "\u{FFA0}", "\u{FE0F}", "\u{180E}", "\u{E0041}"] {
+            #expect(ServerName.clean("Mac mini" + invisible) == "Mac mini", "\(invisible.unicodeScalars.first!.value)")
+            #expect(ServerName.clean("Mac" + invisible + " mini") == "Mac mini")
+            #expect(ServerName.isTaken("Mac mini" + invisible, by: [KnownServer(id: "main", name: "Mac mini", address: nil)], except: "b"))
+        }
+        #expect(ServerName.clean("\u{3164}\u{3164}") == nil)
+    }
+
     /// Review A2 (missing tests): which delivered notifications are a server's. A tagged one is the server's only with
     /// its own tag; an untagged one only when the app has one server.
     @Test func anOriginOwnsOnlyItsOwnNotifications() throws {
