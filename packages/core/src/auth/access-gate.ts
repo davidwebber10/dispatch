@@ -451,7 +451,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
       res.setHeader('Cache-Control', 'no-store');
       if (d.status === 401 && !isApi && (req.method === 'GET' || req.method === 'HEAD')) {
         res.setHeader('Content-Security-Policy', signInPageCsp(opts.basePath));
-        return void res.status(401).type('html').send(signInPage(opts.basePath));
+        return void res.status(401).type('html').send(signInPage(opts.basePath, req.socket.localPort));
       }
       res.status(d.status).json({ error: d.error });
     }).catch(next);

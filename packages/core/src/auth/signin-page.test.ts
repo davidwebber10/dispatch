@@ -20,3 +20,22 @@ describe('signInPageCsp', () => {
     expect(csp.match(/script-src[^;]*/)![0]).not.toContain("'self'");
   });
 });
+
+describe('the first code (security review 2: the sign-in page after the update)', () => {
+  test('says how to get a code on the computer itself, with the daemon port and base path', () => {
+    const html = signInPage('', 3456);
+    expect(html).toContain('No device signed in yet? On the computer that runs Dispatch, open <code>http://localhost:3456</code>, then <b>Settings → Devices &amp; access</b>, and select <b>Make a code</b>.');
+    expect(signInPage('/dispatch', 4000)).toContain('<code>http://localhost:4000/dispatch</code>');
+  });
+  test('keeps the existing lines, names no Tailscale and no update, and the script hash does not depend on the port', () => {
+    const html = signInPage('', 3456);
+    expect(html).toContain('On a device that is already signed in:');
+    expect(html).toContain('run <code>dispatch access</code> on the computer that runs Dispatch.');
+    expect(html).not.toMatch(/tailscale|update/i);
+    expect(inlineScript(html)).toBe(inlineScript(signInPage('')));
+  });
+  test('escapes the base path, and leaves the line out with no port', () => {
+    expect(signInPage('/a"b<', 3456)).toContain('http://localhost:3456/a&#34;b&#60;');
+    expect(signInPage('')).not.toContain('No device signed in yet');
+  });
+});
