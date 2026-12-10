@@ -85,6 +85,44 @@ final class FakeClock: Sendable {
         return (m, texts)
     }
 
+    /// Review 1, finding 11: a switch to another server abandons the dictation in any phase: no text reaches the
+    /// composer and no recording file stays.
+    @Test func abandonStopsAnUploadAndDeletesTheRecording() async throws {
+        let api = FakeDictationAPI([.text("for the old server")])
+        let (m, texts) = model(api)
+        await m.start()
+        m.done()                                    // the upload is queued
+        let url = try #require(m.recording?.url)
+        m.abandon()
+        await m.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(texts.all.isEmpty)
+        #expect(m.phase == .idle)
+        #expect(m.recording == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func abandonWhileItRecordsCancelsTheMicrophone() async {
+        let (m, _) = model(FakeDictationAPI([]))
+        await m.start()
+        m.abandon()
+        #expect(recorder.cancels == 1)
+        #expect(m.phase == .idle)
+    }
+
+    @Test func abandonAfterAFailureDeletesTheKeptRecording() async throws {
+        let api = FakeDictationAPI([.error(.http(status: 500, error: "Broken"))])
+        let (m, _) = model(api)
+        await m.start()
+        m.done()
+        await m.settle()
+        let url = try #require(m.recording?.url)
+        m.abandon()
+        #expect(m.recording == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(m.phase == .idle)
+    }
+
     @Test func aRecordingIsTranscribedAndItsFileGoes() async throws {
         let api = FakeDictationAPI([.text("  Hello from the phone.\n")])
         let (m, texts) = model(api)

@@ -54,9 +54,10 @@ extension AppModel: PushPlaces {
     /// The Inbox unread count again, then the app icon's badge set to it: after each refresh and at each
     /// foreground, also when the count did not change (an older badge would stay on the icon).
     func refreshUnread() async {
-        guard let client else { return }
+        guard let client, !stopped else { return }
         side.attach(connection)
         await side.inbox.refreshUnread()
+        guard !stopped else { return }              // MARK: Servers (A2: only the active server sets the badge)
         await push.badge(side.inbox.unread)
     }
 
@@ -64,13 +65,14 @@ extension AppModel: PushPlaces {
     /// made from the address and the Keychain. Not paired: no client, and the text goes to the draft.
     func replyHandler() async -> ReplyHandler? {
         var api: ChatAPI? = client
-        if api == nil, pushPaired, let address {
+        if api == nil, pushPaired, address != nil, !stopped {
             // Its own client with a plan of its own (one read of the route), behind its own gate (security A1): on plain
             // http on the direct route the Reply proves the address first.
             if let plan = try? await makePlan(route) {
-                api = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
+                api = environment.makeClient(.first, plan: plan, proofActive: appActive)
             }
         }
-        return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read)
+        let note = namesServerInNotes() ? LocalNote(title: "Not sent", body: "Your reply is in the draft of \(macName).") : ReplyHandler.notSent
+        return ReplyHandler(api: api, cache: composerCache, notify: push.system, credential: environment.credentials.read, notSent: note)
     }
 }

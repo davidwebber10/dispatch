@@ -135,6 +135,9 @@ enum Theme {
         static let inboxTitleRead = TextStyle(size: 16.5, weight: .medium)
         static let preview = TextStyle(size: 14.5, weight: .regular)
         static let meta = TextStyle(size: 12, weight: .regular, mono: true)
+        /// A line under a server's name that is not its address ("Not paired", the update hint), and "Reply to" of
+        /// the unsent-reply sheet: the text font at the caption size.
+        static let serverNote = TextStyle(size: 13, weight: .regular)
         static let detailTitle = TextStyle(size: 27, weight: .bold, line: 1.15)
         static let fromLine = TextStyle(size: 13, weight: .regular, mono: true)
         static let note = TextStyle(size: 16.5, weight: .regular, line: 1.45)
@@ -249,6 +252,9 @@ enum Theme {
         static let statusDotHalo: CGFloat = 4
         static let roundButton: CGFloat = 42
         static let roundButtonIcon: CGFloat = 21
+        /// An icon in a system menu (the Chat menu, a context menu, a bar button): the system draws a menu image at the
+        /// image's own size, and the icon assets are 256 pt vectors.
+        static let menuIcon: CGFloat = 20
         static let badgeMin: CGFloat = 19
 
         // Transcript

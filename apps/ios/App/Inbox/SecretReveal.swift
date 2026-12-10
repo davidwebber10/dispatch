@@ -45,15 +45,27 @@ struct SceneAuthenticator: OwnerAuthenticator {
     func put(_ value: String, expiresAt: Date)
 }
 
-enum SecretPaste {
+@MainActor enum SecretPaste {
     /// Local to this iPhone, and gone at `expiresAt`.
     static func options(expiresAt: Date) -> [UIPasteboard.OptionsKey: Any] { [.localOnly: true, .expirationDate: expiresAt] }
+
+    /// The pasteboard's `changeCount` just after the app put a secret there (memory only).
+    static var lastSecret: Int?
+
+    /// A switch to another server (multi-server review A11): the secret that the app put on the pasteboard goes,
+    /// while nothing else was copied after it.
+    static func clearIfOurs(_ board: UIPasteboard = .general) {
+        guard let n = lastSecret else { return }
+        lastSecret = nil
+        if board.changeCount == n { board.items = [] }
+    }
 }
 
 struct SystemSecretPasteboard: SecretPasteboard {
     var board: UIPasteboard = .general
     func put(_ value: String, expiresAt: Date) {
         board.setItems([[UTType.utf8PlainText.identifier: value]], options: SecretPaste.options(expiresAt: expiresAt))
+        SecretPaste.lastSecret = board.changeCount
     }
 }
 

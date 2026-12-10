@@ -548,6 +548,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       send: opts.apnsSend ?? apnsSender.send,
       deviceKnown: auth.devices ? (id) => auth.devices!.has(id) : undefined,
       badge: () => inboxUnreadTotal(db),
+      fromTag: auth.pushFromTag,
     },
     // "Show message text in notifications" (Settings > Notifications, D7).
     showText: () => gaugeSettings.get(db).notificationText,

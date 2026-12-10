@@ -1,0 +1,19 @@
+{
+  "servers": [
+    {
+      "id": "main",
+      "scene": "chat",
+      "address": "http://mini.tail1a2b.ts.net:3456",
+      "name": "Mac mini",
+      "deviceId": "dev-scene"
+    },
+    {
+      "id": "2f0c6b7e-41aa-4d8e-9c3a-0d5e6f7a8b9c",
+      "scene": "studio",
+      "address": "https://studio.example.com",
+      "name": "Studio",
+      "deviceId": "dev-studio"
+    }
+  ],
+  "active": "main"
+}

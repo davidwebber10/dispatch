@@ -16,6 +16,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    /// Review 2, N6: the scene's own delegate reads the notification that launched the app before SwiftUI's first
+    /// `.task` runs (`LaunchSceneDelegate`). SwiftUI still makes and draws the scene.
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = LaunchSceneDelegate.self
+        return configuration
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         PushRelay.shared.token(deviceToken)
     }
@@ -32,14 +41,36 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// Brings the events of the system to the app's `PushModel`. An event that comes before the model exists (a
-/// cold start) waits here, in memory only.
+/// Where the events of notifications go when the app has several servers (`ServerShelf`): it picks the server by the
+/// payload's `dispatch.from` tag (`apns-from-v1`).
+@MainActor protocol PushRouting: AnyObject {
+    func tapped(_ payload: PushPayload) async
+    func showsBanner(_ payload: PushPayload) -> Bool
+    func reply(_ text: String, payload: PushPayload, note: PushNoteInfo?, tasks: BackgroundTasks) async
+}
+
+/// What the notification of a Reply said (its title, the server's own text) and when it came: the unsent-reply sheet
+/// shows it so the owner knows what the Reply answered.
+struct PushNoteInfo: Sendable, Equatable {
+    var title: String?
+    var date: Date?
+}
+
+/// Brings the events of the system to the app's `PushModel` (the active server's), through the `router` when there is
+/// one. An event that comes before the model exists (a cold start) waits here, in memory only.
 @MainActor final class PushRelay {
     static let shared = PushRelay()
 
     private(set) weak var model: PushModel?
+    /// The servers of the app (`ServerShelf`): a tap, a banner and a Reply go through it.
+    weak var router: PushRouting?
+    /// The APNs token of this launch (memory only): each server's push model gets it at its attach (a switch makes a
+    /// new model, and the system gives the token one time).
+    private var launchToken: Data?
     private var waitingTap: PushPayload?
-    private var waitingToken: Data?
+    /// The request id of the tap that the scene's connection options gave (review 2, N6): the same tap through the
+    /// notification center's delegate later is not taken a second time.
+    private var launchTapId: String?
     private var waiters: [CheckedContinuation<Void, Never>] = []
     var tasks: BackgroundTasks = LiveBackgroundTasks()
 
@@ -48,30 +79,62 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let w = waiters
         waiters = []
         w.forEach { $0.resume() }
-        if let t = waitingToken { waitingToken = nil; Task { await model.tokenArrived(t) } }
-        if let p = waitingTap { waitingTap = nil; Task { await model.tapped(p) } }
+        if let t = launchToken { Task { await model.tokenArrived(t) } }
+        // With a router the tap of a cold start waits for `takeWaitingTap` (the shelf routes it before any start).
+        if router == nil, let p = waitingTap { waitingTap = nil; Task { await model.tapped(p) } }
+    }
+
+    /// The router took the taps of the launch (`ServerShelf.start`): from now on a tap goes to it at once.
+    private var routerStarted = false
+
+    /// The tap that launched the app, once. From this call on, taps go to the router.
+    func takeWaitingTap() -> PushPayload? {
+        routerStarted = true
+        defer { waitingTap = nil }
+        return waitingTap
     }
 
     func token(_ data: Data) {
-        guard let model else { waitingToken = data; return }
+        launchToken = data
+        guard let model else { return }
         Task { await model.tokenArrived(data) }
     }
 
+    /// The tap that launched the app, from the scene's connection options (`LaunchSceneDelegate`, before the shelf's
+    /// start). It waits as any tap of a cold start does.
+    func launchedBy(_ payload: PushPayload, requestId: String) {
+        guard launchTapId == nil, !routerStarted || router == nil else { return }
+        launchTapId = requestId
+        waitingTap = payload
+    }
+
+    /// A tap from the notification center's delegate, with its request id.
+    func tapped(_ payload: PushPayload, requestId: String?) async {
+        if let requestId, requestId == launchTapId { return }     // the scene's connection options gave it already
+        await tapped(payload)
+    }
+
     func tapped(_ payload: PushPayload) async {
-        guard let model else { waitingTap = payload; return }
-        await model.tapped(payload)
+        // Review 1, finding 5: the shelf attaches the active model in its init, so "no model" is not the cold start.
+        // With a router, a tap waits until the shelf's start took it: the server of the tap is chosen before any model
+        // starts (review A3).
+        if router != nil, !routerStarted { waitingTap = payload; return }
+        guard model != nil else { waitingTap = payload; return }
+        if let router { await router.tapped(payload); return }
+        await model?.tapped(payload)
     }
 
     /// A notification in the foreground: a banner, or not.
-    func showsBanner(_ payload: PushPayload) -> Bool { model?.showsBanner(payload) ?? true }
+    func showsBanner(_ payload: PushPayload) -> Bool { router?.showsBanner(payload) ?? model?.showsBanner(payload) ?? true }
 
     /// The Reply: inside a background task. A background launch waits (up to 5 s) for the app model.
-    func reply(_ text: String) async {
+    func reply(_ text: String, payload: PushPayload = PushPayload(kind: .chat), note: PushNoteInfo? = nil) async {
         let tasks = tasks
         await BackgroundWork.run(tasks, name: "dispatch.reply.wait") {
             if model == nil { await waitForModel(seconds: 5) }
         }
         guard let model else { await LivePushSystem().show(ReplyHandler.notSent); return }
+        if let router { await router.reply(text, payload: payload, note: note, tasks: tasks); return }
         await model.reply(text, tasks: tasks)
     }
 
@@ -88,5 +151,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let w = waiters
         waiters = []
         w.forEach { $0.resume() }
+    }
+}
+
+/// The delegate of the app's scene (review 2, N6). Only one job: the notification response that launched the app is
+/// in `connectionOptions` at `willConnectTo`, which runs before SwiftUI's first `.task`. So the shelf's start finds the
+/// tap without a wait of one run-loop turn, and the server that was active last gets no request first. SwiftUI keeps
+/// the window and the views; this class makes none.
+final class LaunchSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let response = connectionOptions.notificationResponse,
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let payload = PushPayload(userInfo: response.notification.request.content.userInfo)
+        let id = response.notification.request.identifier
+        MainActor.assumeIsolated { PushRelay.shared.launchedBy(payload, requestId: id) }
     }
 }

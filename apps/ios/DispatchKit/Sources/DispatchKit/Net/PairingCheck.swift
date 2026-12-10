@@ -25,6 +25,10 @@ public struct DaemonFacts: Sendable, Equatable {
     /// The capabilities that this daemon lacks, in the order of `Capability.allCases`.
     public var missing: [Capability] { Capability.allCases.filter { !has($0) } }
     public func has(_ c: Capability) -> Bool { capabilities.contains(c.rawValue) }
+    /// The daemon tags each APNs payload with the pairing it is for (`apns-from-v1`): with two or more servers, only
+    /// then can a tap or a Reply find its server. Not in `Capability` (no feature of one server needs it).
+    public var tagsPushes: Bool { capabilities.contains(Self.pushTagCapability) }
+    public static let pushTagCapability = "apns-from-v1"
 }
 
 public enum PairingCheck: Sendable, Equatable {
@@ -95,12 +99,16 @@ extension DaemonClient {
         }
     }
 
+    /// The most bytes of `/api/state/tailscale`.
+    public static let tailscaleStateLimit = 64 * 1024
+
     /// Asks `host-context`, `state/update` and `state/tailscale` together, after `whoami` said paired. A failure of
     /// one leaves its field empty; it never changes the pairing.
     public func facts(deviceId: String, responseTime: Duration?) async -> DaemonFacts {
         async let host: Result<HostContext, DaemonError> = attempt { try await self.get("/api/host-context") }
         async let update: Result<UpdateState, DaemonError> = attempt { try await self.get("/api/state/update") }
-        async let tailscale: Result<TailscaleState, DaemonError> = attempt { try await self.get("/api/state/tailscale") }
+        // Multi-server review A11: the answer that names the server has a limit (the name is cut to 30 characters later).
+        async let tailscale: Result<TailscaleState, DaemonError> = attempt { try await self.get("/api/state/tailscale", limit: Self.tailscaleStateLimit) }
         let (h, u, t) = await (host, update, tailscale)
         let capabilities = (try? h.get().capabilities).map(Set.init) ?? []
         let version = (try? u.get().currentVersion) ?? ""

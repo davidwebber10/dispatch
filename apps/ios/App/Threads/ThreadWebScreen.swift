@@ -33,7 +33,7 @@ struct ThreadWebScreen: View {
             Theme.Color.bg.swiftUI.ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack(spacing: Theme.Metric.statusDotGap) {
-                    StatusLine(status: model.status) { showConnection = true }
+                    StatusLine(status: model.status, showsServers: false) { showConnection = true }
                     Spacer(minLength: 0)
                     Button(action: onClose) { RoundIcon(icon: .x) }
                         .buttonStyle(.plain)

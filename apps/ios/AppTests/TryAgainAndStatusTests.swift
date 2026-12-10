@@ -94,6 +94,22 @@ final class TryAgainAndStatusTests: XCTestCase {
     /// Each status text in one line of the status line's font, at the default size and at the largest accessibility
     /// size (the widths go to the test log). At the default size each text fits in the room before the round buttons
     /// of Chat on an iPhone 17 Pro (402 pt).
+    /// Review 1, finding 11: with two servers the line names the server in every state, also when the server's name is a
+    /// word of the state ("Mac", "No", "Tailscale"); a state built with the name does not say it twice.
+    func testTheStatusLineNamesTheServerInEveryState() {
+        for name in ["Mac", "No", "Tailscale", "Dispatch", "Studio"] {
+            let states: [ConnectionStatus] = [.unreachable(mac: name, .notMyMac), .unreachable(mac: name, .noNetwork), .unreachable(mac: name, .vpnOff),
+                                              .unreachable(mac: name, .notRunning), .unreachable(mac: name, .oldDaemon), .unreachable(mac: name, .oldPairing)]
+            for s in states { XCTAssertEqual(StatusLine.text(s, serverName: name), "\(name) · \(s.line)") }
+            XCTAssertEqual(StatusLine.text(.connected(mac: name), serverName: name), name)
+            XCTAssertEqual(StatusLine.text(.connecting(mac: name), serverName: name), "Connecting to \(name)")
+            XCTAssertEqual(StatusLine.text(.unreachable(mac: name, .noAnswer), serverName: name), "\(name) does not answer")
+        }
+        // The daemon's own name differs from the owner's name: the owner's name comes first.
+        XCTAssertEqual(StatusLine.text(.connected(mac: "studio-mac"), serverName: "Studio"), "Studio · studio-mac")
+        XCTAssertEqual(StatusLine.text(.unreachable(mac: "Mac", .notMyMac), serverName: nil), "Not your Mac")
+    }
+
     func testEachStatusTextFitsBeforeTheButtons() {
         let mac = "Mac mini"
         let texts: [ConnectionStatus] = [
@@ -113,7 +129,9 @@ final class TryAgainAndStatusTests: XCTestCase {
         for status in texts {
             let line = status.line
             let normal = width(line, .large), largest = width(line, .accessibilityExtraExtraExtraLarge)
-            let extra: CGFloat = status.showsOpenTailscale ? width("Open Tailscale", .large) + Theme.Metric.statusDotGap : 0
+            // "Open Tailscale" takes the room of the Servers caret, which hides then.
+            let extra: CGFloat = status.showsOpenTailscale
+                ? width("Open Tailscale", .large) + Theme.Metric.statusDotGap - Theme.Metric.serverCaret - Theme.Metric.serverCaretGap : 0
             print("STATUS-WIDTH \"\(line)\" default=\(Int(normal)) largest=\(Int(largest)) room=\(Int(room))")
             XCTAssertLessThanOrEqual(normal + extra, room, "\"\(line)\" does not fit at the default size")
             open.remove(line)

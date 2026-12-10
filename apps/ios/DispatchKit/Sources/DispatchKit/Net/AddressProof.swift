@@ -128,7 +128,8 @@ public actor ProofGate {
 
     public nonisolated static let origin = ContinuousClock.now
 
-    /// True for plain http on the direct route: the cookie waits for a proof.
+    /// True for plain http on either route (one tailnet can hold other machines, so the built-in route proves too:
+    /// multi-server security review A9), and for each fallback address (A8): the cookie waits for a proof.
     public nonisolated let needed: Bool
     private let url: URL
     private let transport: HTTPTransport
@@ -155,8 +156,9 @@ public actor ProofGate {
 
     deinit { expiry?.cancel(); renewal?.cancel() }
 
-    init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options, active: Bool = true) {
-        needed = address.isPlainHTTP && route == .direct
+    init(address: DaemonAddress, route: RouteKind, transport: HTTPTransport, userAgent: String, options: Options, active: Bool = true,
+         always: Bool = false, neverForTests: Bool = false) {
+        needed = !neverForTests && (address.isPlainHTTP || always)
         self.active = active
         var c = URLComponents(url: address.url, resolvingAgainstBaseURL: false)!
         c.path = AddressProof.path

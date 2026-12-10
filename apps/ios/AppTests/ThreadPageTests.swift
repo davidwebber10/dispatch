@@ -39,8 +39,9 @@ final class ThreadPageTests: XCTestCase {
 
     private func client(_ s: HostileServer, route: RouteKind = .direct, clock: Clock? = nil) async throws -> DaemonClient {
         let options = clock.map { c in ProofGate.Options(now: { c.now }) } ?? ProofGate.Options()
+        let direct = URLSessionTransport(configuration: try await DirectRoute().configuration())
         return DaemonClient(address: DaemonAddress("http://\(s.host):\(s.port)")!, credentials: MemoryCredentialStore(Self.cookie),
-                            transport: URLSessionTransport(configuration: try await DirectRoute().configuration()),
+                            transport: route == .tailscale ? NodeProofTransport(inner: direct, cookie: Self.cookie) : direct,
                             appVersion: "1.0", route: route, proofOptions: options)
     }
 
@@ -371,7 +372,7 @@ final class ThreadPageTests: XCTestCase {
         XCTAssertTrue(other.requests.isEmpty, "the other host got \(other.requests.map(\.path))")
     }
 
-    /// A route that needs no proof (the built-in Tailscale node), with no proxy (the node is down): nothing loads
+    /// The built-in Tailscale route, with no proxy (the node is down): nothing loads
     /// and nothing goes direct.
     func testTheBuiltInRouteWithNoProxyLoadsNothing() async throws {
         let s = try await server(.good)
@@ -392,7 +393,8 @@ final class ThreadPageTests: XCTestCase {
     /// through the proxy and never direct is the device check of docs/ios-app.md, section 9.
     func testTheBuiltInRouteWithADeadProxyNeverGoesDirect() async throws {
         let c = DaemonClient(address: DaemonAddress("http://203.0.113.1:3456")!, credentials: MemoryCredentialStore(Self.cookie),
-                             transport: URLSessionTransport(configuration: try await DirectRoute().configuration()), appVersion: "1.0", route: .tailscale)
+                             transport: NodeProofTransport(inner: URLSessionTransport(configuration: try await DirectRoute().configuration()), cookie: Self.cookie),
+                             appVersion: "1.0", route: .tailscale)
         let dead = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))   // nothing listens on port 9
         let p = page({ c }, webProxy: dead)
         await p.start()

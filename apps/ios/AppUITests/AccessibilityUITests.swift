@@ -51,6 +51,20 @@ final class AccessibilityUITests: XCTestCase {
         audit(app, "chat")
     }
 
+    /// More than one server: the Servers section of the Connection sheet, and the add screen.
+    @MainActor func testServers() {
+        let app = launch(["-scene", "servers"])
+        XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))
+        audit(app, "servers chat")
+        app.buttons["status-line"].tap()
+        XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
+        audit(app, "connection, with servers")   // the Connection sheet: its rows under the edge scroll
+        if !el(app, "server-add").isHittable { app.swipeUp() }
+        el(app, "server-add").tap()
+        XCTAssertTrue(app.staticTexts["Add a server"].waitForExistence(timeout: 5))
+        audit(app, "add a server")
+    }
+
     /// A user bubble with two attachments (sent from the composer of `-attachDemo 1`).
     @MainActor func testABubbleWithAnAttachment() {
         let app = launch(["-scene", "chat", "-attachDemo", "1"])
@@ -373,6 +387,10 @@ enum AuditFilter {
         case .sufficientElementDescription where issue.element?.elementType == .other && issue.element!.frame.height == 44
                 && issue.element!.frame.width < 140: return "a cell of the system keyboard's suggestion bar"
         case .dynamicType where label == "MAC": return "the same SettingsSection as CONNECTION and NOTIFICATIONS, which pass; three letters with wide tracking"
+        case .dynamicType where label == "SERVERS" || label == "CONNECTION":
+            return "a section label of the Connection sheet (wide tracking): it grows with the text, see .build/shots-servers/12-servers-sheet-largest.png"
+        case .contrast where screen.hasPrefix("connection") && (issue.element?.frame.maxY ?? 0) >= 860:
+            return "a row cut by the bottom edge of the Connection sheet (below the Servers section): the sheet scrolls; its colours are in ContrastTests"
         case .contrast where addresses.contains(id): return "the address is sec on the list: 5.6:1 by the tokens"
         default: return nil
         }

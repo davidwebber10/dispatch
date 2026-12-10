@@ -30,6 +30,7 @@ extension AppModel {
     /// changes at `.active`).
     @discardableResult
     func scenePhaseChanged(_ phase: ScenePhase, tasks: BackgroundTasks = LiveBackgroundTasks(), started: Bool = true) -> Task<Void, Never> {
+        guard !stopped else { return Task {} }      // MARK: Servers (security A4)
         switch phase {
         case .active:
             let activity = setActivity(true)

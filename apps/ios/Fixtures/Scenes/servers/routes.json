@@ -1,0 +1,54 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/send": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/stop": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/retry": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
+  "GET /api/endless/media/1796794789259-1-be722dd4-q4-notes.txt": "media-notes.txt",
+  "GET /api/accounts": "accounts.json",
+  "GET /api/usage-limits/summary": "usage-summary.json",
+  "GET /api/codex/model-efforts": {
+    "status": 200,
+    "body": {
+      "live": null,
+      "defaults": null
+    }
+  },
+  "GET /api/endless/search": {
+    "status": 200,
+    "body": {
+      "results": []
+    }
+  },
+  "GET /api/endless/search?limit=30&q=pair": "search-pair.json",
+  "GET /api/endless/messages?around=3&limit=60": "messages-around-3.json",
+  "GET /api/endless/messages?after=10&limit=200": "messages-after-10.json"
+}

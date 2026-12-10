@@ -4,7 +4,10 @@ import DispatchKit
 /// Screen 10: the state of the link to the Mac, and "Disconnect this iPhone". `BottomSheet` draws it.
 struct ConnectionSheet: View {
     let model: AppModel
+    /// Closes the sheet (a switch to another server, "Add a server"). Nil: the sheet shows no Servers section (a thread page).
+    var close: (() -> Void)?
     @State private var askDisconnect = false
+    @Environment(ServerShelf.self) private var shelf: ServerShelf?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -25,7 +28,7 @@ struct ConnectionSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .task { await model.refreshNotificationState() }
         .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { Task { await model.disconnectThisIPhone() } }
+            Button("Disconnect", role: .destructive) { close?(); Task { await model.requestDisconnect() } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -65,6 +68,8 @@ struct ConnectionSheet: View {
                     }
                 }
             }
+            // MARK: Servers (the first section: a switch, Rename, Disconnect, Add a server)
+            if let shelf, let close { ServersSection(shelf: shelf, close: close) }
             section("Connection")
             list {
                 row("Route", model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address")
@@ -92,7 +97,10 @@ struct ConnectionSheet: View {
             }
             // MARK: Tailscale
             if model.tailscale != nil {
-                Text("Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale.")
+                // Multi-server review A9: the node stays while another server of the app needs it.
+                Text(model.isLastServer()
+                     ? "Disconnect this iPhone ends the pairing with \(model.macName) and signs this iPhone out of Tailscale."
+                     : "Disconnect this iPhone ends the pairing with \(model.macName). Tailscale stays on for your other servers.")
                     .themeText(Theme.Text.meta)
                     .foregroundStyle(Theme.Color.dim.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)

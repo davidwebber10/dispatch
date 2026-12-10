@@ -1,20 +1,33 @@
 import Foundation
 import DispatchKit
 
-/// Where the app keeps its state and how it reaches the Mac. `live` is the real app; a DEBUG build with the
-/// launch argument `-scene <name>` answers from `Fixtures/Scenes/<name>` (tests use the same scenes).
+/// Where ONE server keeps its state and how the app reaches it (`ServerStorage` makes it for a server id). `live` is
+/// the first server of the real app; a DEBUG build with the launch argument `-scene <name>` answers from
+/// `Fixtures/Scenes/<name>` (tests use the same scenes).
 struct AppEnvironment {
+    /// The server's id (`ServerID`).
+    var serverId = ServerID.first
     /// The credential: the Keychain in the real app, memory in a scene.
     var credentials: CredentialStore
+    /// The defaults of this server: its address, names, device ids and push state.
     var defaults: UserDefaults
+    /// The defaults of the whole app: Tool calls, the built-in Tailscale switch, `push.asked`, the list of servers.
+    var appDefaults: UserDefaults
     /// The SQLite cache of Chat (Application Support, not in a backup).
     var cacheURL: URL
     var appVersion: String
     /// A scene's transport and socket. Nil: the app makes them from the route (`URLSessionTransport`, `URLSessionConnector`).
     var transport: HTTPTransport?
     var connector: SocketConnector?
+    #if DEBUG
+    /// A test's transport for the built-in route only (the machine at the address answers the direct route).
+    var nodeTransport: HTTPTransport?
+    #endif
     /// True for a scene: no network monitor, no Keychain.
     var isScene: Bool
+    /// Chat's media of this server (Caches; `MediaLoader`), and its Inbox files (tmp; `InboxFileLoader`).
+    var mediaURL: URL
+    var inboxFilesURL: URL
 
     // MARK: Send
     /// The folder of the Outbox's files, beside the cache (Application Support, not in a backup).
@@ -22,15 +35,43 @@ struct AppEnvironment {
 
     static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
 
-    static var live: AppEnvironment {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Dispatch", isDirectory: true)
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        var folder = support
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? folder.setResourceValues(values)
-        return AppEnvironment(credentials: KeychainCredentialStore(), defaults: .standard, cacheURL: support.appendingPathComponent("chat-cache.sqlite"),
-                              appVersion: appVersion, transport: nil, connector: nil, isScene: false)
+    // MARK: - The one factory of clients (multi-server review A7)
+
+    /// The addresses that a client of this server may have.
+    enum ClientAddress {
+        /// The server's address, as its defaults keep it.
+        case first
+        /// The fallback address of its defaults: the client always proves first (A8).
+        case fallback
+        /// A pairing's address, before the record keeps it (`AppModel.pair`).
+        case pairing(DaemonAddress)
+    }
+
+    /// The only place that makes a `DaemonClient` (a source scan test checks it): the address and the credential come
+    /// from this one server's record, never from two (security 7.1). Nil: the record has no such address.
+    func makeClient(_ which: ClientAddress, plan: RoutePlan, proofActive: Bool) -> DaemonClient? {
+        let address: DaemonAddress?
+        switch which {
+        case .first: address = defaults.string(forKey: AppModel.addressKey).flatMap(DaemonAddress.init)
+        case .fallback: address = defaults.string(forKey: AppModel.fallbackKey).flatMap(DaemonAddress.init)
+        case .pairing(let a): address = a
+        }
+        guard let address else { return nil }
+        var fallback = false
+        if case .fallback = which { fallback = true }
+        return DaemonClient(address: address, credentials: credentials, transport: plan.transport, appVersion: appVersion, route: plan.kind,
+                            proofActive: proofActive, alwaysProve: fallback)
+    }
+
+    /// The first server of the real app.
+    static var live: AppEnvironment { live(ServerStorage(id: ServerID.first, roots: .live)!) }
+
+    /// A server of the real app, from its own storage only (security 7.1: the address and the credential together).
+    static func live(_ storage: ServerStorage) -> AppEnvironment {
+        storage.makeFolders()
+        return AppEnvironment(serverId: storage.id, credentials: storage.credentials, defaults: storage.defaults, appDefaults: storage.roots.appDefaults,
+                              cacheURL: storage.cacheURL, appVersion: appVersion, transport: nil, connector: nil, isScene: false,
+                              mediaURL: storage.mediaURL, inboxFilesURL: storage.inboxFilesURL)
     }
 
     /// The address that a paired scene starts with.
@@ -54,8 +95,26 @@ struct AppEnvironment {
         let keepCache = args.firstIndex(of: "-keepCache").map { $0 + 1 < args.count && args[$0 + 1] == "1" } ?? false
         for suffix in ["", "-wal", "-shm", "-outbox"] where !keepCache { try? FileManager.default.removeItem(atPath: (suffix == "-outbox" ? cacheURL.deletingPathExtension().path : cacheURL.path) + suffix) }
         // The scene's Mac proves itself with the scene's cookie (security A1; `FixtureTransport` in DEBUG only).
-        return AppEnvironment(credentials: MemoryCredentialStore(paired ? FixtureTransport.sceneCookie : nil), defaults: defaults, cacheURL: cacheURL,
-                              appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)), connector: FixtureSocket(directory: dir), isScene: true)
+        let tmp = FileManager.default.temporaryDirectory
+        return AppEnvironment(credentials: MemoryCredentialStore(paired ? FixtureTransport.sceneCookie : nil), defaults: defaults, appDefaults: defaults,
+                              cacheURL: cacheURL, appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)),
+                              connector: FixtureSocket(directory: dir), isScene: true,
+                              mediaURL: tmp.appendingPathComponent("scene-\(name)-media", isDirectory: true),
+                              inboxFilesURL: tmp.appendingPathComponent("inbox-files", isDirectory: true).appendingPathComponent("scene-\(name)", isDirectory: true))
+    }
+
+    /// A scene of a server of a scene with several (`ServerShelf`): the fixtures of `scene`, the storage of `storage`
+    /// (its own suite, cache and folders), and a credential in memory (`credential`: kept by the shelf, so a switch
+    /// back finds it). Each server of a scene has its own device id: its answers say `deviceId` where the fixtures say
+    /// `dev-scene` (its sign-in sets the cookie `v2.<deviceId>.sig`), so two servers never share a cookie.
+    static func scene(named name: String, storage: ServerStorage, credential: CredentialStore, deviceId: String) -> AppEnvironment? {
+        guard let dir = Bundle.main.url(forResource: "Scenes", withExtension: nil)?.appendingPathComponent(name, isDirectory: true),
+              FileManager.default.fileExists(atPath: dir.path) else { return nil }
+        storage.makeFolders()
+        let fixtures = DeviceSceneTransport(inner: FixtureTransport(directory: dir, mac: credential), deviceId: deviceId)
+        return AppEnvironment(serverId: storage.id, credentials: credential, defaults: storage.defaults, appDefaults: storage.roots.appDefaults,
+                              cacheURL: storage.cacheURL, appVersion: appVersion, transport: SceneTransport(fixtures),
+                              connector: FixtureSocket(directory: dir), isScene: true, mediaURL: storage.mediaURL, inboxFilesURL: storage.inboxFilesURL)
     }
     #endif
 
@@ -70,15 +129,11 @@ struct AppEnvironment {
 
     #if DEBUG
     /// `-resetState 1` (DEBUG only; `EndToEndUITests` and `scripts/e2e.sh`): the real app starts as on a new phone.
-    /// The credential leaves the Keychain, the defaults go, and the cache and the Outbox files go. The built-in
-    /// Tailscale state is not touched.
+    /// Every server's storage goes (its credential, defaults, cache, Outbox and files), then the app's defaults. The
+    /// built-in Tailscale state is not touched.
     static func resetLiveState() {
-        KeychainCredentialStore().clear()
+        ServerShelf.removeEveryServer(roots: .live)
         if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Dispatch", isDirectory: true)
-        for name in ["chat-cache.sqlite", "chat-cache.sqlite-wal", "chat-cache.sqlite-shm", "chat-cache-outbox"] {
-            try? FileManager.default.removeItem(at: support.appendingPathComponent(name))
-        }
     }
     #endif
 }

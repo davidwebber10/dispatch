@@ -64,6 +64,15 @@ public enum ConnectionStatus: Sendable, Equatable {
         }
     }
 
+    /// The line has the Mac's name in it (built from it, not found in the text; review 1, finding 11).
+    public var lineNamesMac: Bool {
+        switch self {
+        case .connected, .connecting, .reconnecting, .unreachable(_, .noAnswer): true
+        case .unreachable(_, .other(let text)): text.isEmpty
+        case .unreachable: false
+        }
+    }
+
     /// With the Tailscale app off, the line and the sheet show "Open Tailscale".
     public var showsOpenTailscale: Bool { self == .unreachable(mac: mac, .vpnOff) }
 

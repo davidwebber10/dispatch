@@ -13,12 +13,13 @@ import DispatchKit
 
     /// A tap (the default action) or a Reply (the text input `REPLY`). The dismiss action does nothing. `done`
     /// runs one time, after the work.
-    static func respond(action: String, text: String?, payload: PushPayload, relay: PushRelay = .shared, done: @escaping () -> Void) {
+    static func respond(action: String, text: String?, payload: PushPayload, note: PushNoteInfo? = nil, requestId: String? = nil,
+                        relay: PushRelay = .shared, done: @escaping () -> Void) {
         Task { @MainActor in
             if action == PushCategories.replyAction {
-                if let text { await relay.reply(text) }
+                if let text { await relay.reply(text, payload: payload, note: note) }
             } else if action == UNNotificationDefaultActionIdentifier {
-                await relay.tapped(payload)
+                await relay.tapped(payload, requestId: requestId)
             }
             done()
         }
@@ -33,7 +34,11 @@ extension NotificationCenterDelegate: @preconcurrency UNUserNotificationCenterDe
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
+        let content = response.notification.request.content
         Self.respond(action: response.actionIdentifier, text: (response as? UNTextInputNotificationResponse)?.userText,
-                     payload: PushPayload(userInfo: response.notification.request.content.userInfo), done: completionHandler)
+                     payload: PushPayload(userInfo: content.userInfo),
+                     note: PushNoteInfo(title: content.title.isEmpty ? nil : content.title, date: response.notification.date),
+                     requestId: response.notification.request.identifier,
+                     done: completionHandler)
     }
 }

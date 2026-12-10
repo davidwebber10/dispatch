@@ -95,7 +95,7 @@ struct SettingsScreen: View {
         }
         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await settings.load() } }
         .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.disconnectThisIPhone() } }
+            Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.requestDisconnect() } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -111,6 +111,9 @@ struct SettingsScreen: View {
                 SettingsValueRow(label: "Address", value: settings.address, id: "settings-address")
                 SettingsFieldRow(label: "Fallback address", text: $fallbackDraft, placeholder: "None", id: "settings-fallback", url: true)
                     .onSubmit { commitFallback() }
+            }
+            if let e = settings.nameError {
+                SettingsNote(e, color: Theme.Color.red, id: "settings-name-error")
             }
             if let e = settings.fallbackError {
                 SettingsNote(e, color: Theme.Color.red, id: "settings-fallback-error")

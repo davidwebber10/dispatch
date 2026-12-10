@@ -16,7 +16,7 @@ struct InboxDetailScreen: View {
         self.app = app
         self.nav = nav
         _model = State(initialValue: InboxDetailModel(id: id, store: app.side.inbox, api: app.side.api))
-        _files = State(initialValue: InboxFileLoader(pageId: id, box: app.side.api, downloader: app.inboxDownloader))
+        _files = State(initialValue: InboxFileLoader(pageId: id, root: app.environment.inboxFilesURL, box: app.side.api, downloader: app.inboxDownloader))
     }
 
     var body: some View {
@@ -78,9 +78,9 @@ struct InboxDetailScreen: View {
             Spacer(minLength: 0)
             Menu {
                 if let d = model.drop, let kind = model.kind, let text = InboxItem.shareText(d, kind: kind) {
-                    Button { ItemPresenter.share([text]) } label: { Label("Share", image: IconName.export.assetName) }
+                    Button { ItemPresenter.share([text]) } label: { Label { Text("Share") } icon: { Image(uiImage: IconName.export.menuImage) } }
                 }
-                Button(role: .destructive) { askDelete = true } label: { Label("Delete", image: IconName.trash.assetName) }
+                Button(role: .destructive) { askDelete = true } label: { Label { Text("Delete") } icon: { Image(uiImage: IconName.trash.menuImage) } }
             } label: {
                 RoundIcon(icon: .dotsThree)
             }

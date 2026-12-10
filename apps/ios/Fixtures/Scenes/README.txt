@@ -51,3 +51,9 @@ scenes of the tool call rows). Run it after a change, then `xcodegen generate`.
 - chat-2000: 2,000 rows with a fixed seed (scripts/make-scene-2000.sh), the tail and each page of 200 rows by `before`, for
   the budget tests (Task 35, BudgetUITests). `-perf 1` shows the label `perf`; `-offline 1` makes each route fail and
   `-keepCache 1` keeps the cache of the last launch (a cold start to the cached conversation).
+- studio: a second Mac ("Studio" in tailscale.json) with four rows of its own, for the scene of two servers.
+- servers: two servers (servers.json): "Mac mini" (main, the rows of chat) and "Studio" (an added server, the rows of
+  studio, at https://studio.example.com). Each server answers from its own scene folder, with its own device id
+  (`dev-scene`, `dev-studio`: DeviceSceneTransport writes it where the fixtures say dev-scene) and its own cookie
+  (`v2.<device>.sig`), so the two servers never share a cookie. `-server <id>` makes another server active at launch.
+  "Add a server" in any scene answers from the pairing scene with a device id of its own (`dev-<first 8 of its id>`).

@@ -20,7 +20,7 @@ import DispatchKit
     func registerForRemote() { registeredForRemote += 1 }
     func setBadge(_ n: Int) async { badges.append(n) }
     func show(_ note: LocalNote) async { shown.append(note) }
-    func removeDelivered(group: String) async { removedGroups.append(group) }
+    func removeDelivered(group: String, origin: PushOrigin) async { removedGroups.append(group) }
 }
 
 /// The push routes, as a test sees them.
@@ -196,6 +196,39 @@ final class PushModelTests: XCTestCase {
         let removed = await m.disconnecting()
         XCTAssertFalse(removed)
         XCTAssertEqual(system.unregisteredForRemote, 1)
+    }
+
+    /// Security 7.7 (missing tests): with another server still paired, a Disconnect with no answer does not end the
+    /// app's APNs registration (the other server's notifications need it).
+    func testADisconnectWithNoAnswerKeepsTheRegistrationForTheOtherServers() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        m.isLastServer = { false }
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        api.unregisterError.withLock { $0 = .unreachable(.timedOut) }
+        let removed = await m.disconnecting()
+        XCTAssertFalse(removed)
+        XCTAssertEqual(system.unregisteredForRemote, 0)
+    }
+
+    /// Review 1, finding 11: "Keep" after a Disconnect that removed the token but not the device: the token goes up
+    /// again and the presence goes again.
+    func testResumeAfterKeepRegistersAgain() async {
+        let system = FakePushSystem(), api = AppFakePushAPI()
+        system.status = .authorized
+        let m = model(system: system, api: api)
+        await m.connected(facts: facts(apns: true))
+        await m.tokenArrived(Data([0xAB]))
+        await m.update(active: true, voice: false)
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 1)
+        let removed = await m.disconnecting()
+        XCTAssertTrue(removed)
+        let presences = api.all.filter { $0.what == "presence" }.count
+        await m.resume(client: nil, facts: facts(apns: true))
+        XCTAssertEqual(api.all.filter { $0.what == "register" }.count, 2, "\(api.all.map(\.what))")
+        XCTAssertGreaterThan(api.all.filter { $0.what == "presence" }.count, presences)
     }
 
     /// Review F6: no whoami answered in this launch (no facts): the removal still goes, with the kept device id.

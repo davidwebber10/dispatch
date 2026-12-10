@@ -56,10 +56,12 @@ final class InboxFilesTests: XCTestCase {
         }
     }
 
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-files/test-\(UUID().uuidString)", isDirectory: true)
+
     private func loader(_ d: FakeDownloader) -> InboxFileLoader {
         let box = ClientBox()
         box.set(DaemonClient(address: try! DaemonAddress.parse("http://127.0.0.1:9").get(), credentials: MemoryCredentialStore(), transport: URLSessionTransport(configuration: .ephemeral), appVersion: "1"))
-        return InboxFileLoader(pageId: "page-\(UUID().uuidString)", box: box, downloader: d)
+        return InboxFileLoader(pageId: "page-\(UUID().uuidString)", root: root, box: box, downloader: d)
     }
 
     private let file = InboxFile(id: "f1", name: "notes.txt", size: 5, type: "text/plain", url: "")
@@ -106,9 +108,9 @@ final class InboxFilesTests: XCTestCase {
 
     /// Each app start removes the folders that an earlier run left.
     @MainActor func testTheAppStartRemovesOldFiles() throws {
-        let old = InboxFileLoader.folder(for: "left-by-an-old-run")
+        let old = InboxFileLoader.folder(for: "left-by-an-old-run", in: root)
         try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
-        _ = SideStores()
+        _ = SideStores(inboxRoot: root)
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
     }
 }

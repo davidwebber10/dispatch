@@ -95,8 +95,8 @@ import Testing
         await s.stop()
     }
 
-    @Test func httpsAndTheBuiltInRouteMakeNoProofWhenNotActive() async throws {
-        for (text, route) in [("https://mac.example.com", RouteKind.direct), ("http://100.101.102.103:3456", .tailscale)] {
+    @Test func httpsMakesNoProofWhenNotActive() async throws {
+        for (text, route) in [("https://mac.example.com", RouteKind.direct), ("https://mac.tail1234.ts.net", .tailscale)] {
             let m = Machine()
             let c = Self.client(m, address: DaemonAddress(text)!, route: route)
             await c.setProofActive(false)

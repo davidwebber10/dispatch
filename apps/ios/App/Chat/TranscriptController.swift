@@ -1282,8 +1282,8 @@ import DispatchKit
         guard let text = shelfText ?? RowSizer.copyText(rows[path.item]) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
-                UIAction(title: "Copy", image: IconName.copy.image) { _ in UIPasteboard.general.string = text },
-                UIAction(title: "Share", image: IconName.export.image) { [weak self] _ in self?.share(text, from: path) },
+                UIAction(title: "Copy", image: IconName.copy.menuImage) { _ in UIPasteboard.general.string = text },
+                UIAction(title: "Share", image: IconName.export.menuImage) { [weak self] _ in self?.share(text, from: path) },
             ])
         }
     }
@@ -1302,20 +1302,22 @@ import DispatchKit
     private func mediaLoader() -> MediaLoader? {
         guard let client = model.client else { return nil }
         if let l = loader, l.client == ObjectIdentifier(client) { return l.loader }
-        let l = MediaLoader(client: client)
+        let l = MediaLoader(client: client, folder: model.environment.mediaURL)
         loader = (ObjectIdentifier(client), l)
         return l
     }
 
     func thumbnail(_ name: String, done: @escaping @MainActor (UIImage?) -> Void) {
         if sendThumbnail(name, done: done) { return }      // MARK: Send
-        if let image = thumbs.object(forKey: name as NSString) { done(image); return }
+        // Keyed by the server too (multi-server review A5): the same media name of two servers is two pictures.
+        let key = "\(model.environment.serverId)/\(name)" as NSString
+        if let image = thumbs.object(forKey: key) { done(image); return }
         guard let loader = mediaLoader() else { done(nil); return }
         let side = Theme.Metric.mediaTile, scale = traitCollection.displayScale
         Task { @MainActor [weak self] in
             guard let url = try? await loader.file(named: name) else { done(nil); return }
             let image = await Task.detached(priority: .userInitiated) { MediaLoader.thumbnail(of: url, side: side, scale: scale) }.value
-            if let image { self?.thumbs.setObject(image, forKey: name as NSString) }
+            if let image { self?.thumbs.setObject(image, forKey: key) }
             done(image)
         }
     }

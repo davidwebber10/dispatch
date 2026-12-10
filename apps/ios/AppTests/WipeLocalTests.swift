@@ -96,9 +96,9 @@ final class WipeLocalTests: XCTestCase {
         await m.start()
         await waitFor { !m.chat.rows.isEmpty }
         let fm = FileManager.default
-        let media = MediaLoader.folder.appendingPathComponent("photo.png")
-        let inbox = InboxFileLoader.root.appendingPathComponent("drop-1/file-1/report.pdf")
-        let quickLook = InboxFileLoader.root.appendingPathComponent("drop-1/file-1/quicklook/report.pdf")
+        let media = m.environment.mediaURL.appendingPathComponent("photo.png")
+        let inbox = m.environment.inboxFilesURL.appendingPathComponent("drop-1/file-1/report.pdf")
+        let quickLook = m.environment.inboxFilesURL.appendingPathComponent("drop-1/file-1/quicklook/report.pdf")
         let outbox = m.environment.outboxURL.appendingPathComponent("c-1.json")
         for url in [media, inbox, quickLook, outbox] {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -110,10 +110,10 @@ final class WipeLocalTests: XCTestCase {
     }
 
     func testARevokeRemovesTheMedia() async throws {
-        let media = MediaLoader.folder.appendingPathComponent("revoked.png")
-        try FileManager.default.createDirectory(at: MediaLoader.folder, withIntermediateDirectories: true)
-        try Data("x".utf8).write(to: media)
         let m = try model(scene: "revoked", node: WipeTestNode())
+        let media = m.environment.mediaURL.appendingPathComponent("revoked.png")
+        try FileManager.default.createDirectory(at: m.environment.mediaURL, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: media)
         await m.start()
         await waitFor { m.phase != .ready }                 // the revoke can come in the connect on the node's route
         XCTAssertEqual(m.phase, .pairing(address: "http://mini.tail1a2b.ts.net:3456"))

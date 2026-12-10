@@ -58,6 +58,25 @@ final class HangingSendAPI: ChatAPI {
         #expect(o.pending.map(\.state) == [.unknownResult, .failed(Outbox.notSentText)])
     }
 
+    /// Multi-server review (missing tests): a switch closes the Outbox while a send runs. The request is cancelled, the
+    /// file stays (the next launch of that server finds it), and nothing goes again by itself.
+    @Test func closeWithARequestInProgressKeepsTheFileAndSendsNothingMore() async {
+        let api = HangingSendAPI()
+        let o = Outbox(api: api, folder: folder, hasClientId: { true })
+        let p = o.enqueue(body("ship it"))
+        let send = Task { await o.deliver(p.clientId) }
+        for _ in 0..<2000 where api.sendCalls == 0 { await Task.yield() }
+        o.close()
+        await send.value
+        #expect(o.closed)
+        await o.deliver(p.clientId)
+        #expect(api.sendCalls == 1, "a closed Outbox sent again")
+        Outbox.waitForDisk()
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(p.clientId).json").path), "the send is lost")
+        let again = Outbox(api: SendFakeAPI(), folder: folder, hasClientId: { true })
+        #expect(again.pending.map(\.clientId) == [p.clientId])
+    }
+
     @Test func aRetryAfterAnInterruptSendsOnce() async {
         let api = SendFakeAPI()
         let o = Outbox(api: api, folder: folder, hasClientId: { true })

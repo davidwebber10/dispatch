@@ -446,7 +446,8 @@ actor TestTailscaleNode: TailscaleNodeDriver {
         return s
     }
     func stop() async { stops += 1; out?.finish(); out = nil }
-    func signOut() async -> Bool { out?.finish(); out = nil; return true }
+    private(set) var signOuts = 0
+    func signOut() async -> Bool { signOuts += 1; out?.finish(); out = nil; return true }
     func send(_ e: TailscaleNodeEvent) { out?.yield(e) }
 }
 

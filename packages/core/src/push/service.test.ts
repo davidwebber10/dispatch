@@ -225,6 +225,24 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(apnsDb.list(db).find((d) => d.deviceId === 'a1')!.lastSentAt).not.toBeNull();
   });
 
+  it('apns-from-v1: each device gets the tag of its own pairing; the thread-id and the collapse id start with it', async () => {
+    const tags: Record<string, string> = { a1: 'a1a1a1a1'.repeat(4), a2: 'b2b2b2b2'.repeat(4) };
+    push = new PushService(db, {
+      vapidDir: dir,
+      send: async (_sub, payload) => { webSent.push(payload); },
+      apns: { key: () => key, send: (k, m) => apnsSend(k, m), deviceKnown: (id) => known(id), badge: () => 2, fromTag: (id) => tags[id] },
+      showText: () => show,
+    });
+    await push.notifyAccount({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
+    const byToken = Object.fromEntries(apnsSent.map((m) => [m.token, m]));
+    for (const [token, id] of [[TOKEN, 'a1'], [TOKEN2, 'a2']] as const) {
+      const p = JSON.parse(byToken[token].payload);
+      expect(p.dispatch.from).toBe(tags[id]);
+      expect(p.aps['thread-id']).toBe(`${tags[id].slice(0, 8)}:account`);
+      expect(byToken[token].collapseId).toBe(`${tags[id].slice(0, 8)}:usage-claude-5h`);
+    }
+  });
+
   it('a usage warning has its tag as the collapse id; a plugin push has the group plugin:<id>', async () => {
     await push.notifyAccount({ title: 'a', body: 'b', tag: 'usage-claude-5h' });
     expect(apnsSent).toHaveLength(2);
@@ -431,6 +449,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(apnsSent[0].payload)).toEqual({
       aps: { alert: { title: 'Inbox', body: 'New item' }, sound: 'default', 'thread-id': 'inbox', badge: 2 },
       dispatch: { kind: 'inbox', dropId: 'd1' } });
+    expect(JSON.parse(apnsSent[1].payload).dispatch).toEqual({ kind: 'inbox', dropId: 'd1' });
     expect(apnsSent[0].collapseId).toBeUndefined();
   });
 

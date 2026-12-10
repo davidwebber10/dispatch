@@ -12,6 +12,10 @@ public struct PushPayload: Sendable, Equatable {
     public var sessionId: String?
     public var dropId: String?
     public var url: String?
+    /// The tag of the pairing that the notification is for (capability `apns-from-v1`): which server of the app sent
+    /// it. Exactly 32 lower-case hex characters, else left out. It only picks one of the app's own servers by a
+    /// constant-time compare with the tag that the app makes from that server's credential (`pushServer(from:)`).
+    public var from: String?
 
     /// A path on the Mac: one leading "/" (not "//", which names a host), no "\\" (a browser reads it as "/"),
     /// 512 characters at most.
@@ -19,8 +23,10 @@ public struct PushPayload: Sendable, Equatable {
         s.hasPrefix("/") && !s.hasPrefix("//") && !s.contains("\\") && s.count <= 512
     }
 
-    public init(kind: PushKind, i: Int? = nil, terminalId: String? = nil, sessionId: String? = nil, dropId: String? = nil, url: String? = nil) {
+    public init(kind: PushKind, i: Int? = nil, terminalId: String? = nil, sessionId: String? = nil, dropId: String? = nil, url: String? = nil,
+                from: String? = nil) {
         self.kind = kind; self.i = i; self.terminalId = terminalId; self.sessionId = sessionId; self.dropId = dropId; self.url = url
+        self.from = from
     }
 
     /// Reads the "dispatch" object; anything else is `.unknown`. A field of the wrong type or form is left out.
@@ -32,7 +38,8 @@ public struct PushPayload: Sendable, Equatable {
                   terminalId: Self.id(d["terminalId"]),
                   sessionId: Self.id(d["sessionId"]),
                   dropId: Self.id(d["dropId"]),
-                  url: (d["url"] as? String).flatMap { Self.isMacPath($0) ? $0 : nil })
+                  url: (d["url"] as? String).flatMap { Self.isMacPath($0) ? $0 : nil },
+                  from: (d["from"] as? String).flatMap { PushFromTag.isWellFormed($0) ? $0 : nil })
     }
 
     /// A row number: a whole number of 0 or more (JSON gives an NSNumber; a Bool or a string is refused).

@@ -5,6 +5,12 @@ import DispatchKit
 struct PairingView: View {
     let model: AppModel
     let keptAddress: String?
+    /// The add flow's close button (`ServerShelf.cancelAdding`); nil for the pairing screen of the active server.
+    var onClose: (() -> Void)?
+    /// "Pair again" of a server of a list of two or more: its name in the words (and its address, kept).
+    var serverName: String?
+    /// The way back to the state of that server ("Pair again", "Remove", "Switch server").
+    var onBack: (() -> Void)?
     @State private var showForm = false
     @State private var message: String?
     @State private var busy = false
@@ -29,6 +35,16 @@ struct PairingView: View {
                 .ignoresSafeArea(edges: .bottom)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let close = onClose ?? onBack {
+                Button(action: close) { RoundIcon(icon: onClose != nil ? .x : .caretLeft) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(onClose != nil ? "Close" : "Back")
+                    .accessibilityIdentifier(onClose != nil ? "pairing-close" : "pairing-back")
+                    .padding(.leading, Theme.Metric.topBarLeading)
+                    .frame(height: Theme.Metric.topBarHeight)
+            }
+        }
         .sheet(isPresented: $showForm) {
             TypedAddressForm(model: model, initialAddress: keptAddress ?? "")
         }
@@ -49,17 +65,24 @@ struct PairingView: View {
         VStack(spacing: 0) {
             PairingMark()
                 .padding(.top, Theme.Metric.pairTop)
-            Text("Connect to your Mac")
+            Text(serverName.map { "Pair again with \($0)" } ?? (onClose != nil ? "Add a server" : "Connect to your Mac"))
                 .themeText(Theme.Text.pairTitle)
                 .foregroundStyle(Theme.Color.text.swiftUI)
                 .multilineTextAlignment(.center)
                 .padding(.top, Theme.Metric.pairTitleTop)
-            Text("Scan the code that Dispatch shows on your Mac.")
+            Text(serverName.map { "Scan the code that Dispatch shows on \($0)." } ?? "Scan the code that Dispatch shows on your Mac.")
                 .themeText(Theme.Text.pairText)
                 .foregroundStyle(Theme.Color.sec.swiftUI)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
                 .padding(.top, Theme.Metric.pairTextTop)
+            if serverName != nil, let keptAddress, let a = DaemonAddress(keptAddress) {
+                Text(ServerShelf.shown(a))
+                    .themeText(Theme.Text.meta)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .padding(.top, Theme.Metric.serverAddressTop)
+                    .accessibilityIdentifier("pairing-server-address")
+            }
             ScanBox(onCode: scanned)
                 .padding(.top, Theme.Metric.scanTop)
             hint

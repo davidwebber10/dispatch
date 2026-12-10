@@ -71,13 +71,18 @@
 //                   a device id and a nonce, the daemon answers HMAC-SHA256(SHA-256(the device's cookie value),
 //                   "dispatch-prove-v1|<nonce>|<deviceId>"), so the iPhone app checks an address before it sends its
 //                   cookie over plain http. An id not in the device list gets the same shape with a random key.
+//   apns-from-v1    each APNs payload carries `dispatch.from`, the tag of the receiving device's pairing (push/note.ts
+//                   pushFromTag: HMAC with the prove route's key, prefix "dispatch-push-v1|"), and its thread-id and
+//                   collapse id start with the tag's first 8 characters: an iPhone app paired with several daemons
+//                   knows which one sent a notification, and no daemon can pass as another. Left out with apns-v1
+//                   while the profile is business.
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
 import { currentProfile } from '../os/profile.js';
 
-export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1'] as const;
+export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
 
 /**
@@ -121,7 +126,7 @@ export function threadKeysBound(): boolean {
 export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] {
   const business = currentProfile() === 'business';
   return [
-    ...BOX_CAPABILITIES.filter((c) => !(business && c === 'apns-v1')),
+    ...BOX_CAPABILITIES.filter((c) => !(business && (c === 'apns-v1' || c === 'apns-from-v1'))),
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
     ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
     ...(threadKeysBound() ? [THREAD_KEYS_CAPABILITY] : []),

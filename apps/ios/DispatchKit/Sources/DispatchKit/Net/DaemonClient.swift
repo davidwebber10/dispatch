@@ -33,13 +33,25 @@ public actor DaemonClient {
     private let proof: ProofGate
 
     public init(address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport, appVersion: String,
-                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init(), proofActive: Bool = true) {
+                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init(), proofActive: Bool = true,
+                alwaysProve: Bool = false) {
         self.address = address
         self.credentials = credentials
         self.route = route
         self.transport = transport
         self.userAgent = DispatchKit.userAgent(version: appVersion)
-        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions, active: proofActive)
+        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions, active: proofActive,
+                               always: alwaysProve)
+    }
+
+    /// Tests only (`@testable`): a client whose gate asks for no proof, to test what the transport itself refuses.
+    init(noProofForTests address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport) {
+        self.address = address
+        self.credentials = credentials
+        self.route = .direct
+        self.transport = transport
+        self.userAgent = DispatchKit.userAgent(version: "1.0")
+        self.proof = ProofGate(address: address, route: .direct, transport: transport, userAgent: userAgent, options: .init(), neverForTests: true)
     }
 
     /// A request with the headers of the app but no cookie. The query items are sorted by name.
@@ -121,7 +133,8 @@ public actor DaemonClient {
     /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from
     /// `Set-Cookie` in the credential store. This client then counts as proven: the machine that answered made the
     /// credential (until the first drop of the proof).
-    public func login(code: String) async throws {
+    /// Returns the cookie value (review 2, N7: the caller keeps it, so a close in the next await cannot lose it).
+    @discardableResult public func login(code: String) async throws -> String {
         var r = plainRequest("POST", "/api/access/login")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["code": code])
@@ -130,6 +143,7 @@ public actor DaemonClient {
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
         try credentials.write(value)
         await proof.markProven(value)
+        return value
     }
 
     /// The value of `dispatch_access` in the Set-Cookie header(s) of an answer.

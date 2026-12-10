@@ -5,7 +5,8 @@ import UserNotifications
 import Synchronization
 import DispatchKit
 
-/// The app: paired or not, the client of the Mac, the events socket and the conversation.
+/// The app for ONE server: paired or not, the client of the Mac, the events socket and the conversation. `ServerShelf`
+/// holds the model of the active server (and makes a new one at each switch).
 @MainActor @Observable final class AppModel {
     enum Phase: Equatable { case pairing(address: String?), ready }
 
@@ -13,6 +14,9 @@ import DispatchKit
     nonisolated static let macNameKey = "daemon.macName"
     /// The cache's key for the device id of the pairing whose rows it holds (whoami). Another id wipes the cache.
     nonisolated static let pairKey = "pairDeviceId"
+    /// The server's defaults key: true when its daemon tags each notification with its pairing (`apns-from-v1`), false
+    /// when its capability list has no such entry; no value before the first facts (deviation (a): the update hint).
+    nonisolated static let tagsPushKey = "daemon.tagsPush"
 
     private(set) var phase: Phase
     private(set) var facts: DaemonFacts?
@@ -26,7 +30,7 @@ import DispatchKit
     let chat: ChatStore
     // MARK: Inbox
     /// The Inbox and the Threads sheet (Tasks 27, 30; `Inbox/SideStores.swift`). The socket's events reach them after Chat.
-    let side = SideStores()
+    let side: SideStores
     // MARK: Voice
     /// The one voice call, to Chat (Task 29; `Voice/`). It outlives its screen.
     let voice: VoiceModel
@@ -106,6 +110,7 @@ import DispatchKit
         self.environment = environment
         appActive = active
         self.voice = voice
+        side = SideStores(inboxRoot: environment.inboxFilesURL)
         cache = AppModel.openCache(at: environment.cacheURL)
         let api = CurrentChatAPI()
         chatAPI = api
@@ -118,10 +123,9 @@ import DispatchKit
         let address = environment.defaults.string(forKey: Self.addressKey)
         // A credential that cannot be read now (a locked Keychain) is kept: no pairing screen for it.
         phase = Self.mayHaveCredential(environment.credentials) && address != nil ? .ready : .pairing(address: address)
-        // MARK: Notifications
-        push = PushModel.make(isScene: environment.isScene)
+        // MARK: Notifications (`ServerShelf` attaches the push model of the active server to `PushRelay`)
+        push = PushModel.make(isScene: environment.isScene, serverDefaults: environment.defaults, appDefaults: environment.appDefaults)
         push.navigator.places = self
-        PushRelay.shared.attach(push)
         // MARK: Settings
         loadSettings()
         // Task 35: the cached rows are in the store before the first draw (the transcript's first layout has them; `start`
@@ -142,7 +146,7 @@ import DispatchKit
 
     /// The name of the Mac: the last check's, else the one kept from before, else the first label of the address.
     var macName: String {
-        macNameOverride ?? facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey) ?? address?.firstLabel ?? "the Mac"
+        macNameOverride ?? ServerName.cleanDaemon(facts?.macName ?? environment.defaults.string(forKey: Self.macNameKey)) ?? address?.firstLabel ?? "the Mac"
     }
 
     // MARK: Composer
@@ -154,6 +158,7 @@ import DispatchKit
 
     /// Draws the cache first (no network), then checks the pairing, then opens the socket and loads the tail.
     func start() async {
+        guard !stopped else { return }              // MARK: Servers (security A4: a stopped model is stopped for ever)
         guard Self.mayHaveCredential(environment.credentials), let address else { phase = .pairing(address: address?.url.absoluteString); return }
         #if DEBUG
         LaunchClock.mark("start")
@@ -163,6 +168,9 @@ import DispatchKit
         phase = .ready
         // MARK: Tailscale
         setUpTailscale()                            // the node starts beside the first draw of the cache, not before it
+        // Review 1, finding 1: the shelf's node can be up already (a switch, a removal): no `onChange` comes for it, so
+        // the model takes the route of now before its first connect.
+        applyRoute()
         // A locked Keychain: keep everything and read again at the unlock or the next foreground.
         guard (try? environment.credentials.read()) != nil else { credentialLocked = true; return }
         credentialLocked = false
@@ -177,7 +185,7 @@ import DispatchKit
     /// The device was unlocked (`protectedDataDidBecomeAvailableNotification`): a start that waited on a locked
     /// Keychain goes on.
     func protectedDataBecameAvailable() async {
-        guard credentialLocked, phase == .ready else { return }
+        guard credentialLocked, phase == .ready, !stopped else { return }
         await start()
     }
 
@@ -186,18 +194,35 @@ import DispatchKit
     func pair(address: DaemonAddress, code: String, plainHTTPConfirmed: Bool = false) async throws {
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
+        // MARK: Servers (an address of another server of the app is refused before any sign-in)
+        if let name = otherServerName?(address) { throw PairingProblem.alreadyAdded(name) }
+        // Review A11: a server of the list pairs again with its own address only (a code of another server would go there).
+        if let pinned = pinnedAddress?(), !address.sameServer(as: pinned) { throw PairingProblem.otherAddress }
         disconnectNotice = nil
         tailscaleRemoveNotice = nil
         let plan = try await makePlan(route)
-        let candidate = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
-                                     appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
-        try await candidate.login(code: normalized)
+        guard let candidate = environment.makeClient(.pairing(address), plan: plan, proofActive: appActive) else { return }
+        // The cookie of this sign-in, for a best-effort unpair if the add screen closes before the end (finding 6). From
+        // the sign-in itself, not from the store (review 2, N7: a close can clear the store right after the write).
+        let signInCookie: String? = try await candidate.login(code: normalized)
+        // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
+        // iPhone if it answers; review 1, finding 6)
+        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
+        // Review A1: two records never share a device id (a server that hands out another server's id is refused).
+        if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
+            environment.credentials.clear()
+            throw PairingProblem.sameDevice
+        }
         try await refuseADaemonWithNoDeviceId(candidate)
+        // Review 1, finding 6: the add screen can close during that wait too; nothing after this line may run then (it
+        // would write the address of a storage that is gone and set the badge to 0).
+        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
         clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
         environment.defaults.set(address.url.absoluteString, forKey: Self.addressKey)
         phase = .ready
+        onPaired?()                                 // MARK: Servers (an added server becomes the active one now)
         // MARK: Tailscale (a first pairing has had no start: the node and the route of the new address)
         setUpTailscale()
         applyRoute()
@@ -220,6 +245,16 @@ import DispatchKit
     /// send the phone back to pairing with no word, and each try would add a device on the Mac. So the phone asks
     /// the Mac to remove the device that the sign-in just made (`GET /api/access/devices` names it as
     /// `currentDeviceId`, 4.21 has it), forgets the credential, and throws the update text (G1).
+    /// A pairing that signed in on the server, then stopped (the add screen closed): the server forgets this iPhone
+    /// if it answers (best effort), and the credential goes. The close removed the credential already: the cookie of the
+    /// sign-in is put back for the one DELETE (a stop in between leaves it to the launch sweep: the id is not in the list).
+    private func abandon(_ candidate: DaemonClient, cookie: String?) async {
+        defer { environment.credentials.clear() }
+        guard let cookie, let id = AddressProof.deviceId(cookieValue: cookie) else { return }
+        try? environment.credentials.write(cookie)
+        _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
+    }
+
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
         guard let who: WhoAmI = try? await candidate.get("/api/whoami", limit: Self.signInWhoamiLimit), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
         struct Devices: Decodable, Sendable { var currentDeviceId: String? }
@@ -269,6 +304,8 @@ import DispatchKit
     private func signOutTailscaleNode() async {
         // Once: a late check of the old client can end here too (a revoke after a Disconnect).
         guard let tailscale, tailscale.signedIn || tailscale.wanted, !tailscaleSigningOut else { return }
+        // Security 7.7: the node is for every server of the app; it leaves only with the last one that uses it.
+        guard isLastServer() else { onNodeStays?(); return }
         tailscaleSigningOut = true
         defer { tailscaleSigningOut = false }
         let ok = await tailscaleLogout(nodeRunning: true, startForLogout: {},
@@ -282,22 +319,46 @@ import DispatchKit
     /// from the Mac the phone forgets it all the same, stops the pushes of its token, and says how to remove it on
     /// the Mac (`disconnectNotice`).
     func disconnectThisIPhone() async {
+        let removed = await askServerToForget()
+        if !removed { push.unregisterForRemoteIfLast() }   // security 7.7: only with the last server
+        await disconnect()
+        if !removed { disconnectNotice = Self.disconnectNoAnswerText }
+    }
+
+    /// The first half of "Disconnect": the server forgets this iPhone's APNs token and the device. False when it did
+    /// not answer (`ServerShelf` then asks "Remove anyway" for a server that is not the last one: review A10).
+    func askServerToForget() async -> Bool {
         voice.hangUp()                              // MARK: Voice (first: the call does not wait for the Mac's answer)
         var reached: DaemonClient? = client
         // No client now: a new one, with a plan of its own from one read of the route.
-        if reached == nil, let address, let plan = try? await makePlan(route) {
-            reached = DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport, appVersion: environment.appVersion, route: plan.kind, proofActive: appActive)
+        if reached == nil, address != nil, let plan = try? await makePlan(route) {
+            reached = environment.makeClient(.first, plan: plan, proofActive: appActive)
         }
         // MARK: Notifications
         var removed = await push.disconnecting(client: reached)   // the daemon deletes this iPhone's APNs token while the cookie still works
-        if let reached, let id = deviceId ?? facts?.deviceId ?? cache.value(Self.pairKey) {
+        // The device id of this pairing: whoami's, else the one that the cookie itself names (a model that never
+        // connected: a server that is not active, multi-server).
+        let cookieDevice = (try? environment.credentials.read()).flatMap { $0 }.flatMap { AddressProof.deviceId(cookieValue: $0) }
+        if let reached, let id = deviceId ?? facts?.deviceId ?? cache.value(Self.pairKey) ?? cookieDevice {
             do { _ = try await reached.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit) } catch { removed = false }
         } else {
             removed = false
         }
-        if !removed { push.system.unregisterForRemote() }
-        await disconnect()
-        if !removed { disconnectNotice = Self.disconnectNoAnswerText }
+        return removed
+    }
+
+    /// "Keep" of a server that is not active (review 2, N10): its facts, then the token again (the Disconnect may have
+    /// removed it while the device removal failed). A model that is not on screen; the caller stops it.
+    func registerPushAgain(token: Data?) async {
+        guard let cookie = (try? environment.credentials.read()).flatMap({ $0 }),
+              let id = AddressProof.deviceId(cookieValue: cookie), address != nil,
+              let plan = try? await makePlan(route) else { return }
+        let c = environment.makeClient(.first, plan: plan, proofActive: appActive)
+        guard let c else { return }
+        let f = await c.facts(deviceId: id, responseTime: nil)
+        guard !stopped else { return }
+        await push.resume(client: c, facts: f)
+        if let token { await push.tokenArrived(token) }
     }
 
     /// The line of the pairing screen after a Disconnect that the Mac did not answer.
@@ -314,6 +375,7 @@ import DispatchKit
     /// The app came back to the foreground: is this iPhone still paired (whoami, at once), and is the socket alive
     /// (a new one if not)? The ping runs at the same time as whoami, not before it.
     func sceneBecameActive() async {
+        guard !stopped else { return }
         // Security A1: the phone may be on another network now; the next request with the cookie proves the address again.
         await client?.forgetProof()
         resumeThreadPages()                         // security check 3, T2: the pages that the background discarded
@@ -336,14 +398,14 @@ import DispatchKit
     /// in its own task, one at a time: a call while a check of the same client runs waits for that check and starts
     /// no other; a call for a new client waits for the old check, then checks the new client.
     func check() async {
-        guard let client else { return }
+        guard let client, !stopped else { return }
         if let c = checkTask, c.client === client { await c.task.value; return }
         await startCheck(for: client).value
     }
 
     /// A check with no wait (a link change): joins the one of this client that runs, if any.
     func requestCheck() {
-        guard let client else { return }
+        guard let client, !stopped else { return }
         if let c = checkTask, c.client === client { return }
         startCheck(for: client)
     }
@@ -366,6 +428,12 @@ import DispatchKit
         // MARK: Settings (an answer of the fallback address never clears the credential or the cache)
         if let first = address, client.address != first { await runFallbackCheck(client, first: first); return }
         let answer = await client.checkWhoami()
+        // MARK: Servers (a model that a switch stopped changes nothing on screen on a late answer; a revoke goes to
+        // the shelf, which wipes this server's storage only: security A4)
+        guard !stopped else {
+            if case .mustPair = answer { onLateRevoke?() }
+            return
+        }
         // The answer of a client that is gone: only a revoke counts (the new client has its own check).
         guard self.client === client else {
             if case .mustPair = answer { await revoked() }
@@ -441,10 +509,11 @@ import DispatchKit
             let f = await client.facts(deviceId: deviceId, responseTime: responseTime)
             guard let self else { return }
             factsTask = nil
-            guard self.client === client, phase == .ready else { return }
+            guard self.client === client, phase == .ready, !stopped else { return }
             facts = f
             clientIdSupport.has = f.has(.chatClientId)       // MARK: Send
             environment.defaults.set(f.macName, forKey: Self.macNameKey)
+            environment.defaults.set(f.tagsPushes, forKey: Self.tagsPushKey)   // from the server's own capability list
             await push.factsArrived(f)              // MARK: Notifications (the facts come after the connect)
         }
     }
@@ -455,6 +524,7 @@ import DispatchKit
     /// one after the other: a route change in the middle of the first connect (the built-in Tailscale node came up) waits for it,
     /// so no connect leaves the app with a socket and no rows, or with no facts of the Mac.
     private func connect(to address: DaemonAddress) async {
+        guard !stopped else { return }
         let previous = connecting
         let task = Task { [weak self] in
             await previous?.value
@@ -467,7 +537,7 @@ import DispatchKit
     private func connectNow(to address: DaemonAddress) async {
         // A facts fetch of the old client drops its answer once the client changes, and blocks a new one: let it end.
         await factsTask?.value
-        guard phase == .ready else { return }
+        guard phase == .ready, !stopped else { return }
         // Every path that ends connected (a start, a first pairing, a route or address change) has the one path
         // monitor (security review 2, B2): a network change drops the proof from the first connect on.
         watchPath()
@@ -488,8 +558,11 @@ import DispatchKit
                 if generation == routeGeneration { lastUnreachable = .cannotConnectToHost }
                 return
             }
-            planned = PlannedClient(client: DaemonClient(address: address, credentials: environment.credentials, transport: plan.transport,
-                                                         appVersion: environment.appVersion, route: plan.kind, proofActive: appActive), plan: plan)
+            // The first address or the fallback of this server's own record (A7); another address makes no client.
+            let which: AppEnvironment.ClientAddress
+            if address == self.address { which = .first } else if address == fallbackAddress { which = .fallback } else { return }
+            guard let made = environment.makeClient(which, plan: plan, proofActive: appActive) else { return }
+            planned = PlannedClient(client: made, plan: plan)
         }
         guard phase == .ready, generation == routeGeneration else { return }
         let client = planned.client
@@ -513,11 +586,16 @@ import DispatchKit
 
     /// One plan from one read of `route` (a scene's transport and connector replace the real ones).
     func makePlan(_ route: DaemonRoute) async throws -> RoutePlan {
-        try await RoutePlan.make(route, transport: environment.transport, connector: environment.connector)
+        #if DEBUG
+        if route.kind == .tailscale, let node = environment.nodeTransport {
+            return try await RoutePlan.make(route, transport: node, connector: environment.connector)
+        }
+        #endif
+        return try await RoutePlan.make(route, transport: environment.transport, connector: environment.connector)
     }
 
     /// The client is still the one of now (no route change, revoke or disconnect retired it).
-    private func isCurrent(_ client: DaemonClient) -> Bool { phase == .ready && self.client === client }
+    private func isCurrent(_ client: DaemonClient) -> Bool { phase == .ready && !stopped && self.client === client }
 
     /// A route change: the client of now goes as a whole (security check 3, T1). Its socket closes, the Chat routes
     /// and the side stores lose it, a thread page discards its document (it watches the client), and a connect that
@@ -552,6 +630,7 @@ import DispatchKit
     /// The Mac does not know this iPhone any more: no old content stays on screen or on the disk. The screen,
     /// the cache and the credential go at once; then the socket stops.
     private func revoked() async {
+        guard !stopped else { return }              // MARK: Servers (the next switch to this server checks again)
         voice.hangUp()                              // MARK: Voice (first: no microphone stays on)
         socketTasks.forEach { $0.cancel() }
         socketTasks = []
@@ -577,6 +656,7 @@ import DispatchKit
         lastUnreachable = nil
         proofProblem = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
+        environment.defaults.removeObject(forKey: Self.tagsPushKey)
         removeFilesOfTheMac()                       // security A5
         clearFallback()                             // MARK: Settings
         // MARK: Notifications
@@ -587,9 +667,8 @@ import DispatchKit
     /// (`signOutTailscaleNode`): Chat's media (Caches/media), the Inbox files with their Quick Look copies and the
     /// downloads in progress (tmp/inbox-files), and the Outbox's files (beside the cache).
     private func removeFilesOfTheMac() {
-        MediaLoader.removeAll()
-        InboxFileLoader.removeAll()
-        try? FileManager.default.removeItem(at: InboxFileLoader.staging)
+        MediaLoader.removeAll(in: environment.mediaURL)
+        try? FileManager.default.removeItem(at: environment.inboxFilesURL)   // every page's folder and the downloads in progress
         Outbox.waitForDisk()
         let fm = FileManager.default
         for url in (try? fm.contentsOfDirectory(at: environment.outboxURL, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: url) }
@@ -617,6 +696,7 @@ import DispatchKit
     }
 
     private func take(_ signal: SocketSignal) {
+        guard !stopped else { return }
         // The store drops the live text and resyncs on a reconnect (frames were lost; deltas are not replayed).
         // MARK: Send (the haptic of a turn that ended or failed, from the turn events only)
         let turnBefore = chat.turn.status
@@ -664,6 +744,7 @@ import DispatchKit
     /// The first answer of the monitor is the path as it is, not a change. Security A1: each path whose status,
     /// interfaces or gateways differ from the last one drops the client's proof (another network can hold the address).
     func pathChanged(up: Bool, signature: PathSignature) async {
+        guard !stopped else { return }
         if signature != lastPath {
             lastPath = signature
             await client?.forgetProof()
@@ -681,7 +762,10 @@ import DispatchKit
         // A file that SQLite cannot open is only a cache: start it again.
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
         if let c = try? ChatCache(url: url) { return c }
-        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent("chat-cache-\(UUID().uuidString).sqlite"))
+        // The launch sweep of `ServerStorage` removes it (review A6).
+        let name = "chat-cache-\(UUID().uuidString).sqlite"
+        ServerStorage.openTemporaryCaches.withLock { _ = $0.insert(name) }     // review 2, N9: the sweep leaves it
+        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name))
     }
 
     // MARK: Tailscale
@@ -713,16 +797,21 @@ import DispatchKit
         guard tailscale == nil, let (controller, route) = makeTailscale() else { return }
         tailscale = controller
         tailscaleRoute = route
-        controller.onChange = { [weak self] in
-            self?.tailscaleFailures = 0
-            self?.applyRoute()
-        }
+        // With several servers the shelf owns the node's `onChange` and calls only the active model (security A4).
+        if !shelfOwnsTailscale { controller.onChange = { [weak self] in self?.tailscaleChanged() } }
         Task { await controller.startIfWanted() }
+    }
+
+    /// The node came up, went down, or the switch changed: the route again.
+    func tailscaleChanged() {
+        guard !stopped else { return }
+        tailscaleFailures = 0
+        applyRoute()
     }
 
     /// Picks the route again (`chooseRoute`). With the switch off or the node down, the direct route, as before.
     func applyRoute() {
-        guard let tailscale, let tailscaleRoute, let address, phase == .ready else { return }
+        guard let tailscale, let tailscaleRoute, let address, phase == .ready, !stopped else { return }
         let kind: RouteKind = tailscaleFailures >= 2 ? .direct
             : chooseRoute(wanted: tailscale.wanted, frameworkInBuild: true, signedIn: tailscale.isConnected, address: address)
         guard kind != route.kind else { return }
@@ -739,7 +828,7 @@ import DispatchKit
     /// The store resyncs when the new socket opens (the reconnect path), so no row is lost or shown two times.
     private func reconnectOnTheRoute() async {
         // No client yet: the first connect is not started, and it takes the route of now by itself.
-        guard phase == .ready, client != nil || connecting != nil, let address else { return }
+        guard phase == .ready, !stopped, client != nil || connecting != nil, let address else { return }
         await connecting?.value
         // The client is on this route already (the route changed before the first connect made its client).
         guard phase == .ready, clientRouteKind != route.kind else { return }
@@ -770,7 +859,7 @@ import DispatchKit
         let sleep = sleep
         tailscaleRetry = Task { [weak self] in
             await sleep(delay)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self?.stopped == false else { return }
             self?.retryTailscale(force: false)
         }
     }
@@ -818,7 +907,7 @@ import DispatchKit
     private(set) var usingFallback = false
     /// Tool calls Hidden or Shown (the Chat menu and Settings show the same value).
     var toolCalls: ToolCallsMode = .hidden {
-        didSet { environment.defaults.set(toolCalls.rawValue, forKey: Self.toolCallsKey) }
+        didSet { environment.appDefaults.set(toolCalls.rawValue, forKey: Self.toolCallsKey) }
     }
     /// The Settings page is open (from the Connection sheet, or the Chat menu).
     var showSettings = false
@@ -844,18 +933,22 @@ import DispatchKit
         if let kept = d.string(forKey: Self.fallbackKey) {
             if case .success(let a) = DaemonAddress.parseFallback(kept) { fallbackAddress = a } else { d.removeObject(forKey: Self.fallbackKey) }
         }
-        toolCalls = d.string(forKey: Self.toolCallsKey).flatMap(ToolCallsMode.init(rawValue:)) ?? .hidden
+        toolCalls = environment.appDefaults.string(forKey: Self.toolCallsKey).flatMap(ToolCallsMode.init(rawValue:)) ?? .hidden
     }
 
+    /// The shelf's rename of this server (unique names; with 2+ servers a name cannot be cleared). Nil: no shelf.
+    @ObservationIgnored var renameServer: ((String) -> String?)?
+
     func setMacNameOverride(_ name: String) {
-        let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        macNameOverride = t.isEmpty ? nil : t
+        macNameOverride = ServerName.clean(name)
         environment.defaults.set(macNameOverride, forKey: Self.macNameOverrideKey)
     }
 
     /// Keeps the fallback address (nil: none). The caller checked it with `DaemonAddress.parseFallback` (https or a
     /// Tailscale address). With no fallback the client goes back to the first address.
     func setFallbackAddress(_ a: DaemonAddress?) {
+        guard !stopped else { return }
+        if let a, otherServerName?(a) != nil { return }       // review A8 (Settings says why)
         fallbackAddress = a
         fallbackMisses = 0
         fallbackRefused = false
@@ -880,7 +973,7 @@ import DispatchKit
 
     /// A connect to the other address, at the pace of `SwitchPacer` (at least 5 s apart, up to 60 s).
     private func switchAddress(to target: DaemonAddress) {
-        guard switchPacer.mayStart(at: now()) else { return }
+        guard !stopped, switchPacer.mayStart(at: now()) else { return }
         Task { [weak self] in await self?.connect(to: target) }
     }
 
@@ -891,7 +984,7 @@ import DispatchKit
     private func runFallbackCheck(_ client: DaemonClient, first: DaemonAddress) async {
         let known = deviceId ?? cache.value(Self.pairKey)
         let answer: FallbackCheck = if let known { await client.checkFallback(knownDeviceId: known) } else { .notMyMac }
-        guard self.client === client, phase == .ready else { return }
+        guard self.client === client, phase == .ready, !stopped else { return }
         switch answer {
         case .sameMac(let took):
             lastUnreachable = nil
@@ -918,8 +1011,80 @@ import DispatchKit
         environment.defaults.removeObject(forKey: Self.fallbackKey)
     }
 
+    // MARK: - Servers
+
+    /// A switch stopped this model (`stop()`): nothing of it runs again, and a late answer changes nothing.
+    @ObservationIgnored private(set) var stopped = false
+    /// True when no other server of the app keeps a pairing with a tailnet address (security 7.7, review A9;
+    /// `ServerShelf` sets it). The built-in node goes only then. (The APNs registration has its own rule: `PushModel`.)
+    @ObservationIgnored var isLastServer: () -> Bool = { true }
+    /// The node stayed on for other servers at a path that ends on the pairing screen (the shelf says so).
+    @ObservationIgnored var onNodeStays: (() -> Void)?
+    /// The name of another server of the app with this address; nil when none has it (`ServerShelf`).
+    @ObservationIgnored var otherServerName: ((DaemonAddress) -> String?)?
+    /// A pairing signed in and kept the address (`ServerShelf`: an added server becomes the active one).
+    @ObservationIgnored var onPaired: (() -> Void)?
+    /// The owner's "Disconnect" of this server (`ServerShelf`: the list moves to another server when one is left).
+    @ObservationIgnored var onDisconnect: (() async -> Void)?
+    /// The address that a pairing of this server must have (`ServerShelf`: a server of a list of two or more).
+    @ObservationIgnored var pinnedAddress: (() -> DaemonAddress?)?
+    /// The device ids of the other servers' credentials (`ServerShelf`; review A1: a pairing that gives one of them is refused).
+    @ObservationIgnored var otherDeviceIds: () -> Set<String> = { [] }
+    /// Two or more servers: a "Not sent" note names this server (review A3).
+    @ObservationIgnored var namesServerInNotes: () -> Bool = { false }
+    /// The node's `onChange` belongs to `ServerShelf` (it calls `tailscaleChanged()` of the active model only).
+    @ObservationIgnored var shelfOwnsTailscale = false
+    /// A stopped model heard that its server revoked this iPhone (`ServerShelf` wipes that server's storage only).
+    @ObservationIgnored var onLateRevoke: (() -> Void)?
+    /// The dictation of the composer ends (a switch; `ComposerModel` sets it).
+    @ObservationIgnored var cancelDictation: (() -> Void)?
+
+    /// "Disconnect" of a Connection sheet or of Settings: through the shelf when there is one.
+    func requestDisconnect() async {
+        if let onDisconnect { await onDisconnect() } else { await disconnectThisIPhone() }
+    }
+
+    /// A switch to another server: this model stops as a whole, with no wipe (security 7.3). The call hangs up, a
+    /// dictation ends, the sends that run are interrupted, the client goes (its socket, the Chat routes, the side
+    /// stores), the thread pages are discarded and scrubbed, each retry and timer ends, the path monitor stops, and the
+    /// built-in node no longer calls this model. The server hears one last time that Chat is not on screen
+    /// (presence, best effort), so it sends notifications again.
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        voice.hangUp()
+        cancelDictation?()
+        outbox.close()
+        let pages = threadPages.all
+        pages.forEach { $0.willSuspend() }
+        for p in pages { Task { await p.close() } }
+        push.leave()                                // presence: not in the foreground, then nothing more
+        tailscaleRetry?.cancel(); tailscaleRetry = nil
+        routeSwitch?.cancel(); routeSwitch = nil
+        connecting?.cancel(); connecting = nil
+        checkTask?.task.cancel(); checkTask = nil
+        factsTask?.cancel(); factsTask = nil
+        signedIn = nil                              // "Try again" of the proof finds no client now
+        retireClient()
+        pathWatcher?.stop(); pathWatcher = nil
+        if !shelfOwnsTailscale { tailscale?.onChange = nil }
+        showSettings = false
+    }
+
+    /// The removal of this server (review A6): it stops, then its Outbox and its cache are wiped; the shelf then
+    /// deletes the storage. Nothing of it writes again.
+    func forgetEverything() {
+        stop()
+        outbox.wipe()
+        Outbox.waitForDisk()
+        chat.clear()
+        cache.wipe()
+    }
+
     // MARK: - Texts of the pairing screen
 
+    static let otherAddressText = "This code is for another address."
+    static let sameDeviceText = "This server answered as another server of the app. Nothing was kept."
     static let wrongCodeText = "That code is not correct, or it is too old. Make a new code on the Mac."
 
     enum PairingProblem: Error, Equatable {
@@ -927,6 +1092,12 @@ import DispatchKit
         case daemonTooOld
         /// Plain HTTP to an address that is not private, and the owner did not say yes to `plainHTTPQuestion`.
         case plainHTTPNotConfirmed
+        /// Another server of the app has this address (its name).
+        case alreadyAdded(String)
+        /// The server gave this iPhone the device id of another server of the app.
+        case sameDevice
+        /// "Pair again" of a server of the list, with the code of another address.
+        case otherAddress
     }
 
     /// Asked before the app sends anything to a plain HTTP address that is not private (Cancel is the default).
@@ -948,6 +1119,12 @@ import DispatchKit
             return updateText
         case PairingProblem.plainHTTPNotConfirmed:
             return plainHTTPQuestion
+        case PairingProblem.alreadyAdded(let name):
+            return ServerAdding.alreadyAddedText(name)
+        case PairingProblem.sameDevice:
+            return sameDeviceText
+        case PairingProblem.otherAddress:
+            return otherAddressText
         case DaemonError.http(status: 404, _, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:
@@ -963,6 +1140,8 @@ import DispatchKit
 /// The network path monitor: each answer gives whether the path is up and its signature (security A1).
 @MainActor protocol PathWatching: AnyObject {
     func start(_ onChange: @escaping @MainActor @Sendable (Bool, PathSignature) -> Void)
+    /// The monitor stops (a switch to another server).
+    func stop()
 }
 
 /// `NWPathMonitor` on the main queue.
@@ -976,6 +1155,7 @@ import DispatchKit
         }
         monitor.start(queue: .main)
     }
+    func stop() { monitor.cancel() }
 }
 
 // MARK: Send

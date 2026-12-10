@@ -10,17 +10,17 @@ actor MediaLoader {
     private let folder: URL
     private var loading: [String: Task<URL, Error>] = [:]
 
-    /// Caches/media: the files of the paired Mac. A Disconnect or a revoke removes it (`removeAll`, security A5).
-    nonisolated static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("media", isDirectory: true)
-
-    init(client: DaemonClient) {
+    /// The folder of ONE server (`AppEnvironment.mediaURL`: Caches/media for the first server, Caches/media-<id> for an
+    /// added one). The loader is made for one client, whose server owns `folder`: a download of one server lands only
+    /// in that server's folder, also when it ends after a switch. A Disconnect or a revoke removes it (security A5).
+    init(client: DaemonClient, folder: URL) {
         self.client = client
-        folder = Self.folder
+        self.folder = folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
-    /// The media of the Mac, gone (a load that ends later writes its file again only for a client that is still there).
-    nonisolated static func removeAll() { try? FileManager.default.removeItem(at: folder) }
+    /// The media of one server, gone. A load that ends later finds no folder and writes nothing (`write` does not make it).
+    nonisolated static func removeAll(in folder: URL) { try? FileManager.default.removeItem(at: folder) }
 
     enum Problem: Error { case badName, http(Int) }
 

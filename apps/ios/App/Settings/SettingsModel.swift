@@ -32,14 +32,23 @@ import DispatchKit
 
     // MARK: - MAC
 
-    /// Settings › Name. Empty: the name that the daemon gave.
+    /// Settings › Name. Empty: the name that the daemon gave (one server only). Review 1, finding 3: the shelf's rename
+    /// keeps names unique and, with 2+ servers, an empty field keeps the saved name.
     var macName: String {
         get { app.macNameOverride ?? "" }
-        set { app.setMacNameOverride(newValue) }
+        set {
+            if let rename = app.renameServer {
+                nameError = rename(newValue)
+            } else {
+                app.setMacNameOverride(newValue)
+            }
+        }
     }
+    /// Why the typed name was not kept (another server has it).
+    private(set) var nameError: String?
 
-    /// The daemon's name (the placeholder of the field).
-    var macNamePlaceholder: String { app.facts?.macName ?? app.address?.firstLabel ?? "Mac" }
+    /// The daemon's name, clean (the placeholder of the field).
+    var macNamePlaceholder: String { ServerName.cleanDaemon(app.facts?.macName) ?? app.address?.firstLabel ?? "Mac" }
 
     var address: String { app.address?.url.absoluteString ?? "" }
 
@@ -49,6 +58,8 @@ import DispatchKit
     /// Saves the typed fallback address (the keyboard's Done; never when the page closes). "" removes it. Another
     /// text must pass `DaemonAddress.parseFallback` (https or a Tailscale address; no path, a good port) and not be
     /// the first address. A refused text saves nothing and sets `fallbackError`.
+    static func otherServerText(_ name: String) -> String { "That address is another server in the app: \(name)." }
+
     func submitFallback(_ text: String) {
         if text.isEmpty {
             fallbackError = nil
@@ -60,6 +71,9 @@ import DispatchKit
             fallbackError = problem.text
         case .success(let a) where a == app.address:
             fallbackError = Self.sameAddressText
+        case .success(let a) where app.otherServerName?(a) != nil:
+            // Multi-server review A8: the fallback of one server never is the address of another (its cookie would go there).
+            fallbackError = Self.otherServerText(app.otherServerName?(a) ?? "")
         case .success(let a):
             fallbackError = nil
             app.setFallbackAddress(a)

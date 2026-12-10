@@ -255,7 +255,8 @@ pairing. The node starts only after a pairing.
 When the built-in route gives no answer two times in a row, the app uses the direct address, and
 tries the built-in route again after 30 s, 60 s, then each 120 s, and at each return to the
 foreground. **Sign out of Tailscale** in the Connection sheet signs the iPhone out of the tailnet.
-"Disconnect this iPhone", a revoke on the Mac, and **Pair again** sign it out too: the app logs the
+"Disconnect this iPhone", a revoke on the Mac, and **Pair again** sign it out too, when no other
+server of the app has a pairing: the app logs the
 node out at Tailscale's control server (5 s at most) and deletes the node's keys on the iPhone. If
 the control server did not answer, the pairing screen says "Remove dispatch-iphone in the Tailscale
 admin console." Then remove it there.
@@ -274,8 +275,9 @@ admin console." Then remove it there.
 - A daemon behind `DISPATCH_BASE_PATH` (an address with a path) is not supported. The pairing
   screen says "Use the address only, with no path."
 - iOS 26 or later, and an iPhone only (no iPad layout).
-- One Mac for each app. To use another Mac, **Settings › Disconnect this iPhone**, then pair with
-  the other Mac.
+- More than one server: tap the line at the top of Chat, then **Servers › Add a server**. Only the
+  server in use connects. A notification of a daemon older than `apns-from-v1` cannot name its
+  server: with two or more servers a tap of it opens the app only, and its Reply is not sent.
 - A reply in progress does not stream again after a reconnect in the middle of it. It shows when it
   ends.
 - Voice needs a voice key on the Mac (**Settings › Voice** in Dispatch on the Mac).
@@ -369,6 +371,25 @@ Built-in Tailscale (the state line in the Connection sheet):
 | `Signed in. The admin of your tailnet must approve this iPhone.` | Approve `dispatch-iphone` in the Tailscale admin console. |
 | `The sign-in address was not Tailscale's.` | The app refused a sign-in page that is not on `login.tailscale.com` or `controlplane.tailscale.com`. Try again. |
 | `The Tailscale node stopped. Turn the switch off and on to start it again.` | Do that. |
+
+## The targets
+
+`project.yml` has these targets:
+
+| Target | Folder | What it is | Bundle id |
+|---|---|---|---|
+| `Dispatch` | `App/`, `Shared/` | The app. | Yours, from `Config/Local.xcconfig` |
+| `CaptureExtension` | `CaptureExtension/`, `Shared/` | The capture extension of the Camera Control (an ExtensionKit extension at `com.apple.securecapture`, in `Dispatch.app/Extensions/`). On a locked iPhone it shows "Unlock to open Dispatch" and asks iOS to open the app after Face ID. No camera, no network, no credential, no package. | The app's id plus `.capture` |
+| `ControlsExtension` | `ControlsExtension/`, `Shared/` | The "Open Dispatch" control (a WidgetKit extension, in `Dispatch.app/PlugIns/`). The Camera Control runs it, and it can go in Control Center, on the Lock Screen and on the Action button. | The app's id plus `.controls` |
+| `DispatchTests` | `AppTests/` | The unit tests. | |
+| `DispatchUITests` | `AppUITests/` | The UI tests. | |
+
+`Shared/OpenDispatchIntent.swift` is the `CameraCaptureIntent` of the Camera Control. Apple requires
+it in the app and in both extensions, so all three targets compile it. The two extensions sign with
+the app's automatic signing and have no entitlements: they get no notification and no Tailscale
+entitlement, also with `DISPATCH_PUSH = NO`. Automatic signing makes three App IDs (the app and the two
+extensions). A free Apple account can make only a small number of App IDs each week. How to use the Camera Control: [docs/ios-app.md](../../docs/ios-app.md),
+"Open Dispatch with the Camera Control".
 
 ## Tests
 
