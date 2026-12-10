@@ -9,7 +9,7 @@ public enum PairingInput {
     public static func resolve(address: String, code: String) -> Result<PairingLink, Problem> {
         if let link = PairingLink(scanned: address) ?? PairingLink(scanned: code) { return .success(link) }
         let a: DaemonAddress
-        switch DaemonAddress.parse(address) {
+        switch DaemonAddress.parse(PairingLink.addressPart(of: address)) {      // a link's address says why it is refused
         case .success(let parsed): a = parsed
         case .failure(.noAddress): return .failure(.noAddress)
         case .failure(let problem): return .failure(.address(problem))

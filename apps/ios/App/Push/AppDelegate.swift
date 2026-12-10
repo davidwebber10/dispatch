@@ -68,9 +68,11 @@ struct PushNoteInfo: Sendable, Equatable {
     /// new model, and the system gives the token one time).
     private var launchToken: Data?
     private var waitingTap: PushPayload?
-    /// The request id of the tap that the scene's connection options gave (review 2, N6): the same tap through the
-    /// notification center's delegate later is not taken a second time.
-    private var launchTapId: String?
+    /// The request id and date of the tap that the scene's connection options gave (review 2, N6): the same tap
+    /// through the notification center's delegate later is not taken a second time. Review 3, C1: used one time (a
+    /// request id is the collapse id, and some kinds repeat it), and the date must match too.
+    private var launchTap: (id: String, date: Date?)?
+    private var launchTapTaken = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     var tasks: BackgroundTasks = LiveBackgroundTasks()
 
@@ -102,15 +104,19 @@ struct PushNoteInfo: Sendable, Equatable {
 
     /// The tap that launched the app, from the scene's connection options (`LaunchSceneDelegate`, before the shelf's
     /// start). It waits as any tap of a cold start does.
-    func launchedBy(_ payload: PushPayload, requestId: String) {
-        guard launchTapId == nil, !routerStarted || router == nil else { return }
-        launchTapId = requestId
+    func launchedBy(_ payload: PushPayload, requestId: String, date: Date? = nil) {
+        guard !launchTapTaken, !routerStarted || router == nil else { return }
+        launchTapTaken = true
+        launchTap = (requestId, date)
         waitingTap = payload
     }
 
-    /// A tap from the notification center's delegate, with its request id.
-    func tapped(_ payload: PushPayload, requestId: String?) async {
-        if let requestId, requestId == launchTapId { return }     // the scene's connection options gave it already
+    /// A tap from the notification center's delegate, with its request id and date.
+    func tapped(_ payload: PushPayload, requestId: String?, date: Date? = nil) async {
+        if let requestId, let launch = launchTap, launch.id == requestId, launch.date == date {
+            launchTap = nil                                       // the scene gave it already; the next one routes
+            return
+        }
         await tapped(payload)
     }
 
@@ -160,10 +166,17 @@ struct PushNoteInfo: Sendable, Equatable {
 /// the window and the views; this class makes none.
 final class LaunchSceneDelegate: NSObject, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        guard let response = connectionOptions.notificationResponse,
-              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        let payload = PushPayload(userInfo: response.notification.request.content.userInfo)
-        let id = response.notification.request.identifier
-        MainActor.assumeIsolated { PushRelay.shared.launchedBy(payload, requestId: id) }
+        guard let response = connectionOptions.notificationResponse else { return }
+        let action = response.actionIdentifier, userInfo = response.notification.request.content.userInfo
+        let id = response.notification.request.identifier, date = response.notification.date
+        MainActor.assumeIsolated { Self.take(action: action, userInfo: userInfo, requestId: id, date: date, relay: .shared) }
+    }
+
+    /// The delegate's own rule (a test calls it: UIKit has no public way to make the connection options or a
+    /// notification response): only a plain tap waits for the shelf; a Reply or another action does not (the
+    /// notification center's delegate gets those).
+    @MainActor static func take(action: String, userInfo: [AnyHashable: Any], requestId: String, date: Date?, relay: PushRelay) {
+        guard action == UNNotificationDefaultActionIdentifier else { return }
+        relay.launchedBy(PushPayload(userInfo: userInfo), requestId: requestId, date: date)
     }
 }

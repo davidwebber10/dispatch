@@ -4,6 +4,25 @@ import Testing
 @testable import DispatchKit
 
 @Suite struct ChatCacheTests {
+    /// Review 3, openCache: with `removeOnFailure` false a file that does not open throws and stays on the disk.
+    @Test func aFileThatDoesNotOpenStaysWhenItMustNotBeRemoved() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cc-keep-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let junk = Data(repeating: 0x5A, count: 4096)
+        try junk.write(to: url)
+        #expect(throws: (any Error).self) { try ChatCache(url: url, removeOnFailure: false) }
+        #expect(try Data(contentsOf: url) == junk)
+    }
+
+    /// A cache in memory works, and writes no file.
+    @Test func aCacheInMemoryWorks() throws {
+        let c = try ChatCache.inMemory()
+        c.set("k", "v")
+        #expect(c.value("k") == "v")
+        c.wipe()
+        #expect(c.value("k") == nil)
+    }
+
     @Test func theCacheGivesTheLast60InOrderAndKeeps2000() throws {
         let c = try ChatCache(url: tmp());  c.upsert(rows(1...2100))
         #expect(c.tail(limit: 60).map(\.i) == Array(2041...2100));  #expect(c.tail(limit: 5000).count == 2000)

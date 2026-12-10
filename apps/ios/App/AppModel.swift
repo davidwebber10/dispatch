@@ -207,7 +207,7 @@ import DispatchKit
         let signInCookie: String? = try await candidate.login(code: normalized)
         // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
         // iPhone if it answers; review 1, finding 6)
-        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
+        guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
         // Review A1: two records never share a device id (a server that hands out another server's id is refused).
         if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
             environment.credentials.clear()
@@ -216,7 +216,7 @@ import DispatchKit
         try await refuseADaemonWithNoDeviceId(candidate)
         // Review 1, finding 6: the add screen can close during that wait too; nothing after this line may run then (it
         // would write the address of a storage that is gone and set the badge to 0).
-        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
+        guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
         clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
@@ -248,11 +248,17 @@ import DispatchKit
     /// A pairing that signed in on the server, then stopped (the add screen closed): the server forgets this iPhone
     /// if it answers (best effort), and the credential goes. The close removed the credential already: the cookie of the
     /// sign-in is put back for the one DELETE (a stop in between leaves it to the launch sweep: the id is not in the list).
-    private func abandon(_ candidate: DaemonClient, cookie: String?) async {
-        defer { environment.credentials.clear() }
-        guard let cookie, let id = AddressProof.deviceId(cookieValue: cookie) else { return }
-        try? environment.credentials.write(cookie)
-        _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
+    private func abandon(_ candidate: DaemonClient, plan: RoutePlan, cookie: String?) async {
+        guard let cookie else { return }
+        // Review 4, F8: the server's store is never written for this. It goes at the end only if it still holds the
+        // cookie of THIS pairing (a newer sign-in stays); also for a cookie with no device id (a daemon older than 4.22.0).
+        defer { if (try? environment.credentials.read()).flatMap({ $0 }) == cookie { environment.credentials.clear() } }
+        guard let id = AddressProof.deviceId(cookieValue: cookie) else { return }
+        // A client of the candidate's own address and route plan, through `DaemonClient` (its proof gate), with a store
+        // of its own that holds only this cookie.
+        guard let own = environment.makeClient(.pairing(candidate.address), plan: plan, proofActive: appActive,
+                                               credentials: MemoryCredentialStore(cookie)) else { return }
+        _ = try? await own.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
     }
 
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
@@ -275,6 +281,7 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        onPairingEnded?()
         leaveTheBuiltInRoute()
         await signOutTailscaleNode()
     }
@@ -639,6 +646,7 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        onPairingEnded?()
         leaveTheBuiltInRoute()
         await stopSocket()
         await signOutTailscaleNode()                // MARK: Tailscale (security A4)
@@ -757,15 +765,28 @@ import DispatchKit
         await socket?.checkAlive()
     }
 
-    private static func openCache(at url: URL) -> ChatCache {
-        if let c = try? ChatCache(url: url) { return c }
-        // A file that SQLite cannot open is only a cache: start it again.
-        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
-        if let c = try? ChatCache(url: url) { return c }
-        // The launch sweep of `ServerStorage` removes it (review A6).
+    /// Protected data is available (the first unlock after a restart came): a test gives a stand-in.
+    nonisolated(unsafe) static var protectedDataAvailable: () -> Bool = {
+        ProtectedDataProbe.firstUnlockDone(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+    }
+
+    /// Review 3, openCache: before the first unlock the cache file cannot be opened, and it must not be deleted then
+    /// (the draft and the rows are in it). A cache for this launch only is used; the model that the unlock makes again
+    /// (review 2, N3) opens the real one. No `try!`: the last fallback is a cache in memory.
+    static func openCache(at url: URL) -> ChatCache {
+        let unlocked = protectedDataAvailable()
+        if let c = try? ChatCache(url: url, removeOnFailure: unlocked) { return c }
+        if unlocked {
+            // A file that SQLite cannot open is only a cache: start it again.
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+            if let c = try? ChatCache(url: url) { return c }
+        }
         let name = "chat-cache-\(UUID().uuidString).sqlite"
         ServerStorage.openTemporaryCaches.withLock { _ = $0.insert(name) }     // review 2, N9: the sweep leaves it
-        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name))
+        if let c = try? ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name)) { return c }
+        if let c = try? ChatCache.inMemory() { return c }
+        // SQLite cannot open even a database in memory: nothing works then; this is not reachable in practice.
+        preconditionFailure("no chat cache can be opened")
     }
 
     // MARK: Tailscale
@@ -928,7 +949,7 @@ import DispatchKit
 
     private func loadSettings() {
         let d = environment.defaults
-        macNameOverride = d.string(forKey: Self.macNameOverrideKey).flatMap { $0.isEmpty ? nil : $0 }
+        macNameOverride = ServerName.clean(d.string(forKey: Self.macNameOverrideKey))   // review 3, G2: as a typed name
         // Only https or a Tailscale address (an older build kept a Wi-Fi address: it is dropped).
         if let kept = d.string(forKey: Self.fallbackKey) {
             if case .success(let a) = DaemonAddress.parseFallback(kept) { fallbackAddress = a } else { d.removeObject(forKey: Self.fallbackKey) }
@@ -1036,6 +1057,9 @@ import DispatchKit
     @ObservationIgnored var shelfOwnsTailscale = false
     /// A stopped model heard that its server revoked this iPhone (`ServerShelf` wipes that server's storage only).
     @ObservationIgnored var onLateRevoke: (() -> Void)?
+    /// The pairing of this server ended (a Disconnect, a revoke, "Pair again"): the shelf checks that a server is
+    /// left for a Reply that waits (review 3, D2).
+    @ObservationIgnored var onPairingEnded: (() -> Void)?
     /// The dictation of the composer ends (a switch; `ComposerModel` sets it).
     @ObservationIgnored var cancelDictation: (() -> Void)?
 

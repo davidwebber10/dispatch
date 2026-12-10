@@ -3,6 +3,72 @@ import Testing
 @testable import DispatchKit
 
 @Suite struct AddressTests {
+    /// Review 4, F1: a percent-encoded `@`, `/`, `?` or `#` in the host; a host that is too long; a port that overflows.
+    @Test func anEncodedSignInTheHostIsRefused() {
+        let refused = [
+            "https://good.example%40evil.example",
+            "good.example%40evil.example",
+            "https://good.example%2Fevil",
+            "https://good.example%3Fq=1",
+            "https://good.example%23frag",
+            "http://mini%2Etail1a2b.ts.net:3456",              // any % outside an IPv6 zone id
+            "http://" + String(repeating: "a", count: 250) + ".com",
+            String(repeating: "abcdefghi.", count: 26) + "com",
+        ]
+        for text in refused { #expect(DaemonAddress(text) == nil, "\(text)") }
+        #expect(PairingLink(scanned: "https://good.example%40evil.example/#code=ABCD-2345") == nil)
+        #expect(DaemonAddress.parse("http://mini:99999999999999999999") == .failure(.badPort))
+        #expect(DaemonAddress.parse("https://d.example.com:99999999999999999999") == .failure(.badPort))
+        // Still accepted: an IPv6 zone id, a host of 253 characters, a name in capitals (shown in lower case by the URL).
+        #expect(DaemonAddress("http://[fe80::1%25en0]:3456") != nil)
+        let host253 = String(repeating: "a", count: 63) + "." + String(repeating: "b", count: 63) + "." + String(repeating: "c", count: 63) + "." + String(repeating: "d", count: 61)
+        #expect(host253.count == 253)
+        #expect(DaemonAddress("http://\(host253)") != nil)
+        #expect(DaemonAddress("http://\(host253)e") == nil)
+        #expect(DaemonAddress("http://MINI.Tail1a2b.ts.net:3456") != nil)
+        // A stored address (Codable) goes through the same door.
+        let bad = Data(#""https://good.example%40evil.example""#.utf8)
+        #expect((try? JSONDecoder().decode(DaemonAddress.self, from: bad)) == nil)
+        #expect(DaemonAddress.parseFallback("https://good.example%40evil.example") == .failure(.noAddress))
+    }
+
+    /// Review 3, DA-1: a text that the system can read as another host than the one that the owner sees is refused.
+    @Test func anAddressThatCanHideItsHostIsRefused() {
+        let refused: [(String, AddressProblem)] = [
+            (#"http://good.example.com\@evil.example.com"#, .noAddress),        // the backslash form
+            (#"good.example.com\evil.example.com"#, .noAddress),
+            ("user@mini.tail1a2b.ts.net:3456", .noAddress),
+            ("https://user:pass@d.example.com", .noAddress),
+            ("http://mini\u{202E}moc.example:3456", .noAddress),                // a direction mark inside the host
+            ("http://mi\u{200E}ni:3456", .noAddress),
+            ("http://mi\u{200B}ni.tail1a2b.ts.net:3456", .noAddress),         // a zero-width character
+            ("mini\u{00AD}.local", .noAddress),                                 // a soft hyphen (default-ignorable)
+            ("http://mini\u{0007}:3456", .noAddress),                           // a control character
+            ("http://mini.tail1a2b.ts.net:3456?next=evil", .hasPath),           // a query
+            ("http://mini.tail1a2b.ts.net:3456/?a=1", .hasPath),
+            ("http://mini.tail1a2b.ts.net:3456#top", .hasPath),                 // a fragment
+            ("https://d.example.com/#code=ABCD-2345", .hasPath),                // a link's fragment on a plain address
+        ]
+        for (text, problem) in refused {
+            #expect(DaemonAddress.parse(text) == .failure(problem), "\(text.unicodeScalars.map { String($0.value, radix: 16) })")
+        }
+        // Each normal form still parses.
+        #expect(DaemonAddress("https://d.example.com")?.url.absoluteString == "https://d.example.com")
+        #expect(DaemonAddress("http://mini.tail1a2b.ts.net:3456")?.url.absoluteString == "http://mini.tail1a2b.ts.net:3456")
+        #expect(DaemonAddress("mini.tail1a2b.ts.net:3456")?.url.absoluteString == "http://mini.tail1a2b.ts.net:3456")
+        #expect(DaemonAddress("192.168.1.20:3456")?.url.absoluteString == "http://192.168.1.20:3456")
+        #expect(DaemonAddress("http://[fd7a:115c:a1e0::1]:3456")?.url.absoluteString == "http://[fd7a:115c:a1e0::1]:3456")
+        #expect(DaemonAddress("fd7a:115c:a1e0::1")?.url.absoluteString == "http://[fd7a:115c:a1e0::1]")
+        // A pairing link with its code works; a link whose address hides its host does not.
+        let link = PairingLink(scanned: "https://mini.tail1a2b.ts.net:3456/#code=ABCD-2345")
+        #expect(link?.address.url.absoluteString == "https://mini.tail1a2b.ts.net:3456")
+        #expect(link?.code == "ABCD2345")
+        #expect(PairingLink(scanned: "http://good.example.com@evil.example.com/#code=ABCD-2345") == nil)
+        #expect(PairingLink(scanned: #"http://good.example.com\@evil.example.com/#code=ABCD-2345"#) == nil)
+        #expect(PairingLink(scanned: "http://mini.tail1a2b.ts.net:3456/?x=1#code=ABCD-2345") == nil)
+        #expect(PairingInput.resolve(address: "http://mini:99999/#code=ABCD-2345", code: "") == .failure(.address(.badPort)))
+    }
+
     @Test func addressRules() {
         #expect(DaemonAddress("mini.tail1a2b.ts.net:3456")?.url.absoluteString == "http://mini.tail1a2b.ts.net:3456")
         #expect(DaemonAddress("https://d.example.com/")?.url.absoluteString == "https://d.example.com")
@@ -15,7 +81,9 @@ import Testing
     }
 
     @Test func anAddressDropsTheFragmentAndSpaces() {
-        #expect(DaemonAddress("  http://mini:3456/#code=ABCD-2345 ")?.url.absoluteString == "http://mini:3456")
+        // Review 3, DA-1: a fragment on an address is refused; a pairing link gives the part before its `#code=`.
+        #expect(DaemonAddress("  http://mini:3456/#code=ABCD-2345 ") == nil)
+        #expect(DaemonAddress(PairingLink.addressPart(of: "  http://mini:3456/#code=ABCD-2345 "))?.url.absoluteString == "http://mini:3456")
         #expect(DaemonAddress("  http://mini:3456/some/page?x=1#code=ABCD-2345 ") == nil)                 // review C14: a path is refused
         #expect(DaemonAddress("https://d.example.com")!.eventsURL.absoluteString == "wss://d.example.com/api/events")
         #expect(DaemonAddress("ftp://mini") == nil)
@@ -60,7 +128,6 @@ import Testing
             ("http://[fd7a:115c::1]", "http://[fd7a:115c::1]"),
             ("mini.tail1a2b.ts.net.", "http://mini.tail1a2b.ts.net"),
             ("http://mini.tail1a2b.ts.net.:3456/", "http://mini.tail1a2b.ts.net:3456"),
-            ("http://mini:3456/#code=ABCD-2345", "http://mini:3456"),
             ("mini:65535", "http://mini:65535"),
         ]
         for (text, url) in ok { #expect(DaemonAddress.parse(text) == .success(DaemonAddress(url)!), "\(text)") }
@@ -69,6 +136,7 @@ import Testing
         #expect(DaemonAddress("fd7a:115c:a1e0::1")?.isPrivateOrTailnet == true)
         let refused: [(String, AddressProblem)] = [
             ("http://example.com:99999", .badPort), ("mini:0", .badPort), ("mini:65536", .badPort),
+            ("http://mini:3456/#code=ABCD-2345", .hasPath),          // review 3, DA-1: only PairingLink takes the fragment
             ("http://mini:3456/some/page", .hasPath), ("http://mini:3456/dispatch/#code=ABCD-2345", .hasPath), ("mini:3456?x=1", .hasPath),
             ("   ", .noAddress), ("ftp://mini", .noAddress), ("http://", .noAddress),
         ]

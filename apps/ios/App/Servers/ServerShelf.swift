@@ -70,6 +70,9 @@ import DispatchKit
     @ObservationIgnored private var onFallback = false
     /// The sweep ran in this launch.
     @ObservationIgnored private var swept = false
+    /// The active model was made before the first unlock (review 4, F5): it read its settings from locked files, so
+    /// it is made again when protected data becomes available, whatever the state of the list.
+    @ObservationIgnored private var madeBeforeUnlock = false
 
     init(source: Source, relay: PushRelay = .shared) {
         self.source = source
@@ -110,11 +113,15 @@ import DispatchKit
             #endif
         }
         active = made
+        madeBeforeUnlock = !source.roots.protectedDataAvailable()
         wire(active)
         relay.router = self
         attach(active)
         // Review 1, finding 2 (a): the first launch of this version writes the list, so "never written" does not last.
         if read.read == .neverWritten { save() }
+        // Review 3, D2: the one-slot file of an earlier build of this branch.
+        try? FileManager.default.removeItem(at: source.roots.support.appendingPathComponent("unsent-reply.txt"))
+        refreshListProblem()
         loadUnsent()
     }
 
@@ -126,14 +133,18 @@ import DispatchKit
     /// | `servers.ids` has a value | `.read` | yes, by itself (a value cannot come from a locked file) | when it changes | yes, with protected data |
     /// | no value, protected data available, no trace of an added server | `.neverWritten` (an install from before the list) | yes | the list `[main]` at once | no |
     /// | no value, and protected data not available (a prewarm before the first unlock; a locked iPhone) | `.unreadable` | no | never | never |
-    /// | no value, and a trace of an added server (a `dispatch.server.*` suite, a `dispatch.access.*` credential, a `Dispatch/servers/*` folder) | `.unreadable` | no | never | never |
+    /// | no value, and a trace of an added server (a `dispatch.server.*` suite that holds an address, or a `Dispatch/servers/*` folder) | `.unreadable` | no | never | never |
     ///
     /// A trace with no list cannot be "never written": an added server always comes after its list (`beginAdding`
-    /// saves first). While the list is not trusted the shelf reads it again at the start, at the unlock and before
+    /// saves first). A credential alone is not a trace (review 3, B1): the Keychain keeps it after an uninstall, and
+    /// it has no address. A new install then reads `.neverWritten`, and the sweep of its second launch removes the
+    /// credential. While the list is not trusted the shelf reads it again at the start, at the unlock and before
     /// each notification route; until then a notification routes to no server (a Reply waits in the unsent list), no
     /// server is added, no list is saved and nothing is swept. When it becomes trusted the active model is made again
     /// (its settings were read from the empty defaults). A list that never becomes readable keeps the app on `main`
-    /// with no add: the safe side (no data goes).
+    /// with no add: the safe side (no data goes). It is never silent (review 3, B1): while protected data is available
+    /// the Servers section and the pairing screen say so, with one way out that removes nothing (review 4, F2:
+    /// `restoreTheServers`).
     enum ListRead: Equatable {
         case read, neverWritten, unreadable
         var trusted: Bool { self != .unreadable }
@@ -148,10 +159,15 @@ import DispatchKit
         return (list, .neverWritten)
     }
 
-    /// A suite, a credential or a folder of an added server exists.
-    private static func hasTraceOfAddedServers(_ roots: ServerStorage.Roots) -> Bool {
-        if !roots.suiteNames().filter({ $0.hasPrefix(roots.suitePrefix) }).isEmpty { return true }
-        if !roots.credentialServices().filter({ $0.hasPrefix(ServerStorage.addedServicePrefix) }).isEmpty { return true }
+    /// A record of an added server exists: a suite that holds an address, or a folder (review 3, B1). Both are in the
+    /// app's container, so a new install has none. A credential alone is NOT a trace: the Keychain keeps an item after
+    /// an uninstall, and a credential with no suite has no address and cannot be used. The sweep of the next launch
+    /// removes it.
+    static func hasTraceOfAddedServers(_ roots: ServerStorage.Roots) -> Bool {
+        for suite in roots.suiteNames() where suite.hasPrefix(roots.suitePrefix) {
+            let id = String(suite.dropFirst(roots.suitePrefix.count))
+            if ServerStorage(id: id, roots: roots)?.address != nil { return true }
+        }
         let folders = (try? FileManager.default.contentsOfDirectory(atPath: roots.support.appendingPathComponent("servers", isDirectory: true).path)) ?? []
         return folders.contains { ServerID.isValid($0) && $0 != ServerID.first }
     }
@@ -161,13 +177,23 @@ import DispatchKit
     private func sweepIfTrusted() {
         guard !swept, listTrusted, listKeyExisted, source.roots.protectedDataAvailable() else { return }
         swept = true
-        ServerStorage.sweep(keeping: list.ids, roots: source.roots)
+        // Review 3, B2: a late sweep (at an unlock) keeps the server that is being added (it is not in the list yet).
+        let candidate = adding.map { [$0.environment.serverId] } ?? []
+        ServerStorage.sweep(keeping: list.ids + candidate, roots: source.roots)
     }
 
     /// The first unlock after a restart (`protectedDataDidBecomeAvailable`): a list that could not be read at launch
     /// is read again now. The server that was active comes on screen if it is not the one there; then the sweep runs.
     func protectedDataBecameAvailable() async {
-        if let next = readAgainIfNeeded(), started { await next.start() }
+        if let next = readAgainIfNeeded() {
+            madeBeforeUnlock = false
+            if started { await next.start() }
+        } else if madeBeforeUnlock {
+            // Review 4, F5: the list stays as it was (or it is still not readable): the model is made again all the same.
+            madeBeforeUnlock = false
+            await remakeTheActiveModel()
+        }
+        refreshListProblem()
         sweepIfTrusted()
         await active.protectedDataBecameAvailable()
     }
@@ -194,7 +220,77 @@ import DispatchKit
     /// is trusted now. A model that came on screen starts when the app started already.
     private func listIsTrustedNow() -> Bool {
         if let next = readAgainIfNeeded(), started { Task { await next.start() } }
+        refreshListProblem()
         return listTrusted
+    }
+
+    /// The list is not trusted while the owner can see the app (protected data is available): the Servers section and
+    /// the pairing screen show a line and "Restore the servers" (review 3, B1; review 4, F2 and F4). Before the first
+    /// unlock nothing shows.
+    private(set) var showsListProblem = false
+
+    private func refreshListProblem() {
+        let shows = !listTrusted && source.roots.protectedDataAvailable()
+        if shows != showsListProblem { showsListProblem = shows }
+    }
+
+    static let listProblemText = "Dispatch could not read the list of servers."
+    static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Restore the servers first."
+    static let restoreText = "Restore the servers"
+
+    /// The way out of a list that cannot be read (review 4, F2). It removes NOTHING. It reads the list again first:
+    /// a list that is readable now is used as it is (nothing is written). Else the list is made again from the disk:
+    /// `main`, then each valid server id whose suite holds an address, by name. A server with a credential comes back
+    /// paired; one with none comes back "Not paired". `main` is active. No sweep in this launch: an orphan (a credential
+    /// or a folder with no suite address) waits for the sweep of the next launch, which keeps each server of the list.
+    func restoreTheServers() async {
+        guard !listTrusted, source.roots.protectedDataAvailable() else { return }
+        let read = Self.readList(source.roots)
+        if read.read == .read {
+            list = read.list
+        } else {
+            list = ServerList(ids: [ServerID.first] + Self.serversOnDisk(source.roots), active: ServerID.first)
+        }
+        listTrusted = true
+        onFallback = false
+        listKeyExisted = true
+        swept = true                                    // no sweep in this launch
+        if read.read != .read { save() }
+        madeBeforeUnlock = false
+        refreshListProblem()
+        revision += 1
+        reopenConnection = true                         // the owner sees the restored rows where they tapped
+        await remakeTheActiveModel(id: list.active)     // review 4, F5
+    }
+
+    /// The servers (but `main`) whose suite holds an address, ordered by their names (then by id). The ids come from
+    /// the suite files on disk and from the `servers/<id>` folders (a suite that this process wrote can reach its file
+    /// later); the address is read from the suite itself.
+    static func serversOnDisk(_ roots: ServerStorage.Roots) -> [String] {
+        var found: [(id: String, name: String)] = []
+        let suites = roots.suiteNames().filter { $0.hasPrefix(roots.suitePrefix) }.map { String($0.dropFirst(roots.suitePrefix.count)) }
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: roots.support.appendingPathComponent("servers", isDirectory: true).path)) ?? []
+        for id in suites + folders.sorted() {
+            guard id != ServerID.first, ServerID.isValid(id), let s = ServerStorage(id: id, roots: roots), s.address != nil,
+                  !found.contains(where: { $0.id == id }) else { continue }
+            found.append((id, s.name))
+        }
+        return found.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }.map(\.id)
+    }
+
+    /// The Connection sheet of the model that "Restore the servers" made opens at its first draw (one time).
+    @ObservationIgnored private var reopenConnection = false
+    func takeReopenConnection() -> Bool {
+        defer { reopenConnection = false }
+        return reopenConnection
+    }
+
+    /// The model on screen is made again from its storage (its settings are read again), and starts when the app did.
+    private func remakeTheActiveModel(id: String? = nil) async {
+        let target = id ?? active.environment.serverId
+        guard let next = model(for: target, onScreen: true) else { return }
+        show(next)
+        if started { await next.start() }
     }
 
     // MARK: - The list
@@ -273,6 +369,7 @@ import DispatchKit
         m.shelfOwnsTailscale = true
         m.makeTailscale = { [weak self] in self?.sharedTailscale(env) }
         m.onLateRevoke = { [weak self] in self?.lateRevoke(id) }
+        m.onPairingEnded = { [weak self] in self?.forgetUnsentIfNoServerIsPaired() }
         m.isLastServer = { [weak self] in self?.isLastOnTheNode(except: id) ?? true }
         m.onNodeStays = { [weak self] in                    // a revoke or "Pair again" that left the node on
             guard let self, self.active.environment.serverId == id, self.usesTheNode(id) else { return }
@@ -320,7 +417,9 @@ import DispatchKit
 
     /// Security 7.7: no server but `id` keeps a pairing (a credential, or a Keychain that cannot be read now).
     func isLast(except id: String) -> Bool {
-        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+        // Review 3, B3: a short list that was not read says nothing of the other servers: keep the registration.
+        guard listTrusted else { return false }
+        return LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
     }
 
     /// The name of the server of the list (but `id`) with this address.
@@ -449,7 +548,7 @@ import DispatchKit
             return active.macNameOverride ?? ServerName.cleanDaemon(active.facts?.macName) ?? storage(id)?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
         }
         let s = storage(id)
-        return s?.ownerName ?? s?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
+        return ServerName.clean(s?.ownerName) ?? s?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""    // review 4, F9
     }
 
     // MARK: - Disconnect and remove
@@ -469,8 +568,7 @@ import DispatchKit
         guard list.ids.contains(id) else { return }
         let isActive = id == active.environment.serverId
         if list.ids.count == 1 {
-            await active.disconnectThisIPhone()
-            if case .pairing = active.phase { forgetUnsent() }    // review 2, N12: no server left for a Reply that waits
+            await active.disconnectThisIPhone()             // its end of the pairing removes the unsent Replies (D2)
             return
         }
         guard let m = isActive ? active : model(for: id, onScreen: false) else { return }
@@ -548,6 +646,7 @@ import DispatchKit
         guard id != active.environment.serverId, list.ids.contains(id) else { return }
         storage(id)?.forgetPairing()
         revision += 1
+        forgetUnsentIfNoServerIsPaired()
     }
 
     /// Review A9: the node stays while another server needs it; the owner hears that the server that left (`name`) may
@@ -555,6 +654,9 @@ import DispatchKit
     /// The node signs out at the control server (at most `AppModel.tailscaleWipeLimit`); with no answer in time the
     /// owner hears to remove it in the admin console.
     private func signOutNode() {
+        // Review 3, E1: no model of this launch made the node (the active server was not paired), but its state is on
+        // disk: it is made now to sign it out. No state: no node is made only for this.
+        if !tailscaleMade, nodeStateOnDisk() { _ = sharedTailscale(active.environment) }
         guard let node = tailscale?.0, node.signedIn || node.wanted else { return }
         let sleep = nodeSignOutSleep
         nodeSignOut = Task { [weak self] in
@@ -564,6 +666,8 @@ import DispatchKit
             if !ok { self?.notice = TailscaleController.removeInAdminText }
         }
     }
+    /// The node has a state on disk (a test gives a stand-in).
+    @ObservationIgnored var nodeStateOnDisk: @MainActor () -> Bool = { TailscaleSetup.nodeStateExists }
     /// The last sign-out of the node (tests wait for it), and its clock.
     @ObservationIgnored private(set) var nodeSignOut: Task<Void, Never>?
     @ObservationIgnored var nodeSignOutSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -585,7 +689,8 @@ import DispatchKit
 
     /// Review A9 and review 1, finding 10: the node leaves only when no other server has a pairing AND a tailnet address.
     func isLastOnTheNode(except id: String) -> Bool {
-        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id && usesTheNode($0) }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+        guard listTrusted else { return false }                 // review 3, B3: keep the node
+        return LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id && usesTheNode($0) }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
     }
 
     /// `-resetState` (DEBUG): every server's storage goes, and the list (review A6: by a search, before the list goes).
@@ -670,10 +775,18 @@ import DispatchKit
     static let unsentTitleLimit = 120
     private var unsentURL: URL { source.roots.support.appendingPathComponent("unsent-replies.json") }
 
+    /// The Replies that the owner sent or discarded while the file could not be written (review 3, D1): a read of the
+    /// file does not bring them back until a write succeeds.
+    @ObservationIgnored private var removedUnsent: Set<UUID> = []
+    /// Tests: runs in the wait of `sendUnsent` (a revoke there).
+    @ObservationIgnored var afterUnsentTargetWait: (() async -> Void)?
+
     private func keepUnsent(_ text: String, title: String?, at: Date?) {
         loadUnsent()
-        let reply = UnsentReply(text: Self.cut(text, bytes: Self.unsentTextLimit),
-                                title: title.map { String($0.prefix(Self.unsentTitleLimit)) }.flatMap { $0.isEmpty ? nil : $0 }, at: at)
+        // Review 3, D3: one character over the limit gives an empty cut: no entry with no text.
+        let cut = Self.cut(text, bytes: Self.unsentTextLimit)
+        guard !cut.isEmpty else { return }
+        let reply = UnsentReply(text: cut, title: ServerName.cleanLine(title, limit: Self.unsentTitleLimit), at: at)
         unsentReplies.append(reply)
         // At the limit the oldest goes: a Reply from a flood of notifications is worth less than the newest.
         if unsentReplies.count > Self.unsentLimit { unsentReplies.removeFirst(unsentReplies.count - Self.unsentLimit) }
@@ -697,12 +810,15 @@ import DispatchKit
         let fm = FileManager.default
         guard !unsentReplies.isEmpty else {
             try? fm.removeItem(at: unsentURL)
-            return !fm.fileExists(atPath: unsentURL.path)
+            let gone = !fm.fileExists(atPath: unsentURL.path)
+            if gone { removedUnsent = [] }
+            return gone
         }
         do {
             try fm.createDirectory(at: source.roots.support, withIntermediateDirectories: true)
             try JSONEncoder().encode(unsentReplies).write(to: unsentURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { return false }
+        removedUnsent = []
         var url = unsentURL
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -713,7 +829,8 @@ import DispatchKit
     /// At the launch and at each foreground: the kept Replies show again. A Reply in memory that the file does not
     /// have (a write that failed) stays (review 2, N8).
     func loadUnsent() {
-        let onDisk = (try? Data(contentsOf: unsentURL)).flatMap { try? JSONDecoder().decode([UnsentReply].self, from: $0) } ?? []
+        let onDisk = ((try? Data(contentsOf: unsentURL)).flatMap { try? JSONDecoder().decode([UnsentReply].self, from: $0) } ?? [])
+            .filter { !removedUnsent.contains($0.id) }
         let onlyInMemory = unsentReplies.filter { r in !onDisk.contains { $0.id == r.id } }
         unsentReplies = Array((onDisk + onlyInMemory).filter { !$0.text.isEmpty }.suffix(Self.unsentLimit))
         if !onlyInMemory.isEmpty { writeUnsent() }
@@ -722,8 +839,14 @@ import DispatchKit
 
     /// "Discard" of the Reply on the sheet; the next one shows.
     func discardUnsent() {
-        guard !unsentReplies.isEmpty, sendingUnsent == nil else { return }
-        unsentReplies.removeFirst()
+        guard let first = unsentReplies.first, sendingUnsent == nil else { return }
+        removeUnsent(first)
+    }
+
+    /// One Reply leaves the list, and stays out of it even when the write fails (review 3, D1).
+    private func removeUnsent(_ reply: UnsentReply) {
+        unsentReplies.removeAll { $0.id == reply.id }
+        removedUnsent.insert(reply.id)
         writeUnsent()
         showsUnsent = !unsentReplies.isEmpty
     }
@@ -743,15 +866,21 @@ import DispatchKit
         let m = id == active.environment.serverId ? active : model(for: id, onScreen: false)
         defer { if let m, m !== active { m.stop() } }
         guard let handler = await m?.replyHandler() else { return false }
-        if unsentReplies.first == reply {
-            unsentReplies.removeFirst()
-            writeUnsent()
-            showsUnsent = !unsentReplies.isEmpty
-        }
+        await afterUnsentTargetWait?()
+        // Review 3, D3: the target is checked again after the wait (a revoke in it). The Reply stays first in the list.
+        guard unsentTargets.contains(where: { $0.id == id }), list.ids.contains(id) else { return false }
+        if unsentReplies.first == reply { removeUnsent(reply) }
         return await handler.reply(reply.text)
     }
 
-    /// The last server's pairing ended: a Reply that waits has no server any more (review 2, N12).
+    /// Review 2, N12 and review 3, D2: when no paired server is left, for any reason (a Disconnect, a revoke, "Pair
+    /// again"), a Reply that waits has no server any more: the list and its file go. So a Mac that is paired later
+    /// never gets "Send to" for an old Reply.
+    func forgetUnsentIfNoServerIsPaired() {
+        guard listTrusted, unsentTargets.isEmpty else { return }
+        forgetUnsent()
+    }
+
     private func forgetUnsent() {
         unsentReplies = []
         showsUnsent = false
@@ -835,9 +964,13 @@ extension ServerShelf.Source {
         let plan = ScenePlan.load(name)
         if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
         plan?.apply(to: roots, keepDefaults: keep)
-        // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet).
+        // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet). `-unsentTitle <title>`
+        // gives the notification's title (else a long one that needs the cut).
+        let title = arguments.firstIndex(of: "-unsentTitle").flatMap { arguments.dropFirst($0 + 1).first }
+            ?? "Release 4.22.3 is ready for a check: the iPhone app, the daemon, the share extension, the widgets and the release note all passed their tests on the simulator and on the Mac mini"
         if let i = arguments.firstIndex(of: "-unsentReply"), i + 1 < arguments.count,
-           let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1], title: "Release 4.22.3 is ready for a check",
+           let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1],
+                                                                         title: title,
                                                              at: Date().addingTimeInterval(-12 * 60))]) {
             try? FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
             try? data.write(to: roots.support.appendingPathComponent("unsent-replies.json"))
@@ -959,6 +1092,12 @@ struct ScenePlan: Decodable {
         if !keepDefaults || roots.appDefaults.stringArray(forKey: ServerShelf.idsKey) == nil {
             roots.appDefaults.set(servers.map(\.id), forKey: ServerShelf.idsKey)
             roots.appDefaults.set(active, forKey: ServerShelf.activeKey)
+        }
+        // `-listUnreadable`: the list is gone and the added servers are folders only (review 3, B1, picture 20).
+        if args.contains("-listUnreadable") {
+            roots.appDefaults.removeObject(forKey: ServerShelf.idsKey)
+            roots.appDefaults.removeObject(forKey: ServerShelf.activeKey)
+            for e in servers where e.id != ServerID.first { ServerStorage(id: e.id, roots: roots)?.makeFolders() }
         }
         for e in servers {
             guard let s = ServerStorage(id: e.id, roots: roots) else { continue }

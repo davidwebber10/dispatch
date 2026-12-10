@@ -65,7 +65,8 @@ struct RootView: View {
                         ServerNeedsPairingView(shelf: shelf, model: model, address: address)
                     } else {
                         PairingView(model: model, keptAddress: address, serverName: shelf.list.ids.count > 1 ? model.macName : nil,
-                                    onBack: shelf.list.ids.count > 1 ? { shelf.pairingAgain = nil } : nil)
+                                    onBack: shelf.list.ids.count > 1 ? { shelf.pairingAgain = nil } : nil,
+                                    listProblem: shelf)
                     }
                 case .ready:
                     ChatScreen(model: model)

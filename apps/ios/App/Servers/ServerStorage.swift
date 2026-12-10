@@ -45,14 +45,19 @@ struct ServerStorage {
                          suitePrefix: "dispatch.server.",
                          credentials: { KeychainCredentialStore(service: $0) },
                          credentialServices: { KeychainCredentialStore.services(prefix: ServerStorage.addedServicePrefix) },
-                         suiteNames: {
-                             // A suite is a plist in Library/Preferences.
-                             let prefs = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Preferences", isDirectory: true)
-                             let names = (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
-                             return names.filter { $0.hasPrefix("dispatch.server.") && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
-                         },
+                         suiteNames: { ServerStorage.suitesOnDisk(prefix: "dispatch.server.") },
                          protectedDataAvailable: { ProtectedDataProbe.firstUnlockDone(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) })
         }
+    }
+
+    /// The suites whose name starts with `prefix` that have a file now: a suite is a plist in Library/Preferences.
+    static func suitesOnDisk(prefix: String) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: preferencesFolder.path)) ?? []
+        return names.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
+    }
+
+    static var preferencesFolder: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Preferences", isDirectory: true)
     }
 
     /// The keys of one server in a defaults store. For `main` they are in the app's defaults beside the keys of the
@@ -128,6 +133,9 @@ struct ServerStorage {
             let d = defaults
             for key in d.dictionaryRepresentation().keys { d.removeObject(forKey: key) }
             roots.appDefaults.removePersistentDomain(forName: suiteName)
+            // Review 3, B1: `removePersistentDomain` leaves an empty plist file. It goes too, so a removed server is
+            // no trace of an added server at a later launch.
+            try? FileManager.default.removeItem(at: Self.preferencesFolder.appendingPathComponent(suiteName + ".plist"))
         } else {
             for key in Self.serverKeys { roots.appDefaults.removeObject(forKey: key) }
         }

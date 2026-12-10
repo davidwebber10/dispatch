@@ -49,7 +49,9 @@ struct AppEnvironment {
 
     /// The only place that makes a `DaemonClient` (a source scan test checks it): the address and the credential come
     /// from this one server's record, never from two (security 7.1). Nil: the record has no such address.
-    func makeClient(_ which: ClientAddress, plan: RoutePlan, proofActive: Bool) -> DaemonClient? {
+    /// `credentials`: another store than the server's (review 4, F8: the unpair of a closed add sends ITS cookie from a
+    /// store of its own, never through the server's store).
+    func makeClient(_ which: ClientAddress, plan: RoutePlan, proofActive: Bool, credentials: CredentialStore? = nil) -> DaemonClient? {
         let address: DaemonAddress?
         switch which {
         case .first: address = defaults.string(forKey: AppModel.addressKey).flatMap(DaemonAddress.init)
@@ -59,7 +61,7 @@ struct AppEnvironment {
         guard let address else { return nil }
         var fallback = false
         if case .fallback = which { fallback = true }
-        return DaemonClient(address: address, credentials: credentials, transport: plan.transport, appVersion: appVersion, route: plan.kind,
+        return DaemonClient(address: address, credentials: credentials ?? self.credentials, transport: plan.transport, appVersion: appVersion, route: plan.kind,
                             proofActive: proofActive, alwaysProve: fallback)
     }
 

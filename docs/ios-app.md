@@ -348,6 +348,23 @@ The simulator cannot do these. Do each list one time on the iPhone.
 5. Leave the app for 1 minute, change the network (Wi-Fi off), and answer a notification with Reply.
    The reply must arrive.
 
+**More than one server (4 steps).** Pair two Macs (**Settings › Servers › Add a server**).
+
+1. Make the first Mac the active server. Close the app (swipe it up in the app switcher). Send a
+   notification from the second Mac, and tap it. The app opens on the second Mac, at the item of the
+   notification.
+2. After an update of the app (the launch now goes through a scene delegate), do the Camera Control
+   steps 2, 4 and 5 again. Dispatch opens on Chat each time.
+3. Restart the iPhone and do not open the app. Answer a notification with **Reply** (iOS asks for
+   Face ID or the passcode first: this is the first unlock). Then open the app. This step checks a
+   Reply after a restart, before you opened the app. The reply is in the chat of its Mac, or the app
+   shows it as a Reply that was not sent, with **Send to** and **Discard**.
+4. Restart the iPhone. Wait one minute. Unlock it and open the app. The Servers section shows the two
+   servers, and it does NOT show the line "Dispatch could not read the list of servers."
+
+iOS can keep the scene configuration of an earlier build until it discards the scene session. If step 2
+fails after an update, close the app in the app switcher and try again before you report it.
+
 **The scroll budget.** With the iPhone connected and unlocked, from `apps/ios`:
 
 ```bash

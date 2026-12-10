@@ -21,7 +21,11 @@ struct ServersSection: View {
                               disconnect: { askDisconnect = row },
                               remove: { close(); shelf.remove(row.id) })
                 }
-                AddServerRow { close(); shelf.beginAdding() }
+                // Review 3, B1: a list that cannot be read is never silent; "Add a server" says why it cannot add.
+                if shelf.showsListProblem { ListProblemRow(shelf: shelf) }
+                AddServerRow {
+                    if shelf.listTrusted { close(); shelf.beginAdding() } else { shelf.notice = ServerShelf.addWhileListProblemText }
+                }
             }
         }
         .confirmationDialog("Disconnect this iPhone from \(askDisconnect?.name ?? "")?",
@@ -33,6 +37,61 @@ struct ServersSection: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+}
+
+/// The line of a list of servers that cannot be read (review 3, B1), and its one way out, "Restore the servers"
+/// (review 4, F2), which removes nothing. The icon sits on the line's first line; the action is a row of its own in
+/// the accent colour. `inList` false: the pairing screen's form (no row padding, review 4, F4).
+struct ListProblemRow: View {
+    static let restoreHint = "Reads the list again, or makes it again from the servers on this iPhone. Nothing is removed."
+    let shelf: ServerShelf
+    var inList = true
+    @State private var restoring = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
+
+    private var lineLift: CGFloat {
+        Theme.Text.serverNote.font(compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))).capHeight / 2
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
+            HStack(alignment: .serverNameLine, spacing: Theme.Metric.serverRowGap) {
+                IconView(.warningCircle, size: Theme.Metric.serverCheck * min(iconScale, 2))
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .frame(width: Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo)
+                    .accessibilityHidden(true)
+                Text(ServerShelf.listProblemText)
+                    .themeText(Theme.Text.serverNote)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .alignmentGuide(.serverNameLine) { d in d[.firstTextBaseline] - lineLift }
+                    .accessibilityIdentifier("server-list-problem")
+            }
+            Button {
+                guard !restoring else { return }
+                restoring = true
+                Task { await shelf.restoreTheServers(); restoring = false }
+            } label: {
+                Text(ServerShelf.restoreText)
+                    .themeText(Theme.Text.kvLabel)
+                    .foregroundStyle(Theme.Color.accent.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo + Theme.Metric.serverRowGap)
+                    .padding(.top, Theme.Metric.serverAddressTop)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(restoring)
+            .accessibilityLabel(ServerShelf.restoreText)
+            .accessibilityHint(Self.restoreHint)
+            .accessibilityIdentifier("server-restore")
+        }
+        .padding(.vertical, inList ? Theme.Metric.serverRowV : 0)
+        .padding(.horizontal, inList ? Theme.Metric.listRowH : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -258,6 +317,16 @@ extension Theme.Metric {
     /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes: a
     /// tailnet name with a port is four short parts.
     static let addressMaxLines = 4
+    /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1). At the accessibility
+    /// sizes two lines hold only the label and one word: `addressMaxLines` then.
+    static let noteMaxLines = 2
+    /// The quote style of a notification's title on the unsent-reply sheet (review 4, F6): the rule's width, its gap to
+    /// the title, and the gap between the app's line and the quote.
+    static let quoteRule: CGFloat = 2
+    static let quoteRuleGap: CGFloat = 8
+    static let quoteGap: CGFloat = 6
+    /// The gap above the "could not read the list" line on the pairing screen (review 4, F4).
+    static let listProblemOnPairingTop: CGFloat = 24
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20
@@ -381,6 +450,7 @@ struct AddressText: View {
 struct UnsentReplySheet: View {
     let shelf: ServerShelf
     let reply: ServerShelf.UnsentReply
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -410,15 +480,37 @@ struct UnsentReplySheet: View {
                 .foregroundStyle(Theme.Color.sec.swiftUI)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Theme.Metric.stateSubTop)
-            if let line = Self.replyToLine(reply) {
-                // The notification's own words (its server wrote them): labelled as such.
-                Text(line)
-                    .themeText(Theme.Text.serverNote)
-                    .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(Theme.Metric.addressMaxLines)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Theme.Metric.paragraphGap)
-                    .accessibilityIdentifier("unsent-reply-to")
+            if let words = Self.notificationWords(reply) {
+                // Review 4, F6: the app's words and the notification's words are two views, so no character of the
+                // title (a quotation mark, a right-to-left letter) can sit in the app's own line. The title is in a
+                // quote style (a thin rule at its leading edge), isolated, with no quotation marks, cut at its end.
+                VStack(alignment: .leading, spacing: Theme.Metric.quoteGap) {
+                    Text(words.label)
+                        .themeText(Theme.Text.serverNote)
+                        .foregroundStyle(Theme.Color.sec.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("unsent-reply-said")
+                    if let title = words.shownTitle {
+                        HStack(alignment: .top, spacing: Theme.Metric.quoteRuleGap) {
+                            RoundedRectangle(cornerRadius: Theme.Metric.quoteRule / 2)
+                                .fill(Theme.Color.faint.swiftUI)
+                                .frame(width: Theme.Metric.quoteRule)
+                            Text(title)
+                                .themeText(Theme.Text.serverNote)
+                                .foregroundStyle(Theme.Color.body.swiftUI)
+                                .lineLimit(typeSize.isAccessibilitySize ? Theme.Metric.addressMaxLines : Theme.Metric.noteMaxLines)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("unsent-reply-title")
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, Theme.Metric.paragraphGap)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(words.spoken)
+                .accessibilityIdentifier("unsent-reply-to")
             }
             Text(reply.text)
                 .themeText(Theme.Text.kvLabel)
@@ -447,17 +539,42 @@ struct UnsentReplySheet: View {
         }
     }
 
-    /// "Reply to: <title> · <time>", when the app knows what the notification said.
-    static func replyToLine(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> String? {
+    /// `The notification said: “<title>” · <time>` (review 3, A1), when the app knows what the notification said. The
+    /// title is cleaned again here (a Reply of an earlier build kept it raw); an empty one gives `Notification at <time>`.
+    /// What the sheet says of the notification (review 4, F6): the app's line, the title alone (or nil), and the one
+    /// sentence that VoiceOver reads.
+    struct NotificationWords: Equatable {
+        let label: String
+        /// The clean title with no quotation marks; nil when nothing is left.
+        let title: String?
+        let spoken: String
+        /// The title as it shows: in a first-strong isolate (U+2068 ... U+2069), so a right-to-left title cannot move
+        /// the text around it.
+        var shownTitle: String? { title.map { "\u{2068}\($0)\u{2069}" } }
+    }
+
+    /// Every quotation mark: the app adds none, and the title keeps none (a mark cannot end or open a quotation).
+    static let quotationMarks: Set<Unicode.Scalar> = ["\u{22}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{AB}", "\u{BB}", "\u{FF02}"]
+
+    static func notificationWords(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> NotificationWords? {
         let time = reply.at.map { at in
             Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
                                                           : at.formatted(date: .abbreviated, time: .shortened)
         }
-        switch (reply.title, time) {
-        case let (title?, time?): return "Reply to: \(title) · \(time)"
-        case let (title?, nil): return "Reply to: \(title)"
-        case let (nil, time?): return "Reply to a notification of \(time)"
-        case (nil, nil): return nil
+        let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit).flatMap { line -> String? in
+            let kept = String(String.UnicodeScalarView(line.unicodeScalars.filter { !quotationMarks.contains($0) }))
+            let words = kept.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return words.isEmpty ? nil : words
+        }
+        switch (title, time) {
+        case let (title?, time?):
+            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "The notification said: \(title). \(time).")
+        case let (title?, nil):
+            return NotificationWords(label: "The notification said", title: title, spoken: "The notification said: \(title).")
+        case let (nil, time?):
+            return NotificationWords(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time).")
+        case (nil, nil):
+            return nil
         }
     }
 }

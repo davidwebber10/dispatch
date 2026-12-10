@@ -32,4 +32,13 @@ enum TailscaleSetup {
         return nil
         #endif
     }
+
+    /// The node has a state on disk (its keys): there is a node to sign out (review 3, E1).
+    static var nodeStateExists: Bool {
+        #if canImport(TailscaleKit) && DISPATCH_TAILSCALE
+        FileManager.default.fileExists(atPath: TailscaleRoute.defaultStateFolder.appendingPathComponent("tailscaled.state").path)
+        #else
+        false
+        #endif
+    }
 }

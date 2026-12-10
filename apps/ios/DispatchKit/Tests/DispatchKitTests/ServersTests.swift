@@ -123,6 +123,47 @@ import Testing
         #expect(ServerName.clean("\u{3164}\u{3164}") == nil)
     }
 
+    /// Review 3, G1: emoji sequences stay whole; the same marks next to letters still go.
+    /// Review 4, F7: two names that look the same have one key, so the second one is refused as a duplicate.
+    @Test func namesThatLookTheSameHaveOneKey() {
+        let pairs: [(String, String)] = [
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{FE0F}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{200D}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{E0061}\u{E007F}"),
+            ("Studio \u{2764}", "Studio \u{2764}\u{FE0F}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{FE0F}\u{200D}"),
+        ]
+        for (a, b) in pairs {
+            #expect(ServerName.key(a) == ServerName.key(b), "\(b.unicodeScalars.map { String($0.value, radix: 16) })")
+            #expect(ServerName.isTaken(b, by: [KnownServer(id: "main", name: a, address: nil)], except: "b"))
+        }
+        // The display keeps the joiners inside an emoji.
+        #expect(ServerName.clean("Studio \u{2764}\u{FE0F}") == "Studio \u{2764}\u{FE0F}")
+    }
+
+    @Test func emojiSequencesStayWhole() {
+        let heart = "\u{2764}\u{FE0F}", keycap = "1\u{FE0F}\u{20E3}"
+        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+        for e in [heart, keycap, scotland, family] {
+            #expect(ServerName.clean("Studio " + e) == "Studio " + e, "\(e.unicodeScalars.map { String($0.value, radix: 16) })")
+            #expect(ServerName.clean("Studio " + e)?.count == 8)
+        }
+        #expect(ServerName.clean("Mac mini\u{200D}") == "Mac mini")
+        #expect(ServerName.clean("Mac mini\u{3164}") == "Mac mini")
+        #expect(ServerName.clean("Mac\u{FE0F} mini") == "Mac mini")
+        #expect(ServerName.clean("Mac 1\u{FE0F}") == "Mac 1")
+        #expect(ServerName.isTaken("Mac mini\u{200D}", by: [KnownServer(id: "main", name: "Mac mini", address: nil)], except: "b"))
+    }
+
+    /// Review 3, A1: a notification's title is one clean line.
+    @Test func aNotificationTitleIsOneCleanLine() {
+        #expect(ServerName.cleanLine("Build done \u{B7} 09:14\nThis reply goes to Mac mini", limit: 120) == "Build done \u{B7} 09:14 This reply goes to Mac mini")
+        #expect(ServerName.cleanLine("\u{202E}evil\u{200B} title", limit: 120) == "evil title")
+        #expect(ServerName.cleanLine("\u{200B}\u{3164} \n", limit: 120) == nil)
+        #expect(ServerName.cleanLine(String(repeating: "a", count: 300), limit: 120)?.count == 120)
+    }
+
     /// Review A2 (missing tests): which delivered notifications are a server's. A tagged one is the server's only with
     /// its own tag; an untagged one only when the app has one server.
     @Test func anOriginOwnsOnlyItsOwnNotifications() throws {
@@ -184,7 +225,7 @@ import Testing
     @Test func aNameLosesControlDirectionAndLineCharacters() {
         #expect(ServerName.clean("Mac\u{202E}inim") == "Macinim")               // a right-to-left override
         #expect(ServerName.clean("Mac\u{200B} mini") == "Mac mini")             // a zero-width space
-        #expect(ServerName.clean("Mac\nmini") == "Macmini")                     // a newline is a control character
+        #expect(ServerName.clean("Mac\nmini") == "Mac mini")                    // review 3, A1: a newline is a word break
         #expect(ServerName.clean("Mac\u{2028}mini") == "Mac mini")              // the line separator
         #expect(ServerName.clean("Mac\u{2029}mini") == "Mac mini")              // the paragraph separator
         #expect(ServerName.clean("Mac   \t mini") == "Mac mini")

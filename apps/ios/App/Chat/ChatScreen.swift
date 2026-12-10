@@ -88,6 +88,8 @@ struct ChatScreen: View {
             }
             QuietLines(chat: model.chat)
         }
+        // Review 4, F2: "Restore the servers" made the model again; its Connection sheet opens again on the restored list.
+        .onAppear { if shelf?.takeReopenConnection() == true { showConnection = true } }
         #if DEBUG
         // A screen check opens the sheet at launch: `-sheet connection`.
         .onAppear { if ProcessInfo.processInfo.arguments.contains("connection"), ProcessInfo.processInfo.arguments.contains("-sheet") { showConnection = true } }
@@ -121,3 +123,4 @@ private struct HiddenWhenCovered: ViewModifier {
         if covered { content.accessibilityHidden(true) } else { content }
     }
 }
+

@@ -210,14 +210,91 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "unsent-send-main").exists)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").exists)
         XCTAssertTrue(el(app, "unsent-discard").exists)
-        // Review 2, design 3: what the notification said, and each server with its address.
-        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("Reply to: Release 4.22.3 is ready for a check · "), el(app, "unsent-reply-to").label)
+        // Review 4, F6: the app's line and the title are two views; VoiceOver reads one sentence.
+        let said = el(app, "unsent-reply-to").label
+        XCTAssertTrue(said.hasPrefix("The notification said: Release 4.22.3 is ready for a check: "), said)
+        XCTAssertTrue(said.hasSuffix("M."), said)                   // "<title>. <time>."
+        XCTAssertFalse(said.contains("\u{201C}"), said)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.hasPrefix("Studio, "), el(app, "unsent-send-\(Self.studio)").label)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.contains("studio.example.com"), el(app, "unsent-send-\(Self.studio)").label)
         sleep(1)
         shot("19-unsent-reply")
         el(app, "unsent-discard").tap()
         XCTAssertTrue(text.waitForNonExistence(timeout: 3))
+    }
+
+    /// Review 4, F6: a short title needs no cut; the picture of it.
+    @MainActor func testTheUnsentReplySheetWithAShortTitle() {
+        let app = launch(["-unsentReply", "Ship it.", "-unsentTitle", "Build done"])
+        XCTAssertTrue(el(app, "unsent-reply-text").waitForExistence(timeout: 5))
+        let said = el(app, "unsent-reply-to").label
+        XCTAssertTrue(said.hasPrefix("The notification said: Build done. "), said)
+        sleep(1)
+        shot("19c-unsent-reply-short-title")
+    }
+
+    /// Review 3, B1 and review 4, F2: the list of servers could not be read. One calm line with its way out, which
+    /// removes nothing; "Add a server" says why it waits; "Restore the servers" brings Studio back ("Not paired": it
+    /// has no sign-in on this iPhone).
+    @MainActor func testAListThatCannotBeReadShowsALineAndItsWayOut() {
+        let app = launch(["-listUnreadable", "-serverUnpaired", Self.studio])
+        openServers(app)
+        let line = el(app, "server-list-problem")
+        XCTAssertTrue(line.waitForExistence(timeout: 3))
+        XCTAssertEqual(line.label, "Dispatch could not read the list of servers.")
+        let way = el(app, "server-restore")
+        XCTAssertTrue(way.exists)
+        XCTAssertEqual(way.label, "Restore the servers")
+        XCTAssertFalse(el(app, "server-row-\(Self.studio)").exists)
+        sleep(1)
+        shot("20-list-problem")
+        if !el(app, "server-add").isHittable { app.swipeUp() }
+        el(app, "server-add").tap()
+        let notice = app.alerts.firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        XCTAssertTrue(notice.staticTexts["Dispatch could not read the list of servers. To add a server, choose Restore the servers first."].exists)
+        shot("20b-add-while-list-problem")
+        notice.buttons["OK"].tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 3))
+        if !way.isHittable { app.swipeDown() }
+        way.tap()
+        XCTAssertFalse(app.buttons["Cancel"].waitForExistence(timeout: 1), "the way out asked a question")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(el(app, "server-restore").exists)
+        let studio = el(app, "server-row-\(Self.studio)")
+        XCTAssertTrue(studio.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(studio.label.contains("Not paired"), studio.label)
+        XCTAssertTrue(el(app, "server-row-main").exists)
+        sleep(1)
+        shot("23-after-restore")
+    }
+
+    /// Review 4, F4: the pairing screen "Connect to your Mac" shows the line and its way out too.
+    @MainActor func testThePairingScreenShowsTheListLine() {
+        let app = launch(["-listUnreadable", "-serverUnpaired", "main"])
+        let line = el(app, "server-list-problem")
+        XCTAssertTrue(line.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(el(app, "server-restore").exists)
+        sleep(1)
+        shot("22-pairing-list-problem")
+        el(app, "server-restore").tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+    }
+
+    /// Review 3: the pictures 19 and 20 at the largest text size.
+    @MainActor func testTheNewLinesAtTheLargestTextSize() {
+        var app = launch(Self.largest + ["-unsentReply", "Ship the build after the tests pass."])
+        XCTAssertTrue(el(app, "unsent-reply-text").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("The notification said: Release"))
+        sleep(1)
+        shot("19-unsent-reply-largest")
+        app.terminate()
+        app = launch(Self.largest + ["-listUnreadable"])
+        openServers(app)
+        XCTAssertTrue(el(app, "server-list-problem").waitForExistence(timeout: 3))
+        sleep(1)
+        shot("20-list-problem-largest")
+        XCTAssertTrue(el(app, "server-restore").exists)
     }
 
     @MainActor func testPicturesAtTheLargestTextSize() {

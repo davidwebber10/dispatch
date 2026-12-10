@@ -79,33 +79,59 @@ public enum ServerName {
     /// cannot show a long name, or one that reads the other way, to pass as another server).
     public static func cleanDaemon(_ text: String?) -> String? { clean(text, limit: daemonMaxLength) }
 
+    /// One line of text that a server wrote and the app shows as such (a notification's title on the unsent-reply
+    /// sheet, review 3, A1): the same rule as a name, at most `limit` characters.
+    public static func cleanLine(_ text: String?, limit: Int) -> String? { clean(text, limit: limit) }
+
     private static func clean(_ text: String?, limit: Int) -> String? {
         guard let text else { return nil }
-        // Cc (control: also the newlines) and Cf (format: the bidi marks and overrides, zero-width characters) go. The
+        // Cc (control: also the newlines) and Cf (format: the bidi marks and overrides, zero-width characters) go, and
+        // every default-ignorable code point (review 2, N11: U+3164 HANGUL FILLER is a letter that draws nothing). The
         // line and paragraph separators and every run of white space become one space (review 1, finding 3).
+        // Review 3, G1: inside an emoji sequence the joiners of the emoji stay (U+FE0F, U+200D, U+20E3 and the tag
+        // characters), so a heart, a keycap, a subdivision flag and a family stay whole. Next to letters they still go.
         var out = String.UnicodeScalarView()
         var space = false
-        for u in text.unicodeScalars {
-            let c = u.properties.generalCategory
-            // Review 2, N11: also every default-ignorable code point (U+3164 HANGUL FILLER is a letter that draws nothing).
-            if c == .control || c == .format || u.properties.isDefaultIgnorableCodePoint { continue }
-            if c == .lineSeparator || c == .paragraphSeparator || u.properties.isWhitespace {
-                space = true
-                continue
+        for cluster in text {
+            let emoji = isEmojiSequence(cluster)
+            for u in cluster.unicodeScalars {
+                if emoji, emojiJoiners(u) { out.append(u); continue }
+                let c = u.properties.generalCategory
+                // White space first: a newline (Cc) is a break between words, not nothing.
+                if c == .lineSeparator || c == .paragraphSeparator || u.properties.isWhitespace {
+                    space = true
+                    continue
+                }
+                if c == .control || c == .format || u.properties.isDefaultIgnorableCodePoint { continue }
+                if space, !out.isEmpty { out.append(" ") }
+                space = false
+                out.append(u)
             }
-            if space, !out.isEmpty { out.append(" ") }
-            space = false
-            out.append(u)
         }
         let t = String(out)
         guard !t.isEmpty else { return nil }
         return String(t.prefix(limit)).trimmingCharacters(in: .whitespaces)
     }
 
+    /// A grapheme cluster that is an emoji: its first scalar is an emoji (a digit, "#" or "*" only with the keycap mark).
+    private static func isEmojiSequence(_ cluster: Character) -> Bool {
+        let scalars = cluster.unicodeScalars
+        guard let first = scalars.first, first.properties.isEmoji else { return false }
+        if first.isASCII { return scalars.contains { $0.value == 0x20E3 } }
+        return true
+    }
+
+    /// The marks that join or style an emoji: VS16, ZWJ, the keycap mark and the tag characters.
+    private static func emojiJoiners(_ u: Unicode.Scalar) -> Bool {
+        u.value == 0xFE0F || u.value == 0x200D || u.value == 0x20E3 || (0xE0020...0xE007F).contains(u.value)
+    }
+
     /// The form of a name that two names are compared in: clean, NFKC, case and width folded (review 1, finding 3:
     /// "Mac mini", "MAC  MINI" and "Ｍａｃ ｍｉｎｉ" are one name).
+    /// Review 4, F7: the key drops U+FE0F, U+200D, U+20E3 and the tag characters ALWAYS (only the display keeps them
+    /// inside an emoji): "Mac 😀" and "Mac 😀" + U+FE0F look the same and are one name.
     public static func key(_ name: String) -> String {
-        let c = clean(name, limit: Int.max) ?? ""
+        let c = String(String.UnicodeScalarView((clean(name, limit: Int.max) ?? "").unicodeScalars.filter { !emojiJoiners($0) }))
         return c.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
     }
 
