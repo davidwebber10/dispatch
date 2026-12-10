@@ -41,6 +41,20 @@ function toEvent(m: EndlessMessage): LogEvent {
   };
 }
 
+/**
+ * A snippet with no part of a Dispatch key. FTS5 cuts a snippet at word edges, and `_` and `-` are edges, so a
+ * snippet can start inside a key, after its prefix, where redactKeys does not see it (security review
+ * 2026-12-10). Every piece of each key in the message is masked.
+ */
+const KEY_IN_TEXT = /(?:dtk|dck|dsk|dpk)_([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/g;
+export function redactSnippet(snippet: string, text: string): string {
+  let out = redactKeys(snippet);
+  for (const m of text.matchAll(KEY_IN_TEXT)) {
+    for (const piece of m[1].split(/[_-]+/)) if (piece.length >= 4) out = out.split(piece).join('[redacted]');
+  }
+  return out;
+}
+
 export class ChatLog {
   constructor(private readonly store: Pick<EndlessStore, 'memoryRange' | 'memorySearch' | 'memoryStats'>) {}
 
@@ -76,7 +90,7 @@ export class ChatLog {
         const at = iso(r.createdAt);
         out.push({
           project: CHAT_SCOPE, seq: r.i + 1, thread: CHAT_THREAD, threadName: 'Chat', ord: r.i + 1, kind,
-          tool: r.kind === 'tool' ? r.text.split(' ', 1)[0] : null, at, snippet: redactKeys(r.snippet), all, score: rankLog(r.score, kind, at, now),
+          tool: r.kind === 'tool' ? r.text.split(' ', 1)[0] : null, at, snippet: redactSnippet(r.snippet, r.text), all, score: rankLog(r.score, kind, at, now),
         });
       }
       if (all && rows.length >= n) break;

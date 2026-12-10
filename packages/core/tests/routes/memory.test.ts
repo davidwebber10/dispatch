@@ -352,6 +352,8 @@ describe('memory routes', () => {
       st.append({ kind: 'unii', text: 'Noted: the walrus deploy window is Tuesday.', createdAt: Date.parse('2026-12-01T09:00:05Z') });
       st.append({ kind: 'tool', text: 'mcp__plugin-previews__inbox_secret {"id":"K7Q2M4","walrus":1}', ref: 'tu1', createdAt: Date.parse('2026-12-01T09:01:00Z') });
       st.append({ kind: 'echo', text: 'walrus secret value sk-live-123', ref: 'tu1', createdAt: Date.parse('2026-12-01T09:01:01Z') });
+      // A result with no tool id: its tool is not known, so it is left out too.
+      st.append({ kind: 'echo', text: 'walrus orphan value sk-live-456', createdAt: Date.parse('2026-12-01T09:01:02Z') });
     };
 
     it('Chat (reader mode) and the person find Chat\'s words; a thread key never reads the Chat scope', async () => {
@@ -365,6 +367,7 @@ describe('memory routes', () => {
       // A secret tool's call and its result are left out.
       expect(owner.body.events.map((e: any) => e.ord)).toEqual([1, 2]);
       expect(JSON.stringify(owner.body)).not.toContain('sk-live-123');
+      expect(JSON.stringify(owner.body)).not.toContain('sk-live-456');
       expect((await request(app).get('/api/memory/search').query({ q: 'sk-live', in: 'log' }).set(chatKey())).body.results).toEqual([]);
       // A thread: its own project only. Not by search, not by read, not by describe, not by name.
       expect((await request(app).get('/api/memory/search').query({ q: 'walrus', in: 'log' }).set(key('cA'))).body.results).toEqual([]);
@@ -375,7 +378,7 @@ describe('memory routes', () => {
       }
       // The Memory view lists Chat first, with its size; SQL and forget do not run on it.
       const projects = (await request(app).get('/api/memory/log/projects')).body.projects;
-      expect(projects[0]).toMatchObject({ id: 'chat', name: 'Chat', chat: true, events: 4 });
+      expect(projects[0]).toMatchObject({ id: 'chat', name: 'Chat', chat: true, events: 5 }); // the size readout counts every message Chat stores
       expect((await request(app).post('/api/memory/log/sql').send({ project: 'chat', query: 'SELECT 1' })).status).toBe(400);
       expect((await request(app).delete('/api/memory/log').query({ project: 'chat' })).status).toBe(400);
     });

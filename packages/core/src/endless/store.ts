@@ -291,13 +291,15 @@ export class EndlessStore {
 
   // ---- memory's read of Chat (memory/chat-log.ts; spec 2026-11-17-memory-design.md, the Chat scope) ----
   // Read-only. Chat's summary tree and views are not touched. A tool call whose name holds "secret" (a secret
-  // tool) and its result are never given to memory.
+  // tool) and its result are never given to memory, nor is a result with no tool id (its tool is not known:
+  // security review 2026-12-10). The filter is by tool name only: a secret a shell command printed is not caught.
 
   /** SQL: the rows memory may see. */
   private static readonly MEMORY_ROWS = `NOT (m.kind IN ('tool', 'echo') AND m.ref IS NOT NULL AND m.ref IN (
       SELECT s.ref FROM endless_messages s WHERE s.kind = 'tool' AND s.ref IS NOT NULL
         AND lower(substr(s.text, 1, CASE WHEN instr(s.text, ' ') > 0 THEN instr(s.text, ' ') - 1 ELSE length(s.text) END)) LIKE '%secret%'))
-    AND NOT (m.kind = 'tool' AND lower(substr(m.text, 1, CASE WHEN instr(m.text, ' ') > 0 THEN instr(m.text, ' ') - 1 ELSE length(m.text) END)) LIKE '%secret%')`;
+    AND NOT (m.kind = 'tool' AND lower(substr(m.text, 1, CASE WHEN instr(m.text, ' ') > 0 THEN instr(m.text, ' ') - 1 ELSE length(m.text) END)) LIKE '%secret%')
+    AND NOT (m.kind = 'echo' AND m.ref IS NULL)`;
 
   /** Messages `from`..`to` (by `i`, both included) that memory may see, oldest first, at most `limit`. */
   memoryRange(from: number, to: number, limit: number): EndlessMessage[] {
