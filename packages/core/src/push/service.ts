@@ -370,7 +370,7 @@ export class PushService {
     try { devices = apnsDb.list(this.db); } catch { return []; }
     let badge = 0;
     try { badge = apns.badge?.() ?? 0; } catch { badge = 0; }
-    const payload = apnsPayload(note, badge);
+    // apns-device-v1: each device gets its own payload, which names it (`dispatch.device`).
     const collapseId = note.tag ? collapseIdOf(note.tag) : undefined;
     const one = async (d: apnsDb.ApnsDevice): Promise<{ deviceId: string; ok: boolean; reason?: string } | null> => {
       try {
@@ -379,6 +379,7 @@ export class PushService {
         let reason: string;
         let status = 0;
         try {
+          const payload = apnsPayload(note, badge, d.deviceId);
           const r = await apns.send(key, { token: d.token, environment: d.environment, payload, ...(collapseId ? { collapseId } : {}) });
           if (r.ok) { apnsDb.markSent(this.db, d.deviceId); return { deviceId: d.deviceId, ok: true }; }
           reason = r.reason; status = r.status;

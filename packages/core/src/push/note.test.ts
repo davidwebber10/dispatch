@@ -25,6 +25,16 @@ describe('apnsPayload', () => {
     expect(t.dispatch).toEqual({ kind: 'role', sessionId: 's1' });
   });
 
+  it('apns-device-v1: the payload names the device that receives it, and nothing else changes', () => {
+    const note = { kind: 'chat' as const, title: 'Chat', body: 'Hello', group: 'chat', i: 41 };
+    expect(JSON.parse(apnsPayload(note, 3, 'dev-a1')).dispatch).toEqual({ kind: 'chat', i: 41, device: 'dev-a1' });
+    expect(JSON.parse(apnsPayload(note, 3)).dispatch).toEqual({ kind: 'chat', i: 41 });
+    expect(JSON.parse(apnsPayload(note, 3, '')).dispatch).toEqual({ kind: 'chat', i: 41 });   // never an empty string
+    const p = apnsPayload({ kind: 'notify', title: 'T'.repeat(500), body: '"'.repeat(5000), group: 'thread:t1' }, 0, 'd'.repeat(64));
+    expect(Buffer.byteLength(p)).toBeLessThanOrEqual(4096);   // the 4096-byte rule holds with the device id in it
+    expect(JSON.parse(p).dispatch.device).toBe('d'.repeat(64));
+  });
+
   it('a body of 5,000 quote marks, control characters or emoji gives valid JSON of at most 4096 bytes', () => {
     for (const ch of ['"', '\u0001', '😀']) {
       const p = apnsPayload({ kind: 'notify', title: 'T'.repeat(500), body: ch.repeat(5000), group: 'thread:t1' }, 0);

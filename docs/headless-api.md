@@ -33,7 +33,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 
 ```json
 {"profile":"business","hosted":true,"osBaseUrl":"http://127.0.0.1:48812","ownerEmail":"person@example.com",
- "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","access-prove-v1","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
+ "capabilities":["base-path","os-tools-proxy","profile","headless-v1","idle-info","gate-v2","inbox-v1","live-tools-v1","subagents-v1","codex-signout-v1","host-identity-v1","apns-v1","notify-v1","chat-client-id","chat-after-page","access-prove-v1","apns-device-v1","turn-source-v1","company-claude-v1","privsep-v1","thread-keys-v1"]}
 ```
 
 | Capability | Meaning |
@@ -54,6 +54,7 @@ stub OS, a scripted `claude`). Ids, times and paths are from that run; long valu
 | `chat-client-id` | `POST /api/endless/send` takes `clientId`, and a second send with the same id inside 10 minutes starts no turn (section 14). |
 | `chat-after-page` | `GET /api/endless/messages` takes `after=<i>`: the rows after row i, oldest first, with `hasMoreAfter` (the newer page of a window that `around` opened). |
 | `access-prove-v1` | `POST /api/access/prove` (section 14): with no credential, the daemon proves that it knows a device's cookie, so a native app checks an address before it sends the cookie over plain http. |
+| `apns-device-v1` | Each APNs notification names the device that receives it: `dispatch.device` (section 14, "The APNs notification"). Not reported while the profile is `business`, as `apns-v1`. |
 | `company-claude-v1` | Reported only while no managed Claude Code file forces the person's own login (on a hosted box: while the platform grants a company Claude model and `subscriptions.claude` is `false`). A Claude Code thread may run on a company model the platform grants (`modelAccess` in the broker answer). `POST …/terminals` takes `config.modelSource` (`company` or `subscription`); a model that is not granted gets `403 {"error":"This model is not available to you."}`. `GET /api/chats` reports `modelSource`. The thread's Messages traffic goes through the daemon's loopback relay with its own key (`docs/hosted.md`, "Company models"). |
 | `privsep-v1` | Only when THIS START proved privilege separation (`docs/hosted-privilege-separation.md`): absent on a box that runs as one user. Require it for a business person. |
 | `turn-source-v1` | Only with `privsep-v1` (a fact of this start). Every call the box makes to the platform for a thread carries `x-dispatch-turn-source` (section 8, "Who started the turn"). |
@@ -737,7 +738,7 @@ read and replace the APNs key and report presence; a key (a thread's, Chat's, a 
 
 ```json
 {"aps":{"alert":{"title":"Chat","body":"The build passed. 3 tests…"},"sound":"default","thread-id":"chat","badge":2,"category":"CHAT_REPLY"},
- "dispatch":{"kind":"chat","i":812,"url":"/chat"}}
+ "dispatch":{"kind":"chat","i":812,"url":"/chat","device":"d-7f3a"}}
 ```
 
 - `kind`: `chat`, `notify`, `thread`, `inbox`, `account`, `plugin`, `share` or `role`. `category` is
@@ -747,6 +748,9 @@ read and replace the APNs key and report presence; a key (a thread's, Chat's, a 
 - `dispatch` holds only the fields that the kind has: `i` (the Chat row of a reply or a notice, when
   Chat logged one), `terminalId` and `sessionId` (a thread bell, a notice, a role message, a share
   request), `dropId` (an Inbox item), `url` (an app path).
+- `device` (capability `apns-device-v1`): the device id of the iPhone that receives it (the device of its
+  cookie, as in `GET /api/whoami`). The daemon makes one payload for each device. An app that is paired
+  with several daemons uses it to know which daemon sent the notification. It is an id, not a secret.
 - `badge`: the Inbox unread total at the time of the send.
 - Headers: `apns-push-type: alert`, `apns-topic: <bundleId>`, `apns-priority: 10`. A sender's tag (a
   usage warning, a plugin notification) is the `apns-collapse-id`; a tag over 64 bytes is sent as its

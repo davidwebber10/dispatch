@@ -255,7 +255,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
     await push.notifyThread({ terminalId: '', sessionId: 's1', title: 'Role disabled', body: 'b', kind: 'role' });
     const p = JSON.parse(apnsSent[0].payload);
     expect(p.aps['thread-id']).toBe('account');
-    expect(p.dispatch).toEqual({ kind: 'role', sessionId: 's1' });
+    expect(p.dispatch).toEqual({ kind: 'role', sessionId: 's1', device: 'a1' });
     expect(JSON.parse(webSent[0])).toEqual({ title: 'Role disabled', body: 'b', terminalId: '', sessionId: 's1' });
   });
 
@@ -343,7 +343,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
     const p = JSON.parse(apnsSent[0].payload);
     expect(p.aps.alert).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}` });
     expect(p.aps).toMatchObject({ 'thread-id': 'chat', category: 'CHAT_REPLY' });
-    expect(p.dispatch).toEqual({ kind: 'chat', i: 7, url: '/chat' });
+    expect(p.dispatch).toEqual({ kind: 'chat', i: 7, url: '/chat', device: 'a1' });
     expect(apnsSent[0].collapseId).toBeUndefined();
     expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, url: '/chat' });
   });
@@ -374,7 +374,7 @@ describe('PushService fan-out to Web Push and APNs', () => {
     await push.notifyChat({ stopped: false, error: 'boom', reply: null });
     const p = JSON.parse(apnsSent[0].payload);
     expect(p.aps.alert).toEqual({ title: 'Chat', body: 'Chat stopped with an error' });
-    expect(p.dispatch).toEqual({ kind: 'chat', url: '/chat' });
+    expect(p.dispatch).toEqual({ kind: 'chat', url: '/chat', device: 'a1' });
     expect(apnsSent[0].payload).not.toContain('boom');
     expect(webSent[0]).not.toContain('boom');
     // A failure after a reply still says the failure, with the row of the reply.
@@ -413,14 +413,14 @@ describe('PushService fan-out to Web Push and APNs', () => {
     const p = JSON.parse(apnsSent[0].payload);
     expect(p.aps).toMatchObject({ alert: { title: 'salsify · Fix login', body: 'Build is done' }, 'thread-id': 'thread:t1' });
     expect(p.aps.category).toBeUndefined();
-    expect(p.dispatch).toEqual({ kind: 'notify', i: 12, terminalId: 't1', sessionId: 's1' });
+    expect(p.dispatch).toEqual({ kind: 'notify', i: 12, terminalId: 't1', sessionId: 's1', device: 'a1' });
     expect(apnsSent[0].collapseId).toBeUndefined();
     expect(JSON.parse(webSent[0])).toEqual({ title: 'salsify · Fix login', body: 'Build is done', terminalId: 't1', sessionId: 's1' });
   });
 
   it('a notice with no Chat row has no i', async () => {
     await push.notifyNotice({ terminalId: 't1', sessionId: 's1', title: 'T', text: 'x' });
-    expect(JSON.parse(apnsSent[0].payload).dispatch).toEqual({ kind: 'notify', terminalId: 't1', sessionId: 's1' });
+    expect(JSON.parse(apnsSent[0].payload).dispatch).toEqual({ kind: 'notify', terminalId: 't1', sessionId: 's1', device: 'a1' });
   });
 
   // ── 4.22.0 plan, task 9: a new Inbox item ──
@@ -430,7 +430,9 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(apnsSent).toHaveLength(2); expect(JSON.parse(webSent[0])).toEqual({ title: 'Inbox', body: 'New item' });
     expect(JSON.parse(apnsSent[0].payload)).toEqual({
       aps: { alert: { title: 'Inbox', body: 'New item' }, sound: 'default', 'thread-id': 'inbox', badge: 2 },
-      dispatch: { kind: 'inbox', dropId: 'd1' } });
+      dispatch: { kind: 'inbox', dropId: 'd1', device: 'a1' } });
+    // apns-device-v1: each device's payload names that device.
+    expect(JSON.parse(apnsSent[1].payload).dispatch).toEqual({ kind: 'inbox', dropId: 'd1', device: 'a2' });
     expect(apnsSent[0].collapseId).toBeUndefined();
   });
 

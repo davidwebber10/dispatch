@@ -47,7 +47,11 @@ function clip(text: string, max: number): string {
   return cps.length <= max ? cps.join('') : cps.slice(0, max).join('');
 }
 
-export function apnsPayload(n: PushNote, badge: number): string {
+/**
+ * The APNs JSON for one device. `deviceId`: the device that receives it (apns-device-v1), written as
+ * `dispatch.device`, so an app paired with several daemons knows which one sent it. It is an id, not a secret.
+ */
+export function apnsPayload(n: PushNote, badge: number, deviceId?: string): string {
   const dispatch: Record<string, string | number> = { kind: n.kind };
   if (typeof n.i === 'number' && Number.isFinite(n.i)) dispatch.i = n.i;
   // `dispatch` never holds an empty string.
@@ -55,6 +59,7 @@ export function apnsPayload(n: PushNote, badge: number): string {
     const v = n[k];
     if (typeof v === 'string' && v !== '') dispatch[k] = v;
   }
+  if (typeof deviceId === 'string' && deviceId !== '') dispatch.device = deviceId;
   const title = clip(n.title, TITLE_MAX);
   let body = Array.from(clip(n.body, BODY_MAX));
   const make = () => JSON.stringify({
