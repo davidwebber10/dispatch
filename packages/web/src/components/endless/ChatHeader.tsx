@@ -88,7 +88,7 @@ export function ChatHeader({ threadsOpen, onThreads, onMemory, onProjects }: { t
           {!(busy && narrow) && <CaretDown size={10} weight="bold" aria-hidden style={{ flexShrink: 0 }} />}
         </span>
       </button>
-      <button type="button" aria-label="Search memory" title="Search memory" onClick={() => setSearching(true)} style={iconButton}><MagnifyingGlass size={20} /></button>
+      <button type="button" aria-label="Search chat" title="Search chat" onClick={() => setSearching(true)} style={iconButton}><MagnifyingGlass size={20} /></button>
       <button type="button" aria-label={threadsName} title={needs ? `${needs} need${needs === 1 ? 's' : ''} you` : 'Threads that Chat started'} aria-pressed={mobile ? undefined : threadsOpen} onClick={onThreads}
         style={{ ...iconButton, ...(!mobile && threadsOpen ? { background: 'var(--color-elevated)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' } : null) }}>
         {/* The app's one Threads icon, filled while its column is open, as the tab bar and the rail fill the active one. */}
