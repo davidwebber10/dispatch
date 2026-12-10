@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { createBoxGate } from '../auth/box-token.js';
 import { createAccessGate, type AccessGate, type GateDeps } from '../auth/access-gate.js';
 import { createTokenSource } from '../auth/access-token.js';
+import { pushFromTag } from '../push/note.js';
 import { KeyRegistry } from '../auth/principals.js';
 import { createKeyScope } from '../auth/key-scope.js';
 import { createPrincipalMiddleware, createLoginKeyCheck } from '../auth/request-principal.js';
@@ -58,6 +59,8 @@ export interface AuthServices {
   pairCodes?: PairCodes;
   /** Signed-in devices. Present only with the access gate. */
   devices?: DeviceStore;
+  /** apns-from-v1: the tag of a device's pairing in its APNs payloads (`push/note.ts`). */
+  pushFromTag?: (deviceId: string) => string | undefined;
   boxToken: string | undefined;
   /** Set with privilege separation: the owner credential counts only from a peer this accepts. */
   ownerPeerOk?: (remoteAddress: string | undefined) => boolean;
@@ -134,6 +137,10 @@ export function wireAuth(i: AuthInputs): AuthServices {
       });
   return {
     keys, noCredentialStats, accessGate, pairCodes, devices, boxToken, ownerPeerOk,
+    // apns-from-v1: the tag of a device's pairing in its APNs payloads (push/note.ts). No token: no tag.
+    pushFromTag: devices
+      ? (deviceId: string) => { const t = getAccessToken(); return t ? pushFromTag(t, deviceId) : undefined; }
+      : undefined,
     reachableAddresses: i.network
       ? async () => {
           const me = await tailscaleAccess.self().catch(() => null);

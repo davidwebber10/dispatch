@@ -52,7 +52,7 @@ describe('the Inbox sender', () => {
     expect(JSON.parse(apnsSent[0].payload)).toEqual({
       // A thread's item has the daemon's title of that thread (security review S3), never "Inbox".
       aps: { alert: { title: 'salsify \u00B7 One', body: 'Sales by region' }, sound: 'default', 'thread-id': 'inbox', badge: 1 },
-      dispatch: { kind: 'inbox', dropId: 'd1', device: 'a1' } });
+      dispatch: { kind: 'inbox', dropId: 'd1' } });
     expect(apnsSent[0].collapseId).toBeUndefined();
     expect((await put('preview:d1', item('d1', { seenAt: new Date().toISOString() }))).status).toBe(200);
     await new Promise((r) => setImmediate(r));

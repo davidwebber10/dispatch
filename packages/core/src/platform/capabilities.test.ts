@@ -10,7 +10,7 @@ import { TOOLS } from '../overseer/agency-mcp.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-device-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -130,18 +130,22 @@ describe('the advertised capabilities are true of this tree', () => {
     try {
       setProfileSource(() => 'business');
       expect(boxCapabilities()).not.toContain('apns-v1');
-      expect(boxCapabilities()).not.toContain('apns-device-v1');
+      expect(boxCapabilities()).not.toContain('apns-from-v1');
       expect(boxCapabilities()).toContain('notify-v1');
       setProfileSource(() => 'developer');
       expect(boxCapabilities()).toContain('apns-v1');
-      expect(boxCapabilities()).toContain('apns-device-v1');
+      expect(boxCapabilities()).toContain('apns-from-v1');
     } finally { setProfileSource(() => fallbackProfile(process.env)); }
   });
-  test('apns-device-v1: each APNs payload is made for its device and names it', async () => {
+  test('apns-from-v1: each APNs payload is made for its device and carries the tag of its pairing', async () => {
     const { apnsPayload } = await import('../push/note.js');
-    expect(JSON.parse(apnsPayload({ kind: 'inbox', title: 't', body: 'b', group: 'inbox' }, 0, 'dev-1')).dispatch.device).toBe('dev-1');
+    const tag = 'ffeeddccbbaa99887766554433221100';
+    expect(JSON.parse(apnsPayload({ kind: 'inbox', title: 't', body: 'b', group: 'inbox' }, 0, tag)).dispatch.from).toBe(tag);
     const fs = await import('node:fs');
-    expect(fs.readFileSync(new URL('../push/service.ts', import.meta.url), 'utf8')).toContain('apnsPayload(note, badge, d.deviceId)');
+    const service = fs.readFileSync(new URL('../push/service.ts', import.meta.url), 'utf8');
+    expect(service).toContain('apnsPayload(note, badge, from)');
+    expect(service).not.toContain('dispatch.device');
+    expect(fs.readFileSync(new URL('../daemon/build.ts', import.meta.url), 'utf8')).toContain('fromTag: auth.pushFromTag');
   });
   test('access-prove-v1: the route has a row in the business table that every caller may use, and the gate mounts it', async () => {
     expect(BUSINESS_ROUTES['POST /api/access/prove']?.business).toBe('allow');

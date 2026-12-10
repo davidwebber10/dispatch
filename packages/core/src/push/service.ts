@@ -6,7 +6,7 @@ import type Database from 'better-sqlite3';
 import * as pushDb from '../db/push.js';
 import * as apnsDb from '../db/apns-devices.js';
 import { APNS_HOSTS, collapseIdOf, type ApnsEnvironment, type ApnsKey, type ApnsSend } from './apns.js';
-import { apnsPayload, webPayload, type PushNote } from './note.js';
+import { apnsPayload, pushTagPrefix, webPayload, type PushNote } from './note.js';
 import { isAllowedPushEndpoint } from './endpoints.js';
 import { maxPushSubscriptions } from '../caps.js';
 import { createNoticeLimits, type NoticeLimits } from './notice-limits.js';
@@ -24,6 +24,8 @@ export interface ApnsDeps {
   deviceKnown?: (deviceId: string) => boolean;
   /** The app icon badge: the Inbox unread total at the time of the send. */
   badge?: () => number;
+  /** apns-from-v1: the tag of a device's pairing (`pushFromTag`), or undefined (no access token). */
+  fromTag?: (deviceId: string) => string | undefined;
 }
 const PRESENCE_TTL_MS = 90_000;
 /** A "Chat replied" body: the first 140 code points of the reply (design 6.2). */
@@ -370,8 +372,9 @@ export class PushService {
     try { devices = apnsDb.list(this.db); } catch { return []; }
     let badge = 0;
     try { badge = apns.badge?.() ?? 0; } catch { badge = 0; }
-    // apns-device-v1: each device gets its own payload, which names it (`dispatch.device`).
-    const collapseId = note.tag ? collapseIdOf(note.tag) : undefined;
+    // apns-from-v1: each device gets its own payload with the tag of its pairing (`dispatch.from`); its thread-id and
+    // its collapse id start with the tag's prefix, so one daemon never replaces or groups another daemon's notifications.
+    const tagOf = (deviceId: string): string | undefined => { try { return apns.fromTag?.(deviceId); } catch { return undefined; } };
     const one = async (d: apnsDb.ApnsDevice): Promise<{ deviceId: string; ok: boolean; reason?: string } | null> => {
       try {
         if (skip(d.deviceId)) return null;
@@ -379,7 +382,9 @@ export class PushService {
         let reason: string;
         let status = 0;
         try {
-          const payload = apnsPayload(note, badge, d.deviceId);
+          const from = tagOf(d.deviceId);
+          const payload = apnsPayload(note, badge, from);
+          const collapseId = note.tag ? collapseIdOf(from ? `${pushTagPrefix(from)}:${note.tag}` : note.tag) : undefined;
           const r = await apns.send(key, { token: d.token, environment: d.environment, payload, ...(collapseId ? { collapseId } : {}) });
           if (r.ok) { apnsDb.markSent(this.db, d.deviceId); return { deviceId: d.deviceId, ok: true }; }
           reason = r.reason; status = r.status;
