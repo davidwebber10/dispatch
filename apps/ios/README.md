@@ -255,7 +255,8 @@ pairing. The node starts only after a pairing.
 When the built-in route gives no answer two times in a row, the app uses the direct address, and
 tries the built-in route again after 30 s, 60 s, then each 120 s, and at each return to the
 foreground. **Sign out of Tailscale** in the Connection sheet signs the iPhone out of the tailnet.
-"Disconnect this iPhone", a revoke on the Mac, and **Pair again** sign it out too: the app logs the
+"Disconnect this iPhone", a revoke on the Mac, and **Pair again** sign it out too, when no other
+server of the app has a pairing: the app logs the
 node out at Tailscale's control server (5 s at most) and deletes the node's keys on the iPhone. If
 the control server did not answer, the pairing screen says "Remove dispatch-iphone in the Tailscale
 admin console." Then remove it there.
@@ -274,8 +275,9 @@ admin console." Then remove it there.
 - A daemon behind `DISPATCH_BASE_PATH` (an address with a path) is not supported. The pairing
   screen says "Use the address only, with no path."
 - iOS 26 or later, and an iPhone only (no iPad layout).
-- One Mac for each app. To use another Mac, **Settings › Disconnect this iPhone**, then pair with
-  the other Mac.
+- More than one server: tap the line at the top of Chat, then **Servers › Add a server**. Only the
+  server in use connects. A notification of a daemon older than `apns-from-v1` cannot name its
+  server: with two or more servers a tap of it opens the app only, and its Reply is not sent.
 - A reply in progress does not stream again after a reconnect in the middle of it. It shows when it
   ends.
 - Voice needs a voice key on the Mac (**Settings › Voice** in Dispatch on the Mac).

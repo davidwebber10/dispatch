@@ -135,6 +135,31 @@ If you lose the iPhone:
 conversation cache, the Outbox, the pictures and files of Chat, the Inbox files, and the keys of the
 built-in Tailscale node. A revoke takes effect the next time that the app reaches the Mac.
 
+### More than one server
+
+The app can be paired with more than one Dispatch server (each Mac or Linux box that runs the
+daemon). Tap the line at the top of Chat: the sheet starts with **Servers**.
+
+- Tap a server to use it. The app stops the old server's connection and shows the new server's
+  conversation from its cache at once, then connects.
+- **Add a server** opens the pairing screen. The server that you use now keeps running until the
+  new pairing succeeds. Then the app asks for a name ("Name this server"). Names are unique.
+- The **⋯** button of a row has **Rename** and **Disconnect**.
+- An address that is in the list already is refused before any sign-in.
+- Each server keeps its own sign-in, cache, Outbox, pictures and Inbox files. A Disconnect deletes
+  those of that server only. If the server does not answer, the app asks **Remove anyway** or
+  **Keep**: its notifications can continue until you remove the iPhone on that server.
+- The built-in Tailscale node and the notification registration stay while another server needs
+  them. Remove `dispatch-iphone` in the Tailscale admin console to end the node's access to a server
+  that you removed.
+- A notification names its server with a tag that only that pairing can make (capability
+  `apns-from-v1` of the daemon). A tap opens that server. A Reply goes to that server
+  only. With two servers and an older daemon, a tap opens the app and a Reply is not sent: the app
+  shows the text with **Send to** each server and **Discard**.
+- Limits: a new notification token reaches only the server in use until the next switch. To add a
+  server that is reachable only through the built-in Tailscale node, the Tailscale app must be on,
+  or the server must have an https address, for the pairing.
+
 ### Dictate a message
 
 The Chat composer has a microphone button ("Dictate") at the left of the right button. Tap it to
@@ -195,7 +220,8 @@ Turn it on after the first pairing (section 5). The node starts only after a pai
 
 To remove it: open <https://login.tailscale.com/admin/machines>, find `dispatch-iphone`, and select
 **Remove**. In the app, **Sign out of Tailscale** in the Connection sheet signs it out.
-"Disconnect this iPhone", **Pair again** and a revoke sign it out too. If Tailscale's control server
+"Disconnect this iPhone", **Pair again** and a revoke sign it out too, when no other server of the app
+needs it. If Tailscale's control server
 does not answer in 5 s, the pairing screen says "Remove dispatch-iphone in the Tailscale admin
 console."
 
