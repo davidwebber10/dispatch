@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import { BASE } from '../../lib/basePath';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { DevicesList } from './DevicesList';
-import { TailscaleAccessGroup } from './TailscaleAccessGroup';
+import { TailscaleAccessGroup, type AddressLookup } from './TailscaleAccessGroup';
+import type { TailscaleMode } from '../../api/client';
 import { SettingsPage, SettingsGroup, SettingsRow, SettingsDisclosure, fieldFor, codeChip } from './ui';
 import { useSubPage } from './subPageNav';
 import { Button } from '../ui';
@@ -88,11 +89,59 @@ export function pairLink(address: string, code: string): string {
   return `${address.trim().replace(/\/+$/, '')}/#code=${encodeURIComponent(code)}`;
 }
 
+/**
+ * The address field: one line of text that wraps, so a long https address is read in full before a code goes to it
+ * (review 2, design 2). It grows with its text, and Enter types no new line. The phone size keeps the 16 px text
+ * that stops iOS Safari from zooming on focus.
+ */
+function AddressField({ value, onChange, phone, pending }: { value: string; onChange: (v: string) => void; phone: boolean; pending: boolean }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const fit = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`; // + the 1 px borders (border-box)
+  }, []);
+  useLayoutEffect(fit, [value, phone, fit]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let width = el.clientWidth;
+    // A new width wraps the text again; a new height (set by fit) is ignored, so there is no loop.
+    const ro = new ResizeObserver(() => { if (el.clientWidth !== width) { width = el.clientWidth; fit(); } });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit]);
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      aria-label="Address the phone will use"
+      aria-busy={pending || undefined}
+      value={value}
+      onChange={(e) => onChange(e.target.value.replace(/[\r\n]+/g, ''))}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      placeholder={pending ? 'Finding an address…' : 'https://dispatch.example.com'}
+      style={{
+        ...fieldFor(phone), width: '100%', display: 'block', height: phone ? 36 : 30, minHeight: phone ? 36 : 30,
+        padding: phone ? '7px 9px' : '5px 9px', lineHeight: phone ? '20px' : '18px', fontFamily: 'var(--font-mono)',
+        resize: 'none', overflow: 'hidden', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
+      }}
+    />
+  );
+}
+
 export function AccessSection() {
-  const [address, setAddress] = useState(defaultAddress);
   // This page is open on localhost, which a phone cannot use. Ask the daemon for an address it can,
   // unless the user already chose one. 'auto' = filled in for them; 'none' = nothing found.
   const loopbackPage = useState(pageIsLoopback)[0];
+  // While that lookup runs, the field shows nothing (not the page's own localhost address): review 2, design 3.
+  const [address, setAddress] = useState(() => (loopbackPage && !hasChosenAddress() ? '' : defaultAddress()));
+  const [lookup, setLookup] = useState<AddressLookup>('pending');
+  const [tsMode, setTsMode] = useState<TailscaleMode>('off');
   const [auto, setAuto] = useState<null | 'tailscale-https' | 'tailscale' | 'lan' | 'none'>(null);
   const typed = useRef(hasChosenAddress());
   // A `tailscale serve` https address of this computer (with the base path), offered when the field holds plain http.
@@ -131,10 +180,12 @@ export function AccessSection() {
     const suggest = !fill && isPlainHttpAddress(address);
     let on = true;
     // One lookup at open, in every case: the Tailscale group below needs the serve origins too.
+    let failed = false;
     api.getAccessAddresses()
-      .catch(() => ({ tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[], tailscaleTcpForward: [] as number[] }))
+      .catch(() => { failed = true; return { tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[], tailscaleTcpForward: [] as number[] }; })
       .then((r) => {
         if (!on) return;
+        setLookup(failed ? 'failed' : 'ok');
         // An https origin has no daemon port of its own: `tailscale serve` ends TLS on 443 or the port it names.
         const https = r.tailscaleHttps?.[0];
         setServeOrigin(https ?? null);
@@ -145,7 +196,8 @@ export function AccessSection() {
         const ts = r.tailscale[0];
         const lan = r.lan[0];
         const host = ts ?? lan;
-        if (!host) { setAuto('none'); return; }
+        // Nothing found: the page's own address again, and the note asks for one.
+        if (!host) { setAddress(defaultAddress()); setAuto('none'); return; }
         setAddress(phoneAddress(location, host, BASE));
         setAuto(ts ? 'tailscale' : 'lan');
       });
@@ -182,6 +234,8 @@ export function AccessSection() {
   const page = useSubPage('devices');
   const subPage = page.openId !== null;
   const note: React.CSSProperties = { fontSize: fontVar(12), lineHeight: 1.5, color: 'var(--color-text-tertiary)' };
+  // The field waits for the lookup to fill it (a localhost page, nothing chosen, nothing typed yet).
+  const filling = lookup === 'pending' && loopbackPage && !typed.current;
 
   const tokenDisclosure = (
     <SettingsDisclosure label="Access token" hint="The key behind every sign-in. It is never shown here.">
@@ -196,15 +250,7 @@ export function AccessSection() {
       {!subPage && (
         <SettingsGroup title="Sign in a phone">
           <SettingsRow label="Address the phone will use" hint="It goes into the QR code. Use one the phone can reach.">
-            <input
-              aria-label="Address the phone will use"
-              value={address}
-              onChange={(e) => saveAddress(e.target.value)}
-              spellCheck={false}
-              autoCapitalize="off"
-              placeholder="https://dispatch.example.com"
-              style={{ ...fieldFor(isMobile), width: '100%', fontFamily: 'var(--font-mono)' }}
-            />
+            <AddressField value={address} onChange={saveAddress} phone={isMobile} pending={filling} />
             {loopbackPage && auto && (
               <div data-testid="loopback-note" style={{ ...note, marginTop: -2 }}>
                 {auto === 'none'
@@ -221,7 +267,7 @@ export function AccessSection() {
           </SettingsRow>
           <SettingsRow label="Sign-in code" hint="Works once, for 5 minutes."
             control={(
-              <Button variant="primary" size="sm" disabled={busy} onClick={() => void makeCode()}>
+              <Button variant="primary" size="sm" disabled={busy || (filling && !address.trim())} onClick={() => void makeCode()}>
                 {live ? 'New code' : 'Make a code'}
               </Button>
             )}>
@@ -248,8 +294,8 @@ export function AccessSection() {
           </SettingsRow>
         </SettingsGroup>
       )}
-      {!subPage && <TailscaleAccessGroup httpsOrigin={serveOrigin} tcpForward={tcpForward} />}
-      <DevicesList openId={page.openId} onOpen={page.open} onClose={page.close} onRenamed={page.retitle} backLink={page.backLink} extra={tokenDisclosure} />
+      {!subPage && <TailscaleAccessGroup httpsOrigin={serveOrigin} tcpForward={tcpForward} lookup={lookup} onModeChange={setTsMode} />}
+      <DevicesList tailscaleOn={tsMode !== 'off'} openId={page.openId} onOpen={page.open} onClose={page.close} onRenamed={page.retitle} backLink={page.backLink} extra={tokenDisclosure} />
     </SettingsPage>
     </div>
   );

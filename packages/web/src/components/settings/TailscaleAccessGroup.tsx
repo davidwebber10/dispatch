@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Warning } from '@phosphor-icons/react';
-import { api, ApiError, type TailscaleMode } from '../../api/client';
+import { api, ApiError, type TailscaleAccessState, type TailscaleMode } from '../../api/client';
 import { Segmented } from '../common/Segmented';
 import { SettingsGroup, SettingsRow, Toggle, noteText } from './ui';
 
@@ -10,23 +10,45 @@ import { SettingsGroup, SettingsRow, Toggle, noteText } from './ui';
  * device of the owner's Tailscale account in with no sign-in: through `tailscale serve` https only (`serve`), or on
  * every tailnet address (`direct`, plain http too).
  *
- * Only a real credential or this computer may widen it (the daemon checks; `mayWiden` says so). A device that got
- * in by the path itself may turn it off or narrow it.
+ * The page offers a wider value only to a caller with a credential or to this computer (`mayWiden`, the daemon
+ * checks). That is a rule of the page, not a security boundary: a caller that the path lets in has owner power.
+ * Turning it off, or a narrower value, is always offered, also while Tailscale does not run (review 2, finding 2).
  */
 export const TS_LABEL = 'Let my Tailscale devices in without sign-in';
 export const TS_HINT_OFF = 'Each device signs in one time with a code, and you can revoke it.';
 export const TS_HINT_ON = 'Each device of your Tailscale account with no tag gets full access. It is not in the list, and a revoke does not stop it. Remove a device from your tailnet to stop it.';
 export const TS_NO_WIDEN = 'Change this on the Mac, or on a device that signed in with a code.';
+export const TS_NOT_RUNNING = 'Tailscale is not running on this computer.';
+export const TS_NOT_RUNNING_ON = 'Tailscale is not running on this computer. Turn this off to keep it closed when Tailscale starts again.';
+export const TS_SAVE_FAILED = 'Could not change this. Try again.';
 
 const RANK: Record<TailscaleMode, number> = { off: 0, serve: 1, direct: 2 };
 
-export function TailscaleAccessGroup({ httpsOrigin, tcpForward }: {
+/** The address lookup of the page (`/api/access/addresses`): still running, answered, or failed. */
+export type AddressLookup = 'pending' | 'ok' | 'failed';
+
+const mono: React.CSSProperties = { display: 'block', marginTop: 2, fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere', color: 'var(--color-text-secondary)' };
+
+function WarningLine({ testId, children }: { testId: string; children: React.ReactNode }) {
+  return (
+    <span data-testid={testId} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+      <Warning size={14} weight="bold" aria-hidden style={{ color: 'var(--color-status-yellow)', flexShrink: 0, marginTop: 2 }} />
+      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{children}</span>
+    </span>
+  );
+}
+
+export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', onModeChange }: {
   /** The first `tailscale serve` https origin that leads to this daemon, or null. */
   httpsOrigin: string | null;
   /** Tailnet ports that `tailscale serve --tcp` forwards raw to the daemon. */
   tcpForward: number[];
+  /** Until the lookup answers, the switch stays off-limits: it must not pick the wide value by timing (finding 6). */
+  lookup?: AddressLookup;
+  /** The saved value, for other parts of the page (the device list's note). */
+  onModeChange?: (mode: TailscaleMode) => void;
 }) {
-  const [state, setState] = useState<{ mode: TailscaleMode; mayWiden: boolean; running: boolean } | null>(null);
+  const [state, setState] = useState<TailscaleAccessState | null>(null);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,10 +61,15 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward }: {
     return () => { on = false; };
   }, []);
 
+  const mode = state?.mode;
+  useEffect(() => { if (mode) onModeChange?.(mode); }, [mode, onModeChange]);
+
   if (missing || !state) return null;
-  const { mode, mayWiden, running } = state;
-  const isOn = mode !== 'off';
-  const mayPick = (m: TailscaleMode) => mayWiden || RANK[m] <= RANK[mode];
+  const { mayWiden, running } = state;
+  const isOn = state.mode !== 'off';
+  const mayPick = (m: TailscaleMode) => mayWiden || RANK[m] <= RANK[state.mode];
+  // On: https only, unless the lookup answered and found no https address. A failed lookup picks the narrow value.
+  const onValue: TailscaleMode = lookup === 'ok' && !httpsOrigin ? 'direct' : 'serve';
 
   async function change(next: TailscaleMode) {
     if (!state || next === state.mode || busy) return;
@@ -54,42 +81,55 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward }: {
       const r = await api.setTailscaleAccess(next);
       setState((s) => (s ? { ...s, mode: r.mode, mayWiden: r.mayWiden } : s));
     } catch (e) {
-      setState(before);
-      setError(e instanceof ApiError && e.status === 403 ? TS_NO_WIDEN : 'Could not change this. Try again.');
+      setError(e instanceof ApiError && e.status === 403 ? TS_NO_WIDEN : TS_SAVE_FAILED);
+      // The daemon may have saved it and only the answer was lost (finding 7): show what the daemon says.
+      try { setState(await api.getTailscaleAccess()); } catch { setState(before); }
     } finally { setBusy(false); }
   }
 
-  const toggleBlocked = !running || busy || (!isOn && !mayPick(httpsOrigin ? 'serve' : 'direct'));
+  // Off is always offered. On needs Tailscale, the answer of the lookup, and a caller that may widen.
+  const toggleBlocked = busy || (!isOn && (!running || lookup === 'pending' || !mayPick(onValue)));
   const reason = running && !isOn && !mayWiden ? TS_NO_WIDEN : null;
+  const hint = !running && !isOn ? TS_NOT_RUNNING : isOn ? TS_HINT_ON : TS_HINT_OFF;
+
+  const warnings: React.ReactNode[] = [];
+  if (running && tcpForward.length > 0) {
+    warnings.push(<WarningLine key="tcp" testId="tailscale-tcp-warning">{`tailscale serve --tcp sends port ${tcpForward.join(', ')} straight to Dispatch. A device there counts as this computer, whatever this switch says. Remove that forward, or use https.`}</WarningLine>);
+  }
+  for (const h of state.allowedTailnetHosts ?? []) {
+    warnings.push(<WarningLine key={`host-${h}`} testId="tailscale-host-warning">{`${h} is in your allowed hosts. Requests to it get in without sign-in in every position of this switch. Remove it with dispatch access remove-host ${h}.`}</WarningLine>);
+  }
+  if (running && state.userspace) {
+    warnings.push(<WarningLine key="userspace" testId="tailscale-userspace-warning">Tailscale uses userspace networking on this computer. A Tailscale device then reaches Dispatch from this computer's own address and can count as this computer, whatever this switch says.</WarningLine>);
+  }
+
+  const serveHint = httpsOrigin
+    ? <>Recommended. Devices come in at<span data-testid="tailscale-https-origin" style={mono}>{httpsOrigin}</span></>
+    : lookup === 'failed' ? 'Recommended. Through tailscale serve, over https.' : 'No https address. Run tailscale serve for this port.';
 
   return (
-    <SettingsGroup title="Tailscale" footer={running && tcpForward.length > 0 ? (
-      <span data-testid="tailscale-tcp-warning" style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
-        <Warning size={14} weight="bold" aria-hidden style={{ color: 'var(--color-status-yellow)', flexShrink: 0, marginTop: 2 }} />
-        <span>{`tailscale serve --tcp sends port ${tcpForward.join(', ')} straight to Dispatch. A device there counts as this computer, whatever this switch says. Remove that forward, or use https.`}</span>
-      </span>
-    ) : undefined}>
+    <SettingsGroup title="Tailscale" footer={warnings.length ? <span style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{warnings}</span> : undefined}>
       <SettingsRow
         label={TS_LABEL}
-        hint={!running ? 'Tailscale is not running on this computer.' : isOn ? TS_HINT_ON : TS_HINT_OFF}
+        hint={hint}
         control={<Toggle on={isOn} label={TS_LABEL} disabled={toggleBlocked}
-          onClick={() => void change(isOn ? 'off' : (httpsOrigin ? 'serve' : 'direct'))} />}
+          onClick={() => void change(isOn ? 'off' : onValue)} />}
       >
-        {(reason || error) && (
+        {(reason || error || (!running && isOn)) && (
           <div role={error ? 'alert' : undefined} data-testid="tailscale-reason"
             style={{ ...noteText, color: error ? 'var(--color-status-red)' : 'var(--color-text-tertiary)' }}>
-            {error ?? reason}
+            {error ?? reason ?? TS_NOT_RUNNING_ON}
           </div>
         )}
       </SettingsRow>
-      {running && isOn && (
+      {isOn && (
         <SettingsRow label="Addresses" hint="Which addresses let a device in without sign-in.">
           <Segmented
             ariaLabel="Addresses"
-            value={mode}
+            value={state.mode}
             onChange={(v) => void change(v as TailscaleMode)}
             options={[
-              { value: 'serve', label: 'https only', hint: httpsOrigin ? `Recommended. ${httpsOrigin}` : 'No https address. Run tailscale serve for this port.', disabled: busy || !mayPick('serve') },
+              { value: 'serve', label: 'https only', hint: serveHint, disabled: busy || !mayPick('serve') },
               { value: 'direct', label: 'All Tailscale addresses', hint: 'Also plain http. On a network that you do not trust, a page can act as you.', disabled: busy || !mayPick('direct') },
             ]}
           />

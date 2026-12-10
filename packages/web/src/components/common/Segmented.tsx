@@ -4,8 +4,8 @@ import { fontVar } from '../../lib/fontSize';
 export interface SegmentedOption {
   value: string;
   label: string;
-  /** One short line that shows under the control while this option is picked. */
-  hint?: string;
+  /** One short line that shows under the control while this option is picked (text, or text with a mono value). */
+  hint?: React.ReactNode;
   /** Shown, but not pickable (dimmed). Say why in the caller's own text. */
   disabled?: boolean;
 }

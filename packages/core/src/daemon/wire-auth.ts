@@ -151,7 +151,8 @@ export function wireAuth(i: AuthInputs): AuthServices {
       return {
         running: me !== null,
         userspace: me?.userspace === true,
-        allowedTailnetHosts: me ? accessConfig.allowedHosts().filter((h) => names.has(h.toLowerCase())) : [],
+        // With the Cloudflare Access check on, an allowed host needs Cloudflare's signed assertion, which serve never sends.
+        allowedTailnetHosts: me && !accessConfig.cloudflareAccess() ? accessConfig.allowedHosts().filter((h) => names.has(h.toLowerCase())) : [],
       };
     },
   };

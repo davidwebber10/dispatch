@@ -58,7 +58,13 @@ export interface PushSubscriptionInfo {
 
 /** Settings > Devices & access > Tailscale: off, https through `tailscale serve` only, or every tailnet address. */
 export type TailscaleMode = 'off' | 'serve' | 'direct';
-export interface TailscaleAccessState { mode: TailscaleMode; mayWiden: boolean; running: boolean }
+export interface TailscaleAccessState {
+  mode: TailscaleMode; mayWiden: boolean; running: boolean;
+  /** tailscaled uses userspace networking: a tailnet peer reaches Dispatch over loopback. Absent on an older daemon. */
+  userspace?: boolean;
+  /** Allowed hosts that are this computer's tailnet names: they let in every switch position. */
+  allowedTailnetHosts?: string[];
+}
 
 export class ApiError extends Error {
   /**

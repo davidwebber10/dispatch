@@ -15,6 +15,13 @@ beforeEach(async () => {
 });
 afterEach(() => { (api.makePairCode as any).mockReset(); vi.useRealTimers(); });
 
+/** "Make a code" waits for the address lookup on a localhost page (review 2, design 3). */
+async function readyMakeCode() {
+  const b = screen.getByRole('button', { name: 'Make a code' });
+  await waitFor(() => expect(b).not.toBeDisabled());
+  return b;
+}
+
 describe('pairLink', () => {
   it('puts the code in the fragment and trims a trailing slash', () => {
     expect(pairLink('https://d.example.com/', 'ABCD-EFGH')).toBe('https://d.example.com/#code=ABCD-EFGH');
@@ -26,7 +33,7 @@ describe('<AccessSection>', () => {
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
     render(<AccessSection />);
     fireEvent.change(screen.getByLabelText('Address the phone will use'), { target: { value: 'https://d.example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByTestId('pair-code')).toHaveTextContent('ABCD-EFGH');
     expect(screen.getByText(/Expires in [45]:\d\d\. One use\./)).toBeInTheDocument();
     const QRCode = (await import('qrcode')).default;
@@ -42,7 +49,7 @@ describe('<AccessSection>', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 1500 });
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByTestId('pair-code')).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(screen.queryByTestId('pair-code')).not.toBeInTheDocument();
@@ -51,7 +58,7 @@ describe('<AccessSection>', () => {
   it('says so when codes are not available (hosted box: 404)', async () => {
     (api.makePairCode as any).mockRejectedValue(new ApiError('POST /api/access/pair-code failed: 404', 404));
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     expect(await screen.findByRole('alert')).toHaveTextContent(/not available/);
   });
 
@@ -82,7 +89,7 @@ describe('<AccessSection>', () => {
   it('clears a live code from the screen', async () => {
     (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
     render(<AccessSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'Make a code' }));
+    fireEvent.click(await readyMakeCode());
     await screen.findByTestId('pair-code');
     fireEvent.click(screen.getByRole('button', { name: 'Clear code' }));
     expect(screen.queryByTestId('pair-code')).toBeNull();
@@ -256,5 +263,36 @@ describe('<AccessSection> address for the phone', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(box().value).toBe('https://mini.tail1a2b.ts.net');
     expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+  });
+});
+
+describe('<AccessSection> review 2 design', () => {
+  it('design 3: on localhost with nothing chosen, the field is empty and Make a code waits until the address is in', async () => {
+    let answer!: (v: unknown) => void;
+    (api.getAccessAddresses as any).mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' }) as HTMLTextAreaElement;
+    expect(field.value).toBe('');
+    expect(field.placeholder).toBe('Finding an address…');
+    expect(screen.getByRole('button', { name: 'Make a code' })).toBeDisabled();
+    await act(async () => { answer({ tailscale: [], lan: [], tailscaleHttps: ['https://a-very-long-machine-name-here.tail1a2b3c4d.ts.net'] }); });
+    await waitFor(() => expect(field.value).toBe('https://a-very-long-machine-name-here.tail1a2b3c4d.ts.net'));
+    expect(screen.getByRole('button', { name: 'Make a code' })).not.toBeDisabled();
+  });
+
+  it('design 2: the field wraps a long address and types no new line', async () => {
+    render(<AccessSection />);
+    const field = screen.getByRole('textbox', { name: 'Address the phone will use' }) as HTMLTextAreaElement;
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(field.style.overflowWrap).toBe('anywhere');
+    expect(field.style.resize).toBe('none');
+    fireEvent.change(field, { target: { value: 'https://a.example\n.com' } });
+    expect(field.value).toBe('https://a.example.com');
+  });
+
+  it('design 1: the devices note follows the Tailscale switch', async () => {
+    (api.getTailscaleAccess as any).mockResolvedValueOnce({ mode: 'serve', mayWiden: true, running: true });
+    render(<AccessSection />);
+    expect(await screen.findByText(/Tailscale devices that the switch lets in are not listed/)).toBeInTheDocument();
   });
 });

@@ -252,3 +252,8 @@ code.hljs { padding: 3px 5px; }
   color: transparent;
   animation: chat-shimmer 2s linear infinite;
 }
+
+/* The settings switch slides its knob in .15s; under reduced motion it changes at once. */
+@media (prefers-reduced-motion: reduce) {
+  [role="switch"], [role="switch"] > span { transition: none !important; }
+}

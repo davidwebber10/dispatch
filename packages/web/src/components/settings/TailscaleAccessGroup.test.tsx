@@ -35,7 +35,7 @@ describe('<TailscaleAccessGroup>', () => {
     expect(screen.getByText(TS_HINT_ON)).toBeInTheDocument();
     const group = screen.getByRole('radiogroup', { name: 'Addresses' });
     expect(within(group).getByRole('radio', { name: 'https only' })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText(`Recommended. ${ORIGIN}`)).toBeInTheDocument();
+    expect(screen.getByTestId('tailscale-https-origin')).toHaveTextContent(ORIGIN);
     resolve({ mode: 'serve', mayWiden: true });
     await waitFor(() => expect(within(group).getByRole('radio', { name: 'https only' })).not.toBeDisabled());
   });
@@ -105,5 +105,62 @@ describe('<TailscaleAccessGroup>', () => {
     const { container } = render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
     await new Promise((r) => setTimeout(r, 20));
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('<TailscaleAccessGroup> review 2', () => {
+  it('finding 2: with Tailscale not running, the owner can still turn it off and narrow it', async () => {
+    get.mockResolvedValue({ mode: 'direct', mayWiden: true, running: false });
+    set.mockResolvedValue({ mode: 'serve', mayWiden: true });
+    render(<TailscaleAccessGroup httpsOrigin={null} tcpForward={[]} />);
+    expect(await sw()).not.toBeDisabled();
+    expect(screen.getByTestId('tailscale-reason')).toHaveTextContent('Tailscale is not running on this computer. Turn this off to keep it closed when Tailscale starts again.');
+    fireEvent.click(screen.getByRole('radio', { name: 'https only' }));
+    expect(set).toHaveBeenCalledWith('serve');
+  });
+
+  it('finding 6: while the address lookup runs, the switch cannot be turned on; a failed lookup picks https only', async () => {
+    get.mockResolvedValue({ mode: 'off', mayWiden: true, running: true });
+    set.mockResolvedValue({ mode: 'serve', mayWiden: true });
+    const { rerender } = render(<TailscaleAccessGroup httpsOrigin={null} tcpForward={[]} lookup="pending" />);
+    expect(await sw()).toBeDisabled();
+    rerender(<TailscaleAccessGroup httpsOrigin={null} tcpForward={[]} lookup="failed" />);
+    fireEvent.click(await sw());
+    expect(set).toHaveBeenCalledWith('serve');
+  });
+
+  it('finding 7: after a failed change, the group shows what the daemon says', async () => {
+    get.mockResolvedValueOnce({ mode: 'off', mayWiden: true, running: true })
+      .mockResolvedValueOnce({ mode: 'serve', mayWiden: true, running: true }); // saved; only the answer was lost
+    set.mockRejectedValue(new ApiError('x', 502));
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
+    fireEvent.click(await sw());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not change this. Try again.');
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(await sw()).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('note: an allowed host that is a tailnet name, and userspace networking, each show one warning line', async () => {
+    get.mockResolvedValue({ mode: 'off', mayWiden: true, running: true, userspace: true, allowedTailnetHosts: ['mini.tail1a2b.ts.net'] });
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
+    expect(await screen.findByTestId('tailscale-host-warning')).toHaveTextContent('mini.tail1a2b.ts.net is in your allowed hosts. Requests to it get in without sign-in in every position of this switch.');
+    expect(screen.getByTestId('tailscale-userspace-warning')).toHaveTextContent('Tailscale uses userspace networking on this computer.');
+  });
+
+  it('design 4: the https origin has its own mono line that can wrap anywhere', async () => {
+    get.mockResolvedValue({ mode: 'serve', mayWiden: true, running: true });
+    const long = 'https://a-very-long-machine-name-here.tail1a2b3c4d.ts.net';
+    render(<TailscaleAccessGroup httpsOrigin={long} tcpForward={[]} />);
+    const line = await screen.findByTestId('tailscale-https-origin');
+    expect(line).toHaveTextContent(long);
+    expect(line.style.overflowWrap).toBe('anywhere');
+    expect(line.style.display).toBe('block');
+  });
+
+  it('reports the saved value to the page', async () => {
+    get.mockResolvedValue({ mode: 'direct', mayWiden: true, running: true });
+    const seen: string[] = [];
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} onModeChange={(m) => seen.push(m)} />);
+    await waitFor(() => expect(seen).toEqual(['direct']));
   });
 });
