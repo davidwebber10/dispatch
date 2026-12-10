@@ -9,7 +9,14 @@ import { TAILSCALE_MAC_APP_BIN, TAILSCALE_STATUS_MAX_BUFFER, tailscaleCliEnv } f
  * tailnet have a different owner, so they do not count (decision NE-3, option A).
  */
 
-export interface TsSelf { userId: number; login: string | null; names: string[]; ips: string[] }
+export interface TsSelf {
+  userId: number; login: string | null; names: string[]; ips: string[];
+  /**
+   * `TUN: false` in `tailscale status --json`: tailscaled runs with userspace networking (no kernel interface). Then
+   * it hands each inbound tailnet connection to this machine over loopback, so a tailnet peer can look local.
+   */
+  userspace?: boolean;
+}
 
 export interface TailscaleAccess {
   self(): Promise<TsSelf | null>;
@@ -93,7 +100,7 @@ export function createTailscaleAccess(opts: { exec?: TsExec; now?: () => number 
           if (typeof s.HostName === 'string' && s.HostName) names.push(s.HostName.toLowerCase());
           const ips = Array.isArray(s.TailscaleIPs) ? s.TailscaleIPs.filter((i: unknown): i is string => typeof i === 'string') : [];
           const login = status?.User?.[String(s.UserID)]?.LoginName;
-          value = { userId: s.UserID, login: typeof login === 'string' ? login.toLowerCase() : null, names: [...new Set(names)], ips };
+          value = { userId: s.UserID, login: typeof login === 'string' ? login.toLowerCase() : null, names: [...new Set(names)], ips, ...(status?.TUN === false ? { userspace: true } : {}) };
         }
       } catch { /* leave null */ }
     }

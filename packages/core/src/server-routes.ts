@@ -27,7 +27,8 @@ import type { DeviceStore } from './auth/devices.js';
 import type { Reachable } from './auth/reachable-addresses.js';
 import { COOKIE_NAME } from './auth/access-token.js';
 import { principalOf } from './auth/request-principal.js';
-import { parseTailscaleMode, WidenRefused, type TailscaleModeService } from './auth/tailscale-mode.js';
+import { parseTailscaleMode, WidenRefused, type TailscaleModeService, type TailscaleModeCaller } from './auth/tailscale-mode.js';
+import { GATE_TAILSCALE_PATH } from './auth/access-gate.js';
 import { directLoopback } from './routes/integrations.js';
 import { platform } from './platform/index.js';
 import { noCredentialStatsHandler, whoamiHandler } from './auth/request-principal.js';
@@ -375,7 +376,8 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
  * Settings > Devices & access > Tailscale: the owner's switch for the credential-free Tailscale path
  * (auth/tailscale-mode.ts). GET: owner only, so a device that got in by the path can see it. PUT: owner only and
  * strict; widening it needs a real credential (a paired device, the token) or a true local caller. A caller that
- * got in only by a Tailscale rule may narrow it (security review 1, the owner's decision).
+ * got in only by a Tailscale rule may narrow it. This is a rule of the page, NOT a security boundary (security
+ * review 2, finding 3): such a caller has owner power, so it can make a sign-in code, sign in with it, and widen.
  */
 /** Relay headers that a proxy on this machine adds: with any of them the caller is not this machine itself. */
 const RELAY_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'via', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'];
@@ -395,13 +397,24 @@ export function mayWidenTailscale(req: Request): boolean {
   return platform.isLocalClient({ remoteAddress: req.socket?.remoteAddress, host: req.headers.host, proxied: false });
 }
 
+/** The kind of caller for the switch's log line. No address, no secret. */
+export function tailscaleModeCaller(req: Request): TailscaleModeCaller {
+  let p: ReturnType<typeof principalOf> | null = null;
+  try { p = principalOf(req); } catch { return 'allowed host'; }
+  if (p.kind === 'owner') return 'credential';
+  const path = (req as unknown as Record<symbol, unknown>)[GATE_TAILSCALE_PATH];
+  if (path === 'serve') return 'tailscale serve path';
+  if (path === 'direct') return 'tailscale direct path';
+  return mayWidenTailscale(req) ? 'local' : 'allowed host';
+}
+
 export function mountTailscaleModeRoutes(app: Router, d: Pick<ApiRouteDeps, 'tailscaleMode'>): void {
   app.get('/api/access/tailscale', ownerOnly, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const svc = d.tailscaleMode;
     if (!svc) return void res.status(404).json({ error: 'not_available' });
-    void svc.running().then((running) => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running }))
-      .catch(() => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running: false }));
+    void svc.facts().then((f) => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), ...f }))
+      .catch(() => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running: false, userspace: false, allowedTailnetHosts: [] }));
   });
   app.put('/api/access/tailscale', ownerOnlyStrict, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -410,7 +423,7 @@ export function mountTailscaleModeRoutes(app: Router, d: Pick<ApiRouteDeps, 'tai
     const mode = parseTailscaleMode((req.body as { mode?: unknown } | undefined)?.mode);
     if (!mode) return void res.status(400).json({ error: 'bad_request', message: 'mode is off, serve or direct' });
     try {
-      res.json({ mode: svc.set(mode, { mayWiden: mayWidenTailscale(req) }), mayWiden: mayWidenTailscale(req) });
+      res.json({ mode: svc.set(mode, { mayWiden: mayWidenTailscale(req), by: tailscaleModeCaller(req) }), mayWiden: mayWidenTailscale(req) });
     } catch (e) {
       if (e instanceof WidenRefused) {
         return void res.status(403).json({ error: 'widen_refused', message: 'Change this on the Mac, or on a device that signed in with a code.' });

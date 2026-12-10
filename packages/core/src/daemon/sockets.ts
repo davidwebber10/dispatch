@@ -103,9 +103,10 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
   // Sockets that a Tailscale rule let in with no credential. The HTTP side asks the switch at each request; an open
   // socket asks nothing more, so a narrower switch closes the ones it no longer admits.
   const tailscaleSockets = new Map<Duplex, TailscalePath>();
+  const admits = (mode: string, path: TailscalePath) => !(mode === 'off' || (mode === 'serve' && path === 'direct'));
   i.tailscaleMode?.onChange((mode) => {
     for (const [s, path] of tailscaleSockets) {
-      if (mode === 'off' || (mode === 'serve' && path === 'direct')) { tailscaleSockets.delete(s); s.destroy(); }
+      if (!admits(mode, path)) { tailscaleSockets.delete(s); s.destroy(); }
     }
   });
 
@@ -164,6 +165,12 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
       }
       if (deviceId) trackDeviceSocket(deviceId, socket);
       if (d.via !== 'credential' && d.tailscalePath) {
+        // The switch can change while the decision waits for the Tailscale CLI; its onChange then ran before this
+        // socket was in the map (security review 2, finding 4). Ask the value again now.
+        if (i.tailscaleMode && !admits(i.tailscaleMode.get(), d.tailscalePath)) {
+          socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+          return;
+        }
         tailscaleSockets.set(socket, d.tailscalePath);
         socket.once('close', () => tailscaleSockets.delete(socket));
       }

@@ -138,12 +138,22 @@ export function wireAuth(i: AuthInputs): AuthServices {
       if (!opts.mayWiden && TAILSCALE_MODE_RANK[mode] > TAILSCALE_MODE_RANK[cur]) throw new WidenRefused('widen_refused');
       if (mode !== cur) {
         accessConfig.setTailscaleMode(mode);
-        for (const cb of modeListeners) { try { cb(mode); } catch { /* a listener never stops the change */ } }
+        // One line per change (security review 2, finding 8): the values and the kind of caller, nothing else.
+        console.log(`[access] Tailscale switch: ${cur} -> ${mode} (by ${opts.by ?? 'unknown'})`);
       }
+      for (const cb of modeListeners) { try { cb(mode); } catch { /* a listener never stops the change */ } }
       return mode;
     },
     onChange(cb) { modeListeners.add(cb); return () => { modeListeners.delete(cb); }; },
-    running: async () => (await tailscaleAccess.self().catch(() => null)) !== null,
+    facts: async () => {
+      const me = await tailscaleAccess.self().catch(() => null);
+      const names = new Set(me?.names ?? []);
+      return {
+        running: me !== null,
+        userspace: me?.userspace === true,
+        allowedTailnetHosts: me ? accessConfig.allowedHosts().filter((h) => names.has(h.toLowerCase())) : [],
+      };
+    },
   };
   const accessGate = boxToken
     ? undefined

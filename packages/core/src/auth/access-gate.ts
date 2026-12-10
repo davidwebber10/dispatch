@@ -228,12 +228,15 @@ export async function decide(req: GateRequest, deps: GateDeps): Promise<Decision
   } else if (local) {
     via = 'local';
     if (local === 'serve') tailscalePath = 'serve';
-  } else if (host && isTailscaleAddress(peer) && (await direct.isOwnerPeer(peer))) {
+  } else if (host && isTailscaleAddress(peer) && req.localAddress) {
+    // The cheap checks first (security review 2, finding 5): `self()` is cached, `whois` starts a CLI process.
     const me = await direct.self();
     // The connection must have come in on this machine's tailnet address, not on a LAN address with a forged
     // tailnet source (security review 1, finding 2).
-    const onTailnet = !!req.localAddress && !!me && me.ips.includes(stripMapped(req.localAddress));
-    if (me && onTailnet && (me.names.includes(host) || me.ips.includes(host))) { via = 'tailscale'; tailscalePath = 'direct'; }
+    const onTailnet = !!me && me.ips.includes(stripMapped(req.localAddress));
+    if (me && onTailnet && (me.names.includes(host) || me.ips.includes(host)) && (await direct.isOwnerPeer(peer))) {
+      via = 'tailscale'; tailscalePath = 'direct';
+    }
   }
   if (!via) return DENY_AUTH;
   if (!originAllowed(req, deps.config, deps.isGatewayPeer)) return DENY_ORIGIN;

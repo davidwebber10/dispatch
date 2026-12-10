@@ -40,14 +40,29 @@ export function gatedTailscale(real: TailscaleAccess, mode: () => TailscaleMode)
   return { serve: gate((m) => m !== 'off'), direct: gate((m) => m === 'direct') };
 }
 
+/** Who changed the switch, for the log line (security review 2, finding 8). No address, no secret. */
+export type TailscaleModeCaller = 'credential' | 'local' | 'tailscale serve path' | 'tailscale direct path' | 'allowed host';
+
+export interface TailscaleFacts {
+  /** This machine's Tailscale as the REAL reader sees it, whatever the switch says. */
+  running: boolean;
+  /** tailscaled uses userspace networking (`TUN: false`): a tailnet peer reaches Dispatch over loopback. */
+  userspace: boolean;
+  /** Allowed hosts (`dispatch access allow-host`) that are this machine's tailnet names: they let in every switch position. */
+  allowedTailnetHosts: string[];
+}
+
 export interface TailscaleModeService {
   get(): TailscaleMode;
-  /** Save a new value. `mayWiden` false: a wider value than the saved one throws `WidenRefused`. */
-  set(mode: TailscaleMode, opts: { mayWiden: boolean }): TailscaleMode;
-  /** Called after each change made through `set` (the sockets close what the new value no longer admits). */
+  /**
+   * Save a value. `mayWiden` false: a wider value than the saved one throws `WidenRefused`. Each call tells the
+   * listeners, also for the same value: a hand edit of access.json may have narrowed it with sockets still open.
+   */
+  set(mode: TailscaleMode, opts: { mayWiden: boolean; by?: TailscaleModeCaller }): TailscaleMode;
+  /** Called after each `set` (the sockets close what the value no longer admits). */
   onChange(cb: (mode: TailscaleMode) => void): () => void;
-  /** This machine's Tailscale as the REAL reader sees it, whatever the switch says: for Settings. */
-  running(): Promise<boolean>;
+  /** For Settings: what the real reader sees, whatever the switch says. */
+  facts(): Promise<TailscaleFacts>;
 }
 
 export class WidenRefused extends Error {}

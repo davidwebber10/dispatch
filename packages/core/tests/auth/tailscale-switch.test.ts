@@ -181,7 +181,7 @@ describe('who may change it', () => {
   const put = (m: string) => request(app).put('/api/access/tailscale').set('Content-Type', 'application/json').send(JSON.stringify({ mode: m }));
   test('GET: the value, whether this caller may widen it, and whether Tailscale runs', async () => {
     const r = await request(app).get('/api/access/tailscale').set('Host', 'localhost:3456');
-    expect(r.body).toEqual({ mode: 'off', mayWiden: true, running: true });
+    expect(r.body).toEqual({ mode: 'off', mayWiden: true, running: true, userspace: false, allowedTailnetHosts: [] });
   });
   test('the local browser (loopback, no relay header, loopback Host, page Origin) may widen', async () => {
     const r = await put('direct').set('Host', 'localhost:3456').set('Origin', 'http://localhost:3456');
@@ -227,7 +227,9 @@ describe('who may change it', () => {
     const seen: string[] = [];
     auth.tailscaleMode!.onChange((m) => seen.push(m));
     setMode('direct'); setMode('direct'); auth.tailscaleMode!.set('off', { mayWiden: false });
-    expect(seen).toEqual(['direct', 'off']);
+    // Each set tells the listeners, also for the same value (security review 2, finding 4): after a hand edit of
+    // access.json to `off`, a press on "off" must still close what is open.
+    expect(seen).toEqual(['direct', 'direct', 'off']);
   });
 });
 
@@ -271,5 +273,124 @@ describe('open WebSockets when the switch narrows', () => {
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
+  });
+});
+
+async function upgradeServer(a: AuthServices, extra: Record<string, unknown> = {}) {
+  const http = await import('node:http');
+  const { createDaemonSockets, createUpgradeHandler } = await import('../../src/daemon/sockets.js');
+  const handler = createUpgradeHandler({
+    sockets: createDaemonSockets(), basePath: '', boxToken: undefined, accessGate: a.accessGate, devices: a.devices,
+    tailscaleMode: a.tailscaleMode, sessionService: {} as never, statusService: {} as never, ptyManager: {} as never,
+    terminalMonitor: {} as never, claudeManager: {} as never, ...extra,
+  } as never);
+  const server = http.createServer();
+  server.on('upgrade', (req, socket, head) => {
+    Object.defineProperty(req.socket, 'remoteAddress', { value: '100.64.0.2', configurable: true });
+    Object.defineProperty(req.socket, 'localAddress', { value: '100.64.0.9', configurable: true });
+    handler(req, socket, head);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+describe('security review 2', () => {
+  test('finding 4: the switch narrows while the upgrade waits for the Tailscale CLI: the socket is refused', async () => {
+    const { WebSocket } = await import('ws');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let whoisAsked!: () => void;
+    const asked = new Promise<void>((r) => { whoisAsked = r; });
+    const slow = async (bin: string, args: string[]) => {
+      if (args[0] === 'whois') { whoisAsked(); await gate; }
+      return exec(bin, args);
+    };
+    const db = new Database(':memory:');
+    initSchema(db);
+    const a = wireAuth({ db, dataDir: dir, mode: 'gate', basePath: '', boxToken: undefined, network: true, tailscale: createTailscaleAccess({ exec: slow }) });
+    a.tailscaleMode!.set('direct', { mayWiden: true });
+    const srv = await upgradeServer(a);
+    try {
+      const result = new Promise<string>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/events`, { headers: { Host: 'mac.tail1.ts.net:3456', Origin: 'http://mac.tail1.ts.net:3456' } });
+        ws.once('open', () => { ws.terminate(); resolve('open'); });
+        ws.once('unexpected-response', (_q, res) => resolve(String(res.statusCode)));
+        ws.once('error', (e) => resolve(`error ${e.message}`));
+      });
+      await asked;
+      a.tailscaleMode!.set('off', { mayWiden: true }); // onChange runs now, before the socket is in the map
+      release();
+      expect(await result).toBe('401');
+    } finally { await srv.close(); }
+  });
+
+  test('finding 5: in direct mode, a connection on a LAN local address starts no whois', async () => {
+    const calls: string[] = [];
+    const counting = async (bin: string, args: string[]) => { calls.push(args[0]); return exec(bin, args); };
+    const db = new Database(':memory:');
+    initSchema(db);
+    const a = wireAuth({ db, dataDir: dir, mode: 'gate', basePath: '', boxToken: undefined, network: true, tailscale: createTailscaleAccess({ exec: counting }) });
+    a.tailscaleMode!.set('direct', { mayWiden: true });
+    const ex = express();
+    ex.use((req, _res, next) => {
+      Object.defineProperty(req.socket, 'remoteAddress', { value: '100.64.0.2', configurable: true });
+      Object.defineProperty(req.socket, 'localAddress', { value: '192.168.1.5', configurable: true });
+      next();
+    });
+    a.install(ex);
+    ex.get('/api/x', ownerOnly, (_req, res) => { res.json({ ok: true }); });
+    expect((await request(ex).get('/api/x').set('Host', 'mac.tail1.ts.net:3456')).status).toBe(401);
+    expect(calls).not.toContain('whois');
+  });
+
+  test('finding 8: one log line for each change, with the values and the kind of caller, no address', async () => {
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+    try {
+      const put = (m: string) => request(app).put('/api/access/tailscale').set('Content-Type', 'application/json').send(JSON.stringify({ mode: m }));
+      await put('direct').set('Host', 'localhost:3456').set('Origin', 'http://localhost:3456');
+      await direct(put('serve')).set('Origin', 'http://mac.tail1.ts.net:3456');
+      const { cookie } = await pairedCookie();
+      await put('off').set('Host', 'localhost:3456').set('Origin', 'http://localhost:3456').set('Cookie', cookie);
+    } finally { console.log = orig; }
+    const ours = lines.filter((l) => l.startsWith('[access] Tailscale switch'));
+    expect(ours).toEqual([
+      '[access] Tailscale switch: off -> direct (by local)',
+      '[access] Tailscale switch: direct -> serve (by tailscale direct path)',
+      '[access] Tailscale switch: serve -> off (by credential)',
+    ]);
+    expect(ours.join('\n')).not.toMatch(/100\.64|127\.0|me@example/);
+  });
+
+  test('note: a WebSocket that the direct rule let in may send input only with a browser handshake', async () => {
+    const { WebSocket } = await import('ws');
+    setMode('direct');
+    const opened: string[] = [];
+    const srv = await upgradeServer(auth, { voiceAudio: (id: string, ws: import('ws').WebSocket) => { opened.push(id); ws.close(1000); } });
+    const tryVoice = (headers: Record<string, string>) => new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/voice/session/s1/audio`, { headers: { Host: 'mac.tail1.ts.net:3456', ...headers } });
+      ws.once('close', (code) => resolve(code));
+      ws.once('unexpected-response', (_q, res) => resolve(res.statusCode ?? 0));
+    });
+    try {
+      expect(await tryVoice({ Origin: 'http://mac.tail1.ts.net:3456' })).toBe(1000);
+      expect(opened).toEqual(['s1']);
+      expect(await tryVoice({})).toBe(4403); // a program with no page header may only watch
+      expect(opened).toEqual(['s1']);
+    } finally { await srv.close(); }
+  });
+
+  test('notes: the facts for Settings: userspace networking and an allowed host that is a tailnet name', async () => {
+    const userspace = JSON.stringify({ ...JSON.parse(STATUS), TUN: false });
+    const db = new Database(':memory:');
+    initSchema(db);
+    const a = wireAuth({ db, dataDir: dir, mode: 'gate', basePath: '', boxToken: undefined, network: true,
+      tailscale: createTailscaleAccess({ exec: async (b, args) => (args[0] === 'status' ? userspace : exec(b, args)) }) });
+    createAccessConfig(dir).addHost('mac.tail1.ts.net');
+    createAccessConfig(dir).addHost('public.example.com');
+    expect(await a.tailscaleMode!.facts()).toEqual({ running: true, userspace: true, allowedTailnetHosts: ['mac.tail1.ts.net'] });
+    expect(await auth.tailscaleMode!.facts()).toMatchObject({ userspace: false });
   });
 });
