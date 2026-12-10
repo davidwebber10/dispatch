@@ -9,7 +9,6 @@ struct ServersSection: View {
     /// A switch or an add closes the sheet that holds the section.
     let close: () -> Void
     @State private var askDisconnect: ServerShelf.Row?
-    @State private var askStartOver = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -23,7 +22,7 @@ struct ServersSection: View {
                               remove: { close(); shelf.remove(row.id) })
                 }
                 // Review 3, B1: a list that cannot be read is never silent; "Add a server" says why it cannot add.
-                if shelf.showsListProblem { ListProblemRow { askStartOver = true } }
+                if shelf.showsListProblem { ListProblemRow(shelf: shelf) }
                 AddServerRow {
                     if shelf.listTrusted { close(); shelf.beginAdding() } else { shelf.notice = ServerShelf.addWhileListProblemText }
                 }
@@ -38,23 +37,17 @@ struct ServersSection: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Start with \(shelf.active.macName) only?", isPresented: $askStartOver, titleVisibility: .visible) {
-            Button("Start with this server only", role: .destructive) { shelf.startWithThisServerOnly() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.startOverText(shelf.active.macName))
-        }
-    }
-
-    static func startOverText(_ name: String) -> String {
-        "Dispatch keeps \(name) and removes the sign-ins of your other servers from this iPhone. To use one of them again, pair it again with a new code."
     }
 }
 
-/// The line of a list of servers that cannot be read (review 3, B1), and its one way out. The icon sits on the
-/// line's first line; the action is a row of its own in the accent colour.
+/// The line of a list of servers that cannot be read (review 3, B1), and its one way out, "Restore the servers"
+/// (review 4, F2), which removes nothing. The icon sits on the line's first line; the action is a row of its own in
+/// the accent colour. `inList` false: the pairing screen's form (no row padding, review 4, F4).
 struct ListProblemRow: View {
-    let startOver: () -> Void
+    static let restoreHint = "Reads the list again, or makes it again from the servers on this iPhone. Nothing is removed."
+    let shelf: ServerShelf
+    var inList = true
+    @State private var restoring = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
 
@@ -76,8 +69,12 @@ struct ListProblemRow: View {
                     .alignmentGuide(.serverNameLine) { d in d[.firstTextBaseline] - lineLift }
                     .accessibilityIdentifier("server-list-problem")
             }
-            Button(action: startOver) {
-                Text("Start with this server only")
+            Button {
+                guard !restoring else { return }
+                restoring = true
+                Task { await shelf.restoreTheServers(); restoring = false }
+            } label: {
+                Text(ServerShelf.restoreText)
                     .themeText(Theme.Text.kvLabel)
                     .foregroundStyle(Theme.Color.accent.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)
@@ -87,12 +84,13 @@ struct ListProblemRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Start with this server only")
-            .accessibilityHint("Removes the sign-ins of your other servers from this iPhone.")
-            .accessibilityIdentifier("server-start-over")
+            .disabled(restoring)
+            .accessibilityLabel(ServerShelf.restoreText)
+            .accessibilityHint(Self.restoreHint)
+            .accessibilityIdentifier("server-restore")
         }
-        .padding(.vertical, Theme.Metric.serverRowV)
-        .padding(.horizontal, Theme.Metric.listRowH)
+        .padding(.vertical, inList ? Theme.Metric.serverRowV : 0)
+        .padding(.horizontal, inList ? Theme.Metric.listRowH : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -322,6 +320,8 @@ extension Theme.Metric {
     /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1). At the accessibility
     /// sizes two lines hold only the label and one word: `addressMaxLines` then.
     static let noteMaxLines = 2
+    /// The gap above the "could not read the list" line on the pairing screen (review 4, F4).
+    static let listProblemOnPairingTop: CGFloat = 24
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20

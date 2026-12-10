@@ -223,38 +223,52 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(text.waitForNonExistence(timeout: 3))
     }
 
-    /// Review 3, B1: the list of servers could not be read. One calm line with its way out; "Add a server" says why it
-    /// waits; the way out asks first, then keeps this server only.
+    /// Review 3, B1 and review 4, F2: the list of servers could not be read. One calm line with its way out, which
+    /// removes nothing; "Add a server" says why it waits; "Restore the servers" brings Studio back ("Not paired": it
+    /// has no sign-in on this iPhone).
     @MainActor func testAListThatCannotBeReadShowsALineAndItsWayOut() {
-        let app = launch(["-listUnreadable"])
+        let app = launch(["-listUnreadable", "-serverUnpaired", Self.studio])
         openServers(app)
         let line = el(app, "server-list-problem")
         XCTAssertTrue(line.waitForExistence(timeout: 3))
         XCTAssertEqual(line.label, "Dispatch could not read the list of servers.")
-        let way = el(app, "server-start-over")
+        let way = el(app, "server-restore")
         XCTAssertTrue(way.exists)
-        XCTAssertEqual(way.label, "Start with this server only")
+        XCTAssertEqual(way.label, "Restore the servers")
+        XCTAssertFalse(el(app, "server-row-\(Self.studio)").exists)
         sleep(1)
         shot("20-list-problem")
         if !el(app, "server-add").isHittable { app.swipeUp() }
         el(app, "server-add").tap()
         let notice = app.alerts.firstMatch
         XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        XCTAssertTrue(notice.staticTexts["Dispatch could not read the list of servers. To add a server, choose Restore the servers first."].exists)
         shot("20b-add-while-list-problem")
         notice.buttons["OK"].tap()
         XCTAssertTrue(notice.waitForNonExistence(timeout: 3))
         if !way.isHittable { app.swipeDown() }
         way.tap()
-        let confirm = app.buttons.matching(NSPredicate(format: "label == %@", "Start with this server only")).allElementsBoundByIndex
-        XCTAssertTrue(app.staticTexts["Start with Mac mini only?"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Dispatch keeps Mac mini and removes the sign-ins")).firstMatch.exists)
-        XCTAssertGreaterThanOrEqual(confirm.count, 1)
-        sleep(1)
-        shot("21-start-over-question")
-        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Start with this server only", "server-start-over")).firstMatch.tap()
-        XCTAssertTrue(line.waitForNonExistence(timeout: 3))
-        XCTAssertFalse(el(app, "server-start-over").exists)
+        XCTAssertFalse(app.buttons["Cancel"].waitForExistence(timeout: 1), "the way out asked a question")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(el(app, "server-restore").exists)
+        let studio = el(app, "server-row-\(Self.studio)")
+        XCTAssertTrue(studio.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(studio.label.contains("Not paired"), studio.label)
         XCTAssertTrue(el(app, "server-row-main").exists)
+        sleep(1)
+        shot("23-after-restore")
+    }
+
+    /// Review 4, F4: the pairing screen "Connect to your Mac" shows the line and its way out too.
+    @MainActor func testThePairingScreenShowsTheListLine() {
+        let app = launch(["-listUnreadable", "-serverUnpaired", "main"])
+        let line = el(app, "server-list-problem")
+        XCTAssertTrue(line.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(el(app, "server-restore").exists)
+        sleep(1)
+        shot("22-pairing-list-problem")
+        el(app, "server-restore").tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
     }
 
     /// Review 3: the pictures 19 and 20 at the largest text size.
@@ -270,10 +284,7 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "server-list-problem").waitForExistence(timeout: 3))
         sleep(1)
         shot("20-list-problem-largest")
-        el(app, "server-list-problem").swipeUp()                    // the way out in full, for the picture
-        sleep(1)
-        XCTAssertTrue(el(app, "server-start-over").isHittable)
-        shot("20-list-problem-largest-way-out")
+        XCTAssertTrue(el(app, "server-restore").exists)
     }
 
     @MainActor func testPicturesAtTheLargestTextSize() {

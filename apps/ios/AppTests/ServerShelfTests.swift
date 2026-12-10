@@ -1325,31 +1325,116 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertNil(stores["dispatch.access.\(orphan)"]?.read(), "the orphan credential stayed")
     }
 
-    /// Review 3, B1: a suite that holds an address is a trace (the suite file is read from disk, as the live roots
-    /// do). The Servers section shows the line; "Start with this server only" writes `[main]` and removes the rest.
-    func testNoListWithASuiteOfAnAddedServerShowsTheLineAndItsWayOut() async throws {
-        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
-        let s = try XCTUnwrap(ServerStorage(id: orphan, roots: roots))
+    /// An added server as the disk keeps it with no list: its suite (with an address and a name), its folder, its
+    /// cache and its Outbox, and (when `credential`) its sign-in. Waits until the suite file is on disk.
+    private func serverOnDiskWithNoList(_ id: String, name: String, credential: Bool) async throws -> ServerStorage {
+        let s = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        s.makeFolders()
+        try Data("cache".utf8).write(to: s.cacheURL)
+        let outbox = URL(fileURLWithPath: s.cacheURL.deletingPathExtension().path + "-outbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
+        try Data("o".utf8).write(to: outbox.appendingPathComponent("1.json"))
         s.defaults.set(Self.bAddress, forKey: AppModel.addressKey)
-        try store(s.credentialService).write("v2.dev-orphan1.sig")
+        s.defaults.set(name, forKey: AppModel.macNameOverrideKey)
+        if credential { try store(s.credentialService).write("v2.dev-onDisk1.sig") }
         let file = ServerStorage.preferencesFolder.appendingPathComponent("\(try XCTUnwrap(s.suiteName)).plist")
         await waitFor(.seconds(3)) { FileManager.default.fileExists(atPath: file.path) }
         XCTAssertTrue(roots.suiteNames().contains(try XCTUnwrap(s.suiteName)), "the directory read did not find the suite")
+        return s
+    }
+
+    private func mainWithACredential() throws -> ServerStorage {
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        main.defaults.set(Self.mainAddress, forKey: AppModel.addressKey)
+        try store(main.credentialService).write(Self.mainCookie)
+        return main
+    }
+
+    /// Review 4, F2: no list, and B on disk with its sign-in. The line shows; "Restore the servers" removes nothing:
+    /// the list is `[main, B]`, B is paired, and B's sign-in, suite, folder, cache and Outbox all stay. The model on
+    /// screen is made again (F5).
+    func testRestoreTheServersRebuildsTheListAndRemovesNothing() async throws {
+        let main = try mainWithACredential()
+        let s = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let file = ServerStorage.preferencesFolder.appendingPathComponent("\(try XCTUnwrap(s.suiteName)).plist")
         let shelf = ServerShelf(source: source, relay: PushRelay())
         XCTAssertFalse(shelf.listTrusted)
         XCTAssertTrue(shelf.showsListProblem)
         await shelf.start()
         shelf.beginAdding()
-        XCTAssertNil(shelf.adding)
-        shelf.startWithThisServerOnly()
+        XCTAssertNil(shelf.adding, "an add from a list that was not read")
+        let before = shelf.active
+        await shelf.restoreTheServers()
         XCTAssertTrue(shelf.listTrusted)
         XCTAssertFalse(shelf.showsListProblem)
-        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first])
-        XCTAssertNil(stores[s.credentialService]?.read(), "the other server's sign-in stayed")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the suite file stayed")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first, b])
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertFalse(shelf.active === before, "the model on screen was not made again")
+        let row = try XCTUnwrap(shelf.rows.first { $0.id == b })
+        XCTAssertEqual(row.name, "Studio")
+        XCTAssertFalse(row.lostPairing)
+        XCTAssertEqual(stores[s.credentialService]?.read(), "v2.dev-onDisk1.sig")
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the suite file went")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(s.folder).path), "the folder went")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cacheURL.path), "the cache went")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cacheURL.deletingPathExtension().path + "-outbox/1.json"), "the Outbox went")
         shelf.beginAdding()
         XCTAssertNotNil(shelf.adding)
         shelf.cancelAdding()
+    }
+
+    /// Review 4, F2: a server on disk with no sign-in comes back "Not paired"; a folder with an invalid id and a suite
+    /// with no address do not come back, and the action removes neither.
+    func testRestoreTheServersBringsBackAServerWithNoSignInAsNotPaired() async throws {
+        let main = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: false)
+        let noAddress = "e0e0e0e0-0000-4000-8000-000000000006"
+        let n = try XCTUnwrap(ServerStorage(id: noAddress, roots: roots))
+        n.defaults.set("Nothing", forKey: AppModel.macNameOverrideKey)
+        n.makeFolders()
+        let invalid = roots.support.appendingPathComponent("servers/not-an-id", isDirectory: true)
+        try FileManager.default.createDirectory(at: invalid, withIntermediateDirectories: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        await shelf.restoreTheServers()
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertTrue(try XCTUnwrap(shelf.rows.first { $0.id == b }).lostPairing)
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie, "main's sign-in went")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(n.folder).path), "the action removed a folder")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: invalid.path), "the action removed a folder")
+    }
+
+    /// Review 4, F2: the list became readable between the line and the tap: the real list is used, nothing is rebuilt.
+    func testRestoreTheServersUsesAListThatIsReadableNow() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let third = "f0f0f0f0-0000-4000-8000-000000000007"
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertTrue(shelf.showsListProblem)
+        roots.appDefaults.set([ServerID.first, b, third], forKey: ServerShelf.idsKey)     // the real list, readable now
+        roots.appDefaults.set(ServerID.first, forKey: ServerShelf.activeKey)
+        await shelf.restoreTheServers()
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first, b, third], "the list was rewritten")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b, third])
+        XCTAssertFalse(shelf.showsListProblem)
+    }
+
+    /// Review 4, F5: a model made before the first unlock is made again at the unlock, also when the list stays not
+    /// readable.
+    func testTheModelOfALockedLaunchIsMadeAgainAtTheUnlock() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let before = shelf.active
+        dataAvailable = true
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertFalse(shelf.listTrusted, "the list became trusted with no value")
+        XCTAssertTrue(shelf.showsListProblem)
+        XCTAssertFalse(shelf.active === before, "the model of the locked launch stayed")
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
     }
 
     /// Review 3, B1: before the first unlock the line does not show (the owner cannot see the app then).
@@ -1358,7 +1443,7 @@ final class ServerShelfTests: XCTestCase {
         let shelf = ServerShelf(source: source, relay: PushRelay())
         XCTAssertFalse(shelf.listTrusted)
         XCTAssertFalse(shelf.showsListProblem)
-        shelf.startWithThisServerOnly()
+        await shelf.restoreTheServers()
         XCTAssertFalse(shelf.listTrusted, "the way out ran before the unlock")
     }
 

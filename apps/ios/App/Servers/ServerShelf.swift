@@ -70,6 +70,9 @@ import DispatchKit
     @ObservationIgnored private var onFallback = false
     /// The sweep ran in this launch.
     @ObservationIgnored private var swept = false
+    /// The active model was made before the first unlock (review 4, F5): it read its settings from locked files, so
+    /// it is made again when protected data becomes available, whatever the state of the list.
+    @ObservationIgnored private var madeBeforeUnlock = false
 
     init(source: Source, relay: PushRelay = .shared) {
         self.source = source
@@ -110,6 +113,7 @@ import DispatchKit
             #endif
         }
         active = made
+        madeBeforeUnlock = !source.roots.protectedDataAvailable()
         wire(active)
         relay.router = self
         attach(active)
@@ -139,7 +143,8 @@ import DispatchKit
     /// server is added, no list is saved and nothing is swept. When it becomes trusted the active model is made again
     /// (its settings were read from the empty defaults). A list that never becomes readable keeps the app on `main`
     /// with no add: the safe side (no data goes). It is never silent (review 3, B1): while protected data is available
-    /// the Servers section says so, with one way out that the owner confirms (`startWithThisServerOnly`).
+    /// the Servers section and the pairing screen say so, with one way out that removes nothing (review 4, F2:
+    /// `restoreTheServers`).
     enum ListRead: Equatable {
         case read, neverWritten, unreadable
         var trusted: Bool { self != .unreadable }
@@ -180,7 +185,14 @@ import DispatchKit
     /// The first unlock after a restart (`protectedDataDidBecomeAvailable`): a list that could not be read at launch
     /// is read again now. The server that was active comes on screen if it is not the one there; then the sweep runs.
     func protectedDataBecameAvailable() async {
-        if let next = readAgainIfNeeded(), started { await next.start() }
+        if let next = readAgainIfNeeded() {
+            madeBeforeUnlock = false
+            if started { await next.start() }
+        } else if madeBeforeUnlock {
+            // Review 4, F5: the list stays as it was (or it is still not readable): the model is made again all the same.
+            madeBeforeUnlock = false
+            await remakeTheActiveModel()
+        }
         refreshListProblem()
         sweepIfTrusted()
         await active.protectedDataBecameAvailable()
@@ -212,8 +224,9 @@ import DispatchKit
         return listTrusted
     }
 
-    /// The list is not trusted while the owner can see the app (protected data is available): the Servers section
-    /// shows a line and "Start with this server only" (review 3, B1). Before the first unlock nothing shows.
+    /// The list is not trusted while the owner can see the app (protected data is available): the Servers section and
+    /// the pairing screen show a line and "Restore the servers" (review 3, B1; review 4, F2 and F4). Before the first
+    /// unlock nothing shows.
     private(set) var showsListProblem = false
 
     private func refreshListProblem() {
@@ -222,21 +235,62 @@ import DispatchKit
     }
 
     static let listProblemText = "Dispatch could not read the list of servers."
-    static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Start with this server only first."
+    static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Restore the servers first."
+    static let restoreText = "Restore the servers"
 
-    /// The way out of a list that cannot be read (review 3, B1), after the owner confirmed it: the list is `main`
-    /// alone, it is written, and the storage of every other server goes (its sign-in on this iPhone too).
-    func startWithThisServerOnly() {
-        guard !listTrusted, source.roots.protectedDataAvailable(), active.environment.serverId == ServerID.first else { return }
-        list = ServerList(ids: [ServerID.first], active: ServerID.first)
+    /// The way out of a list that cannot be read (review 4, F2). It removes NOTHING. It reads the list again first:
+    /// a list that is readable now is used as it is (nothing is written). Else the list is made again from the disk:
+    /// `main`, then each valid server id whose suite holds an address, by name. A server with a credential comes back
+    /// paired; one with none comes back "Not paired". `main` is active. No sweep in this launch: an orphan (a credential
+    /// or a folder with no suite address) waits for the sweep of the next launch, which keeps each server of the list.
+    func restoreTheServers() async {
+        guard !listTrusted, source.roots.protectedDataAvailable() else { return }
+        let read = Self.readList(source.roots)
+        if read.read == .read {
+            list = read.list
+        } else {
+            list = ServerList(ids: [ServerID.first] + Self.serversOnDisk(source.roots), active: ServerID.first)
+        }
         listTrusted = true
         onFallback = false
         listKeyExisted = true
-        save()
-        swept = false
-        sweepIfTrusted()
+        swept = true                                    // no sweep in this launch
+        if read.read != .read { save() }
+        madeBeforeUnlock = false
         refreshListProblem()
         revision += 1
+        reopenConnection = true                         // the owner sees the restored rows where they tapped
+        await remakeTheActiveModel(id: list.active)     // review 4, F5
+    }
+
+    /// The servers (but `main`) whose suite holds an address, ordered by their names (then by id). The ids come from
+    /// the suite files on disk and from the `servers/<id>` folders (a suite that this process wrote can reach its file
+    /// later); the address is read from the suite itself.
+    static func serversOnDisk(_ roots: ServerStorage.Roots) -> [String] {
+        var found: [(id: String, name: String)] = []
+        let suites = roots.suiteNames().filter { $0.hasPrefix(roots.suitePrefix) }.map { String($0.dropFirst(roots.suitePrefix.count)) }
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: roots.support.appendingPathComponent("servers", isDirectory: true).path)) ?? []
+        for id in suites + folders.sorted() {
+            guard id != ServerID.first, ServerID.isValid(id), let s = ServerStorage(id: id, roots: roots), s.address != nil,
+                  !found.contains(where: { $0.id == id }) else { continue }
+            found.append((id, s.name))
+        }
+        return found.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }.map(\.id)
+    }
+
+    /// The Connection sheet of the model that "Restore the servers" made opens at its first draw (one time).
+    @ObservationIgnored private var reopenConnection = false
+    func takeReopenConnection() -> Bool {
+        defer { reopenConnection = false }
+        return reopenConnection
+    }
+
+    /// The model on screen is made again from its storage (its settings are read again), and starts when the app did.
+    private func remakeTheActiveModel(id: String? = nil) async {
+        let target = id ?? active.environment.serverId
+        guard let next = model(for: target, onScreen: true) else { return }
+        show(next)
+        if started { await next.start() }
     }
 
     // MARK: - The list

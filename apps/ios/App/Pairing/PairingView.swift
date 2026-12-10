@@ -11,6 +11,9 @@ struct PairingView: View {
     var serverName: String?
     /// The way back to the state of that server ("Pair again", "Remove", "Switch server").
     var onBack: (() -> Void)?
+    /// Review 4, F4: the shelf while its list cannot be read. The screen shows the line and "Restore the servers"
+    /// under its own content, so the state is never silent here.
+    var listProblem: ServerShelf?
     @State private var showForm = false
     @State private var message: String?
     @State private var busy = false
@@ -110,6 +113,11 @@ struct PairingView: View {
                     .foregroundStyle(Theme.Color.red.swiftUI)
                     .multilineTextAlignment(.center)
                     .padding(.top, Theme.Metric.paragraphGap)
+            }
+            if let listProblem, listProblem.showsListProblem {
+                ListProblemRow(shelf: listProblem, inList: false)
+                    .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                    .padding(.top, Theme.Metric.listProblemOnPairingTop)
             }
             Spacer(minLength: 0)
         }
