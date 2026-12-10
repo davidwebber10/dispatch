@@ -2,9 +2,9 @@
  * The entry of the daemon. Everything is built in `daemon/build.ts` (W3-A): `createApp` is the test
  * build of it, and `startServer` is the daemon: build, attach, listen, boot recover, start timers.
  */
+import './privsep/install.js'; // FIRST: on a box with privilege separation, before any module can start a process or read a secret
 import { createAccessConfig } from './auth/known-hosts.js';
 import { networkStartLines } from './auth/tailscale-mode.js';
-import './privsep/install.js'; // FIRST: on a box with privilege separation, before any module can start a process or read a secret
 import { KILL_GRACE_MS } from './platform/kill-grace.js';
 import fs from 'fs';
 import path from 'path';
