@@ -239,7 +239,8 @@ describe('memory redesign routes', () => {
     // No write and no other Chat route.
     expect((await request(app).post('/api/memory/notes').set(k).send({ scope: 'you', text: 'x' })).status).toBe(403);
     expect((await request(app).get('/api/memory/log/threads').query({ project: 'A' }).set(k)).status).toBe(403);
-    expect((await request(app).get('/api/endless/threads').set(k)).status).toBe(403);
+    expect((await request(app).get('/api/memory/settings').set(k)).status).toBe(403);
+    expect((await request(app).post('/api/memory/ask').set(k).send({ q: 'x' })).status).toBe(403);
     expect((await request(app).get('/api/sessions').set(k)).status).toBe(403);
     // An Ask key's reads are not a thread's retrievals.
     expect((await request(app).get('/api/memory/retrievals')).body.items).toEqual([]);

@@ -958,4 +958,20 @@ function initializeSchema(db: Database.Database): void {
     const cols = new Set((db.prepare('PRAGMA table_info(memory_notes)').all() as { name: string }[]).map((c) => c.name));
     if (!cols.has('cites')) db.exec('ALTER TABLE memory_notes ADD COLUMN cites TEXT');
   });
+  // Memory: each memory tool call of a thread ("Recently retrieved", db/memory-retrievals.ts). Bounded: the
+  // newest RETRIEVALS_KEPT rows stay. `refs` is JSON: what the call returned (the top hits, the range read).
+  migrate(db, 'memory-5-retrievals', () => db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_retrievals (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      at           TEXT NOT NULL,
+      tool         TEXT NOT NULL,
+      query        TEXT,
+      result_count INTEGER NOT NULL DEFAULT 0,
+      terminal_id  TEXT,
+      thread_name  TEXT,
+      project_id   TEXT,
+      refs         TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_retrievals_at ON memory_retrievals(at);
+  `));
 }

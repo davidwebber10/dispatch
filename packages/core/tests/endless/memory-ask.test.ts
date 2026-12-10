@@ -107,7 +107,7 @@ describe('the Ask of the Chat service', () => {
   });
 
   it('refuses when Chat is not running', async () => {
-    svc.stop();
-    await expect(svc.memoryAsk({ prompt: 'p', system: 's', model: 'sonnet', accountId: null })).rejects.toMatchObject({ status: 503 });
+    const idle = new EndlessService({ db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(), chatDir: path.join(root, 'chat2'), home: path.join(root, 'home'), summarizer: new FakeSummarizer(), timeZone: 'UTC' });
+    await expect(idle.memoryAsk({ prompt: 'p', system: 's', model: 'sonnet', accountId: null })).rejects.toMatchObject({ status: 503 });
   });
 });

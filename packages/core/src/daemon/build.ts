@@ -128,6 +128,7 @@ import { MemoryService, projectsFromDb } from '../memory/service.js';
 import { ChatLog } from '../memory/chat-log.js';
 import { TurnIndexer } from '../memory/turn-indexer.js';
 import { EventLog } from '../memory/event-log.js';
+import type { MemoryAskRunner } from '../memory/ask.js';
 import { buildProviders } from '../memory/providers/index.js';
 import { ThreadTranscripts } from '../sessions/thread-transcripts.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
@@ -201,6 +202,8 @@ export interface BuildDaemonOptions {
   pluginsDir?: string;
   /** The memory event log folder, one SQLite file per project (defaults to <dataDir>/memory/log). */
   memoryLogDir?: string;
+  /** Test seam: the runner of the Memory tab's Ask (default: Chat's, EndlessService.memoryAsk). */
+  memoryAsk?: MemoryAskRunner;
   /** The bundled plugins folder. Default: <repo>/packages/plugins. null: none. */
   bundledDir?: string | null;
   /** Model assist for plugins. Default: the signed-in CLIs with the network, else none. */
@@ -609,6 +612,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     business: () => profileRef() === 'business', lastSeq: (id) => journalWiring.journal.lastSeq(id) || null,
     // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).
     providers: buildProviders({ db, home: os.homedir() }),
+    // The Memory tab's Ask: a read-only process of Chat's (endless/service.ts memoryAsk), on a Claude account.
+    claudeAccounts: { has: (id) => accounts.has('claude', id), defaultId: () => accounts.defaultId('claude') },
+    ask: opts.memoryAsk ?? ((input) => endless.memoryAsk(input)),
     // Turned on (memory is off by default): the conversation catch-up and the provider mirror, once.
     // A switch back on (a pause ended, a thread back on the record, a project remembered again): the cursors move past what is there.
     onBackOn: (threads) => { void memoryTurns.skipAhead(threads).catch((err) => console.warn('[memory] could not move the log cursors on:', err)); },
