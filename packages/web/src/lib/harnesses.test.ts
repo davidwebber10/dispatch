@@ -30,6 +30,29 @@ test('codex falls back to the built-in list for an older daemon or an empty list
   expect(harnessModels(codex, { codexDefaultModel: { model: 'gpt-9-dust', label: 'GPT-9 Dust' } })[0]).toEqual({ label: 'Default (GPT-9 Dust)', model: null });
 });
 
+test('antigravity offers the live CLI list from cliModels without borrowing codex defaults', () => {
+  const agy = byId('antigravity');
+  const hs = {
+    codexModels: [{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }],
+    codexDefaultModel: { model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' },
+    cliModels: {
+      codex: [{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }],
+      antigravity: [
+        { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+        { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+      ],
+    },
+    cliDefaultModels: { codex: { model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' } },
+  };
+  expect(harnessModels(agy, hs)).toEqual([
+    { label: 'Default', model: null },
+    { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+    { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+  ]);
+  // Older daemon with only codexModels: Antigravity falls back to its own built-in list, never Codex's.
+  expect(harnessModels(agy, { codexModels: hs.codexModels, codexDefaultModel: hs.codexDefaultModel })).toEqual(agy.models);
+});
+
 test('opencode takes the daemon list; the others ship theirs', () => {
   expect(harnessModels(byId('opencode'), null)).toEqual([]);
   expect(harnessModels(byId('opencode'), { opencodeModels: [{ label: 'K', model: 'openrouter/k' }] })).toEqual([{ label: 'K', model: 'openrouter/k' }]);

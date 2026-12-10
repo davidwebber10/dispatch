@@ -289,6 +289,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setAgySignIn(null);
     setAddingAccount(false);
     try { setAccounts(await api.getAccounts()); setAccountId(id); accountsChanged(); } catch { /* the list stays; Settings → Accounts has it */ }
+    void api.getHarnessSettings().then(setHarnessSettings).catch(() => {});
   }
   /** A Codex sign-in ended (done or cancelled): reload the list and keep that account picked. */
   async function codexSignInEnded(id: string) {
@@ -343,9 +344,11 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     (h: Harnesses, hs: HarnessSettingsResponse | null) => harnessModels(h, hs),
     [],
   );
-  // A CLI-listed harness (`features.models === 'cli'`: Codex) reads its "Default" from the CLI login's config. An added
+  // A CLI-listed harness (`features.models === 'cli'`) reads its "Default" from the CLI login's config. An added
   // account has its own folder and none of that config, so there its "Default" names no model.
-  const models = modelsFor(spec, spec.features.models === 'cli' && onSavedAccount && harnessSettings ? { ...harnessSettings, codexDefaultModel: null } : harnessSettings);
+  const models = modelsFor(spec, spec.features.models === 'cli' && onSavedAccount && harnessSettings
+    ? { ...harnessSettings, codexDefaultModel: null, cliDefaultModels: { ...harnessSettings.cliDefaultModels, [spec.type]: null } }
+    : harnessSettings);
   // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
   const prettyDisabled = !spec.modes.includes('pretty') || (prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');
@@ -610,7 +613,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
             {inAppSignIn ? (
               <div style={{ marginTop: 12 }}>
                 <CliAppSignIn key={spec.provider} provider={spec.provider!} label={spec.label}
-                  onDone={() => { void api.recheckProviders(true).then(setProviders).catch(() => {}); }} />
+                  onDone={() => {
+                    void api.recheckProviders(true).then(setProviders).catch(() => {});
+                    void api.getHarnessSettings().then(setHarnessSettings).catch(() => {});
+                  }} />
               </div>
             ) : (
             /* No CLI sign-in shell without the CLI: Settings > Accounts signs in without a terminal. */

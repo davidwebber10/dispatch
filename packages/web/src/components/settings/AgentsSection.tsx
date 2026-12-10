@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { X, type Icon as PhosphorIcon } from '@phosphor-icons/react';
 import { api } from '../../api/client';
 import type { HarnessSettingsEntry, HarnessSettingsResponse, OpencodeCatalogEntry, OpencodeModel, ProviderStatus } from '../../api/types';
-import { HARNESSES, defaultModeFor, harnessModels, type Harness } from '../../lib/harnesses';
+import { HARNESSES, daemonDefaultModelFor, defaultModeFor, harnessModels, type Harness } from '../../lib/harnesses';
 import { DEFAULT_AUTO_ARCHIVE_MS, toDuration, fromDuration, type DurationUnit } from '../../lib/autoArchive';
 import {
   Toggle, SettingsPage, SettingsGroup, SettingsRow, SettingsSubPage, StatusMark,
@@ -176,6 +176,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
   const s = data.settings[h.type] ?? {};
   const models = modelsOf(h, data);
   const isMobile = onBack === undefined;
+  const cliDefault = daemonDefaultModelFor(h, data);
   const autoDefault = MODE_LABEL[defaultModeFor(h)];
   return (
     <SettingsSubPage testId={`agent-detail-${h.id}`} icon={markOf(h)} title={h.label}
@@ -195,7 +196,7 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
             value={s.defaultModel ?? ''}
             onChange={(v) => void put({ [h.type]: { defaultModel: v || null } })}
             options={[
-              { value: '', label: h.features.models === 'curated' ? `List default (${models[0]?.label ?? '—'})` : h.features.models === 'cli' && data.codexDefaultModel ? `Harness default (${data.codexDefaultModel.label})` : 'Harness default' },
+              { value: '', label: h.features.models === 'curated' ? `List default (${models[0]?.label ?? '—'})` : cliDefault ? `Harness default (${cliDefault.label})` : 'Harness default' },
               ...models.filter((m) => m.model !== null).map((m) => ({ value: m.model!, label: m.label })),
             ]}
           />

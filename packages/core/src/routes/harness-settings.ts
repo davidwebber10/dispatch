@@ -16,6 +16,8 @@ export interface SecretsLike {
 export interface HarnessSettingsRouterOptions {
   /** Test seam for the OpenRouter catalog fetch. */
   fetchImpl?: typeof fetch;
+  /** Live Antigravity models from `agy models` (providers/agy-models.ts). Absent in bare unit tests. */
+  agyModels?: { list(): Promise<{ label: string; model: string }[]> };
 }
 
 /**
@@ -26,6 +28,8 @@ export interface HarnessSettingsRouterOptions {
  *      defaults), so the web never has to know the defaults.
  *      Also `codexModels`: the Codex models the installed CLI offers (its model cache, else the
  *      built-in list), and `codexDefaultModel`: the model its config runs for "Default", or null.
+ *      Also `cliModels` and `cliDefaultModels`: the harness-neutral maps keyed by harness `type`
+ *      for every `features.models === 'cli'` harness (Codex, Antigravity).
  * PUT  /api/settings/harnesses — field-wise merge per harness (null clears a field). Fires
  *      `onChanged` so the server wiring re-resolves the opencode spawn env immediately —
  *      renaming the secret takes effect on the very next spawn, no restart.
@@ -43,7 +47,26 @@ export function createHarnessSettingsRouter(db: Database.Database, secrets?: Sec
     return { secret, present };
   };
 
-  const payload = async () => ({ settings: withHostedDefaults(readHarnessSettings(db)), opencodeKey: await keyStatus(), opencodeModels: opencodeModels(db), ...codexMenuPayload(), overseerWorkers: readOverseerWorkers(db) });
+  const payload = async () => {
+    const codex = codexMenuPayload();
+    const agy = opts.agyModels ? await opts.agyModels.list().catch(() => []) : [];
+    const cliModels: Record<string, { label: string; model: string }[]> = {
+      codex: codex.codexModels,
+      ...(agy.length > 0 ? { antigravity: agy } : {}),
+    };
+    const cliDefaultModels: Record<string, { model: string; label: string } | null> = {
+      codex: codex.codexDefaultModel,
+    };
+    return {
+      settings: withHostedDefaults(readHarnessSettings(db)),
+      opencodeKey: await keyStatus(),
+      opencodeModels: opencodeModels(db),
+      ...codex,
+      cliModels,
+      cliDefaultModels,
+      overseerWorkers: readOverseerWorkers(db),
+    };
+  };
 
   router.get('/', async (_req, res) => {
     res.json(await payload());

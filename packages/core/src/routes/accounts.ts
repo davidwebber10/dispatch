@@ -36,6 +36,8 @@ export interface AccountsRouteExtras {
   agyEnv?: (accountId: string) => Record<string, string>;
   /** Whether an added Antigravity account is signed in (`agy models` with its environment). */
   agySignedIn?: (accountId: string) => Promise<boolean | 'unknown'>;
+  /** Called when an Antigravity account signs in, is removed, or becomes default (invalidates cached `agy models`). */
+  onAgyAuthChanged?: () => void;
   /** The clock (tests). */
   now?: () => number;
   /** How long the list waits for a profile or a sign-in check (tests). */
@@ -294,6 +296,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     try {
       const s = await extras.agyLogin!.submit(code, sessionId);
       forgetAgy(id);
+      extras.onAgyAuthChanged?.();
       res.json(s);
     } catch (err) { res.status(400).json({ error: (err as Error).message }); }
   });
@@ -313,7 +316,11 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     const { provider } = req.params;
     if (!isProvider(provider)) return void res.status(404).json({ error: 'unknown provider' });
     const id = typeof req.body?.id === 'string' ? req.body.id : '';
-    try { accounts.setDefault(provider, id); res.json(accounts.view().defaults); } catch (err) { res.status(400).json({ error: clientMessage(err) }); }
+    try {
+      accounts.setDefault(provider, id);
+      if (provider === 'agy') extras.onAgyAuthChanged?.();
+      res.json(accounts.view().defaults);
+    } catch (err) { res.status(400).json({ error: clientMessage(err) }); }
   });
 
   router.delete('/:provider/:id', async (req, res) => {
@@ -349,7 +356,7 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
         catch (err) { return void res.status(500).json({ error: `The account was not removed. ${clientMessage(err)}` }); }
       }
       // An Antigravity account's sign-in that still waits ends with it: its folder goes now.
-      if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } forgetAgy(id); }
+      if (provider === 'agy' && accounts.has('agy', id)) { try { extras.agyLogin?.cancel(id); } catch { /* best effort */ } forgetAgy(id); extras.onAgyAuthChanged?.(); }
       const removed = accounts.remove(provider, id);
       if (!removed) return void res.status(404).json({ error: 'unknown account' });
       // Its threads lose the pin and run on the default from their next start (what the notice said).

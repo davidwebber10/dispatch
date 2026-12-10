@@ -6,7 +6,7 @@ import { useTabs } from '../../../stores/tabs';
 import { friendlyModelName, modelOptionsFor, type ModelOption, type NamedModel } from '../../../lib/modelName';
 import { effortLevelsOf, codexDefaultEffortFor, codexEffortsFor, type SlashHarness } from '../../../lib/slash';
 import { featuresOf } from '../../../lib/harnessFeatures';
-import { daemonModelField } from '../../../lib/harnesses';
+import { daemonModelsFor, usesDaemonModels } from '../../../lib/harnesses';
 
 // ---------------------------------------------------------------------------------------------------------------
 // The model and effort controls of a Pretty thread, in one place: the chip in the status row (ModelSwitcher) and the
@@ -56,19 +56,22 @@ export function useEffortInfo(harness: SlashHarness | null, savedEffort: string 
 }
 
 /**
- * The model list the daemon sends for a thread type (with the harness settings): the user's OpenCode list, or the
- * Codex models the installed CLI offers. Empty for every other type, and for Codex until it arrives (the switcher then
- * shows the built-in list). Asked again after five minutes, so a newer Codex shows its models without a reload.
+ * The model list the daemon sends for a thread type (with the harness settings): the user's OpenCode list, or what
+ * the installed CLI offers (`features.models === 'cli'`: Codex, Antigravity). Empty for every other type, and until
+ * it arrives (the switcher then shows the built-in list). Asked again after five minutes, so a newer CLI shows its
+ * models without a reload.
  */
 let daemonLists: { at: number; p: Promise<HarnessSettingsResponse | null> } | null = null;
 let lastLists: HarnessSettingsResponse | null = null;
 const NONE: NamedModel[] = [];
 export function useDaemonModels(type: string | undefined): NamedModel[] {
-  const key = daemonModelField(type);
-  // The list is kept with the key it is for, so a type change never shows the other type's list.
-  const [got, setGot] = useState<{ key: string; list: NamedModel[] } | null>(key && lastLists?.[key] ? { key, list: lastLists[key]! } : null);
+  const needs = usesDaemonModels(type);
+  // The list is kept with the thread type it is for, so a type change never shows another harness's list.
+  const [got, setGot] = useState<{ type: string; list: NamedModel[] } | null>(
+    needs && type && lastLists ? { type, list: daemonModelsFor(type, lastLists) } : null,
+  );
   useEffect(() => {
-    if (!key) return;
+    if (!needs || !type) return;
     if (!daemonLists || Date.now() - daemonLists.at > 300_000) {
       // A failed ask is not kept: the next mount asks again.
       const p: Promise<HarnessSettingsResponse | null> = Promise.resolve().then(() => api.getHarnessSettings()).then((hs) => (lastLists = hs))
@@ -76,10 +79,10 @@ export function useDaemonModels(type: string | undefined): NamedModel[] {
       daemonLists = { at: Date.now(), p };
     }
     let live = true;
-    void daemonLists.p.then((hs) => { if (live) setGot({ key, list: hs?.[key] ?? NONE }); });
+    void daemonLists.p.then((hs) => { if (live) setGot({ type, list: daemonModelsFor(type, hs) }); });
     return () => { live = false; };
-  }, [key]);
-  return key && got?.key === key ? got.list : NONE;
+  }, [needs, type]);
+  return needs && type && got?.type === type ? got.list : NONE;
 }
 
 export interface ThreadModelControls {

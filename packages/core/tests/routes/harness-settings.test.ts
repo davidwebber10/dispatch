@@ -62,12 +62,48 @@ describe('/api/settings/harnesses', () => {
       const res = await request(makeApp().app).get('/api/settings/harnesses');
       expect(res.body.codexModels).toEqual([{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }]);
       expect(res.body.codexDefaultModel).toEqual({ model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' });
+      expect(res.body.cliModels.codex).toEqual([{ label: 'GPT-9.2 Nova', model: 'gpt-9.2-nova' }, { label: 'GPT-9 Dust', model: 'gpt-9-dust' }]);
+      expect(res.body.cliDefaultModels.codex).toEqual({ model: 'gpt-9.2-nova', label: 'GPT-9.2 Nova' });
     });
 
     it('GET falls back to the built-in list when Codex left no cache', async () => {
       const res = await request(makeApp().app).get('/api/settings/harnesses');
       expect(res.body.codexModels.map((m: { model: string }) => m.model)).toContain('gpt-6.1-sol');
       expect(res.body.codexDefaultModel).toBeNull();
+    });
+  });
+
+  describe('the Antigravity models', () => {
+    it('GET serves the live models from agyModels under cliModels.antigravity', async () => {
+      const db = new Database(':memory:');
+      initSchema(db);
+      const app = express();
+      app.use('/api/settings/harnesses', createHarnessSettingsRouter(db, undefined, undefined, {
+        agyModels: {
+          list: async () => [
+            { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+            { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+          ],
+        },
+      }));
+      const res = await request(app).get('/api/settings/harnesses');
+      expect(res.status).toBe(200);
+      expect(res.body.cliModels.antigravity).toEqual([
+        { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+        { label: 'Orchestrator (Neon)', model: 'gemini-pro-orchestrator-neon' },
+      ]);
+    });
+
+    it('GET omits cliModels.antigravity when agyModels is empty or fails', async () => {
+      const db = new Database(':memory:');
+      initSchema(db);
+      const app = express();
+      app.use('/api/settings/harnesses', createHarnessSettingsRouter(db, undefined, undefined, {
+        agyModels: { list: async () => { throw new Error('agy not signed in'); } },
+      }));
+      const res = await request(app).get('/api/settings/harnesses');
+      expect(res.status).toBe(200);
+      expect(res.body.cliModels.antigravity).toBeUndefined();
     });
   });
 

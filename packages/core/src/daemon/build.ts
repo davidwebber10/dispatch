@@ -73,6 +73,7 @@ import { companyClaudePermitted, mayLiftForcedLogin, syncLoginPolicy } from '../
 import { COMPANY_STARTING_ACTIVITY, companyRefusalReason, setCompanyLoginGate } from '../os/company-login-gate.js';
 import { agySignedInWith, detectProvider } from '../setup/detect.js';
 import { AgyLogin } from '../auth/agy-login.js';
+import { AgyModelSource } from '../providers/agy-models.js';
 import { IntegrationsService, type IntegrationLauncher } from '../integrations/service.js';
 import { HeartbeatService } from '../platform/heartbeat.js';
 import { bestEffort, compactLimits, diskUse } from '../platform/fleet-stats.js';
@@ -730,6 +731,21 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The sign-in check of the account list (routes/accounts.ts) makes no links: the thread start and the
   // sign-in build the account's home (review A10). A home not built yet reads as not signed in.
   const agySignedIn = (accountId: string) => agySignedInWith(childEnv(spawnEnv.current(), accounts.spawnEnv('antigravity', { accountId }), { BROWSER: 'true' }));
+  // Live Antigravity models (`agy models`): asks the default account first, then falls back to the
+  // CLI login and any other added accounts so whichever login is signed in supplies the picker list.
+  const agyModels = new AgyModelSource({
+    envs: () => {
+      const base = spawnEnv.current();
+      const defId = accounts.defaultId('agy');
+      const envs: Record<string, string>[] = [childEnv(base, accounts.spawnEnv('antigravity', { accountId: defId }), { BROWSER: 'true' })];
+      if (defId !== 'cli') envs.push(childEnv(base, { BROWSER: 'true' }));
+      for (const a of accounts.view().agy) {
+        if (a.isCli || a.id === defId) continue;
+        envs.push(childEnv(base, accounts.spawnEnv('antigravity', { accountId: a.id }), { BROWSER: 'true' }));
+      }
+      return envs;
+    },
+  });
   const limits = wireLimits({
     db, env, sessionService, statusService, endless, endlessManager, claudeManager: harnesses.claude,
     accounts, claudeLogin, pushService, broadcaster, spawnEnv: () => spawnEnv.current(), network, clock: opts.clock,
@@ -1105,7 +1121,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
+    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, agyModels, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',

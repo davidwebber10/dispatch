@@ -67,7 +67,8 @@ export interface HarnessFeatures {
   /**
    * Where its model list comes from. `catalog`: the `models` above. `curated`: a list the person keeps in
    * Settings → Agents (the daemon sends it), with no "let the CLI choose" (OpenCode). `cli`: what the
-   * installed CLI offers (the daemon reads it), with a "Default (x)" row; `models` when none came (Codex).
+   * installed CLI offers (the daemon reads it), with a "Default (x)" row when the CLI names one; `models`
+   * when none came (Codex, Antigravity).
    */
   models: 'catalog' | 'curated' | 'cli';
   /** The effort control: one fixed list (`EFFORT_LEVELS`), a list per model (the daemon asks the CLI), or none. */
@@ -140,12 +141,16 @@ export const HARNESSES: Harness[] = [
   },
   {
     // Google Antigravity CLI (`agy`), pretty-only through its headless stream (providers/antigravity.ts).
-    // The Gemini slugs of `agy models` on agy 1.5.19, signed in (2026-11-28). Google changes the list
-    // often; `agy models` on the machine is the real list. Its Claude and GPT-OSS models are left out.
+    // Live list comes from `agy models` (providers/agy-models.ts, `features.models: 'cli'`); the list
+    // below is the built-in fallback when `agy` is unavailable or not yet signed in.
     id: 'antigravity', label: 'Antigravity', type: 'antigravity', provider: 'agy', modes: ['pretty'],
-    features: { ...NO_FEATURES, accounts: true, signIn: 'login', usageLimits: true, slashPassthrough: true },
+    features: { ...NO_FEATURES, accounts: true, signIn: 'login', usageLimits: true, models: 'cli', slashPassthrough: true },
     models: [
       { label: 'Default', model: null },
+      { label: 'Gemini 4 Neon (High)', model: 'gemini-4-neon-high' },
+      { label: 'Gemini 4 Neon (XHigh)', model: 'gemini-4-neon-xhigh' },
+      { label: 'Gemini 4 Neon (Medium)', model: 'gemini-4-neon-medium' },
+      { label: 'Gemini 4 Neon (Low)', model: 'gemini-4-neon-low' },
       { label: 'Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen-high' },
       { label: 'Gemini 4 Hydrogen (XHigh)', model: 'gemini-4-hydrogen-xhigh' },
       { label: 'Gemini 4 Hydrogen (Medium)', model: 'gemini-4-hydrogen-medium' },
