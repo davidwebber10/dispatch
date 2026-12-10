@@ -458,6 +458,13 @@ export class EventLog {
     return r ? toThread(r) : null;
   }
 
+  /** The first and last event number (ord) a thread holds now; null when it holds none. */
+  ordRange(project: string, threadId: string): { first: number; last: number } | null {
+    const db = this.handle(project, false);
+    const r = db?.prepare('SELECT MIN(ord) AS first, MAX(ord) AS last FROM events WHERE thread_id = ?').get(threadId) as { first: number | null; last: number | null } | undefined;
+    return r?.first != null && r.last != null ? { first: r.first, last: r.last } : null;
+  }
+
   /** A few rows to show the shape: the newest event of each kind (text cut to `chars`). */
   samples(project: string, chars = 300): LogEvent[] {
     const db = this.handle(project, false);

@@ -205,6 +205,26 @@ describe('memory redesign routes', () => {
       expect(asked[1].prompt).toContain('project "B"');
     });
 
+    it('a source range is checked against the thread\'s real events: entirely outside is dropped, partly outside is clamped, from <= to', async () => {
+      seed();
+      new EndlessStore(db).append({ kind: 'user', text: 'hello Chat', createdAt: Date.parse('2026-12-02T12:00:00Z') });
+      answer = async () => ({
+        model: 'm',
+        text: 'A [1], B [2], C [3], D [4].\n\n```sources\n[' + [
+          '{"n":1,"project":"A","thread":"cA","from":2,"to":9,"quote":"q1"}',
+          '{"n":2,"project":"B","thread":"cB","from":5,"to":7,"quote":"q2"}',
+          '{"n":3,"project":"A","thread":"cA","from":3,"to":1,"quote":"q3"}',
+          '{"n":4,"project":"chat","thread":"chat","from":1,"to":40,"quote":"q4"}',
+          '{"n":5,"project":"chat","thread":"chat","from":7,"to":9,"quote":"q5"}',
+        ].join(',') + ']\n```\n',
+      });
+      const r = await request(app).post('/api/memory/ask').send({ q: 'x?' });
+      expect(r.status).toBe(200);
+      expect(r.body.sources.map((s: any) => [s.n, s.thread, s.from, s.to])).toEqual([
+        [1, 'cA', 2, 3], [3, 'cA', 1, 3], [4, 'chat', 1, 1],
+      ]);
+    });
+
     it('a broken block gives the answer with no sources', async () => {
       seed();
       answer = async () => ({ text: 'Yes [1].\n```sources\n[{"n":1,"project":\n```', model: 'm' });

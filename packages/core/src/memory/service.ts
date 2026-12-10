@@ -470,7 +470,8 @@ export class MemoryService {
 
   /**
    * In-page Ask (contract item 4): one question, answered by a read-only process from the log, with numbered
-   * sources. Each source the model gives must name a thread of a log (by project id or name); the others go.
+   * sources. Each source the model gives must name a thread of a log (by project id or name) and a range that
+   * meets its events (clamped to them); the others go.
    * With `thread` (or `project`), only sources inside it stay.
    */
   async ask(input: { q: unknown; project?: unknown; thread?: unknown }): Promise<AskAnswer> {
@@ -512,7 +513,13 @@ export class MemoryService {
       if (project && pid !== project) continue;
       const t = this.logThread(pid, src.thread);
       if (!t) continue;
-      sources.push({ n: src.n, project: pid, projectName: this.projectName(pid), thread: t.id, threadName: t.name, from: src.from, to: src.to, quote: src.quote });
+      // The range must be inside the thread's real events: one entirely outside goes (as a source with no
+      // thread does: its [n] keeps no source), one partly outside is clamped. parseAskAnswer gives from <= to.
+      const range = this.isChat(pid) ? this.chat!.ordRange() : this.log?.ordRange(pid, t.id) ?? null;
+      if (!range || src.to < range.first || src.from > range.last) continue;
+      const from = Math.max(src.from, range.first);
+      const to = Math.min(src.to, range.last);
+      sources.push({ n: src.n, project: pid, projectName: this.projectName(pid), thread: t.id, threadName: t.name, from, to, quote: src.quote });
     }
     return {
       answer: parsed.answer, sources, model: out.model ?? model,
