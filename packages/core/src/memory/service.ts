@@ -39,7 +39,7 @@ export interface MemoryReader { reader: 'chat' }
 export interface LogProjectInfo {
   id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean;
   /** The size readout: bytes on disk (Chat: the bytes of its text, stored once in Chat's own table), the oldest event, the share of tool results. */
-  bytes: number; oldest: string | null; toolResultShare: number;
+  bytes?: number; oldest?: string | null; toolResultShare?: number;
   /** The Chat scope (memory/chat-log.ts): every project's Chat; never read by a thread. */
   chat?: true;
 }
@@ -198,14 +198,18 @@ export class MemoryService {
       if (reader && !remembered) continue;
       const st = this.log!.stats(id);
       if (!st) continue;
+      const base = { id, name: this.projectName(id), threads: st.threads, events: st.events, since: st.since, last: st.last, remembered };
+      // The size readout is the person's (the Memory view); Chat's reader calls skip its sums.
+      if (reader) { out.push(base); continue; }
       const z = this.log!.size(id);
-      out.push({ id, name: this.projectName(id), threads: st.threads, events: st.events, since: st.since, last: st.last, remembered, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? st.since, toolResultShare: share(z) });
+      out.push({ ...base, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? st.since, toolResultShare: share(z) });
     }
     const sorted = out.sort((a, b) => (b.last ?? '').localeCompare(a.last ?? ''));
     const cs = this.chat?.stats();
     if (cs) {
-      const z = this.chat!.size();
-      sorted.unshift({ id: CHAT_SCOPE, name: 'Chat', threads: 1, events: cs.events, since: cs.since, last: cs.last, remembered: true, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? cs.since, toolResultShare: share(z), chat: true });
+      const base = { id: CHAT_SCOPE, name: 'Chat', threads: 1, events: cs.events, since: cs.since, last: cs.last, remembered: true, chat: true as const };
+      const z = reader ? null : this.chat!.size();
+      sorted.unshift(reader ? base : { ...base, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? cs.since, toolResultShare: share(z) });
     }
     return sorted;
   }

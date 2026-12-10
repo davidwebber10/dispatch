@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { EventLog } from './event-log.js';
+import { EventLog, logQueries } from './event-log.js';
 
 const T = { id: 't1', label: 'Thread one', harness: 'claude-code', createdAt: '2026-12-01T09:00:00Z' };
 
@@ -106,5 +106,16 @@ describe('event log', () => {
     expect(z).toMatchObject({ events: 2, oldest: '2026-12-01T00:00:00Z', toolResultChars: 96, textChars: 100 });
     expect(z.bytes).toBeGreaterThan(0);
     expect(log.size('nope')).toBeNull();
+    // Kept until the file changes: a new event is counted at once.
+    expect(log.size('A')).toBe(z);
+    log.append('A', T, [{ kind: 'tool_result', text: 'yy', at: '2026-12-03T00:00:00Z' }]);
+    expect(log.size('A')).toMatchObject({ events: 3, toolResultChars: 98 });
+  });
+
+  it('search terms: 3 characters or more are prefixes, 2 are exact, 1 is left out; the wide query takes at most 8 words (security review: no search holds the daemon)', () => {
+    expect(logQueries('al be ga de ep ze th ka la si om de st se er co')).toEqual({ all: '"al" "be" "ga" "de" "ep" "ze" "th" "ka" "la" "si" "om" "de" "st" "se" "er" "co"', any: null });
+    expect(logQueries('a b c d')).toEqual({ all: '"a" "b" "c" "d"', any: null });
+    expect(logQueries('a deploy of v2')?.all).toBe('"deploy"* "of" "v2"');
+    expect(logQueries('one two three four five six seven eight nine ten eleven')!.any!.split(' OR ')).toHaveLength(8);
   });
 });

@@ -176,12 +176,27 @@ const STOP_WORDS = new Set(('a an and are as at be been but by can could did do 
  * Null when the question has no word.
  */
 export function logQueries(q: string): { all: string; any: string | null } | null {
-  const all = ftsQuery(q);
+  const all = logFtsQuery(q);
   if (!all) return null;
-  const words = q.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u).map((w) => w.replace(/^[.-]+|[.-]+$/g, '')).filter((w) => w.length > 1 && !STOP_WORDS.has(w));
-  const uniq = [...new Set(words)].slice(0, 16);
+  const words = q.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u).map((w) => w.replace(/^[.-]+|[.-]+$/g, '')).filter((w) => w.length >= MIN_PREFIX && !STOP_WORDS.has(w));
+  const uniq = [...new Set(words)].slice(0, MAX_ANY_TERMS);
   const any = uniq.length > 1 ? uniq.map((w) => `"${w.replace(/"/g, '""')}"*`).join(' OR ') : null;
   return { all, any };
+}
+
+/**
+ * Security review 2026-12-10 (a search must not hold the daemon for seconds): a word of 3 or more characters
+ * is a prefix term, a word of 2 is an exact term, and a word of 1 is left out (it matches nearly every event)
+ * unless it is all there is. At most 16 words; the wide query takes at most 8.
+ */
+const MIN_PREFIX = 3;
+const MAX_ANY_TERMS = 8;
+function logFtsQuery(q: string): string | null {
+  const words = q.split(/\s+/).filter(Boolean);
+  const kept = words.filter((w) => [...w].length > 1);
+  const terms = (kept.length ? kept : words).slice(0, 16);
+  if (!terms.length) return ftsQuery(q);
+  return terms.map((t) => `"${t.replace(/"/g, '""')}"${[...t].length >= MIN_PREFIX ? '*' : ''}`).join(' ');
 }
 
 /** How much a recent event is lifted, and over how many days the lift fades. */
@@ -394,12 +409,21 @@ export class EventLog {
     if (!db) return null;
     const file = this.pathOf(project);
     let bytes = 0;
-    for (const f of [file, `${file}-wal`]) { try { bytes += fs.statSync(f).size; } catch { /* not there */ } }
+    let stamp = '';
+    for (const f of [file, `${file}-wal`]) {
+      try { const st = fs.statSync(f); bytes += st.size; stamp += `${st.size}:${st.mtimeMs};`; } catch { /* not there */ }
+    }
+    // The sums read every event: kept until the file changes.
+    const hit = this.sizes.get(project);
+    if (hit && hit.stamp === stamp) return hit.size;
     const r = db.prepare(`SELECT COUNT(*) AS events, MIN(at) AS oldest,
         COALESCE(SUM(CASE WHEN kind = 'tool_result' THEN length(text) END), 0) AS tool, COALESCE(SUM(length(text)), 0) AS chars FROM events`)
       .get() as { events: number; oldest: string | null; tool: number; chars: number };
-    return { bytes, events: r.events, oldest: r.oldest, toolResultChars: r.tool, textChars: r.chars };
+    const size = { bytes, events: r.events, oldest: r.oldest, toolResultChars: r.tool, textChars: r.chars };
+    this.sizes.set(project, { stamp, size });
+    return size;
   }
+  private readonly sizes = new Map<string, { stamp: string; size: LogSize }>();
 
   thread(project: string, threadId: string): LogThread | null {
     const db = this.handle(project, false);
