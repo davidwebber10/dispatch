@@ -90,7 +90,7 @@ export function MemoryScopePanel() {
         </SettingsDisclosure>
       )}
       <PagesGroup scope={scope} pages={pages} onOpen={setOpenId} run={run} />
-      <SettingsGroup title={`New notes${notes ? ` (${notes.length})` : ''}`} footer="Notes that threads or you saved. Every thread can find a note at once; new threads see the newest ones.">
+      <SettingsGroup title={`New notes${notes ? ` (${notes.length})` : ''}`} footer="Notes you saved. Every thread can find a note at once; new threads see the newest ones.">
         {notes && notes.length === 0 && <div style={{ ...noteText, padding: '11px 12px' }}>No new notes.</div>}
         {notes?.map((n) => (
           <SettingsRow key={n.id} icon={Note} label={n.text} ariaLabel={`Note ${n.id}`}

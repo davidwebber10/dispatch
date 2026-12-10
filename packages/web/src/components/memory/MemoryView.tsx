@@ -134,7 +134,7 @@ export function MemorySection() {
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={noteText}>What threads keep between threads: every past thread word for word, and pages and notes about you and each project. Threads search it and save notes to it; you read and edit it here.</div>
+      <div style={noteText}>What threads keep between threads: every past thread word for word, and pages and notes about you and each project. Threads search it and read it; only you edit it, here.</div>
       <MemorySwitches />
       <MemoryAsk compact />
       {scopes && (
