@@ -392,5 +392,8 @@ describe('security review 2', () => {
     createAccessConfig(dir).addHost('public.example.com');
     expect(await a.tailscaleMode!.facts()).toEqual({ running: true, userspace: true, allowedTailnetHosts: ['mac.tail1.ts.net'] });
     expect(await auth.tailscaleMode!.facts()).toMatchObject({ userspace: false });
+    // With the Cloudflare Access check on, an allowed host needs Cloudflare's assertion, which serve never sends.
+    createAccessConfig(dir).setCloudflareAccess({ teamDomain: 'acme.cloudflareaccess.com', aud: 'a'.repeat(32) });
+    expect((await a.tailscaleMode!.facts()).allowedTailnetHosts).toEqual([]);
   });
 });
