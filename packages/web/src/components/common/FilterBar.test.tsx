@@ -134,6 +134,23 @@ describe('FilterBar', () => {
     expect(screen.getByTestId('filters-backdrop').style.zIndex).toBe('var(--z-dropdown)');
   });
 
+  it('inside a Modal, the panel owns Tab and Escape: the Modal does not pull focus back or close', () => {
+    const onClose = vi.fn();
+    render(<Modal open onClose={onClose} title="Inbox"><Harness /></Modal>);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    fireEvent.click(button);
+    const facet = screen.getByRole('button', { name: 'Alpha' });
+    facet.focus();
+    // The Modal's Tab trap would move focus to its first control (outside the panel), which closes it.
+    fireEvent.keyDown(facet, { key: 'Tab' });
+    expect(document.activeElement).toBe(facet);
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+    fireEvent.keyDown(facet, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
   it('focus that lands outside the popover closes it, so a dialog opened from the row is never under it', () => {
     render(<><Harness /><button type="button">New thread</button></>);
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
@@ -141,6 +158,17 @@ describe('FilterBar', () => {
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
     act(() => screen.getByRole('button', { name: 'New thread' }).focus());
     expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  });
+
+  it('a press on the backdrop keeps focus, so closing returns it to Filters', () => {
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    fireEvent.click(button);
+    screen.getByRole('button', { name: 'Alpha' }).focus();
+    const backdrop = screen.getByTestId('filters-backdrop');
+    expect(fireEvent.mouseDown(backdrop)).toBe(false); // default prevented: focus does not move to the body
+    fireEvent.click(backdrop);
+    expect(document.activeElement).toBe(button);
   });
 
   it('focus moves into the popover when it opens and back to Filters when Escape or Done closes it', () => {

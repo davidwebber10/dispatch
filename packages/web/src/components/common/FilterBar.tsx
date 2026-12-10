@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { CaretDown, Check, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Modal } from './Modal';
+import { isTopLayer, pushLayer, useLayerOrder } from '../ui/layers';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
@@ -108,9 +109,19 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   const closeRef = useRef(close);
   closeRef.current = close;
 
+  // A layer of the app's keyboard stack (ui/layers) while open: a dialog that holds the bar (a plugin
+  // page in a Modal) then leaves Tab and Escape to the panel, which is outside its DOM, instead of
+  // pulling focus back into itself (which would close the panel) or closing on Escape.
+  const order = useLayerOrder(open && !sheet);
   useEffect(() => {
     if (!open || sheet) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current(); };
+    const id = Symbol('filters');
+    const pop = pushLayer(id, order.current ?? undefined);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !isTopLayer(id)) return;
+      e.preventDefault();
+      closeRef.current();
+    };
     // Focus that lands outside the panel and its button closes it: a dialog opened from the row
     // (the + opens New thread) takes focus, and the panel, on the dropdown layer, would cover it.
     const onFocusIn = (e: FocusEvent) => {
@@ -120,7 +131,8 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('focusin', onFocusIn);
-    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocusIn); };
+    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocusIn); pop(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sheet]);
 
   const h = compact ? 44 : lg ? 36 : 32;
@@ -208,7 +220,7 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
             plugin page with a FilterBar in a Modal); a dialog opened from the row takes focus, and
             focus outside the panel closes it. */}
         {open && !sheet && at && createPortal(<>
-          <div data-testid="filters-backdrop" onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
+          <div data-testid="filters-backdrop" onMouseDown={(e) => e.preventDefault()} onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
           <div ref={panelRef} role="dialog" aria-label="Filters" data-variant="popover" tabIndex={-1} style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 'var(--z-dropdown)', outline: 'none', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
             {body}
           </div>
