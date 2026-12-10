@@ -257,6 +257,8 @@ import DispatchKit
         #if DEBUG
         await onRelease?(web)
         #endif
+        // The load stops first: a request of a load that just started does not leave after its cookie went.
+        web.stopLoading()
         let store = web.configuration.websiteDataStore
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         web.stopLoading()

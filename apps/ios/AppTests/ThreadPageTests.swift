@@ -74,12 +74,17 @@ final class ThreadPageTests: XCTestCase {
         await web.configuration.websiteDataStore.httpCookieStore.allCookies().filter { $0.name == "dispatch_access" }
     }
 
-    /// The page of the hostile script loaded with the cookie.
-    private func loaded(_ p: ThreadPage, _ s: HostileServer) async {
+    /// The page of the hostile script loaded with the cookie. `discarded`: a web view was discarded on the way (a
+    /// suspension): its load, if it had started, may leave with no cookie after its store was emptied; the load of the
+    /// live page is the last one.
+    private func loaded(_ p: ThreadPage, _ s: HostileServer, discarded: Bool = false) async {
         await wait { await self.title(p.web) == "hostile" }
         let t = await title(p.web)
         XCTAssertEqual(t, "hostile", "the page did not load")
-        XCTAssertEqual(s.pageLoads.first?.cookie, "dispatch_access=\(Self.cookie)")
+        let cookie = "dispatch_access=\(Self.cookie)"
+        let order = "the page loads, in order: \(s.pageLoads.map { $0.cookie == nil ? "no cookie" : "cookie" })"
+        XCTAssertEqual((discarded ? s.pageLoads.last : s.pageLoads.first)?.cookie, cookie, order)
+        XCTAssertTrue(s.pageLoads.allSatisfy { $0.cookie == nil || $0.cookie == cookie }, order)
     }
 
     // MARK: - (a) A failed proof: no document, no cookie, the error state
@@ -335,7 +340,7 @@ final class ThreadPageTests: XCTestCase {
         await p.suspend()
         await p.resume()
         await t.value
-        await loaded(p, s)
+        await loaded(p, s, discarded: true)
         try? await Task.sleep(for: .milliseconds(1000))
         let live = try XCTUnwrap(p.web)
         XCTAssertEqual(made.count, 2, "\(delay) ms: web views made: \(made.count)")
