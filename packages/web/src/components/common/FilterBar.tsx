@@ -48,6 +48,15 @@ export interface FilterBarProps {
   placeholder?: string;
   /** Takes the search's place left of the button (the phone's ACTIVE / ARCHIVED tabs). */
   leading?: ReactNode;
+  /**
+   * A control INSIDE the search field, at its left end (the Memory tab's Search | Ask segment,
+   * 2026-12-10). The field then draws the border around both, and has no magnifier glass.
+   */
+  inputLeading?: ReactNode;
+  /** With `inputLeading`: the field's border takes the accent (the Memory tab in Ask). */
+  inputAccent?: boolean;
+  /** Keys in the search field (the Memory tab: Enter asks, the arrows move between passages). */
+  onInputKeyDown?(e: React.KeyboardEvent<HTMLInputElement>): void;
   /** Right of the Filters button (the Threads list's green + for a new thread, 2026-11-20). */
   trailing?: ReactNode;
   /** Called by Clear after every facet is reset (to reset state the facets don't hold). */
@@ -88,7 +97,7 @@ export interface FilterBarProps {
  * show as pills under the row, each with ×, and Clear. Derived from the Threads list's filters;
  * the Threads list (desktop and phone) and the Previews plugin (`d.ui.FilterBar`) use it.
  */
-export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Search', leading, trailing, onClear, doneLabel = 'Done', variant, size, style, rowStyle, pillsStyle, rowTestId, compact, iconOnly, autoFocus, buttonHost, buttonHeight }: FilterBarProps) {
+export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Search', leading, inputLeading, inputAccent, onInputKeyDown, trailing, onClear, doneLabel = 'Done', variant, size, style, rowStyle, pillsStyle, rowTestId, compact, iconOnly, autoFocus, buttonHost, buttonHeight }: FilterBarProps) {
   const isMobile = useIsMobile();
   const sheet = (variant ?? (isMobile ? 'sheet' : 'popover')) === 'sheet';
   const lg = (size ?? (isMobile ? 'lg' : 'md')) === 'lg';
@@ -213,7 +222,18 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexShrink: 0, ...style }}>
       <div ref={rowRef} data-filterbar-row="" data-testid={rowTestId} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, ...rowStyle }}>
-        {onQueryChange && (
+        {onQueryChange && inputLeading !== undefined && (
+          <span data-testid="filterbar-field" className="filterbar-field" style={{
+            flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, height: h, padding: '0 10px 0 3px', boxSizing: 'border-box',
+            background: 'var(--color-elevated)', borderRadius: lg ? 'var(--radius-md)' : 'var(--radius-sm)',
+            border: `1px solid ${inputAccent ? 'color-mix(in srgb, var(--color-accent) 60%, transparent)' : 'var(--color-border-strong)'}`,
+          }}>
+            {inputLeading}
+            <input type="search" role="searchbox" autoFocus={autoFocus} aria-label={placeholder} placeholder={placeholder} value={query} onChange={(e) => onQueryChange(e.target.value)} onKeyDown={onInputKeyDown}
+              style={{ flex: 1, minWidth: 0, height: '100%', padding: 0, background: 'transparent', border: 'none', outline: 'none', color: 'var(--color-text-primary)', fontSize: lg ? fontVarInput(16) : fontVar(13) }} />
+          </span>
+        )}
+        {onQueryChange && inputLeading === undefined && (
           <span style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
             <MagnifyingGlass aria-hidden size={lg ? 16 : 14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)', pointerEvents: 'none' }} />
             <input type="search" role="searchbox" autoFocus={autoFocus} aria-label={placeholder} placeholder={placeholder} value={query} onChange={(e) => onQueryChange(e.target.value)}

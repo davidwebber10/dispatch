@@ -983,7 +983,11 @@ export interface MemoryVersion { id: number; pageId: number; body: string; descr
 export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; scope: MemoryScopeKey; slug: string | null; snippet: string; source: string }
 /** One event of a project's event log (memory decision 9): words, a tool call, or a tool result. `ord` is its number in the thread. */
 export type MemoryLogKind = 'user' | 'assistant' | 'tool_call' | 'tool_result';
-export interface MemoryLogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string }
+export interface MemoryLogHit {
+  project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string;
+  /** The project's name (memory redesign, 2026-12-10: every hit carries it). */
+  projectName: string;
+}
 /** GET /api/memory/log/projects: one project that has a log (the Memory browser). */
 export interface MemoryLogProject {
   id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean;
@@ -1005,7 +1009,25 @@ export interface MemoryLogEvent {
   subagent?: string;
 }
 export interface MemoryLogRead { project: { id: string; name: string }; thread: MemoryLogThread; events: MemoryLogEvent[]; truncated: boolean; next: number | null; last: number }
-export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean }
+export interface MemorySettings {
+  enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean;
+  /** In-page Ask (2026-12-10): the Claude account it runs on (null: the default Claude account) and its model (null: the default, 'sonnet'). An older daemon sends neither. */
+  askAccountId?: string | null;
+  askModel?: string | null;
+}
+/** GET /api/memory/log/recent: one stored thread of any project (or Chat), newest first. */
+export type MemoryRecentThread = MemoryLogThread & { project: { id: string; name: string; chat?: boolean } };
+/** GET /api/memory/retrievals: one call of a memory read tool by a thread, and what it got. */
+export interface MemoryRetrieval {
+  id: number; at: string; tool: string; query: string | null; resultCount: number;
+  thread: { terminalId: string | null; name: string | null; projectId: string | null; projectName: string | null };
+  refs: Array<{ project: string; projectName: string | null; thread: string; threadName: string | null; from: number; to: number }>;
+}
+export interface MemoryRetrievals { items: MemoryRetrieval[]; week: { lookups: number; threads: number; empty: number } }
+/** POST /api/memory/ask: one numbered source of the answer; the answer cites it as `[n]`. */
+export interface MemoryAskSource { n: number; project: string; projectName: string; thread: string; threadName: string; from: number; to: number; quote: string }
+export interface MemoryAskResult { answer: string; sources: MemoryAskSource[]; model: string; accountId: string | null; ms: number }
+export interface MemoryAskBody { q: string; project?: string | null; thread?: { project: string; thread: string } | null }
 export type MemoryProviderId = 'dispatch' | 'claude' | 'codex' | 'grok' | 'opencode';
 export interface MemoryProviderInfo {
   id: MemoryProviderId; label: string; reading: boolean; entries: number;
