@@ -54,37 +54,41 @@ struct ServerRow: View {
 
     private var grow: CGFloat { min(iconScale, 2) }
 
+    /// Review 2, design 2: a row of three lines, or any row at the largest sizes, puts the dot, the check and the "more"
+    /// button on the NAME's line (the middle of its capitals). A row of two lines keeps them in its middle.
+    private var onNameLine: Bool { typeSize.isAccessibilitySize || row.lostPairing || row.needsUpdateForPush }
+    private var rowAlignment: VerticalAlignment { onNameLine ? .serverNameLine : .center }
+    /// The middle of the name's capitals, above its first baseline.
+    private var nameLineLift: CGFloat {
+        Theme.Text.kvLabel.font(compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))).capHeight / 2
+    }
+
     var body: some View {
-        HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 0) {
+        HStack(alignment: rowAlignment, spacing: 0) {
             Button(action: { if !row.isActive { open() } }) {
-                // At the largest sizes the dot and the check stay on the name's line (the row grows downward).
-                HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: Theme.Metric.serverRowGap) {
+                HStack(alignment: rowAlignment, spacing: Theme.Metric.serverRowGap) {
                     dot
-                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] + Theme.Metric.serverDotLift * grow }
                     VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
                         Text(row.name)
                             .themeText(Theme.Text.kvLabel)
                             .foregroundStyle(Theme.Color.text.swiftUI)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                            .alignmentGuide(.serverNameLine) { d in d[.firstTextBaseline] - nameLineLift }
                         if let address = row.address {
-                            Text(address)
-                                .themeText(Theme.Text.meta)
-                                .foregroundStyle(Theme.Color.sec.swiftUI)
-                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                                .truncationMode(.middle)
-                                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                            AddressText(address: address)
                         }
                         if row.lostPairing {
-                            // Review A4: a server of the list whose pairing is gone has a mark.
+                            // Review A4: a server of the list whose pairing is gone has a mark. Review 2, design 1: the
+                            // text font at the caption size (mono is for the address only).
                             Text(Self.notPairedText)
-                                .themeText(Theme.Text.meta)
+                                .themeText(Theme.Text.serverNote)
                                 .foregroundStyle(Theme.Color.amber.swiftUI)
                                 .accessibilityIdentifier("server-unpaired-\(row.id)")
                         } else if row.needsUpdateForPush {
                             // Deviation (a): a calm hint, from the server's own capability list.
                             Text(Self.updateForPushText)
-                                .themeText(Theme.Text.meta)
+                                .themeText(Theme.Text.serverNote)
                                 .foregroundStyle(Theme.Color.sec.swiftUI)
                                 .lineLimit(nil)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -232,12 +236,11 @@ struct ServerPrompts: ViewModifier {
             } message: { n in
                 Text("Its notifications can continue until you remove this iPhone on \(n.name): Settings › Devices & access.")
             }
-            .sheet(isPresented: Binding(get: { shelf.unsentReply != nil && shelf.adding == nil }, set: { if !$0 { shelf.showsUnsent = false } })) {
-                if let text = shelf.unsentReply {
-                    ScrollView { UnsentReplySheet(shelf: shelf, text: text).padding(.horizontal, Theme.Metric.listRowH) }
-                        .presentationDetents([.medium, .large])
-                        .presentationBackground(Theme.Color.bg.swiftUI)
-                        .preferredColorScheme(.dark)
+            // Review 2, design 3: the app's own bottom sheet (as the Connection sheet), as high as its content.
+            .overlay {
+                BottomSheet(isPresented: Binding(get: { shelf.unsentReply != nil && shelf.adding == nil },
+                                                 set: { if !$0 { shelf.showsUnsent = false } })) {
+                    if let reply = shelf.unsentReply { UnsentReplySheet(shelf: shelf, reply: reply) }
                 }
             }
             .alert(shelf.notice ?? "", isPresented: Binding(get: { shelf.notice != nil }, set: { if !$0 { shelf.notice = nil } })) {
@@ -252,8 +255,8 @@ extension Theme.Metric {
     static let serverAddressTop: CGFloat = 3
     static let serverRowV: CGFloat = 11
     static let serverCheck: CGFloat = 16
-    /// The dot's bottom above the name's baseline at the largest text sizes (times the icon growth).
-    static let serverDotLift: CGFloat = 4
+    /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes.
+    static let addressMaxLines = 3
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20
@@ -292,9 +295,8 @@ struct ServerNeedsPairingView: View {
                         .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
                         .padding(.top, Theme.Metric.pairTextTop)
                     SettingsList {
-                        SettingsActionRow(title: shownAddress.map { "Pair again with \($0)" } ?? "Pair again", color: Theme.Color.accent, id: "server-pair-again") {
-                            shelf.pairingAgain = model.environment.serverId
-                        }
+                        // Review 2, design 4: "Pair again", and the address under it (never broken inside the title).
+                        PairAgainRow(address: shownAddress) { shelf.pairingAgain = model.environment.serverId }
                         SettingsActionRow(title: "Switch server", color: Theme.Color.text, caret: true, id: "server-switch") { showServers = true }
                         SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
                     }
@@ -318,45 +320,184 @@ struct ServerNeedsPairingView: View {
     private var shownAddress: String? { address.map { DaemonAddress($0).map(ServerShelf.shown) ?? $0 } }
 }
 
-/// A Reply that the app could not give to one server (review A3): its text, "Send to" each server, and "Discard".
-struct UnsentReplySheet: View {
-    let shelf: ServerShelf
-    let text: String
+/// "Pair again" of a server whose pairing is gone, and its address under it in the address style.
+struct PairAgainRow: View {
+    let address: String?
+    let run: () -> Void
 
     var body: some View {
+        Button(action: run) {
+            VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
+                Text("Pair again").themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.accent.swiftUI)
+                if let address { AddressText(address: address) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Theme.Metric.serverRowV)
+            .padding(.horizontal, Theme.Metric.listRowH)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(address.map { "Pair again, \($0)" } ?? "Pair again")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("server-pair-again")
+    }
+}
+
+/// A server's address in the address style (mono, secondary). One line, cut in the middle; at the largest sizes up to
+/// three lines that break after a dot or a slash (review 2, design 5: only the shown string gets the break points).
+struct AddressText: View {
+    let address: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let big = typeSize.isAccessibilitySize
+        Text(big ? Self.breakable(address) : address)
+            .themeText(Theme.Text.meta)
+            .foregroundStyle(Theme.Color.sec.swiftUI)
+            .lineLimit(big ? Theme.Metric.addressMaxLines : 1)
+            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: big)
+            .accessibilityLabel(address)
+    }
+
+    /// A zero-width space after each "." and "/" (not after the "//" of the scheme's first slash): the lines break there.
+    static func breakable(_ address: String) -> String {
+        var out = ""
+        let chars = Array(address)
+        for (i, c) in chars.enumerated() {
+            out.append(c)
+            let next = i + 1 < chars.count ? chars[i + 1] : nil
+            if c == "." || (c == "/" && next != "/") { out.append("\u{200B}") }
+        }
+        return out
+    }
+}
+
+/// A Reply that the app could not give to one server (review A3): what the notification said, the text, "Send to"
+/// each paired server (its name and address), and "Discard". `BottomSheet` draws it.
+struct UnsentReplySheet: View {
+    let shelf: ServerShelf
+    let reply: ServerShelf.UnsentReply
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Capsule().fill(Theme.Color.grabber.swiftUI)
+                .frame(width: Theme.Metric.grabberWidth, height: Theme.Metric.grabberHeight)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, Theme.Metric.sheetGrabberBottom)
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }.scrollIndicators(.hidden)
+            }
+        }
+        .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,
+                            bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
+        .frame(maxHeight: UIScreen.main.bounds.height * Theme.Metric.sheetMaxFraction, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("A reply was not sent")
                 .themeText(Theme.Text.statTitle)
                 .foregroundStyle(Theme.Color.text.swiftUI)
-                .padding(.horizontal, Theme.Metric.listRowH)
-                .padding(.top, Theme.Metric.listRowV)
+                .accessibilityAddTraits(.isHeader)
             Text("The app could not tell which server it was for.")
                 .themeText(Theme.Text.statSub)
                 .foregroundStyle(Theme.Color.sec.swiftUI)
-                .padding(.horizontal, Theme.Metric.listRowH)
-                .padding(.top, Theme.Metric.serverAddressTop)
-            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Theme.Metric.stateSubTop)
+            if let line = Self.replyToLine(reply) {
+                // The notification's own words (its server wrote them): labelled as such.
+                Text(line)
+                    .themeText(Theme.Text.serverNote)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .lineLimit(Theme.Metric.addressMaxLines)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Theme.Metric.paragraphGap)
+                    .accessibilityIdentifier("unsent-reply-to")
+            }
+            Text(reply.text)
                 .themeText(Theme.Text.kvLabel)
                 .foregroundStyle(Theme.Color.body.swiftUI)
-                .lineLimit(6)
-                .padding(Theme.Metric.listRowH)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, Theme.Metric.listRowV)
+                .padding(.horizontal, Theme.Metric.listRowH)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.Color.listBg.swiftUI, in: RoundedRectangle(cornerRadius: Theme.Metric.listRadius, style: .continuous))
-                .padding(.top, Theme.Metric.listRowV)
+                .overlay(RoundedRectangle(cornerRadius: Theme.Metric.listRadius, style: .continuous).strokeBorder(Theme.Color.hair.swiftUI, lineWidth: 1))
+                .padding(.top, Theme.Metric.paragraphGap)
                 .accessibilityIdentifier("unsent-reply-text")
             SettingsSection("Send to")
             SettingsList {
-                ForEach(shelf.rows) { row in
-                    SettingsActionRow(title: row.name, color: Theme.Color.accent, id: "unsent-send-\(row.id)") {
-                        Task { await shelf.sendUnsent(to: row.id) }
+                ForEach(shelf.unsentTargets) { row in
+                    UnsentTargetRow(row: row, sending: shelf.sendingUnsent == row.id, off: shelf.sendingUnsent != nil) {
+                        Task { await shelf.sendUnsent(reply, to: row.id) }
                     }
                 }
             }
+            Spacer().frame(height: Theme.Metric.sectionLabelTop)
             SettingsList {
                 SettingsActionRow(title: "Discard", color: Theme.Color.red, id: "unsent-discard") { shelf.discardUnsent() }
             }
-            .padding(.top, Theme.Metric.listRowV)
+            .disabled(shelf.sendingUnsent != nil)
         }
-        .padding(.bottom, Theme.Metric.listRowV)
     }
+
+    /// "Reply to: <title> · <time>", when the app knows what the notification said.
+    static func replyToLine(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> String? {
+        let time = reply.at.map { at in
+            Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
+                                                          : at.formatted(date: .abbreviated, time: .shortened)
+        }
+        switch (reply.title, time) {
+        case let (title?, time?): return "Reply to: \(title) · \(time)"
+        case let (title?, nil): return "Reply to: \(title)"
+        case let (nil, time?): return "Reply to a notification of \(time)"
+        case (nil, nil): return nil
+        }
+    }
+}
+
+/// A server that a Reply can go to: its name in the accent colour, its address under it; a quiet progress while the
+/// Reply goes to it. The other rows wait (review 2, N4).
+struct UnsentTargetRow: View {
+    let row: ServerShelf.Row
+    let sending: Bool
+    let off: Bool
+    let run: () -> Void
+
+    var body: some View {
+        Button(action: run) {
+            HStack(spacing: Theme.Metric.serverRowGap) {
+                VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
+                    Text(row.name).themeText(Theme.Text.kvLabel)
+                        .foregroundStyle((off && !sending ? Theme.Color.dim : Theme.Color.accent).swiftUI)
+                    if let address = row.address { AddressText(address: address) }
+                }
+                Spacer(minLength: 0)
+                if sending { ProgressView().controlSize(.small).tint(Theme.Color.sec.swiftUI) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Theme.Metric.serverRowV)
+            .padding(.horizontal, Theme.Metric.listRowH)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(off)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([row.name, row.address, sending ? "sending" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Sends the reply to this server.")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("unsent-send-\(row.id)")
+    }
+}
+
+extension VerticalAlignment {
+    /// The middle of the capitals of a server's name (the Servers rows).
+    private enum ServerNameLine: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[VerticalAlignment.center] }
+    }
+    static let serverNameLine = VerticalAlignment(ServerNameLine.self)
 }

@@ -193,7 +193,10 @@ final class ServersUITests: XCTestCase {
         let title = el(app, "server-unpaired-title")
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.label, "Studio is not paired")
+        // Review 2, design 4: "Pair again", and the address in its own line (the label says both).
         XCTAssertTrue(el(app, "server-pair-again").exists)
+        XCTAssertTrue(el(app, "server-pair-again").label.hasPrefix("Pair again, "), el(app, "server-pair-again").label)
+        XCTAssertTrue(el(app, "server-pair-again").label.contains("studio.example.com"), el(app, "server-pair-again").label)
         XCTAssertTrue(el(app, "server-switch").exists)
         XCTAssertTrue(el(app, "server-remove").exists)
         shot("18-is-not-paired")
@@ -207,6 +210,10 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "unsent-send-main").exists)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").exists)
         XCTAssertTrue(el(app, "unsent-discard").exists)
+        // Review 2, design 3: what the notification said, and each server with its address.
+        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("Reply to: Release 4.22.3 is ready for a check · "), el(app, "unsent-reply-to").label)
+        XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.hasPrefix("Studio, "), el(app, "unsent-send-\(Self.studio)").label)
+        XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.contains("studio.example.com"), el(app, "unsent-send-\(Self.studio)").label)
         sleep(1)
         shot("19-unsent-reply")
         el(app, "unsent-discard").tap()
@@ -214,7 +221,8 @@ final class ServersUITests: XCTestCase {
     }
 
     @MainActor func testPicturesAtTheLargestTextSize() {
-        let app = launch(Self.largest)
+        // Review 2, design 6: Studio has the update hint, so the sheet has a row of three lines.
+        let app = launch(Self.largest + ["-serverOld", Self.studio])
         XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))
         sleep(1)
         shot("11-top-line-largest")
