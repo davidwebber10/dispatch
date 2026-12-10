@@ -177,6 +177,35 @@ describe('dispatch status', () => {
     expect(status()).toContain('Tailscale devices without sign-in: off');
   });
 
+  test('status asks the running daemon for the switch: its value, the userspace warning, an older daemon', async () => {
+    writeAccess({ tailscaleMode: 'off' });
+    const live = async (body: unknown, code = 200) => {
+      out.length = 0;
+      const apiFetch = vi.fn(async (url: string) => (String(url).endsWith('/api/access/tailscale')
+        ? new Response(JSON.stringify(body), { status: code }) : new Response('{}', { status: 404 })));
+      await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+      return out.join('\n');
+    };
+    const direct = await live({ mode: 'direct', userspace: false });
+    expect(direct).toContain('Tailscale devices without sign-in: on, all Tailscale addresses (plain http too)');
+    expect(direct).not.toContain('saved');
+    expect(direct).not.toContain('userspace');
+    expect(await live({ mode: 'off', userspace: true })).toContain('Warning: Tailscale uses userspace networking on this computer.');
+    const older = await live({ error: 'not_found' }, 404);
+    expect(older).toContain('The running daemon is older than this switch.');
+    expect(older).toContain('Run "dispatch restart" to apply the saved value: off (each device signs in once).');
+    expect(older).not.toContain('tok-x');
+  });
+
+  test('the saved value with no data folder is off, and nothing is read from the current folder', async () => {
+    const { readSavedTailscaleMode } = await import('../src/index.js');
+    const cwd = process.cwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-cwd-'));
+    fs.writeFileSync(path.join(tmp, 'access.json'), JSON.stringify({ tailscaleMode: 'direct' }));
+    process.chdir(tmp);
+    try { expect(readSavedTailscaleMode(undefined)).toBe('off'); } finally { process.chdir(cwd); fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
   test('Cloudflare Access check: off, with no advice while no host is allow-listed', () => {
     expect(status()).toContain('Cloudflare Access check: off');
     expect(status()).not.toMatch(/Advice/);
