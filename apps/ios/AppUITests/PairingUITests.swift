@@ -76,6 +76,9 @@ final class PairingUITests: XCTestCase {
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 3))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label == %@", question)).firstMatch.exists)   // > 128 characters: no plain query
+        // Review 3, DA-1: the parsed address, not the text of the link.
+        XCTAssertTrue(alert.staticTexts["203.0.113.9:3456"].exists)
+        XCTAssertFalse(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "#code=")).firstMatch.exists)
         alert.buttons["Cancel"].tap()
         XCTAssertFalse(app.descendants(matching: .any)["chat-root"].waitForExistence(timeout: 1))
         app.buttons["Connect"].tap()

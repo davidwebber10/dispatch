@@ -156,6 +156,9 @@ extension View {
                 if let l = link.wrappedValue { pair(l) }
                 link.wrappedValue = nil
             }
+        } message: {
+            // Review 3, DA-1: the PARSED address (the host the app will call), never the raw text of the code.
+            if let l = link.wrappedValue { Text(ServerShelf.shown(l.address)) }
         }
     }
 }
