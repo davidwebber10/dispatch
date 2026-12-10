@@ -20,6 +20,7 @@
  * the browser at that thread and highlights the range (web lib/docLinks.ts, kind "memory").
  */
 import { authHeaders, keyErrorFrom } from '../overseer/agency-shared.js';
+import { untrustedBlock } from '../security/untrusted-text.js';
 
 const PROJECT = { type: 'string', description: 'Optional: one project (its name or id). Without it: every project.' } as const;
 const PROJECT_REQUIRED = { type: 'string', description: 'The project (its name or id, from memory_describe).' } as const;
@@ -153,6 +154,12 @@ const qs = (o: Record<string, string | number | undefined | null>): string => {
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const where = (scope: string): string => (scope === 'you' ? 'you' : scope);
 
+/** The rows of a memory_sql answer, as one block marked as data (security review 2026-12-10). */
+export function untrustedRows(r: any): any {
+  if (!r || !Array.isArray(r.rows)) return r;
+  return { ...r, rows: untrustedBlock('memory_sql rows', JSON.stringify(r.rows)) };
+}
+
 /** Run one memory read tool. Throws with the daemon's sentence on a refusal. */
 export async function callMemoryReaderTool(api: string, name: string, a: any): Promise<unknown> {
   const args = a ?? {};
@@ -213,7 +220,8 @@ export async function callMemoryReaderTool(api: string, name: string, a: any): P
         project: p.name, projectId: p.id, thread: t.id, threadName: t.name, harness: r?.thread?.harness, lastEvent: r?.last,
         ...(events.length ? { cite: citeLink(p, t, events[0].ord, events[events.length - 1].ord) } : {}),
         events: events.map((e) => ({
-          event: e.ord, kind: e.kind, ...(e.tool ? { tool: e.tool } : {}), ...(e.error ? { error: true } : {}), at: e.at, text: e.text,
+          event: e.ord, kind: e.kind, ...(e.tool ? { tool: e.tool } : {}), ...(e.error ? { error: true } : {}), at: e.at,
+          text: untrustedBlock(`memory log event ${e.ord}`, String(e.text ?? '')),
           ...(e.cut ? { cutCharacters: e.cut } : {}), ...(e.subagent ? { subagent: e.subagent } : {}),
         })),
         ...(r?.truncated ? { truncated: true, next: r.next } : {}),
@@ -224,7 +232,7 @@ export async function callMemoryReaderTool(api: string, name: string, a: any): P
       const query = typeof args.query === 'string' ? args.query : '';
       if (!project) throw new Error('project is required');
       if (!query.trim()) throw new Error('query is required');
-      return call(api, 'POST', `/api/memory/log/sql${qs({})}`, { project, query, reader: true });
+      return untrustedRows(await call(api, 'POST', `/api/memory/log/sql${qs({})}`, { project, query, reader: true }));
     }
     case 'memory_read': {
       const slug = str(args.slug);
