@@ -221,6 +221,16 @@ export function cutMiddle(text: string, max = MAX_EVENT_CHARS): { text: string; 
   return { text: `${text.slice(0, half)}\n[... ${cut} characters cut ...]\n${text.slice(text.length - half)}`, cut };
 }
 
+/** What the log stores in place of the result of a tool that gives a secret's value (the Inbox's `inbox_secret`). */
+export const SECRET_RESULT_TEXT = '[the secret value is not kept in memory]';
+/**
+ * A tool whose result is a secret's value: `inbox_secret`, bare or in any harness's prefixed form
+ * (`mcp__plugin-previews__inbox_secret`, `plugin-previews.inbox_secret`, ...).
+ */
+export function isSecretValueTool(name: string | null | undefined): boolean {
+  return !!name && /(?:^|[^A-Za-z0-9])inbox_secret$/i.test(name);
+}
+
 interface EventRow { seq: number; thread_id: string; ord: number; kind: LogKind; tool_name: string | null; call_id: string | null; is_error: number; text: string; cut: number; ref: string | null; at: string | null }
 const toEvent = (r: EventRow): LogEvent => ({
   seq: r.seq, thread: r.thread_id, ord: r.ord, kind: r.kind, tool: r.tool_name, callId: r.call_id, error: r.is_error === 1, cut: r.cut, text: r.text, ref: r.ref, at: r.at,
@@ -298,6 +308,7 @@ export class EventLog {
    * Append events of one thread, in order, and refresh the thread's row. Returns how many were added.
    * Never changes an event that is there. A tool result with no tool name takes its call's name.
    * Dispatch keys (a thread that ran `env` prints its DISPATCH_AUTH) are redacted before anything is stored.
+   * The result of `inbox_secret` (a revealed secret's value) is never stored: SECRET_RESULT_TEXT goes in its place.
    *
    * An event whose `ref` is a harness line id (not `@offset` or `#seq`) that the project's log already
    * holds is left out: a resumed Claude Code session copies its history, with the same line ids, into a
@@ -350,9 +361,9 @@ export class EventLog {
       let firstAt: string | null = null;
       let lastAt: string | null = null;
       for (const e of fresh) {
-        const { text, cut } = cutMiddle(redactKeys(e.text));
         let tool = e.toolName ?? null;
         if (!tool && e.kind === 'tool_result' && e.callId) tool = (callName.get(thread.id, e.callId) as { tool_name: string | null } | undefined)?.tool_name ?? null;
+        const { text, cut } = cutMiddle(e.kind === 'tool_result' && isSecretValueTool(tool) ? SECRET_RESULT_TEXT : redactKeys(e.text));
         ord += 1;
         ins.run(thread.id, ord, e.kind, tool, e.callId ?? null, e.isError ? 1 : 0, text, cut, e.ref ?? null, e.at ?? null);
         if (e.at) { firstAt ??= e.at; lastAt = e.at; }

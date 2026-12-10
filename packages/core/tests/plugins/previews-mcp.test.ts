@@ -183,6 +183,11 @@ describe('the Previews plugin MCP server', () => {
     expect(tool.inputSchema.required).toEqual(['id']);
     expect(Object.keys(tool.inputSchema.properties)).toEqual(['id', 'file', 'doppler', 'reveal']);
     expect(tool.description).toMatch(/Send a secret/);
+    // Every secret from the web allows reveal: the text says it returns the value, and prefers a file or Doppler.
+    expect(tool.description).not.toMatch(/only when the user allowed/);
+    expect(tool.description).toMatch(/`reveal: true` returns the value[^.]*; prefer a file or Doppler/);
+    expect(tool.inputSchema.properties.reveal.description).not.toMatch(/only when the user allowed/);
+    expect(tool.inputSchema.properties.reveal.description).toMatch(/prefer a file or Doppler/);
     expect(tools.find((t: any) => t.name === 'preview').description).toMatch(/inbox_secret/);
     const call = async (args: unknown) => {
       const r = await rpc('tools/call', { name: 'inbox_secret', arguments: args });
