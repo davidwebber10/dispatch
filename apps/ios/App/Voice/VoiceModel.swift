@@ -15,6 +15,9 @@ import DispatchKit
     /// The voice of the app (the last made): the status line reads it.
     private(set) static weak var current: VoiceModel?
 
+    /// The voice of the server on screen is the app's (the shelf calls it at each switch; review 1, finding 4).
+    func becomeCurrent() { Self.current = self }
+
     /// `current`: false for the model of a server that is not on screen (`ServerShelf`): the status line keeps the
     /// voice of the active server.
     init(scene: Bool = AppEnvironment.isSceneLaunch, current: Bool = true) {

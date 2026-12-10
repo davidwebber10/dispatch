@@ -202,6 +202,7 @@ import DispatchKit
         m.push.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
         m.otherServerName = { [weak self] address in self?.serverName(with: address, except: id) }
         m.onDisconnect = { [weak self] in await self?.disconnect(id) }
+        m.renameServer = { [weak self] name in self?.rename(id, to: name) }   // review 1, finding 3: Settings › Name
         m.push.origin = { [weak self] in self?.origin(of: id) ?? .single }
         m.pinnedAddress = { [weak self] in
             guard let self, self.list.ids.count > 1, self.list.ids.contains(id) else { return nil }
@@ -268,6 +269,7 @@ import DispatchKit
         SecretPaste.clearIfOurs()
         active.stop()
         active = next
+        next.voice.becomeCurrent()                  // review 1, finding 4
         list.activate(next.environment.serverId)
         save()
         attach(next)
@@ -284,7 +286,9 @@ import DispatchKit
         // crash knows that the candidate is not in it. No add from a list that was not really read.
         guard adding == nil, listTrusted else { return }
         save()
-        guard let m = model(for: ServerID.make(), onScreen: true) else { return }
+        // Review 1, finding 4: the candidate's voice is not the app's (the return button of a call keeps reading the
+        // active server's voice), and it does not own the badge (its `wipeLocal` would set it to 0).
+        guard let m = model(for: ServerID.make(), onScreen: false) else { return }
         active.voice.hangUp()                       // review A5: no call runs with no control on screen
         m.onPaired = { [weak self, weak m] in
             guard let self, let m, self.adding === m else { return }
@@ -310,6 +314,11 @@ import DispatchKit
         for r in rows where storage(r.id)?.ownerName == nil {
             if r.isActive { active.setMacNameOverride(r.name) } else { storage(r.id)?.defaults.set(r.name, forKey: AppModel.macNameOverrideKey) }
         }
+        // Review 1, finding 3: the new server has a saved, unique name before the prompt shows (an app that stops before
+        // Done never shows a name that the server chose, nor one of another server).
+        let known = rows.map { KnownServer(id: $0.id, name: $0.name, address: nil) }
+        let proposed = ServerName.cleanDaemon(m.facts?.macName) ?? storage(id)?.daemonName.flatMap(ServerName.cleanDaemon) ?? m.address?.firstLabel ?? "Server"
+        m.setMacNameOverride(ServerName.unique(proposed, among: known, except: id))
         list.add(id)
         adding = nil
         show(m)
@@ -323,6 +332,12 @@ import DispatchKit
     /// of a refusal, or nil when the name was saved.
     @discardableResult func rename(_ id: String, to name: String) -> String? {
         guard list.ids.contains(id) || adding?.environment.serverId == id else { return nil }
+        // One server: an empty name gives the server's own name again, as before (no other server to pass as).
+        if list.ids.count == 1, id == active.environment.serverId, ServerName.clean(name) == nil {
+            active.setMacNameOverride("")
+            revision += 1
+            return nil
+        }
         let chosen = ServerName.clean(name) ?? self.name(of: id)
         let known = rows.map { KnownServer(id: $0.id, name: $0.name, address: nil) }
         if ServerName.isTaken(chosen, by: known, except: id) { return ServerName.takenText(chosen) }
@@ -335,11 +350,19 @@ import DispatchKit
         return nil
     }
 
+    /// A server's own name, clean (30 characters) and made unique in the list; nil when nothing is left of it.
+    func freeName(_ daemonName: String, for id: String) -> String? {
+        guard let clean = ServerName.cleanDaemon(daemonName) else { return nil }
+        return ServerName.unique(clean, among: rows.map { KnownServer(id: $0.id, name: $0.name, address: nil) }, except: id)
+    }
+
     /// The text that the name prompt starts with: the owner's name, else the server's own name.
     func nameDraft(_ id: String) -> String {
-        if id == active.environment.serverId { return active.macNameOverride ?? active.facts?.macName ?? storage(id)?.daemonName ?? "" }
+        if id == active.environment.serverId {
+            return active.macNameOverride ?? ServerName.cleanDaemon(active.facts?.macName) ?? storage(id)?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
+        }
         let s = storage(id)
-        return s?.ownerName ?? s?.daemonName ?? ""
+        return s?.ownerName ?? s?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
     }
 
     // MARK: - Disconnect and remove

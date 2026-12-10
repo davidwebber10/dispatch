@@ -81,19 +81,51 @@ public enum ServerName {
 
     private static func clean(_ text: String?, limit: Int) -> String? {
         guard let text else { return nil }
-        // Cc (control) and Cf (format: the bidi marks and overrides, zero-width characters) go.
-        let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter {
-            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
-        }))
-        let t = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Cc (control: also the newlines) and Cf (format: the bidi marks and overrides, zero-width characters) go. The
+        // line and paragraph separators and every run of white space become one space (review 1, finding 3).
+        var out = String.UnicodeScalarView()
+        var space = false
+        for u in text.unicodeScalars {
+            let c = u.properties.generalCategory
+            if c == .control || c == .format { continue }
+            if c == .lineSeparator || c == .paragraphSeparator || u.properties.isWhitespace {
+                space = true
+                continue
+            }
+            if space, !out.isEmpty { out.append(" ") }
+            space = false
+            out.append(u)
+        }
+        let t = String(out)
         guard !t.isEmpty else { return nil }
         return String(t.prefix(limit)).trimmingCharacters(in: .whitespaces)
     }
 
-    /// Names are unique in the list, letter case aside (A11). The name `name` for `id` is refused when another server has it.
+    /// The form of a name that two names are compared in: clean, NFKC, case and width folded (review 1, finding 3:
+    /// "Mac mini", "MAC  MINI" and "Ｍａｃ ｍｉｎｉ" are one name).
+    public static func key(_ name: String) -> String {
+        let c = clean(name, limit: Int.max) ?? ""
+        return c.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    /// Names are unique in the list, in their compared form (A11). The name `name` for `id` is refused when another
+    /// server has it.
     public static func isTaken(_ name: String, by servers: [KnownServer], except id: String) -> Bool {
-        let n = name.lowercased()
-        return servers.contains { $0.id != id && $0.name.lowercased() == n }
+        let n = key(name)
+        return servers.contains { $0.id != id && key($0.name) == n }
+    }
+
+    /// `name`, or `name 2`, `name 3`… : the first one that no other server has (a new server's first name).
+    public static func unique(_ name: String, among servers: [KnownServer], except id: String) -> String {
+        let base = clean(name) ?? "Server"
+        if !isTaken(base, by: servers, except: id) { return base }
+        var n = 2
+        while true {
+            let suffix = " \(n)"
+            let candidate = String(base.prefix(maxLength - suffix.count)).trimmingCharacters(in: .whitespaces) + suffix
+            if !isTaken(candidate, by: servers, except: id) { return candidate }
+            n += 1
+        }
     }
 
     public static func takenText(_ name: String) -> String { "Another server has the name \(name). Choose another name." }

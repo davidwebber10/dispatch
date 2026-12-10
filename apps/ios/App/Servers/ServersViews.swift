@@ -182,9 +182,10 @@ struct ServerPrompts: ViewModifier {
             }
             // After an add the server's own name comes with its first facts: it fills the field while the owner did not type.
             .onChange(of: shelf.active.facts?.macName) { _, name in
-                guard let name, askName, shelf.naming == shelf.active.environment.serverId, nameDraft == autoName else { return }
-                nameDraft = name
-                autoName = name
+                guard let name, askName, let id = shelf.naming, id == shelf.active.environment.serverId, nameDraft == autoName,
+                      let free = shelf.freeName(name, for: id) else { return }
+                nameDraft = free
+                autoName = free
             }
             .alert("Name this server", isPresented: $askName) {
                 TextField("Name", text: $nameDraft)

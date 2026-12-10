@@ -112,6 +112,9 @@ struct SettingsScreen: View {
                 SettingsFieldRow(label: "Fallback address", text: $fallbackDraft, placeholder: "None", id: "settings-fallback", url: true)
                     .onSubmit { commitFallback() }
             }
+            if let e = settings.nameError {
+                SettingsNote(e, color: Theme.Color.red, id: "settings-name-error")
+            }
             if let e = settings.fallbackError {
                 SettingsNote(e, color: Theme.Color.red, id: "settings-fallback-error")
             } else if let notice = settings.app.fallbackNotice {

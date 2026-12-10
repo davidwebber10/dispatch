@@ -311,7 +311,68 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.naming, id)
         // A11: the names that the others showed are kept.
         XCTAssertEqual(ServerStorage(id: ServerID.first, roots: roots)?.ownerName, "Mac mini")
+        // Review 1, finding 3: the new server has a saved, unique name before the prompt (an app that stops now keeps it).
+        let saved = try XCTUnwrap(ServerStorage(id: id, roots: roots)?.ownerName, "no saved name before the prompt")
+        XCTAssertFalse(ServerName.isTaken(saved, by: shelf.rows.map { KnownServer(id: $0.id, name: $0.name, address: nil) }, except: id), saved)
         noWrongCookie()
+    }
+
+    /// Review 1, finding 4: "Add a server" and its close keep the active server's voice as the app's (the return button
+    /// of a call reads it), and the candidate does not own the badge. A switch makes the new server's voice the app's.
+    func testTheCandidateTakesNeitherTheVoiceNorTheBadge() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        XCTAssertTrue(VoiceModel.current === shelf.active.voice)
+        shelf.beginAdding()
+        let candidate = try XCTUnwrap(shelf.adding)
+        XCTAssertTrue(VoiceModel.current === shelf.active.voice, "the candidate's voice is the app's")
+        XCTAssertFalse(candidate.push.ownsBadge)
+        shelf.cancelAdding()
+        XCTAssertTrue(VoiceModel.current === shelf.active.voice)
+        XCTAssertTrue(shelf.active.push.ownsBadge)
+        shelf.switchTo(b)
+        XCTAssertTrue(VoiceModel.current === shelf.active.voice)
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+    }
+
+    /// Review 1, finding 3: a new server whose own name is the name of another server gets a free name at once.
+    func testANewServerNeverShowsTheNameOfAnother() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        XCTAssertNil(shelf.rename(ServerID.first, to: "NEW"))                        // the name that the new one would show
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345")
+        let name = shelf.name(of: id)
+        XCTAssertFalse(ServerName.key(name) == ServerName.key("NEW"), "the new server shows the name of main: \(name)")
+        XCTAssertEqual(ServerStorage(id: id, roots: roots)?.ownerName, name)
+    }
+
+    /// Review 1, finding 3: with 2+ servers Settings › Name goes through the shelf: no duplicate, no clearing.
+    func testSettingsNameCannotDuplicateOrClearWithTwoServers() throws {
+        let shelf = try twoServers()
+        let settings = SettingsModel(app: shelf.active)
+        settings.macName = "studio"
+        XCTAssertEqual(settings.nameError, ServerName.takenText("studio"))
+        XCTAssertEqual(shelf.name(of: ServerID.first), "Mac mini")
+        settings.macName = ""
+        XCTAssertNil(settings.nameError)
+        XCTAssertEqual(shelf.active.macNameOverride, "Mac mini", "the name was cleared")
+        settings.macName = "Office"
+        XCTAssertEqual(shelf.name(of: ServerID.first), "Office")
+    }
+
+    /// With one server an empty name gives the server's own name again (no other server to pass as).
+    func testSettingsNameCanClearWithOneServer() throws {
+        let shelf = try twoServers()
+        roots.appDefaults.set([ServerID.first], forKey: ServerShelf.idsKey)
+        let one = ServerShelf(source: source, relay: PushRelay())
+        _ = shelf
+        let settings = SettingsModel(app: one.active)
+        settings.macName = ""
+        XCTAssertNil(one.active.macNameOverride)
     }
 
     func testAnAddressOfTheListIsRefusedBeforeAnySignIn() async throws {

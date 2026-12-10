@@ -141,4 +141,35 @@ import Testing
         #expect(!LastServerRule.isLast(otherCredentials: [{ nil }, { "v2.x" }]))
         #expect(!LastServerRule.isLast(otherCredentials: [{ throw Locked() }]))   // a locked Keychain keeps them
     }
+
+    /// Review 1, finding 3: the clean rule of a name.
+    @Test func aNameLosesControlDirectionAndLineCharacters() {
+        #expect(ServerName.clean("Mac\u{202E}inim") == "Macinim")               // a right-to-left override
+        #expect(ServerName.clean("Mac\u{200B} mini") == "Mac mini")             // a zero-width space
+        #expect(ServerName.clean("Mac\nmini") == "Macmini")                     // a newline is a control character
+        #expect(ServerName.clean("Mac\u{2028}mini") == "Mac mini")              // the line separator
+        #expect(ServerName.clean("Mac\u{2029}mini") == "Mac mini")              // the paragraph separator
+        #expect(ServerName.clean("Mac   \t mini") == "Mac mini")
+        #expect(ServerName.clean("\u{202E}\u{200B}") == nil)
+        #expect(ServerName.cleanDaemon(String(repeating: "y", count: 80))?.count == ServerName.daemonMaxLength)
+        #expect(ServerName.cleanDaemon("Mac mini   ") == "Mac mini")
+    }
+
+    /// Review 1, finding 3: names are compared in one form (NFKC, case, width, white space).
+    @Test func twoNamesThatReadTheSameAreTheSameName() {
+        let list = [KnownServer(id: "main", name: "Mac mini", address: nil)]
+        for n in ["mac mini", "MAC  MINI", "\u{FF2D}\u{FF41}\u{FF43} mini", "Mac\u{200B} mini", " Mac mini "] {
+            #expect(ServerName.isTaken(n, by: list, except: "b"), "\(n)")
+        }
+        #expect(!ServerName.isTaken("Mac mini", by: list, except: "main"))
+        #expect(!ServerName.isTaken("Mac mini 2", by: list, except: "b"))
+    }
+
+    @Test func aNewServerGetsAFreeName() {
+        let list = [KnownServer(id: "main", name: "Mac mini", address: nil), KnownServer(id: "b", name: "Mac mini 2", address: nil)]
+        #expect(ServerName.unique("Mac mini", among: list, except: "c") == "Mac mini 3")
+        #expect(ServerName.unique("Studio", among: list, except: "c") == "Studio")
+        #expect(ServerName.unique("MAC MINI", among: list, except: "main") == "MAC MINI")
+        #expect(ServerName.unique(String(repeating: "z", count: 60), among: [KnownServer(id: "a", name: String(repeating: "z", count: 60), address: nil)], except: "c").count <= ServerName.maxLength)
+    }
 }

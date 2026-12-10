@@ -903,6 +903,9 @@ import DispatchKit
         toolCalls = environment.appDefaults.string(forKey: Self.toolCallsKey).flatMap(ToolCallsMode.init(rawValue:)) ?? .hidden
     }
 
+    /// The shelf's rename of this server (unique names; with 2+ servers a name cannot be cleared). Nil: no shelf.
+    @ObservationIgnored var renameServer: ((String) -> String?)?
+
     func setMacNameOverride(_ name: String) {
         macNameOverride = ServerName.clean(name)
         environment.defaults.set(macNameOverride, forKey: Self.macNameOverrideKey)

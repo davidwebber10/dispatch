@@ -32,14 +32,23 @@ import DispatchKit
 
     // MARK: - MAC
 
-    /// Settings › Name. Empty: the name that the daemon gave.
+    /// Settings › Name. Empty: the name that the daemon gave (one server only). Review 1, finding 3: the shelf's rename
+    /// keeps names unique and, with 2+ servers, an empty field keeps the saved name.
     var macName: String {
         get { app.macNameOverride ?? "" }
-        set { app.setMacNameOverride(newValue) }
+        set {
+            if let rename = app.renameServer {
+                nameError = rename(newValue)
+            } else {
+                app.setMacNameOverride(newValue)
+            }
+        }
     }
+    /// Why the typed name was not kept (another server has it).
+    private(set) var nameError: String?
 
-    /// The daemon's name (the placeholder of the field).
-    var macNamePlaceholder: String { app.facts?.macName ?? app.address?.firstLabel ?? "Mac" }
+    /// The daemon's name, clean (the placeholder of the field).
+    var macNamePlaceholder: String { ServerName.cleanDaemon(app.facts?.macName) ?? app.address?.firstLabel ?? "Mac" }
 
     var address: String { app.address?.url.absoluteString ?? "" }
 
