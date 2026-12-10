@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { proxiesToPort, serveOriginsFor } from '../../src/auth/tailscale-serve.js';
+import { proxiesToPort, serveOriginsFor, tcpForwardsTo } from '../../src/auth/tailscale-serve.js';
 import { createTailscaleAccess } from '../../src/auth/tailscale-access.js';
 
 // `tailscale serve status --json` captured on a Mac (4.22.3 era), machine and tailnet names replaced.
@@ -77,5 +77,30 @@ describe('TailscaleAccess.serveStatus', () => {
   test('null when the CLI fails or prints no JSON', async () => {
     expect(await createTailscaleAccess({ exec: async () => { throw new Error('ENOENT'); } }).serveStatus!()).toBeNull();
     expect(await createTailscaleAccess({ exec: async () => 'No serve config' }).serveStatus!()).toBeNull();
+  });
+});
+
+describe('security review 1 notes', () => {
+  const NAMES = ['mini.tail1a2b.ts.net', 'mini'];
+  test("a Web key for a host that is not one of this machine's names is left out", () => {
+    const cfg = { TCP: { 443: { HTTPS: true } }, Web: { 'other.tail1a2b.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } } } };
+    expect(serveOriginsFor(cfg, 3456, NAMES)).toEqual([]);
+    expect(serveOriginsFor(REAL, 3456, NAMES)).toHaveLength(2);
+  });
+  test('a host that does not survive the URL round trip is left out', () => {
+    for (const host of ['mini.tail1a2b.ts.net/x', 'user@mini.tail1a2b.ts.net', 'MINI..ts.net#a', 'mini.tail1a2b.ts.net?q']) {
+      const cfg = { TCP: { 443: { HTTPS: true } }, Web: { [`${host}:443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:3456' } } } } };
+      expect(serveOriginsFor(cfg, 3456), host).toEqual([]);
+    }
+  });
+  test('AllowFunnel counts across blocks: a Funnel set in a foreground block marks the background origin', () => {
+    const cfg = { ...REAL, Foreground: { s1: { AllowFunnel: { 'mini.tail1a2b.ts.net:443': true } } } };
+    expect(serveOriginsFor(cfg, 3456)[0]).toEqual({ origin: 'https://mini.tail1a2b.ts.net', funnel: true });
+  });
+  test('a raw TCP forward to the daemon port is reported; others are not', () => {
+    const cfg = { TCP: { 5000: { TCPForward: '127.0.0.1:3456' }, 5001: { TCPForward: '127.0.0.1:8080' }, 443: { HTTPS: true } }, Foreground: { s: { TCP: { 5002: { TCPForward: 'localhost:3456' } } } } };
+    expect(tcpForwardsTo(cfg, 3456)).toEqual([5000, 5002]);
+    expect(tcpForwardsTo(REAL, 3456)).toEqual([]);
+    expect(tcpForwardsTo(null, 3456)).toEqual([]);
   });
 });

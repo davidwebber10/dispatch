@@ -36,39 +36,73 @@ export function proxiesToPort(proxy: unknown, port: number): boolean {
   return u.pathname === '' || u.pathname === '/';
 }
 
-function originsOf(cfg: Record<string, unknown>, port: number, out: Map<string, ServeOrigin & { port: number }>): void {
-  const tcp = isObj(cfg.TCP) ? cfg.TCP : {};
-  const web = isObj(cfg.Web) ? cfg.Web : {};
-  const funnel = isObj(cfg.AllowFunnel) ? cfg.AllowFunnel : {};
-  for (const [hostPort, entry] of Object.entries(web)) {
-    const m = /^(.+):(\d{1,5})$/.exec(hostPort);
-    if (!m || !isObj(entry) || !isObj(entry.Handlers)) continue;
-    const host = m[1].replace(/\.$/, '').toLowerCase();
-    const p = Number(m[2]);
-    if (!host || /[\s/@?#]/.test(host) || p < 1 || p > 65535) continue;
-    const tcpEntry = tcp[String(p)];
-    if (!isObj(tcpEntry) || tcpEntry.HTTPS !== true) continue;
-    const root = entry.Handlers['/'];
-    if (!isObj(root) || !proxiesToPort(root.Proxy, port)) continue;
-    const origin = p === 443 ? `https://${host}` : `https://${host}:${p}`;
-    const isFunnel = funnel[hostPort] === true || funnel[`${host}:${p}`] === true;
-    const had = out.get(origin);
-    out.set(origin, { origin, funnel: isFunnel || !!had?.funnel, port: p });
+/** `AllowFunnel` of every configuration block, as one set: a port that Funnel opens in any block is public. */
+function funnelKeys(blocks: Record<string, unknown>[]): Set<string> {
+  const out = new Set<string>();
+  for (const cfg of blocks) {
+    if (!isObj(cfg.AllowFunnel)) continue;
+    for (const [k, v] of Object.entries(cfg.AllowFunnel)) if (v === true) out.add(k.replace(/\.(?=:\d+$)/, '').toLowerCase());
   }
+  return out;
+}
+
+function blocksOf(status: Record<string, unknown>): Record<string, unknown>[] {
+  const blocks = [status];
+  if (isObj(status.Foreground)) for (const cfg of Object.values(status.Foreground)) if (isObj(cfg)) blocks.push(cfg);
+  return blocks;
 }
 
 /**
  * The serve origins that lead to the daemon on `port`, port 443 first, then by port. `status` is the parsed
- * output of `tailscale serve status --json` (or anything else: then none).
+ * output of `tailscale serve status --json` (or anything else: then none). `names`: this machine's tailnet names
+ * (`TailscaleAccess.self().names`); a Web key for another host is left out.
  */
-export function serveOriginsFor(status: unknown, port: number): ServeOrigin[] {
+export function serveOriginsFor(status: unknown, port: number, names?: string[]): ServeOrigin[] {
   if (!isObj(status) || !Number.isInteger(port) || port < 1) return [];
+  const blocks = blocksOf(status);
+  const funnel = funnelKeys(blocks);
+  const known = names ? new Set(names.map((n) => n.replace(/\.$/, '').toLowerCase())) : null;
   const out = new Map<string, ServeOrigin & { port: number }>();
-  originsOf(status, port, out);
-  if (isObj(status.Foreground)) {
-    for (const cfg of Object.values(status.Foreground)) if (isObj(cfg)) originsOf(cfg, port, out);
+  for (const cfg of blocks) {
+    const tcp = isObj(cfg.TCP) ? cfg.TCP : {};
+    const web = isObj(cfg.Web) ? cfg.Web : {};
+    for (const [hostPort, entry] of Object.entries(web)) {
+      const m = /^(.+):(\d{1,5})$/.exec(hostPort);
+      if (!m || !isObj(entry) || !isObj(entry.Handlers)) continue;
+      const host = m[1].replace(/\.$/, '').toLowerCase();
+      const p = Number(m[2]);
+      if (!host || p < 1 || p > 65535) continue;
+      if (known && !known.has(host)) continue;
+      const tcpEntry = tcp[String(p)];
+      if (!isObj(tcpEntry) || tcpEntry.HTTPS !== true) continue;
+      const root = entry.Handlers['/'];
+      if (!isObj(root) || !proxiesToPort(root.Proxy, port)) continue;
+      const origin = p === 443 ? `https://${host}` : `https://${host}:${p}`;
+      // A host that is not a plain name (a path, a user part, a space) does not survive this round trip.
+      try { if (new URL(origin).origin !== origin) continue; } catch { continue; }
+      out.set(origin, { origin, funnel: funnel.has(`${host}:${p}`) || !!out.get(origin)?.funnel, port: p });
+    }
   }
   return [...out.values()]
     .sort((a, b) => (a.port === 443 ? -1 : b.port === 443 ? 1 : a.port - b.port) || a.origin.localeCompare(b.origin))
-    .map(({ origin, funnel }) => ({ origin, funnel }));
+    .map(({ origin, funnel: f }) => ({ origin, funnel: f }));
+}
+
+/**
+ * Tailnet ports that `tailscale serve --tcp` forwards RAW to the daemon port on loopback. Such a forward carries no
+ * identity header, and the daemon sees a loopback peer: a caller that sends `Host: localhost` counts as this
+ * machine (access-gate.ts, the loopback rule). Settings shows a warning for each.
+ */
+export function tcpForwardsTo(status: unknown, port: number): number[] {
+  if (!isObj(status) || !Number.isInteger(port) || port < 1) return [];
+  const out = new Set<number>();
+  for (const cfg of blocksOf(status)) {
+    if (!isObj(cfg.TCP)) continue;
+    for (const [k, v] of Object.entries(cfg.TCP)) {
+      const p = Number(k);
+      if (!Number.isInteger(p) || !isObj(v) || typeof v.TCPForward !== 'string') continue;
+      if (proxiesToPort(v.TCPForward, port)) out.add(p);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
 }

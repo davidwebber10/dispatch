@@ -17,6 +17,11 @@ export interface Reachable {
   tailscaleHttps: string[];
   /** The same for origins that Funnel opens to the public internet. Listed, never filled in for the owner. */
   tailscaleFunnel: string[];
+  /**
+   * Tailnet ports that `tailscale serve --tcp` forwards raw to this daemon (auth/tailscale-serve.ts `tcpForwardsTo`).
+   * A caller there looks local to the daemon. Settings warns about each.
+   */
+  tailscaleTcpForward: number[];
 }
 
 type Ifaces = ReturnType<typeof os.networkInterfaces>;
@@ -40,7 +45,7 @@ function lanRank(a: string): number {
  * the address would not work (spec 6.1). A `tailscaled` inside WSL does count. The WSL VM's own
  * address is no use to a phone, so no LAN address is offered there.
  */
-export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: boolean; serve?: ServeOrigin[] }): Reachable {
+export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: boolean; serve?: ServeOrigin[]; tcpForward?: number[] }): Reachable {
   const all: { name: string; address: string }[] = [];
   for (const [name, list] of Object.entries(opts.ifaces)) {
     for (const i of list ?? []) {
@@ -57,9 +62,10 @@ export function pickReachable(opts: { tsIps: string[]; ifaces: Ifaces; wsl: bool
     tailscale, lan: [...new Set(lan)],
     tailscaleHttps: serve.filter((o) => !o.funnel).map((o) => o.origin),
     tailscaleFunnel: serve.filter((o) => o.funnel).map((o) => o.origin),
+    tailscaleTcpForward: tailscale.length ? (opts.tcpForward ?? []) : [],
   };
 }
 
-export function reachableAddresses(tsIps: string[], wsl: boolean, serve: ServeOrigin[] = []): Reachable {
-  return pickReachable({ tsIps, ifaces: os.networkInterfaces(), wsl, serve });
+export function reachableAddresses(tsIps: string[], wsl: boolean, serve: ServeOrigin[] = [], tcpForward: number[] = []): Reachable {
+  return pickReachable({ tsIps, ifaces: os.networkInterfaces(), wsl, serve, tcpForward });
 }
