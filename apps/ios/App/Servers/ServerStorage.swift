@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import DispatchKit
 
 /// Where ONE server keeps its state. One value gives all of it for one checked id (the credential, the defaults, the
@@ -31,6 +32,9 @@ struct ServerStorage {
         var credentialServices: () -> [String] = { [] }
         /// The names of the suites of added servers that exist now (the launch sweep).
         var suiteNames: () -> [String] = { [] }
+        /// False before the first unlock after a restart (iOS can prewarm the app then): the app's defaults read as empty,
+        /// so a list read now is not the real list (review 1, finding 2). A scene and a test: true.
+        var protectedDataAvailable: @MainActor () -> Bool = { true }
 
         static var live: Roots {
             let fm = FileManager.default
@@ -46,7 +50,8 @@ struct ServerStorage {
                              let prefs = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Preferences", isDirectory: true)
                              let names = (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
                              return names.filter { $0.hasPrefix("dispatch.server.") && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
-                         })
+                         },
+                         protectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable })
         }
     }
 
@@ -59,10 +64,18 @@ struct ServerStorage {
     let roots: Roots
 
     /// Nil for an id that fails `ServerID.isValid`: an id is checked before it is part of a path, a suite or a service.
+    /// Nil also when the suite of an added server cannot be made (review 1, finding 9: it never falls back to the
+    /// app's defaults, where it would read and write the keys of `main`).
     init?(id: String, roots: Roots) {
         guard ServerID.isValid(id) else { return nil }
         self.id = id
         self.roots = roots
+        if id == ServerID.first {
+            defaults = roots.appDefaults
+        } else {
+            guard let d = UserDefaults(suiteName: roots.suitePrefix + id) else { return nil }
+            defaults = d
+        }
     }
 
     private var isFirst: Bool { id == ServerID.first }
@@ -72,7 +85,8 @@ struct ServerStorage {
     var credentials: CredentialStore { roots.credentials(credentialService) }
 
     var suiteName: String? { isFirst ? nil : roots.suitePrefix + id }
-    var defaults: UserDefaults { suiteName.flatMap(UserDefaults.init(suiteName:)) ?? roots.appDefaults }
+    /// The suite of an added server; the app's defaults for `main` (its keys are `serverKeys`).
+    let defaults: UserDefaults
 
     /// The folder of an added server in Application Support (nil for `main`, whose files are at the top).
     var folder: URL? { isFirst ? nil : roots.support.appendingPathComponent("servers", isDirectory: true).appendingPathComponent(id, isDirectory: true) }
@@ -139,10 +153,13 @@ struct ServerStorage {
     }
 
     /// The launch sweep (review A6): the credential, the folder and the suite of each added server that is not in
-    /// `ids` go (an add that was cancelled or that a crash ended writes a credential before its record exists).
+    /// `ids` go (an add that was cancelled or that a crash ended writes a credential before its record exists), and
+    /// the storage of `main` when the list has no `main` (a removal of `main` that a stop cut short; review 1,
+    /// finding 7). The caller passes only a list that it really read (`ServerShelf.sweepIfTrusted`).
     static func sweep(keeping ids: [String], roots: Roots) {
         let keep = Set(ids)
         let fm = FileManager.default
+        if !keep.contains(ServerID.first), let main = ServerStorage(id: ServerID.first, roots: roots) { main.remove() }
         for service in roots.credentialServices() where service.hasPrefix(addedServicePrefix) {
             let id = String(service.dropFirst(addedServicePrefix.count))
             if !keep.contains(id) { roots.credentials(service).clear() }

@@ -29,7 +29,7 @@ struct DispatchApp: App {
                 // A start that found the Keychain locked goes on at the unlock.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     guard started else { return }
-                    Task { await shelf.active.protectedDataBecameAvailable() }
+                    Task { await shelf.protectedDataBecameAvailable() }
                 }
         }
     }

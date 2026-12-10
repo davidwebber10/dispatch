@@ -90,10 +90,18 @@ final class ServerShelfTests: XCTestCase {
         return s
     }
 
+    /// False: as before the first unlock after a restart (the app's defaults read as empty).
+    private var dataAvailable = true
+    /// The app's defaults of the test (a stand-in that can read as locked).
+    private var appDefaults: LockableDefaults!
+
     private var roots: ServerStorage.Roots {
-        ServerStorage.Roots(support: root.appendingPathComponent("support", isDirectory: true), caches: root.appendingPathComponent("caches", isDirectory: true),
-                            temporary: root.appendingPathComponent("tmp", isDirectory: true), appDefaults: UserDefaults(suiteName: suite)!,
-                            suitePrefix: "\(suite!).", credentials: { [unowned self] in self.store($0) })
+        if appDefaults == nil { appDefaults = LockableDefaults(suiteName: suite)! }
+        return ServerStorage.Roots(support: root.appendingPathComponent("support", isDirectory: true), caches: root.appendingPathComponent("caches", isDirectory: true),
+                                   temporary: root.appendingPathComponent("tmp", isDirectory: true), appDefaults: appDefaults,
+                                   suitePrefix: "\(suite!).", credentials: { [unowned self] in self.store($0) },
+                                   credentialServices: { [unowned self] in self.stores.filter { $0.value.read() != nil }.map(\.key).filter { $0.hasPrefix(ServerStorage.addedServicePrefix) } },
+                                   protectedDataAvailable: { [unowned self] in self.dataAvailable })
     }
 
     private var source: ServerShelf.Source {
@@ -471,6 +479,114 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertTrue(shelf.isLast(except: ServerID.first))
     }
 
+    // MARK: - The launch sweep (review 1, findings 2 and 7)
+
+    /// A server folder, Outbox file and credential of `id`, as a pairing leaves them.
+    private func leaveFiles(of id: String, cookie: String) throws -> ServerStorage {
+        let s = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        s.makeFolders()
+        try Data("x".utf8).write(to: s.cacheURL)
+        try store(s.credentialService).write(cookie)
+        return s
+    }
+
+    func testTheSweepKeepsTheServersOfTheList() async throws {
+        let shelf = try twoServers()
+        let other = try leaveFiles(of: b, cookie: Self.bCookie)
+        await shelf.start()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.cacheURL.path))
+        XCTAssertEqual(stores["dispatch.access.\(b)"]?.read(), Self.bCookie)
+        XCTAssertEqual(stores["dispatch.access"]?.read(), Self.mainCookie)
+    }
+
+    func testTheSweepRemovesAServerThatIsNotInTheList() async throws {
+        let shelf = try twoServers()
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        let gone = try leaveFiles(of: orphan, cookie: "v2.dev-orphan1.sig")
+        await shelf.start()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(gone.folder).path))
+        XCTAssertNil(stores["dispatch.access.\(orphan)"]?.read())
+        XCTAssertEqual(stores["dispatch.access.\(b)"]?.read(), Self.bCookie)
+    }
+
+    /// An install of an older version has no list: nothing goes, and the list is written from now on.
+    func testTheSweepDoesNothingWhenTheListWasNeverWritten() async throws {
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        let kept = try leaveFiles(of: orphan, cookie: "v2.dev-orphan1.sig")
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey))
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first], "the first launch does not write the list")
+        await shelf.start()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.cacheURL.path))
+        XCTAssertNotNil(stores["dispatch.access.\(orphan)"]?.read())
+    }
+
+    /// Before the first unlock the list reads as empty: no sweep, no save of the short list. At the unlock the real
+    /// list comes back, the server that was active comes on screen, and only then does the sweep run.
+    func testNothingIsSweptOrSavedBeforeTheFirstUnlock() async throws {
+        _ = try twoServers(active: b)
+        let other = try leaveFiles(of: b, cookie: Self.bCookie)
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        let gone = try leaveFiles(of: orphan, cookie: "v2.dev-orphan1.sig")
+        dataAvailable = false
+        appDefaults.locked = true
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        await shelf.start()
+        shelf.beginAdding()
+        XCTAssertNil(shelf.adding, "an add from a list that was not read")
+        XCTAssertFalse(appDefaults.writesWhileLocked.contains(ServerShelf.idsKey), "the short list was saved")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.cacheURL.path), "Studio's cache went")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gone.cacheURL.path))
+        // The unlock.
+        appDefaults.locked = false
+        dataAvailable = true
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.cacheURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(gone.folder).path), "the orphan stays after the unlock")
+    }
+
+    /// Finding 7: a removal of `main` that a stop cut short (the list was saved, the storage was not removed).
+    func testTheSweepRemovesMainWhenTheListHasNoMain() async throws {
+        _ = try twoServers(active: b)
+        let main = try leaveFiles(of: ServerID.first, cookie: Self.mainCookie)
+        roots.appDefaults.set([b], forKey: ServerShelf.idsKey)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertNil(stores["dispatch.access"]?.read(), "the credential of main stays")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: main.cacheURL.path))
+        XCTAssertNil(roots.appDefaults.string(forKey: AppModel.addressKey))
+        XCTAssertEqual(stores["dispatch.access.\(b)"]?.read(), Self.bCookie)
+    }
+
+    /// Finding 2 (a): "Add a server" writes the list before the candidate writes anything.
+    func testAddWritesTheListFirst() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        roots.appDefaults.removeObject(forKey: ServerShelf.idsKey)
+        shelf.beginAdding()
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first, b])
+        shelf.cancelAdding()
+    }
+
+    /// Finding 9: the active server's environment cannot be made: the shelf shows another server of the list with its
+    /// own storage, never the app's storage under the active server's id.
+    func testAServerWithNoEnvironmentIsNotShownWithAnotherStorage() throws {
+        _ = try twoServers(active: b)
+        let inner = source
+        let failing = ServerShelf.Source(roots: inner.roots) { [unowned self] storage in
+            storage.id == self.b ? nil : inner.environment(storage)
+        }
+        let shelf = ServerShelf(source: failing, relay: PushRelay())
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        XCTAssertEqual(try shelf.active.environment.credentials.read(), Self.mainCookie)
+        XCTAssertEqual(shelf.list.active, ServerID.first)
+    }
+
     func testResetStateRemovesEveryServer() throws {
         _ = try twoServers()
         let r = roots
@@ -551,6 +667,20 @@ final class ServerShelfTests: XCTestCase {
     }
 }
 
+
+/// The app's defaults before the first unlock: every read gives nothing, and a write while locked is counted (and
+/// dropped), as iOS does with a file that it cannot open yet.
+final class LockableDefaults: UserDefaults, @unchecked Sendable {
+    var locked = false
+    private(set) var writesWhileLocked: [String] = []
+    override func object(forKey defaultName: String) -> Any? { locked ? nil : super.object(forKey: defaultName) }
+    override func string(forKey defaultName: String) -> String? { locked ? nil : super.string(forKey: defaultName) }
+    override func stringArray(forKey defaultName: String) -> [String]? { locked ? nil : super.stringArray(forKey: defaultName) }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if locked { writesWhileLocked.append(defaultName); return }
+        super.set(value, forKey: defaultName)
+    }
+}
 
 /// The built-in node's route in a test: it counts each read of its configuration (each plan made on it).
 final class CountingNodeRoute: DaemonRoute, @unchecked Sendable {

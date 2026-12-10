@@ -54,22 +54,81 @@ import DispatchKit
         let environment: @MainActor (ServerStorage) -> AppEnvironment?
     }
 
+    /// The list came from a real read (review 1, finding 2): protected data was available. Before the first unlock
+    /// after a restart the app's defaults read as empty: such a list is never saved and never sweeps.
+    @ObservationIgnored private(set) var listTrusted: Bool
+    /// The key of the list existed at that read (an install of an older version has none: no sweep then).
+    @ObservationIgnored private var listKeyExisted: Bool
+    /// The sweep ran in this launch.
+    @ObservationIgnored private var swept = false
+
     init(source: Source, relay: PushRelay = .shared) {
         self.source = source
         self.relay = relay
-        let d = source.roots.appDefaults
-        let list = ServerList(ids: d.stringArray(forKey: Self.idsKey), active: d.string(forKey: Self.activeKey))
-        self.list = list
-        // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch,
-        // and the storage of each server that is not in the list (review A6).
+        let read = Self.readList(source.roots)
+        // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch.
         try? FileManager.default.removeItem(at: InboxFileLoader.top)
-        ServerStorage.sweep(keeping: list.ids, roots: source.roots)
-        let storage = ServerStorage(id: list.active, roots: source.roots)!
-        active = AppModel(environment: source.environment(storage) ?? .live)
+        // Review 1, finding 9: fail closed. The active server is the first one of the list whose storage and environment
+        // can be made (never the storage of another server or of the app under its id).
+        var chosen = read.list
+        var made: AppModel?
+        for id in [read.list.active] + read.list.ids where made == nil {
+            guard let storage = ServerStorage(id: id, roots: source.roots), let env = source.environment(storage) else { continue }
+            made = AppModel(environment: env)
+            chosen.activate(id)
+        }
+        list = chosen
+        listTrusted = read.trusted
+        listKeyExisted = read.keyExisted
+        active = made ?? AppModel(environment: .live)       // `main` of the real app: its storage has no suite, it cannot fail
         wire(active)
         relay.router = self
         attach(active)
+        // Review 1, finding 2 (a): the first launch of this version writes the list, so "never written" does not last.
+        if read.trusted && !read.keyExisted { save() }
         loadUnsent()
+    }
+
+    /// The list of the app's defaults, and whether it can be trusted (protected data available at the read).
+    private static func readList(_ roots: ServerStorage.Roots) -> (list: ServerList, trusted: Bool, keyExisted: Bool) {
+        let d = roots.appDefaults
+        let trusted = roots.protectedDataAvailable()
+        let existed = d.object(forKey: idsKey) != nil
+        return (ServerList(ids: d.stringArray(forKey: idsKey), active: d.string(forKey: activeKey)), trusted, existed)
+    }
+
+    /// Review A6 and review 1, findings 2 and 7: the storage of each server that is not in the list goes, one time per
+    /// launch, only from a list that was really read and that was written before (an older install has no list).
+    private func sweepIfTrusted() {
+        guard !swept, listTrusted, listKeyExisted, source.roots.protectedDataAvailable() else { return }
+        swept = true
+        ServerStorage.sweep(keeping: list.ids, roots: source.roots)
+    }
+
+    /// The first unlock after a restart (`protectedDataDidBecomeAvailable`): a list that could not be read at launch
+    /// is read again now. The server that was active comes on screen if it is not the one there; then the sweep runs.
+    func protectedDataBecameAvailable() async {
+        if let next = readAgainIfNeeded(), started { await next.start() }
+        sweepIfTrusted()
+        await active.protectedDataBecameAvailable()
+    }
+
+    /// Review 1, finding 2 (d): reads a list that was not trusted again, when protected data is available now. Returns
+    /// the model that came on screen (not started), if the active server changed.
+    private func readAgainIfNeeded() -> AppModel? {
+        guard !listTrusted, source.roots.protectedDataAvailable() else { return nil }
+        let read = Self.readList(source.roots)
+        listTrusted = true
+        listKeyExisted = read.keyExisted
+        let onScreen = active.environment.serverId
+        list = read.list
+        if !list.ids.contains(onScreen) || list.active != onScreen, let next = model(for: list.active, onScreen: true) {
+            show(next)
+            return next
+        }
+        if !read.keyExisted { save() }
+        revision += 1
+        return nil
     }
 
     // MARK: - The list
@@ -95,7 +154,9 @@ import DispatchKit
 
     private func storage(_ id: String) -> ServerStorage? { ServerStorage(id: id, roots: source.roots) }
 
+    /// Review 1, finding 2: a list that came from a failed read is never saved (it would replace the real one).
     private func save() {
+        guard listTrusted else { return }
         source.roots.appDefaults.set(list.ids, forKey: Self.idsKey)
         source.roots.appDefaults.set(list.active, forKey: Self.activeKey)
     }
@@ -106,11 +167,13 @@ import DispatchKit
     func start() async {
         // Review A3: the tap that launched the app picks its server before any model starts, so the server that was
         // active last gets no socket and no presence first.
+        _ = readAgainIfNeeded()                     // the unlock came before the start
         let tap = relay.takeWaitingTap()
         if let tap, case .server(let id) = pushRoute(tap), id != active.environment.serverId, tag(of: id) != nil {
             switchTo(id)
         }
         started = true
+        sweepIfTrusted()                            // review 1, finding 2 (c): not in `init` (a prewarm makes the shelf)
         await active.start()
         if let tap, case .server(let id) = pushRoute(tap), id == active.environment.serverId { await active.push.tapped(tap) }
     }
@@ -217,7 +280,11 @@ import DispatchKit
 
     /// "Add a server": the pairing screen of a new server, over Chat. Nothing is kept until its pairing signs in.
     func beginAdding() {
-        guard adding == nil, let m = model(for: ServerID.make(), onScreen: true) else { return }
+        // Review 1, finding 2 (a): the list is on disk before the candidate writes anything, so a launch sweep after a
+        // crash knows that the candidate is not in it. No add from a list that was not really read.
+        guard adding == nil, listTrusted else { return }
+        save()
+        guard let m = model(for: ServerID.make(), onScreen: true) else { return }
         active.voice.hangUp()                       // review A5: no call runs with no control on screen
         m.onPaired = { [weak self, weak m] in
             guard let self, let m, self.adding === m else { return }
