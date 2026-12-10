@@ -92,6 +92,8 @@ const UNPRICED: Record<string, string> = {
   // OpenAI models, run through the Codex CLI. Dispatch has no published price
   // source for them, so their tokens are counted in the token totals but never
   // priced. Add a real entry here the day a source exists — never a guess.
+  'gpt-6.2-sol': 'no published price source in this repo',
+  'gpt-6.2-astra': 'no published price source in this repo',
   'gpt-6-astra': 'no published price source in this repo',
   'gpt-6.1-sol': 'no published price source in this repo',
   'gpt-6.1-terra': 'no published price source in this repo',
