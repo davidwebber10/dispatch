@@ -37,6 +37,8 @@ export interface SetupRouterDeps {
   /** Test seam for the installs Dispatch does itself (setup/agy-install.ts). */
   nativeInstall?: NativeInstaller;
   agyLogin?: Pick<AgyLogin, 'start' | 'status' | 'submit' | 'cancel'>;
+  /** Called after an Antigravity sign-in finishes so cached `agy models` refreshes on the next ask. */
+  onAgyAuthChanged?: () => void;
 }
 
 export function createSetupRouter(db: Database.Database, secrets: SecretsService, runInstall?: ShellRunner, deps: SetupRouterDeps = {}): Router {
@@ -107,7 +109,11 @@ export function createSetupRouter(db: Database.Database, secrets: SecretsService
     if (!inApp(req.params.provider)) return res.status(404).json(NO_FLOW);
     const code = typeof req.body?.code === 'string' ? req.body.code : '';
     const id = typeof req.body?.id === 'string' && req.body.id ? req.body.id : undefined;
-    try { res.json(await agyLogin.submit(code, id)); } catch (err) { res.status(400).json({ error: (err as Error).message }); }
+    try {
+      const s = await agyLogin.submit(code, id);
+      deps.onAgyAuthChanged?.();
+      res.json(s);
+    } catch (err) { res.status(400).json({ error: (err as Error).message }); }
   });
 
   router.delete('/signin/:provider', ownerOnlyStrict, (req, res) => {

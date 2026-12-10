@@ -21,6 +21,20 @@ export type SubagentHarness = 'claude-code' | 'codex';
 /** The states of a subagent that still runs (it keeps the thread `working`). */
 export const RUNNING_STATES: ReadonlySet<SubagentState> = new Set(['starting', 'working', 'needs_input']);
 
+const KNOWN_STATES: ReadonlySet<string> = new Set<SubagentState>(['starting', 'working', 'needs_input', 'failed', 'stopped', 'done', 'lost']);
+
+/**
+ * The state a listed subagent reads, for every harness. `liveKnows`: the live session tracks it now.
+ * A state the list does not know (a frame of an older daemon, or none) reads `done`; a running one the
+ * live session does not know reads `stopped` (the session it ran in ended under it). Only the live
+ * session says a subagent runs.
+ */
+export function listedState(state: unknown, liveKnows: boolean): SubagentState {
+  if (typeof state !== 'string' || !KNOWN_STATES.has(state)) return 'done';
+  const s = state as SubagentState;
+  return !liveKnows && RUNNING_STATES.has(s) ? 'stopped' : s;
+}
+
 export interface SubagentInfo {
   id: string;
   /** The subagent that started this one (nesting), or null when the main agent did. */

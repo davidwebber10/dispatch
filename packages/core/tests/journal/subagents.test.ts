@@ -196,6 +196,26 @@ describe('the subagent routes', () => {
     expect((await request(app({ journal: j, thread, manager: () => manager })).get('/api/terminals/nope/agents')).status).toBe(404);
   });
 
+  it('a busy recorded thread (61 subagents: 54 done, 6 stopped, 1 working) counts 1 running; an unknown state reads done', async () => {
+    // Recorded from a real Pretty thread (owner, 2026-12-09: the pill read "61 subagents" while 1 ran).
+    // Its lifecycle frames only: titles renamed, prompts, results and native ids taken out.
+    const j = journal();
+    const frames = fs.readFileSync(fixture('busy-thread'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    for (const f of frames) j.append('t1', { kind: 'notice', payload: f });
+    // A frame from an older daemon with no state the list knows: its turn is over, so it is done.
+    j.append('t1', { kind: 'notice', payload: { type: 'system', subtype: 'subagent', id: 'odd', parentId: null, harness: 'claude-code', title: 'Odd', state: 'unknown-state' } });
+    j.append('t1', { kind: 'notice', payload: { type: 'system', subtype: 'subagent', id: 'none', parentId: null, harness: 'claude-code', title: 'None' } });
+    const last = frames[frames.length - 1] as SubagentInfo;
+    const manager = { listSubagents: () => [{ ...last }], isAlive: () => true } as unknown as IStructuredManager;
+    const thread = () => ({ type: 'claude-code', externalId: null, workingDir: null });
+    const res = await request(app({ journal: j, thread, manager: () => manager })).get('/api/terminals/t1/agents');
+    expect(res.body.agents).toHaveLength(63);
+    expect(new Set(res.body.agents.map((a: any) => a.id)).size).toBe(63);
+    expect(res.body.running).toBe(1);
+    expect(res.body.agents.filter((a: any) => a.state === 'working').map((a: any) => a.id)).toEqual([last.id]);
+    expect(res.body.agents.filter((a: any) => ['odd', 'none'].includes(a.id)).map((a: any) => a.state)).toEqual(['done', 'done']);
+  });
+
   it('stop answers the manager: stopped 200, not found 404, not running 409, unsupported 501; stop-all returns its lists', async () => {
     const verdicts: Record<string, string> = { A: 'stopped', B: 'not-found', C: 'not-running', D: 'unsupported' };
     const manager = {

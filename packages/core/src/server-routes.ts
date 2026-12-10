@@ -60,6 +60,7 @@ import { createClaudeAuthRouter } from './routes/claude-auth.js';
 import { createAccountsRouter } from './routes/accounts.js';
 import type { AccountsStore } from './auth/accounts.js';
 import type { AgyLogin } from './auth/agy-login.js';
+import type { AgyModelSource } from './providers/agy-models.js';
 import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './providers/account-providers.js';
 import * as terminalsDb from './db/terminals.js';
 import { ThreadConfigStore } from './sessions/thread-config.js';
@@ -111,6 +112,8 @@ export interface ApiRouteDeps {
   agyEnv?: (accountId: string) => Record<string, string>;
   /** Whether an added Antigravity account is signed in. */
   agySignedIn?: (accountId: string) => Promise<boolean | 'unknown'>;
+  /** Live Antigravity models (`agy models`, cached). Absent in bare unit tests. */
+  agyModels?: Pick<AgyModelSource, 'list' | 'invalidate'>;
   /** Accounts per harness (multi-account spec). Absent in a bare createApp: the routes are not mounted. */
   accounts?: AccountsStore;
   /** The accounts the plugin assist route knows (test seam); defaults to `accounts`. */
@@ -275,7 +278,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/providers', createProvidersRouter());
   mount('/api/servers', createServersRouter(d.db));
   mount('/api/secrets', createSecretsRouter(d.secretsService, d.refreshPtyEnv));
-  mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv));
+  mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv, d.agyModels ? { agyModels: d.agyModels } : {}));
   mount('/api/settings/telemetry', createTelemetrySettingsRouter(d.db));
   mount('/api/settings/inbox', createInboxSettingsRouter(d.db));
   mount('/api/settings/dictation', createDictationSettingsRouter(d.db));
@@ -283,7 +286,10 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/settings/tool-calls', createToolCallSettingsRouter(d.db));
   mount('/api/settings/usage-limits', createUsageLimitSettingsRouter(d.db, { onChange: () => d.usageLimits?.onSettingsChange?.() }));
   mount('/api/transcribe', createTranscribeRouter(new TranscriptionService(d.secretsService), { cleanFillers: () => fillerCleanupEnabled(d.db) }));
-  mount('/api/setup', createSetupRouter(d.db, d.secretsService, undefined, d.agyLogin ? { agyLogin: d.agyLogin } : {}));
+  mount('/api/setup', createSetupRouter(d.db, d.secretsService, undefined, {
+    ...(d.agyLogin ? { agyLogin: d.agyLogin } : {}),
+    ...(d.agyModels ? { onAgyAuthChanged: () => d.agyModels!.invalidate() } : {}),
+  }));
   mount('/api/sessions/:id/files', createFilesRouter(d.db));
   mount('/api/sessions/:id/git', createGitRouter(d.db));
   mount('/api/sessions/:id/worktrees', createWorktreesRouter(d.db)); // W3-G
@@ -321,6 +327,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
       },
       ...(d.agyLogin && d.agyEnv ? { agyLogin: d.agyLogin, agyEnv: d.agyEnv } : {}),
       ...(d.agySignedIn ? { agySignedIn: d.agySignedIn } : {}),
+      ...(d.agyModels ? { onAgyAuthChanged: () => d.agyModels!.invalidate() } : {}),
       codexLogin: d.codexLogin ?? new CodexLoginService({ env: () => process.env, isSignedIn: (home) => fs.existsSync(path.join(home, 'auth.json')) }),
       // codex-signout-v1: the person signs the box's own Codex login out (auth/codex-signout.ts).
       codexSignOut: () => signOutCodexCli({

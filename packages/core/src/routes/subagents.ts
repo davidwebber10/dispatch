@@ -8,7 +8,7 @@ import { redactKeysDeep } from '../auth/redact-keys.js';
 import type { MessageJournal } from '../journal/journal.js';
 import { publicItem } from '../journal/replay.js';
 import type { IStructuredManager } from '../structured/manager.js';
-import { isSubagentFrame, RUNNING_STATES, NO_SUBAGENT_SUPPORT, subagentCan, type SubagentInfo, type SubagentSupport } from '../structured/shared/subagents.js';
+import { isSubagentFrame, listedState, RUNNING_STATES, NO_SUBAGENT_SUPPORT, subagentCan, type SubagentInfo, type SubagentSupport } from '../structured/shared/subagents.js';
 
 /** What the subagent routes need of a thread. */
 export interface SubagentRouteDeps {
@@ -52,9 +52,12 @@ export function createSubagentsRouter(deps: SubagentRouteDeps): Router {
     const live = deps.manager(terminalId)?.listSubagents?.(terminalId) ?? null;
     for (const a of live ?? []) byId.set(a.id, a);
     // A subagent the journal shows running that the live session does not know (or with no live session):
-    // the session it ran in ended under it.
+    // the session it ran in ended under it. A state the list does not know reads done (listedState).
     const liveIds = new Set((live ?? []).map((a) => a.id));
-    const agents = [...byId.values()].map((a) => (!liveIds.has(a.id) && RUNNING_STATES.has(a.state) ? { ...a, state: 'stopped' as const } : a));
+    const agents = [...byId.values()].map((a) => {
+      const state = listedState(a.state, liveIds.has(a.id));
+      return state === a.state ? a : { ...a, state };
+    });
     return { agents, live: live !== null };
   };
 

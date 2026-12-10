@@ -411,6 +411,10 @@ export interface HarnessSettingsResponse {
   codexModels?: OpencodeModel[];
   /** The model Codex's config runs for "Default", or null when it names none. Absent on an older daemon. */
   codexDefaultModel?: { model: string; label: string } | null;
+  /** Per-harness model lists reported by installed CLIs (`features.models === 'cli'`), keyed by harness type. Absent on an older daemon. */
+  cliModels?: Partial<Record<string, OpencodeModel[]>>;
+  /** Per-harness CLI-configured default model (`features.models === 'cli'`), keyed by harness type. Absent on an older daemon. */
+  cliDefaultModels?: Partial<Record<string, { model: string; label: string } | null>>;
   overseerWorkers?: { byType: Record<string, { harness?: string; model?: string }> };
 }
 /** A row of OpenRouter's catalog, as served by GET /api/settings/harnesses/opencode/catalog. */

@@ -73,6 +73,7 @@ const SPAWN_SITES = [
   'privsep/agent-fs.ts',
   'privsep/selfcheck.ts',
   'privsep/spawn-guard.ts',
+  'providers/agy-models.ts', // `agy models` for the Antigravity model picker (child_process.execFile)
   'providers/claude-prompt-file.ts',
   'pty/manager.ts',
   'routes/files.ts',
