@@ -6,6 +6,8 @@ import { socketAllowedForProfile, socketRouteOf, type ProfileSource } from '../p
 import { upgradePathIsCanonical } from '../http/canonical-path.js';
 import type { AccessGate } from '../auth/access-gate.js';
 import type { DeviceStore } from '../auth/devices.js';
+import type { TailscaleModeService } from '../auth/tailscale-mode.js';
+import type { TailscalePath } from '../auth/access-gate.js';
 import { refuseKeyUpgrade } from '../auth/request-principal.js';
 import { looksLikeBrowser } from '../auth/route-policy.js';
 import { createClientWss } from '../ws/client-wss.js';
@@ -55,6 +57,8 @@ export interface UpgradeInputs {
   threadFacts?: (id: string) => { type: string; config: Record<string, unknown> } | null;
   accessGate: AccessGate | undefined;
   devices: DeviceStore | undefined;
+  /** The owner's Tailscale switch: a narrower value closes each socket that only a Tailscale rule let in. */
+  tailscaleMode?: TailscaleModeService;
   sessionService: SessionService;
   statusService: StatusService;
   ptyManager: PtyLike;
@@ -96,6 +100,14 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
   });
   devices?.onEndLegacy(() => { for (const s of legacySockets.keys()) s.destroy(); legacySockets.clear(); });
   devices?.onRevoke((id) => { for (const s of deviceSockets.get(id) ?? []) s.destroy(); deviceSockets.delete(id); });
+  // Sockets that a Tailscale rule let in with no credential. The HTTP side asks the switch at each request; an open
+  // socket asks nothing more, so a narrower switch closes the ones it no longer admits.
+  const tailscaleSockets = new Map<Duplex, TailscalePath>();
+  i.tailscaleMode?.onChange((mode) => {
+    for (const [s, path] of tailscaleSockets) {
+      if (mode === 'off' || (mode === 'serve' && path === 'direct')) { tailscaleSockets.delete(s); s.destroy(); }
+    }
+  });
 
   const handleUpgrade = async (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     // Node removes its own error listener before 'upgrade' fires, and ws adds one only inside
@@ -151,6 +163,10 @@ export function createUpgradeHandler(i: UpgradeInputs): (request: http.IncomingM
         }
       }
       if (deviceId) trackDeviceSocket(deviceId, socket);
+      if (d.via !== 'credential' && d.tailscalePath) {
+        tailscaleSockets.set(socket, d.tailscalePath);
+        socket.once('close', () => tailscaleSockets.delete(socket));
+      }
     }
     // No key opens a WebSocket (spec 6.4): the browser owns these sockets.
     if (refuseKeyUpgrade(request)) {

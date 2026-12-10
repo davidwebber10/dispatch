@@ -1125,7 +1125,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
-    reachableAddresses: auth.reachableAddresses, refreshPtyEnv: spawnEnv.refresh,
+    reachableAddresses: auth.reachableAddresses, tailscaleMode: auth.tailscaleMode, refreshPtyEnv: spawnEnv.refresh,
     endless: opts.endless ?? endless, voice, usageLimits: opts.usageLimits ?? limits.routeDeps,
     watchCatchUp: (id) => watchDispatcher.catchUp(id), outbox, journal: journalWiring.journal, osRouters,
     hostContext, share,
@@ -1156,7 +1156,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   let stopTimers: (() => void) | null = null;
   let stopped = false;
   const onUpgrade = createUpgradeHandler({
-    sockets, basePath, boxToken: auth.boxToken, ownerPeerOk: auth.ownerPeerOk, profile: profileNow, threadFacts: gateState.facts.thread, accessGate: auth.accessGate, devices: auth.devices,
+    sockets, basePath, boxToken: auth.boxToken, ownerPeerOk: auth.ownerPeerOk, profile: profileNow, threadFacts: gateState.facts.thread, accessGate: auth.accessGate, devices: auth.devices, tailscaleMode: auth.tailscaleMode,
     sessionService, statusService, ptyManager, terminalMonitor, claudeManager: harnesses.claude, share,
     voiceAudio: (id, ws) => voice.attachAudio(id, ws),
   });

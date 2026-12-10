@@ -27,6 +27,9 @@ import type { DeviceStore } from './auth/devices.js';
 import type { Reachable } from './auth/reachable-addresses.js';
 import { COOKIE_NAME } from './auth/access-token.js';
 import { principalOf } from './auth/request-principal.js';
+import { parseTailscaleMode, WidenRefused, type TailscaleModeService } from './auth/tailscale-mode.js';
+import { directLoopback } from './routes/integrations.js';
+import { platform } from './platform/index.js';
 import { noCredentialStatsHandler, whoamiHandler } from './auth/request-principal.js';
 import { ownerOnly, ownerOnlyStrict, policyRouter, publicRoute } from './auth/route-policy.js';
 import { mountRouter } from './http/route-registry.js';
@@ -149,6 +152,8 @@ export interface ApiRouteDeps {
   devices?: DeviceStore;
   /** Addresses a phone could use to reach this computer (Settings > Devices & access). Absent in `createApp`: the route then answers empty lists. */
   reachableAddresses?: (port?: number) => Promise<Reachable>;
+  /** The owner's switch for the credential-free Tailscale path. Absent in `createApp` and on a hosted box: its routes answer 404. */
+  tailscaleMode?: TailscaleModeService;
   /** Cookie Path, for clearing a device's own cookie when it revokes itself. */
   cookiePath?: string;
   /** Re-reads the spawn env after a secrets or harness-settings write (daemon only). */
@@ -228,11 +233,13 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   // The request's local port is the port this daemon listens on, also for a request that `tailscale serve` relayed.
   top.get('/api/access/addresses', ownerOnly, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const none = { tailscale: [], lan: [], tailscaleHttps: [], tailscaleFunnel: [] };
+    const none = { tailscale: [], lan: [], tailscaleHttps: [], tailscaleFunnel: [], tailscaleTcpForward: [] };
     (d.reachableAddresses?.(req.socket.localPort) ?? Promise.resolve(none))
       .then((r) => res.json(r))
       .catch(() => res.json(none));
   });
+
+  mountTailscaleModeRoutes(top, d);
 
   mount('', top);
   for (const r of d.osRouters ?? []) mount('/api', r);
@@ -364,6 +371,55 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
  * `ownerOnly` before any handler runs. A device cookie is the owner's, so a signed-in phone can
  * list and revoke the others, and itself.
  */
+/**
+ * Settings > Devices & access > Tailscale: the owner's switch for the credential-free Tailscale path
+ * (auth/tailscale-mode.ts). GET: owner only, so a device that got in by the path can see it. PUT: owner only and
+ * strict; widening it needs a real credential (a paired device, the token) or a true local caller. A caller that
+ * got in only by a Tailscale rule may narrow it (security review 1, the owner's decision).
+ */
+/** Relay headers that a proxy on this machine adds: with any of them the caller is not this machine itself. */
+const RELAY_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'via', 'tailscale-user-login', 'tailscale-funnel-request', 'cf-access-jwt-assertion'];
+
+/**
+ * May this request widen the Tailscale switch? A real owner credential (a paired device's cookie, the access token,
+ * the box header) or a true local caller: loopback (or, on WSL, the Windows host), no relay header, a loopback Host.
+ * Never a caller that got in only by a Tailscale rule, nor a thread key (ownerOnlyStrict refuses keys first).
+ */
+export function mayWidenTailscale(req: Request): boolean {
+  let p: ReturnType<typeof principalOf> | null = null;
+  try { p = principalOf(req); } catch { return false; }
+  if (p.kind === 'owner') return true;
+  if (p.kind !== 'none' || p.via !== 'local') return false;
+  if (directLoopback(req)) return true;
+  if (RELAY_HEADERS.some((n) => req.headers[n] !== undefined)) return false;
+  return platform.isLocalClient({ remoteAddress: req.socket?.remoteAddress, host: req.headers.host, proxied: false });
+}
+
+export function mountTailscaleModeRoutes(app: Router, d: Pick<ApiRouteDeps, 'tailscaleMode'>): void {
+  app.get('/api/access/tailscale', ownerOnly, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const svc = d.tailscaleMode;
+    if (!svc) return void res.status(404).json({ error: 'not_available' });
+    void svc.running().then((running) => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running }))
+      .catch(() => res.json({ mode: svc.get(), mayWiden: mayWidenTailscale(req), running: false }));
+  });
+  app.put('/api/access/tailscale', ownerOnlyStrict, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const svc = d.tailscaleMode;
+    if (!svc) return void res.status(404).json({ error: 'not_available' });
+    const mode = parseTailscaleMode((req.body as { mode?: unknown } | undefined)?.mode);
+    if (!mode) return void res.status(400).json({ error: 'bad_request', message: 'mode is off, serve or direct' });
+    try {
+      res.json({ mode: svc.set(mode, { mayWiden: mayWidenTailscale(req) }), mayWiden: mayWidenTailscale(req) });
+    } catch (e) {
+      if (e instanceof WidenRefused) {
+        return void res.status(403).json({ error: 'widen_refused', message: 'Change this on the Mac, or on a device that signed in with a code.' });
+      }
+      res.status(500).json({ error: 'save_failed' });
+    }
+  });
+}
+
 function mountDeviceRoutes(app: Router, d: ApiRouteDeps): void {
   const devices = d.devices;
   const currentDevice = (req: Request): string | null => {

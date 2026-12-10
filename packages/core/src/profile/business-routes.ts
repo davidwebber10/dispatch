@@ -125,6 +125,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'DELETE /api/access/devices/:id': devices,
   'POST /api/access/devices/end-legacy': devices,
   'GET /api/access/addresses': devices,
+  'GET /api/access/tailscale': devices,
+  'PUT /api/access/tailscale': devices,
 
   // ── company tools (os/tools-proxy.ts) and approvals (os/approvals-routes.ts) ───────────────────
   'POST /api/os/mcp/:system': allow(THREAD),

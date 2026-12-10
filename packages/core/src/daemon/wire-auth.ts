@@ -12,7 +12,9 @@ import { createDeviceStore, type DeviceStore } from '../auth/devices.js';
 import { reachableAddresses, type Reachable } from '../auth/reachable-addresses.js';
 import { createAccessConfig } from '../auth/known-hosts.js';
 import { createTailscaleAccess, type TailscaleAccess } from '../auth/tailscale-access.js';
-import { serveOriginsFor } from '../auth/tailscale-serve.js';
+import { serveOriginsFor, tcpForwardsTo } from '../auth/tailscale-serve.js';
+import { gatedTailscale, TAILSCALE_MODE_RANK, WidenRefused, type TailscaleMode, type TailscaleModeService } from '../auth/tailscale-mode.js';
+export { WidenRefused, type TailscaleModeService } from '../auth/tailscale-mode.js';
 import { platform } from '../platform/index.js';
 import { policyRouter, publicRoute } from '../auth/route-policy.js';
 import { mountRouter } from '../http/route-registry.js';
@@ -65,6 +67,8 @@ export interface AuthServices {
   /** Addresses a phone could use to reach this computer. Absent with `open` or without the network. */
   /** `port`: the port this daemon listens on (the request's local port), to find the `tailscale serve` origins that lead here. */
   reachableAddresses?: (port?: number) => Promise<Reachable>;
+  /** The owner's switch for the credential-free Tailscale path (auth/tailscale-mode.ts). Present with the access gate. */
+  tailscaleMode?: TailscaleModeService;
   /**
    * Add the auth middleware to the app, in the one order that is correct: the box gate, the sign-in
    * route, the access gate, then the principal check. Call it after the security headers and the
@@ -72,6 +76,7 @@ export interface AuthServices {
    */
   install(app: express.Express): void;
 }
+
 
 /** A tailscale stand-in for a build with no network: it knows no device. */
 const NO_TAILSCALE: TailscaleAccess = { self: async () => null, isOwnerPeer: async () => false };
@@ -120,14 +125,34 @@ export function wireAuth(i: AuthInputs): AuthServices {
   // Signed-in devices: one row per browser or phone that signed in. Not on a hosted box, where
   // the router holds the box token and there is no sign-in page.
   const devices = boxToken ? undefined : createDeviceStore(i.db, { getToken: getAccessToken as () => string });
+  // The REAL reader: address discovery (Settings, the setup wizard) reads it in every position of the switch.
   const tailscaleAccess = i.tailscale ?? (i.network ? createTailscaleAccess() : NO_TAILSCALE);
+  const accessConfig = createAccessConfig(i.dataDir);
+  // The gate gets only the readers that the owner's switch gates (auth/tailscale-mode.ts): the one place it is enforced.
+  const gated = gatedTailscale(tailscaleAccess, () => accessConfig.tailscaleMode());
+  const modeListeners = new Set<(m: TailscaleMode) => void>();
+  const tailscaleMode: TailscaleModeService = {
+    get: () => accessConfig.tailscaleMode(),
+    set(mode, opts) {
+      const cur = accessConfig.tailscaleMode();
+      if (!opts.mayWiden && TAILSCALE_MODE_RANK[mode] > TAILSCALE_MODE_RANK[cur]) throw new WidenRefused('widen_refused');
+      if (mode !== cur) {
+        accessConfig.setTailscaleMode(mode);
+        for (const cb of modeListeners) { try { cb(mode); } catch { /* a listener never stops the change */ } }
+      }
+      return mode;
+    },
+    onChange(cb) { modeListeners.add(cb); return () => { modeListeners.delete(cb); }; },
+    running: async () => (await tailscaleAccess.self().catch(() => null)) !== null,
+  };
   const accessGate = boxToken
     ? undefined
     : createAccessGate({
         getToken: getAccessToken as () => string,
         isGatewayPeer: (a) => platform.isHostGatewayPeer(a),
-        config: createAccessConfig(i.dataDir),
-        tailscale: tailscaleAccess,
+        config: accessConfig,
+        tailscale: gated.serve,
+        tailscaleDirect: gated.direct,
         basePath: i.basePath,
         pairCodes,
         devices,
@@ -136,13 +161,18 @@ export function wireAuth(i: AuthInputs): AuthServices {
       });
   return {
     keys, noCredentialStats, accessGate, pairCodes, devices, boxToken, ownerPeerOk,
+    ...(accessGate ? { tailscaleMode } : {}),
     reachableAddresses: i.network
       ? async (port?: number) => {
           const [me, serve] = await Promise.all([
             tailscaleAccess.self().catch(() => null),
             port && tailscaleAccess.serveStatus ? tailscaleAccess.serveStatus().catch(() => null) : Promise.resolve(null),
           ]);
-          return reachableAddresses(me?.ips ?? [], platform.flavor === 'wsl', port ? serveOriginsFor(serve, port) : []);
+          return reachableAddresses(
+            me?.ips ?? [], platform.flavor === 'wsl',
+            port && me ? serveOriginsFor(serve, port, me.names) : [],
+            port ? tcpForwardsTo(serve, port) : [],
+          );
         }
       : undefined,
     install(app) {
