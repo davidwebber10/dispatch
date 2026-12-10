@@ -67,6 +67,8 @@ final class ServerShelfTests: XCTestCase {
     private var suite: String!
     private var stores: [String: MemoryCredentialStore] = [:]
     private var wires: [String: ServerWire] = [:]
+    /// The relay of the shelf of `twoServers` (a cold start's tap comes through it).
+    private lazy var relay = PushRelay()
     /// The device id that a server that the add flow makes gets (a test can give one of another server).
     private var addedDevice: (String) -> String = { "dev-" + $0.prefix(8) }
 
@@ -137,7 +139,7 @@ final class ServerShelfTests: XCTestCase {
         other.defaults.set("Studio", forKey: AppModel.macNameOverrideKey)
         try store(main.credentialService).write(Self.mainCookie)
         try store(other.credentialService).write(Self.bCookie)
-        return ServerShelf(source: source, relay: PushRelay())
+        return ServerShelf(source: source, relay: relay)
     }
 
     private func connected(_ m: AppModel) async {
@@ -420,6 +422,47 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
     }
 
+    /// Review 1, finding 6: the add screen closes while the pairing waits for its whoami (after the sign-in). Nothing of
+    /// the pairing comes back after the close, and the server is asked to forget this iPhone.
+    func testACloseDuringThePairingsLastWaitKeepsNothing() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdWhoami()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("GET /api/whoami") }
+        XCTAssertTrue(wire.requests.contains("GET /api/whoami"), "\(wire.requests)")
+        shelf.cancelAdding()
+        wire.releaseWhoami(with401: false)
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        let storage = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        XCTAssertNil(storage.defaults.string(forKey: AppModel.addressKey), "the address came back")
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(storage.folder).path))
+        XCTAssertTrue(wire.requests.contains("DELETE /api/access/devices/\(addedDevice(id))"), "\(wire.requests)")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertTrue(shelf.active.push.ownsBadge)
+    }
+
+    /// Review 1, finding 8: a server of the list with no address and no pairing shows its state screen (Switch server and
+    /// Remove in reach), not a bare pairing form.
+    func testAServerWithNoAddressShowsItsState() async throws {
+        _ = try twoServers(active: b)
+        let other = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        other.defaults.removeObject(forKey: AppModel.addressKey)
+        store(other.credentialService).clear()
+        let shelf = ServerShelf(source: source, relay: relay)
+        await shelf.start()
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertEqual(shelf.active.phase, .pairing(address: nil))
+        XCTAssertTrue(shelf.showsStateScreen(for: shelf.active))
+        shelf.pairingAgain = b
+        XCTAssertFalse(shelf.showsStateScreen(for: shelf.active))
+    }
+
     // MARK: - Rename
 
     func testRenameKeepsNamesUnique() throws {
@@ -665,6 +708,28 @@ final class ServerShelfTests: XCTestCase {
 
     private func payload(from cookie: String?, kind: PushKind = .chat) -> PushPayload {
         PushPayload(kind: kind, url: "/chat", from: cookie.flatMap(PushFromTag.make(cookieValue:)))
+    }
+
+    /// Review 1, finding 5 (A3): the tap of a cold start, delivered before the shelf starts, picks its server before
+    /// any model starts: the server that was active last gets no request.
+    func testTheTapOfAColdStartPicksItsServerBeforeAnyStart() async throws {
+        let shelf = try twoServers()
+        await relay.tapped(payload(from: Self.bCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "the tap switched before the start")
+        await shelf.start()
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        await connected(shelf.active)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try XCTUnwrap(wires[ServerID.first]).requests, [], "main was started first")
+        noWrongCookie()
+    }
+
+    /// After the start a tap goes to the router at once.
+    func testATapAfterTheStartSwitchesAtOnce() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await relay.tapped(payload(from: Self.bCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, b)
     }
 
     func testATapOfAnotherServerSwitchesToIt() async throws {

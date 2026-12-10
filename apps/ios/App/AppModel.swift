@@ -202,14 +202,20 @@ import DispatchKit
         let plan = try await makePlan(route)
         guard let candidate = environment.makeClient(.pairing(address), plan: plan, proofActive: appActive) else { return }
         try await candidate.login(code: normalized)
-        // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept)
-        guard !stopped else { environment.credentials.clear(); throw CancellationError() }
+        // The cookie of this sign-in, for a best-effort unpair if the add screen closes before the end (finding 6).
+        let signInCookie = (try? environment.credentials.read()).flatMap { $0 }
+        // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
+        // iPhone if it answers; review 1, finding 6)
+        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
         // Review A1: two records never share a device id (a server that hands out another server's id is refused).
         if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
             environment.credentials.clear()
             throw PairingProblem.sameDevice
         }
         try await refuseADaemonWithNoDeviceId(candidate)
+        // Review 1, finding 6: the add screen can close during that wait too; nothing after this line may run then (it
+        // would write the address of a storage that is gone and set the badge to 0).
+        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
         clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
@@ -238,6 +244,16 @@ import DispatchKit
     /// send the phone back to pairing with no word, and each try would add a device on the Mac. So the phone asks
     /// the Mac to remove the device that the sign-in just made (`GET /api/access/devices` names it as
     /// `currentDeviceId`, 4.21 has it), forgets the credential, and throws the update text (G1).
+    /// A pairing that signed in on the server, then stopped (the add screen closed): the server forgets this iPhone
+    /// if it answers (best effort), and the credential goes. The close removed the credential already: the cookie of the
+    /// sign-in is put back for the one DELETE (a stop in between leaves it to the launch sweep: the id is not in the list).
+    private func abandon(_ candidate: DaemonClient, cookie: String?) async {
+        defer { environment.credentials.clear() }
+        guard let cookie, let id = AddressProof.deviceId(cookieValue: cookie) else { return }
+        try? environment.credentials.write(cookie)
+        _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
+    }
+
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
         guard let who: WhoAmI = try? await candidate.get("/api/whoami", limit: Self.signInWhoamiLimit), who.kind == "owner", (who.deviceId ?? "").isEmpty else { return }
         struct Devices: Decodable, Sendable { var currentDeviceId: String? }

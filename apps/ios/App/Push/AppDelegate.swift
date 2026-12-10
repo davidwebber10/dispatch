@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 /// Where the events of notifications go when the app has several servers (`ServerShelf`): it picks the server by the
-/// payload's `dispatch.device`.
+/// payload's `dispatch.from` tag (`apns-from-v1`).
 @MainActor protocol PushRouting: AnyObject {
     func tapped(_ payload: PushPayload) async
     func showsBanner(_ payload: PushPayload) -> Bool
@@ -65,8 +65,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if router == nil, let p = waitingTap { waitingTap = nil; Task { await model.tapped(p) } }
     }
 
-    /// The tap that launched the app, once.
+    /// The router took the taps of the launch (`ServerShelf.start`): from now on a tap goes to it at once.
+    private var routerStarted = false
+
+    /// The tap that launched the app, once. From this call on, taps go to the router.
     func takeWaitingTap() -> PushPayload? {
+        routerStarted = true
         defer { waitingTap = nil }
         return waitingTap
     }
@@ -78,6 +82,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func tapped(_ payload: PushPayload) async {
+        // Review 1, finding 5: the shelf attaches the active model in its init, so "no model" is not the cold start.
+        // With a router, a tap waits until the shelf's start took it: the server of the tap is chosen before any model
+        // starts (review A3).
+        if router != nil, !routerStarted { waitingTap = payload; return }
         guard model != nil else { waitingTap = payload; return }
         if let router { await router.tapped(payload); return }
         await model?.tapped(payload)

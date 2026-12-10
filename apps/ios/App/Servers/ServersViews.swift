@@ -248,7 +248,8 @@ extension Theme.Metric {
 struct ServerNeedsPairingView: View {
     let shelf: ServerShelf
     let model: AppModel
-    let address: String
+    /// Nil: the record has no address (the pairing screen then asks for one).
+    let address: String?
     @State private var showServers = false
     @State private var askRemove = false
 
@@ -271,7 +272,7 @@ struct ServerNeedsPairingView: View {
                         .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
                         .padding(.top, Theme.Metric.pairTextTop)
                     SettingsList {
-                        SettingsActionRow(title: "Pair again with \(shownAddress)", color: Theme.Color.accent, id: "server-pair-again") {
+                        SettingsActionRow(title: shownAddress.map { "Pair again with \($0)" } ?? "Pair again", color: Theme.Color.accent, id: "server-pair-again") {
                             shelf.pairingAgain = model.environment.serverId
                         }
                         SettingsActionRow(title: "Switch server", color: Theme.Color.text, caret: true, id: "server-switch") { showServers = true }
@@ -294,7 +295,7 @@ struct ServerNeedsPairingView: View {
         }
     }
 
-    private var shownAddress: String { DaemonAddress(address).map(ServerShelf.shown) ?? address }
+    private var shownAddress: String? { address.map { DaemonAddress($0).map(ServerShelf.shown) ?? $0 } }
 }
 
 /// A Reply that the app could not give to one server (review A3): its text, "Send to" each server, and "Discard".

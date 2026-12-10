@@ -168,6 +168,9 @@ import DispatchKit
         // Review A3: the tap that launched the app picks its server before any model starts, so the server that was
         // active last gets no socket and no presence first.
         _ = readAgainIfNeeded()                     // the unlock came before the start
+        // Review 1, finding 5: one turn of the main queue, so the tap of a cold start that the system delivers just after
+        // the launch is here before any model starts.
+        await Task.yield()
         let tap = relay.takeWaitingTap()
         if let tap, case .server(let id) = pushRoute(tap), id != active.environment.serverId, tag(of: id) != nil {
             switchTo(id)
@@ -276,6 +279,14 @@ import DispatchKit
         showServers = false
         pairingAgain = nil
         revision += 1
+    }
+
+    /// The model on screen has no pairing: with other servers in the list it shows its state ("<name> is not paired",
+    /// with Pair again, Switch server and Remove), with an address or not (review A11, review 1 finding 8), until the
+    /// owner chose "Pair again".
+    func showsStateScreen(for model: AppModel) -> Bool {
+        guard case .pairing = model.phase else { return false }
+        return list.ids.count > 1 && pairingAgain != model.environment.serverId
     }
 
     // MARK: - Add

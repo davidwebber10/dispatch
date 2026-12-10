@@ -55,7 +55,9 @@ struct RootView: View {
                 case .pairing(let address):
                     // Review A11: with other servers, a server whose pairing is gone shows its state first, never
                     // the pairing form by itself.
-                    if shelf.list.ids.count > 1, let address, shelf.pairingAgain != model.environment.serverId {
+                    // Review 1, finding 8: also with no address (a record that lost it), so "Switch server" and
+                    // "Remove" stay in reach.
+                    if shelf.showsStateScreen(for: model) {
                         ServerNeedsPairingView(shelf: shelf, model: model, address: address)
                     } else {
                         PairingView(model: model, keptAddress: address, serverName: shelf.list.ids.count > 1 ? model.macName : nil,
