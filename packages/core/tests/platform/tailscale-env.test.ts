@@ -52,8 +52,30 @@ describe('darwin tailscaleStatus', () => {
  * `deps.execFile`) must pass `tailscaleCliEnv(` in its own argument list, or start with a literal program that is not
  * Tailscale (`'which'`), or be one of the reviewed calls below. A second run in a file is not excused by the first.
  */
-export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)/;
-const CALL = /(?:(?<![\w$.])|(?<=\.))(execFileSync|execFile|execSync|exec|spawnSync|spawn|fork)\s*\(/g;
+export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)|(['"`])[^'"`\n]*[/\\]tailscale(?:\.exe)?(?=\2|\s)/;
+const EXEC_NAMES = 'execFileSync|execFile|execSync|exec|spawnSync|spawn|fork';
+
+/**
+ * Other names for an exec-like function in this file (security review 2, notes): `const run = execFile`,
+ * `const run = promisify(execFile)`, `const { execFile: run } = cp`, `import { execFile as run }`.
+ */
+function aliasesOf(src: string): string[] {
+  const out = new Set<string>();
+  const assign = new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:(?:util\\.)?promisify\\s*\\(\\s*)?(?:[\\w$.]*\\.)?(?:${EXEC_NAMES})\\b(?!\\s*\\()`, 'g');
+  for (const m of src.matchAll(assign)) out.add(m[1]);
+  const renamed = new RegExp(`\\b(?:${EXEC_NAMES})\\s*(?::|\\bas\\b)\\s*([\\w$]+)`, 'g');
+  // `execFile: async (...) => ...` is an object property, not a rename.
+  for (const m of src.matchAll(renamed)) if (!/^(?:async|function|await|new|true|false|null|undefined)$/.test(m[1])) out.add(m[1]);
+  return [...out];
+}
+
+function callPattern(src: string): RegExp {
+  const names = [EXEC_NAMES, ...aliasesOf(src)].join('|');
+  return new RegExp(`(?:(?<![\\w$.])|(?<=\\.))(${names})\\s*\\(`, 'g');
+}
+
+/** A literal program that is a Tailscale binary: `tailscale`, `tailscale.exe`, any path that ends in one, the app path. */
+const TS_PROGRAM = /^tailscale\b|[/\\]tailscale(?:\.exe)?$|Tailscale\.app/i;
 
 /** The text of a call from its opening paren to the matching closing one (strings and templates skipped). */
 export function callText(src: string, open: number): string {
@@ -75,13 +97,13 @@ export function callText(src: string, open: number): string {
 export function unguardedCalls(src: string, rel: string, reviewed: Record<string, string>): string[] {
   if (!TS_FILE_MARK.test(src)) return [];
   const out: string[] = [];
-  for (const m of src.matchAll(CALL)) {
+  for (const m of src.matchAll(callPattern(src))) {
     // A regex's `.exec(` is not a process: only the bare `exec(` is.
     if (m[1] === 'exec' && src[m.index! - 1] === '.') continue;
     const text = callText(src, m.index! + m[0].length - 1);
     if (text.includes('tailscaleCliEnv(')) continue;
     const first = /^\(\s*(['"`])([^'"`]*)\1/.exec(text);
-    if (first && !/^tailscale\b/i.test(first[2]) && !/Tailscale\.app/.test(first[2])) continue;
+    if (first && !TS_PROGRAM.test(first[2])) continue;
     const key = `${rel} ${m[1]}${text.replace(/\s+/g, ' ').slice(0, 60)}`;
     if (key in reviewed) continue;
     out.push(key);
@@ -153,6 +175,17 @@ describe('the scan catches the three holes of the first one', () => {
   test('one guarded call does not excuse a second one', () => {
     const src = `const bin = 'tailscale';\nexecFile(bin, ['a'], { env: tailscaleCliEnv() }, cb);\nspawn(bin, ['b']);`;
     expect(run(src)).toEqual(['x.ts spawn(bin, [\'b\'])']);
+  });
+  test('review 2: an alias of an exec-like function counts (assignment, promisify, rename, import as)', () => {
+    expect(run(`const bin = 'tailscale';\nconst run = execFile;\nrun(bin, ['status']);`)).toEqual(['x.ts run(bin, [\'status\'])']);
+    expect(run(`const bin = 'tailscale';\nconst run = promisify(execFile);\nawait run(bin, ['status']);`)).toHaveLength(1);
+    expect(run(`const bin = 'tailscale';\nconst { execFile: go } = cp;\ngo(bin, []);`)).toHaveLength(1);
+    expect(run(`import { execFile as go } from 'node:child_process';\nconst bin = 'tailscale';\ngo(bin, []);`)).toHaveLength(1);
+  });
+  test('review 2: an absolute path to the binary marks the file and is not excused as a literal program', () => {
+    expect(run(`execFile('/usr/bin/tailscale', ['status']);`)).toHaveLength(1);
+    expect(run(`execFile('C:\\\\Program Files\\\\Tailscale\\\\tailscale.exe', ['status']);`)).toHaveLength(1);
+    expect(run(`execFile('/usr/bin/tailscale', ['status'], { env: tailscaleCliEnv() });`)).toEqual([]);
   });
   test('a member call (deps.execFile) counts, a regex .exec does not, a literal non-Tailscale program passes', () => {
     expect(run(`const b = 'tailscale.exe'; deps.execFile(b, []); /x/.exec(s); execFile('which', ['tailscale']);`)).toEqual(['x.ts execFile(b, [])']);
