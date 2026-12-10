@@ -1015,7 +1015,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
     await open(agy(false, false));
     expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
     expect(screen.getByText(/Dispatch can install it here/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Install Antigravity' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Install Antigravity' })).toBeEnabled();
     noStart();
     fireEvent.click(screen.getByRole('button', { name: 'Grok Install' }));
     expect(await screen.findByText(/Grok isn't installed/)).toBeInTheDocument();
@@ -1029,7 +1029,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
     render(<NewThreadModal sessionId="s1" pickProject onClose={() => {}} onCreated={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Antigravity Install' }));
     expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
     expect(await screen.findByText(/Antigravity isn't signed in/)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
   });
@@ -1037,7 +1037,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
   it('installing: the button is busy and nothing can start', async () => {
     (api.installProvider as any).mockReturnValue(new Promise(() => {}));
     await open(agy(false, false));
-    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
     expect(screen.getByRole('button', { name: /Installing Antigravity/ })).toBeDisabled();
     noStart();
   });
@@ -1047,7 +1047,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
       .mockResolvedValueOnce({ ok: false, output: 'The checksum does not match.', status: agy(false, false), loginCommand: 'agy' })
       .mockResolvedValueOnce({ ok: true, output: '', status: agy(true, false), loginCommand: 'agy' });
     await open(agy(false, false));
-    fireEvent.click(screen.getByRole('button', { name: 'Install Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install Antigravity' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The checksum does not match.');
     expect(screen.getByText(/Antigravity isn't installed/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
