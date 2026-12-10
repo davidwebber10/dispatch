@@ -88,6 +88,9 @@ sign-in now sees the sign-in page. Do one of these:
 3. An app on the phone's Home Screen keeps its own cookies, apart from the browser. Open it, and
    type the code on its sign-in page.
 
+The Dispatch iPhone app does not need the switch. It paired with a code, so it has its own sign-in.
+It works as before.
+
 `dispatch status` shows the value that the running daemon uses. An older daemon that still runs
 lets Tailscale devices in with no sign-in until you restart it.
 
