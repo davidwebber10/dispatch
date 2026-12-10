@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type { ConvItem } from '../conversation/transcript.js';
 import type { TranscriptLocation } from '../conversation/reader.js';
 import { TRANSCRIPT_OPEN_FLAGS, openedTranscriptTrusted } from '../conversation/transcript-trust.js';
@@ -87,7 +88,8 @@ export function eventsOfLine(line: string, parseLine: (l: string) => ConvItem[],
  */
 export async function readFileIncrement(loc: TranscriptLocation, source: string | null, offset: number): Promise<FileIncrement | null> {
   let fh: fs.promises.FileHandle;
-  try { fh = await fs.promises.open(loc.file, TRANSCRIPT_OPEN_FLAGS); } catch { return null; }
+  // O_NONBLOCK: a FIFO in a transcript's place never blocks the reader (security review 2026-12-10).
+  try { fh = await fs.promises.open(loc.file, READ_FLAGS); } catch { return null; }
   try {
     const st = await fh.stat();
     if (!openedTranscriptTrusted(st)) return null;
@@ -178,6 +180,26 @@ export interface SubagentFile { agent: string; file: string; label: string; pare
 
 /** Most bytes of a subagent's `.meta.json` that are read. */
 const META_MAX_BYTES = 64 * 1024;
+const READ_FLAGS = TRANSCRIPT_OPEN_FLAGS | (fs.constants.O_NONBLOCK ?? 0);
+
+/** A small JSON file read through one descriptor: never a link, never a FIFO, a plain file of at most `max` bytes. */
+async function readSmallJson(file: string, max: number): Promise<Raw | null> {
+  let fh: fs.promises.FileHandle;
+  try { fh = await fs.promises.open(file, READ_FLAGS); } catch { return null; }
+  try {
+    const st = await fh.stat();
+    if (!openedTranscriptTrusted(st) || st.size > max) return null;
+    const buf = Buffer.alloc(st.size);
+    const { bytesRead } = await fh.read(buf, 0, st.size, 0);
+    const v = JSON.parse(buf.subarray(0, bytesRead).toString('utf8')) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Raw : null;
+  } catch { return null; } finally { await fh.close().catch(() => {}); }
+}
+
+/** True when `p` is a real folder (not a link). */
+async function realDir(p: string): Promise<boolean> {
+  try { return (await fs.promises.lstat(p)).isDirectory(); } catch { return false; }
+}
 
 /**
  * The subagent transcripts of a thread's harness file, when the harness keeps them beside it (Claude Code:
@@ -186,23 +208,28 @@ const META_MAX_BYTES = 64 * 1024;
  */
 export async function subagentFiles(file: string): Promise<SubagentFile[]> {
   if (!file.endsWith('.jsonl')) return [];
-  const dir = `${file.slice(0, -'.jsonl'.length)}/subagents`;
+  const session = file.slice(0, -'.jsonl'.length);
+  const dir = `${session}/subagents`;
+  // Neither folder may be a link, and each one must resolve inside the transcript's own folder.
+  if (!(await realDir(session)) || !(await realDir(dir))) return [];
   let names: string[];
+  let home: string;
   try {
-    const st = await fs.promises.lstat(dir);
-    if (!st.isDirectory()) return [];
+    home = await fs.promises.realpath(path.dirname(file));
+    if (!(await fs.promises.realpath(dir)).startsWith(home + path.sep)) return [];
     names = await fs.promises.readdir(dir);
   } catch { return []; }
   const out: SubagentFile[] = [];
   for (const name of names.sort()) {
     const m = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/.exec(name);
     if (!m) continue;
-    let meta: Raw = {};
+    // A plain file of this user (never a link, a FIFO or a device), inside the transcript's folder.
     try {
-      const metaPath = `${dir}/agent-${m[1]}.meta.json`;
-      const st = await fs.promises.lstat(metaPath);
-      if (st.isFile() && st.size <= META_MAX_BYTES) meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8')) as Raw;
-    } catch { /* no meta: the subagent still goes in, with no link to its call */ }
+      const st = await fs.promises.lstat(`${dir}/${name}`);
+      if (!openedTranscriptTrusted(st)) continue;
+    } catch { continue; }
+    // The meta file through one descriptor: no link is followed. No meta: the subagent still goes in, with no link to its call.
+    const meta: Raw = (await readSmallJson(`${dir}/agent-${m[1]}.meta.json`, META_MAX_BYTES)) ?? {};
     const label = typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim()
       : typeof meta.agentType === 'string' && meta.agentType ? meta.agentType : 'Subagent';
     out.push({ agent: m[1], file: `${dir}/${name}`, label: `Subagent: ${label}`.slice(0, 200), parentCall: typeof meta.toolUseId === 'string' ? meta.toolUseId : null });
