@@ -765,15 +765,28 @@ import DispatchKit
         await socket?.checkAlive()
     }
 
-    private static func openCache(at url: URL) -> ChatCache {
-        if let c = try? ChatCache(url: url) { return c }
-        // A file that SQLite cannot open is only a cache: start it again.
-        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
-        if let c = try? ChatCache(url: url) { return c }
-        // The launch sweep of `ServerStorage` removes it (review A6).
+    /// Protected data is available (the first unlock after a restart came): a test gives a stand-in.
+    nonisolated(unsafe) static var protectedDataAvailable: () -> Bool = {
+        ProtectedDataProbe.firstUnlockDone(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+    }
+
+    /// Review 3, openCache: before the first unlock the cache file cannot be opened, and it must not be deleted then
+    /// (the draft and the rows are in it). A cache for this launch only is used; the model that the unlock makes again
+    /// (review 2, N3) opens the real one. No `try!`: the last fallback is a cache in memory.
+    static func openCache(at url: URL) -> ChatCache {
+        let unlocked = protectedDataAvailable()
+        if let c = try? ChatCache(url: url, removeOnFailure: unlocked) { return c }
+        if unlocked {
+            // A file that SQLite cannot open is only a cache: start it again.
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+            if let c = try? ChatCache(url: url) { return c }
+        }
         let name = "chat-cache-\(UUID().uuidString).sqlite"
         ServerStorage.openTemporaryCaches.withLock { _ = $0.insert(name) }     // review 2, N9: the sweep leaves it
-        return try! ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name))
+        if let c = try? ChatCache(url: FileManager.default.temporaryDirectory.appendingPathComponent(name)) { return c }
+        if let c = try? ChatCache.inMemory() { return c }
+        // SQLite cannot open even a database in memory: nothing works then; this is not reachable in practice.
+        preconditionFailure("no chat cache can be opened")
     }
 
     // MARK: Tailscale

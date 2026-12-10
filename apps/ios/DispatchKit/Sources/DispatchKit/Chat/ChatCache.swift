@@ -16,6 +16,8 @@ public final class ChatCache: Sendable {
 
     private let db: Mutex<OpaquePointer?>
     private let url: URL
+    /// A database in memory only (`inMemory()`): no file is opened or removed.
+    private let memory: Bool
     /// The queue of the file: two cache objects on one file share it, so each sees the other's writes in order.
     private let queue: DispatchQueue
     private static let queues = Mutex<[String: DispatchQueue]>([:])
@@ -26,8 +28,19 @@ public final class ChatCache: Sendable {
 
     /// Opens the file. A file that does not open, has another `user_version`, or fails to set up is deleted (with its
     /// WAL and SHM files) and started again: it is only a cache.
-    public init(url: URL) throws {
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    /// `removeOnFailure` false (review 3, openCache: before the first unlock a file of the class "until first user
+    /// authentication" cannot be opened, and it must not be deleted then): a file that does not open throws.
+    public convenience init(url: URL, removeOnFailure: Bool = true) throws {
+        try self.init(url: url, memory: false, removeOnFailure: removeOnFailure)
+    }
+
+    /// A cache in memory only, for one launch: the last fallback when no file can be opened (no crash path).
+    public static func inMemory() throws -> ChatCache {
+        try ChatCache(url: URL(fileURLWithPath: "/dispatch-memory-\(UUID().uuidString)"), memory: true, removeOnFailure: false)
+    }
+
+    private init(url: URL, memory: Bool, removeOnFailure: Bool) throws {
+        if !memory { try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
         let path = url.standardizedFileURL.path
         let queue = Self.queues.withLock { q in
             if let existing = q[path] { return existing }
@@ -37,20 +50,22 @@ public final class ChatCache: Sendable {
         }
         // On the file's queue: the writes of another cache object on this file are done first.
         let handle: OpaquePointer = try queue.sync {
-            do { return try Self.open(url) } catch {
+            do { return try Self.open(url, memory: memory) } catch {
+                guard removeOnFailure else { throw error }
                 Self.removeFiles(url)
-                return try Self.open(url)
+                return try Self.open(url, memory: memory)
             }
         }
         db = Mutex(handle)
         self.url = url
+        self.memory = memory
         self.queue = queue
     }
 
-    private static func open(_ url: URL) throws -> OpaquePointer {
+    private static func open(_ url: URL, memory: Bool = false) throws -> OpaquePointer {
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let rc = sqlite3_open_v2(url.path, &handle, flags, nil)
+        let rc = sqlite3_open_v2(memory ? ":memory:" : url.path, &handle, flags, nil)
         guard rc == SQLITE_OK, let handle else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "no handle"
             sqlite3_close(handle)
@@ -167,8 +182,8 @@ public final class ChatCache: Sendable {
         queue.sync {
             db.withLock { db in
                 sqlite3_close(db)
-                Self.removeFiles(url)
-                db = try? Self.open(url)
+                if !memory { Self.removeFiles(url) }
+                db = try? Self.open(url, memory: memory)
             }
         }
     }

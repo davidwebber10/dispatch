@@ -952,6 +952,26 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-newer01.sig", "the newer cookie went")
     }
 
+    /// Review 3, openCache: before the first unlock a cache file that cannot be opened is not deleted (the draft is in
+    /// it); the model uses a cache of this launch. After the unlock the same file is started again.
+    func testACacheThatCannotBeOpenedBeforeTheUnlockIsKept() throws {
+        _ = try twoServers()
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        main.makeFolders()
+        let junk = Data(repeating: 0x5A, count: 4096)                      // not a database: the open fails
+        try junk.write(to: main.cacheURL)
+        let before = AppModel.protectedDataAvailable
+        defer { AppModel.protectedDataAvailable = before }
+        AppModel.protectedDataAvailable = { false }
+        let locked = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertEqual(try Data(contentsOf: main.cacheURL), junk, "the cache file went before the unlock")
+        locked.active.stop()
+        AppModel.protectedDataAvailable = { true }
+        let unlocked = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertNotEqual(try? Data(contentsOf: main.cacheURL), junk, "the file that cannot be opened was not started again")
+        unlocked.active.stop()
+    }
+
     /// Review 3, B3: a short list that was not read says nothing of the other servers: no server is "the last".
     func testAListThatWasNotReadHasNoLastServer() async throws {
         _ = try twoServers()
