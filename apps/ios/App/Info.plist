@@ -38,7 +38,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Reach Dispatch on your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Talk to Chat.</string>
+	<string>Talk to Chat and dictate a message.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save a picture from the Inbox.</string>
 	<key>UIBackgroundModes</key>

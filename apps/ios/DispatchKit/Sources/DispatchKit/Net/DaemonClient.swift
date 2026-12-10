@@ -105,13 +105,17 @@ public actor DaemonClient {
     }
 
     /// Throws `.http` for a status of 400 or more. `limit`: the most bytes of the body; nil: no limit.
-    public func call(_ method: String, _ path: String, body: Data? = nil, limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+    /// `contentType`: the type of the body (a multipart upload gives its own). `timeout`: the most seconds with no
+    /// data (nil: the transport's own). `sent`: an upload, which tells the part of the body that is sent (0 to 1).
+    public func call(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json", limit: Int? = nil,
+                     timeout: TimeInterval? = nil, sent: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, HTTPURLResponse) {
         var r = try await request(method, path)
         if let body {
             r.httpBody = body
-            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
-        return try await perform(r, limit: limit)
+        if let timeout { r.timeoutInterval = timeout }
+        return try await perform(r, limit: limit, sent: sent)
     }
 
     /// `POST /api/access/login {code}` (no cookie: the phone has no secret yet), then keeps `dispatch_access` from
@@ -138,10 +142,11 @@ public actor DaemonClient {
 
     /// `limit`: the most bytes of the body (an answer of an address that has not proven); nil: no limit but the
     /// transport's timeout.
-    private func perform(_ request: URLRequest, limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func perform(_ request: URLRequest, limit: Int? = nil, sent: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, HTTPURLResponse) {
         let data: Data, response: HTTPURLResponse
         do {
             if let limit { (data, response) = try await transport.send(request, limit: limit) }
+            else if let sent { (data, response) = try await transport.send(request, sent: sent) }
             else { (data, response) = try await transport.send(request) }
         }
         catch is AnswerTooLarge { throw DaemonError.badAnswer(DaemonError.tooLargeText) }

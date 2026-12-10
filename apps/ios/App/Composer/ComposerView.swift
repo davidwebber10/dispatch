@@ -2,7 +2,8 @@ import SwiftUI
 import DispatchKit
 
 /// The composer bar (`.comp`, screen 1): the glass with the text over a row of the plus button, the model
-/// pill, the project chip and the right button (voice, send or stop).
+/// pill, the project chip, the microphone (dictation) and the right button (voice, send or stop). While a dictation
+/// records, sends or failed, its row is in the place of the text.
 struct ComposerView: View {
     @Bindable var composer: ComposerModel
     /// The plus menu is open: the plus button is white.
@@ -24,18 +25,26 @@ struct ComposerView: View {
             if !composer.attachments.isEmpty {
                 AttachmentStrip(attachments: composer.attachments) { composer.remove($0) }
             }
-            GrowingTextView(text: $composer.text) { providers in
-                let composer = composer
-                Task { await Pickers.load(providers, into: composer) }
+            Group {
+                if composer.showsMic {
+                    GrowingTextView(text: $composer.text, onPasteItems: { providers in
+                        let composer = composer
+                        Task { await Pickers.load(providers, into: composer) }
+                    }, caret: composer.caret)
+                    .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
+                } else {
+                    // The row's round buttons line up with the plus button and the right button under them.
+                    DictationRow(dictation: composer.dictation)
+                }
             }
                 .padding(.top, Theme.Metric.composerTextTop)
                 .padding(.bottom, Theme.Metric.composerTextBottom)
-                .padding(.trailing, Theme.Metric.composerPaddingLeading - Theme.Metric.composerPaddingTrailing)
             HStack(spacing: Theme.Metric.composerRowGap) {
                 plusButton.padding(.leading, Theme.Metric.plusLead)
                 ModelPill(settings: composer.chat.settings, action: onModel)
                 if let p = composer.project { projectChip(p) }
                 Spacer(minLength: 0)
+                if composer.showsMic { micButton }
                 rightButton
             }
         }
@@ -91,10 +100,28 @@ struct ComposerView: View {
         .accessibilityIdentifier("project-chip")
     }
 
+    // MARK: Dictation
+    private var micButton: some View {
+        Button { composer.tapMic() } label: {
+            IconView(.microphone, size: Theme.Metric.composerIcon)
+                .foregroundStyle(Theme.Color.body.swiftUI)
+                .frame(width: Theme.Metric.composerButton, height: Theme.Metric.composerButton)
+                .background(Circle().fill(Theme.Color.composerButton.swiftUI))
+        }
+        .buttonStyle(.plain)
+        .disabled(!composer.micEnabled)
+        .opacity(composer.micEnabled ? 1 : Theme.Metric.disabledOpacity)
+        .accessibilityLabel("Dictate")
+        .accessibilityHint(composer.micEnabled ? "Records a message; the Mac writes it into the box." : "A voice call has the microphone.")
+        .accessibilityIdentifier("composer-mic")
+    }
+
     @ViewBuilder private var rightButton: some View {
         switch composer.rightButton {
         case .voice:
             round(icon: .waveformFill, size: Theme.Metric.voiceIcon, ink: Theme.Color.accent, fill: Theme.Color.accentSoft, label: "Talk to Chat", id: "composer-voice")
+                .disabled(!composer.voiceEnabled)
+                .opacity(composer.voiceEnabled ? 1 : Theme.Metric.disabledOpacity)
         case .send:
             round(icon: .arrowUp, size: Theme.Metric.composerIcon, ink: Theme.Color.accentInk, fill: Theme.Color.accent, label: "Send", id: "composer-send")
         case .stop:

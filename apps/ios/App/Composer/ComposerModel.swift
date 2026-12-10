@@ -46,6 +46,14 @@ import DispatchKit
     /// The voice button's action (Task 29 sets it).
     @ObservationIgnored var onTalk: (() -> Void)?
 
+    // MARK: Dictation
+    /// The microphone button: record, then the Mac gives back the text, which goes into the draft at the caret.
+    @ObservationIgnored let dictation: DictationModel
+    /// The caret of the text view (the text view writes it; a dictation reads it and sets the next one).
+    @ObservationIgnored let caret = CaretBox()
+    /// A voice call is on (the microphone is the call's). The app reads the voice session; tests set their own.
+    @ObservationIgnored var isCallLive: () -> Bool = { false }
+
     @ObservationIgnored let chat: ChatStore
     @ObservationIgnored let api: ChatAPI
     @ObservationIgnored private let cache: ChatCache
@@ -63,17 +71,32 @@ import DispatchKit
     @ObservationIgnored var onEnqueued: (() -> Void)?
 
     convenience init(model: AppModel) {
-        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache, outbox: model.outbox)
+        self.init(chat: model.chat, api: model.composerAPI, cache: model.composerCache, outbox: model.outbox, dictation: Self.dictation(model))
         onSubmit = { [weak model] in model?.chatBridge.submitted() }
         onEnqueued = { [weak model] in model?.chatBridge.sent() }
         // MARK: Voice
         onTalk = { [weak self, weak model] in model?.voice.talk(project: self?.project?.id) }
+        // MARK: Dictation
+        isCallLive = { [weak model] in model?.voice.session.isLive ?? false }
     }
 
     /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).
     /// `convert`: what each image goes through before it is attached (tests give their own).
+    // MARK: Dictation
+    /// The dictation of the app: the routes on the client of the moment (through `DaemonClient`, never a session of its
+    /// own), and the microphone; a scene records nothing (no permission prompt in a screen test).
+    static func dictation(_ model: AppModel) -> DictationModel {
+        let api = ClientDictationAPI(client: { @MainActor [weak model] in model?.client })
+        #if DEBUG
+        if model.environment.isScene { return DictationModel(recorder: SceneDictationRecorder(), api: api) }
+        #endif
+        return DictationModel(recorder: AudioDictationRecorder(), api: api)
+    }
+
+    /// `dictation` nil: one on the app's microphone with no Mac (tests that do not dictate).
     init(chat: ChatStore, api: ChatAPI, cache: ChatCache, outbox: Outbox? = nil, tasks: BackgroundTasks = LiveBackgroundTasks(), draftDelay: Duration = .milliseconds(300),
-         convert: @escaping @Sendable (Data, String) -> ImageConverter.Prepared = { ImageConverter.prepare($0, mediaType: $1, maxBytes: AttachmentRules.maxImageBytes) }) {
+         convert: @escaping @Sendable (Data, String) -> ImageConverter.Prepared = { ImageConverter.prepare($0, mediaType: $1, maxBytes: AttachmentRules.maxImageBytes) },
+         dictation: DictationModel? = nil) {
         self.chat = chat
         self.api = api
         self.outbox = outbox ?? Outbox(api: api, folder: FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true),
@@ -82,7 +105,9 @@ import DispatchKit
         self.tasks = tasks
         self.draftDelay = draftDelay
         self.convert = convert
+        self.dictation = dictation ?? DictationModel(recorder: AudioDictationRecorder(), api: ClientDictationAPI(client: { nil }))
         text = cache.value(Self.draftKey) ?? ""
+        self.dictation.onText = { [weak self] in self?.insertDictated($0) }
     }
 
     // MARK: - Draft
@@ -232,11 +257,34 @@ import DispatchKit
         switch rightButton {
         case .send: await submit()
         case .stop: await stop()
-        case .voice: onTalk?()
+        case .voice: if voiceEnabled { onTalk?() }
         }
     }
 
     func clearNotice() { notice = nil }
+
+    // MARK: - Dictation
+
+    /// The microphone button shows when no dictation row is there (a recording, a transcription, a failure).
+    var showsMic: Bool { dictation.phase == .idle }
+    /// A voice call has the microphone.
+    var micEnabled: Bool { !isCallLive() }
+    /// The voice button waits while a dictation records or sends.
+    var voiceEnabled: Bool { !dictation.isBusy }
+
+    func tapMic() {
+        guard micEnabled else { return }
+        let d = dictation
+        Task { await d.start() }
+    }
+
+    /// The text of a dictation goes into the draft at the caret; the message is not sent.
+    func insertDictated(_ said: String) {
+        let out = DictationModel.insert(said, into: text, at: caret.location)
+        caret.next = out.caret
+        caret.location = out.caret
+        text = out.text
+    }
 
     // MARK: - Inside
 
@@ -308,4 +356,11 @@ import DispatchKit
         default: return error.localizedDescription
         }
     }
+}
+
+/// The caret of the composer's text view, as a UTF-16 offset. `next`: where the caret goes at the next new text of the
+/// model (a dictation's text); nil: the end, as for any other new text.
+@MainActor final class CaretBox {
+    var location: Int?
+    var next: Int?
 }

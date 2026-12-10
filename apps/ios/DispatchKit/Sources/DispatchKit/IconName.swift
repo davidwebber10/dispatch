@@ -35,6 +35,7 @@ public enum IconName: String, Sendable, CaseIterable {
     case lock = "lock"
     case dotsThree = "dots-three"
     case microphoneSlash = "microphone-slash"
+    case microphone = "microphone"
     case speakerHigh = "speaker-high"
     case question = "question"
     case bell = "bell"

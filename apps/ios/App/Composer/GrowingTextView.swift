@@ -4,13 +4,16 @@ import UniformTypeIdentifiers
 
 /// The text of the composer: a `UITextView` that grows from 1 line to `Theme.Metric.composerMaxLines`
 /// lines and then scrolls, with the placeholder "Message". A key press does no more than the text view's
-/// own work and one write of the binding. Dictation is the keyboard's own.
+/// own work and one write of the binding. The keyboard's dictation is the keyboard's own; the composer's microphone
+/// button puts its text at the caret of `caret`.
 struct GrowingTextView: UIViewRepresentable {
     @Binding var text: String
     /// A paste of an image or a file (Task 24). Nil: the text view pastes as usual.
     var onPasteItems: (@MainActor ([NSItemProvider]) -> Void)?
+    /// The caret, kept outside the view: a text view made again (after a dictation row) gets its caret back.
+    var caret: CaretBox?
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, caret: caret) }
 
     func makeUIView(context: Context) -> ComposerTextView {
         let v = ComposerTextView()
@@ -32,11 +35,13 @@ struct GrowingTextView: UIViewRepresentable {
         v.accessibilityIdentifier = "composer-text"
         v.onPasteItems = onPasteItems
         v.set(text)
+        context.coordinator.restoreCaret(v)
         return v
     }
 
     func updateUIView(_ v: ComposerTextView, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.caret = caret
         v.onPasteItems = onPasteItems
         context.coordinator.apply(text, to: v)
     }
@@ -54,7 +59,8 @@ struct GrowingTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>
-        init(text: Binding<String>) { self.text = text }
+        var caret: CaretBox?
+        init(text: Binding<String>, caret: CaretBox? = nil) { self.text = text; self.caret = caret }
 
         /// The model's texts of before the view's own changes that the model's updates have not yet caught up with
         /// (several fast keys can give several). Empty once an update shows the view's text.
@@ -71,6 +77,20 @@ struct GrowingTextView: UIViewRepresentable {
             guard v.markedTextRange == nil else { return }
             passed.removeAll()
             v.set(value)
+            if caret?.next != nil { restoreCaret(v) }
+        }
+
+        /// The caret of the box: the one that a dictation asks for, else the last one (a text view made again).
+        func restoreCaret(_ v: ComposerTextView) {
+            guard let caret, let want = caret.next ?? caret.location else { return }
+            caret.next = nil
+            let length = (v.text as NSString).length
+            v.selectedRange = NSRange(location: min(max(0, want), length), length: 0)
+            caret.location = v.selectedRange.location
+        }
+
+        func textViewDidChangeSelection(_ v: UITextView) {
+            caret?.location = v.selectedRange.location + v.selectedRange.length
         }
 
         func textViewDidChange(_ v: UITextView) {

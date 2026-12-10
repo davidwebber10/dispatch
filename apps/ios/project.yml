@@ -82,7 +82,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSCameraUsageDescription: Scan the pairing code, and attach a photo.
-        NSMicrophoneUsageDescription: Talk to Chat.
+        NSMicrophoneUsageDescription: Talk to Chat and dictate a message.
         NSFaceIDUsageDescription: Show a secret from the Inbox.
         NSPhotoLibraryAddUsageDescription: Save a picture from the Inbox.
         NSLocalNetworkUsageDescription: Reach Dispatch on your Mac.

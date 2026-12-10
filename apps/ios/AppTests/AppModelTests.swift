@@ -413,6 +413,21 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(audio.active);  XCTAssertFalse(m.voice.session.isLive)
         active.cancel()
     }
+
+    // MARK: Dictation
+    /// The composer's microphone waits while a voice call has the microphone, and comes back at the call's end.
+    func testTheMicrophoneButtonWaitsForTheCall() async throws {
+        let (m, _, _) = try await modelInACall()
+        let composer = ComposerModel(model: m)
+        XCTAssertTrue(composer.showsMic)
+        XCTAssertFalse(composer.micEnabled)
+        composer.tapMic()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(composer.dictation.phase, .idle, "a tap during the call recorded")
+        await m.voice.session.end()
+        XCTAssertFalse(m.voice.session.isLive)
+        XCTAssertTrue(composer.micEnabled)
+    }
 }
 
 // MARK: - The built-in Tailscale route (review F2)
