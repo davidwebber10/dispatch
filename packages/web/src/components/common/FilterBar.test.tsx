@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { FilterBar, type FilterFacet } from './FilterBar';
+import { Modal } from './Modal';
 
 const PROJECTS = [{ value: 'a', label: 'Alpha', count: 3 }, { value: 'b', label: 'Beta', count: 1 }];
 const MANY = Array.from({ length: 12 }, (_, i) => ({ value: `t${i}`, label: `Thread ${i}` }));
@@ -89,6 +90,109 @@ describe('FilterBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Filters' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  });
+
+  it('the popover leaves the bar for document.body, so a blurred wrapper cannot trap it under the list', () => {
+    // The desktop wrappers (Threads, Automations) blur their backdrop. backdrop-filter makes a stacking
+    // context and a containing block for fixed boxes, so a popover inside it lost to the list's
+    // positioned row markers (the unread dots painted on top of it) and its backdrop covered only the bar.
+    const { container } = render(<div style={{ backdropFilter: 'blur(10px)' }}><Harness /></div>);
+    const row = container.querySelector<HTMLElement>('[data-filterbar-row]')!;
+    row.getBoundingClientRect = () => ({ left: 40, right: 340, top: 20, bottom: 52, width: 300, height: 32, x: 40, y: 20, toJSON: () => ({}) });
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    expect(container.contains(panel)).toBe(false);
+    expect(panel.parentElement).toBe(document.body);
+    // Fixed, under the row and flush with its right edge, as before: 6 px below the 32 px row.
+    expect(panel.style.position).toBe('fixed');
+    expect(panel.style.top).toBe('58px');
+    expect(panel.style.left).toBe('40px'); // 340 - 300
+    expect(panel.style.width).toBe('300px');
+    // The backdrop covers the whole window, so a press on the list closes the popover.
+    const backdrop = screen.getByTestId('filters-backdrop');
+    expect(backdrop.parentElement).toBe(document.body);
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  });
+
+  it('the popover is never wider than a narrow row', () => {
+    const { container } = render(<Harness />);
+    const row = container.querySelector<HTMLElement>('[data-filterbar-row]')!;
+    row.getBoundingClientRect = () => ({ left: 0, right: 220, top: 0, bottom: 32, width: 220, height: 32, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    expect(panel.style.width).toBe('220px');
+    expect(panel.style.left).toBe('0px');
+  });
+
+  it('the popover is on the dropdown layer, above a Modal that holds the bar (a plugin page in a sheet)', () => {
+    render(<Modal open onClose={() => {}} title="Inbox"><Harness /></Modal>);
+    const backdrop = screen.getByRole('dialog', { name: 'Inbox' }).parentElement!;
+    expect(backdrop.style.zIndex).toBe('var(--z-overlay)'); // 100
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    expect(screen.getByRole('dialog', { name: 'Filters' }).style.zIndex).toBe('var(--z-dropdown)'); // 300
+    expect(screen.getByTestId('filters-backdrop').style.zIndex).toBe('var(--z-dropdown)');
+  });
+
+  it('inside a Modal, the panel owns Tab and Escape: the Modal does not pull focus back or close', () => {
+    const onClose = vi.fn();
+    render(<Modal open onClose={onClose} title="Inbox"><Harness /></Modal>);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    fireEvent.click(button);
+    const facet = screen.getByRole('button', { name: 'Alpha' });
+    facet.focus();
+    // The Modal's Tab trap would move focus to its first control (outside the panel), which closes it.
+    fireEvent.keyDown(facet, { key: 'Tab' });
+    expect(document.activeElement).toBe(facet);
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+    // From the last control (Done), Tab goes back to the first; Shift+Tab from the first goes to Done.
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    const done = within(panel).getByRole('button', { name: 'Done' });
+    const first = within(panel).getAllByRole('button')[0];
+    done.focus();
+    fireEvent.keyDown(done, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(done);
+    fireEvent.keyDown(done, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('focus that lands outside the popover closes it, so a dialog opened from the row is never under it', () => {
+    render(<><Harness /><button type="button">New thread</button></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    screen.getByRole('button', { name: 'Alpha' }).focus(); // inside: stays open
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'New thread' }).focus());
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  });
+
+  it('a press on the backdrop keeps focus, so closing returns it to Filters', () => {
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    fireEvent.click(button);
+    screen.getByRole('button', { name: 'Alpha' }).focus();
+    const backdrop = screen.getByTestId('filters-backdrop');
+    expect(fireEvent.mouseDown(backdrop)).toBe(false); // default prevented: focus does not move to the body
+    fireEvent.click(backdrop);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('focus moves into the popover when it opens and back to Filters when Escape or Done closes it', () => {
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Filters' });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Filters' }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    screen.getByRole('button', { name: 'Alpha' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(document.activeElement).toBe(button);
   });
 
   it('the sheet variant holds the same sections', () => {
