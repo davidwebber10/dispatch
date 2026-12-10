@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowBendDownLeft, ArrowLeft, CaretDown, CaretUp, ChatCircleText, PaperPlaneRight, Robot, Scissors, Wrench, Warning, Brain, ArrowSquareOut } from '@phosphor-icons/react';
+import { ArrowBendDownLeft, ArrowBendUpLeft, ArrowLeft, ArrowSquareIn, CaretDown, CaretUp, ChatCircleText, PaperPlaneRight, Robot, Scissors, Wrench, Warning, Brain, ArrowSquareOut } from '@phosphor-icons/react';
 import type { MemoryLogEvent, MemoryLogThread, MemoryLogProject, MemoryLogKind } from '../../api/types';
 import { useMemoryBrowser, KIND_LABEL, type KindFilter } from '../../stores/memoryBrowser';
 import { useEndless } from '../../stores/endless';
@@ -23,6 +23,48 @@ const whenTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString(und
 const n = (v: number) => v.toLocaleString('en-US');
 const plural = (v: number, one: string, many: string) => `${n(v)} ${v === 1 ? one : many}`;
 
+/** Bytes in the human form: B under 1 KB, else KB, MB or GB with one decimal. */
+export function formatBytes(bytes: number): string {
+  if (!(bytes >= 1024)) return `${Math.max(0, Math.round(bytes || 0))} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = bytes / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+/**
+ * A line of facts, joined by " · ". Each fact stays whole; the line wraps between facts, so it stays
+ * clean in a narrow column, on a phone, and at the largest text size.
+ */
+function Facts({ items, testId, style }: { items: (string | false | null | undefined)[]; testId?: string; style?: React.CSSProperties }) {
+  const shown = items.filter((x): x is string => !!x);
+  return (
+    <span data-testid={testId} style={{ display: 'block', font: `400 ${fontVar(10.5)}/1.5 var(--font-mono)`, color: 'var(--color-text-tertiary)', minWidth: 0, ...style }}>
+      {shown.map((x, k) => (
+        <span key={k}>{k > 0 ? ' · ' : ''}<span style={{ whiteSpace: 'nowrap' }}>{x}</span></span>
+      ))}
+    </span>
+  );
+}
+
+/** Where a log is kept: its size on disk, or, for Chat's own conversation, Chat itself (memory keeps no copy). */
+const sizeFact = (p: MemoryLogProject, long = false) => (p.chat ? (long ? 'in Chat, no extra file' : 'in Chat') : formatBytes(p.bytes ?? 0));
+const sinceFact = (p: MemoryLogProject) => { const d = p.oldest ?? p.since; return d ? `since ${when(d)}` : null; };
+
+/**
+ * The size readout of one log (the open project's header, and the phone's past-threads box): where it
+ * is kept and how big, its events, its oldest event, and the share of its text that is tool results.
+ */
+export function LogSizeLine({ project, style }: { project: MemoryLogProject; style?: React.CSSProperties }) {
+  const share = Math.round(Math.max(0, Math.min(1, project.toolResultShare ?? 0)) * 100);
+  return (
+    <Facts testId="memory-log-size" style={style} items={[
+      sizeFact(project, true), plural(project.events, 'event', 'events'), sinceFact(project), project.events > 0 && `${share}% tool results`,
+    ]} />
+  );
+}
+
 /** A tool result longer than this shows collapsed, with "Show all". */
 export const COLLAPSE_CHARS = 1200;
 const COLLAPSE_LINES = 14;
@@ -41,8 +83,8 @@ const mono: React.CSSProperties = { margin: 0, font: `400 ${fontVar(11.5)}/1.55 
  * message says that it asks memory and which projects, so Chat reaches for the memory tools; a project
  * filter also names the project for the turn, as Chat's own project picker does.
  */
-export function askText(question: string, projectName: string | null): string {
-  return `Ask my memory (${projectName ? `project ${projectName}` : 'all projects'}): ${question.trim()}`;
+export function askText(question: string, projectName: string | null, chat = false): string {
+  return `Ask my memory (${chat ? 'Chat' : projectName ? `project ${projectName}` : 'all projects'}): ${question.trim()}`;
 }
 
 export function MemoryAsk({ compact = false }: { compact?: boolean }) {
@@ -58,10 +100,10 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
     setBusy(true);
     setErr('');
     try {
-      // A deleted project is not a Chat project: its name goes in the words only.
-      const live = chosen && !chosen.name.startsWith('Deleted project') ? chosen.id : null;
+      // A deleted project, or Chat's own conversation, is not a Chat project: its name goes in the words only.
+      const live = chosen && !chosen.chat && !chosen.name.startsWith('Deleted project') ? chosen.id : null;
       // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
-      await useEndless.getState().send(askText(q, chosen?.name ?? null), live, [], [], { purpose: 'memory' });
+      await useEndless.getState().send(askText(q, chosen?.name ?? null, !!chosen?.chat), live, [], [], { purpose: 'memory' });
       setText('');
       useNavigation.getState().navigate({ view: 'chat' });
     } catch (e) {
@@ -107,9 +149,7 @@ function LogProjectRow({ p, on, onSelect }: { p: MemoryLogProject; on: boolean; 
         background: on ? 'color-mix(in srgb, var(--color-accent) 12%, transparent)' : 'transparent',
       }}>
       <span style={{ fontSize: fontVar(12.5), fontWeight: on ? 500 : 400, color: on ? 'var(--color-text-primary)' : 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{p.name}</span>
-      <span style={{ font: `400 ${fontVar(10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-        {plural(p.threads, 'thread', 'threads')} · {n(p.events)} ev{p.last ? ` · ${when(p.last)}` : ''}
-      </span>
+      <Facts items={[plural(p.threads, 'thread', 'threads'), `${n(p.events)} ev`, sizeFact(p), sinceFact(p)]} />
     </button>
   );
 }
@@ -121,6 +161,7 @@ export function ThreadList() {
   const thread = useMemoryBrowser((s) => s.thread);
   const query = useMemoryBrowser((s) => s.query);
   const hits = useMemoryBrowser((s) => s.hits);
+  const subagents = useMemoryBrowser((s) => s.subagentThreads);
   const [q, setQ] = useState(query);
   useEffect(() => { setQ(query); }, [query]);
   useEffect(() => {
@@ -154,6 +195,11 @@ export function ThreadList() {
         ) : threads === null ? <div style={{ ...noteText, padding: 8 }}>Loading…</div>
           : threads.length === 0 ? <div style={{ ...noteText, padding: 8 }}>This log has no threads.</div>
             : threads.map((t) => <ThreadRow key={t.id} t={t} on={t.id === thread} />)}
+        {!hits && threads !== null && subagents > 0 && (
+          <div data-testid="memory-subagent-count" style={{ ...noteText, padding: '8px 8px 0' }}>
+            {plural(subagents, 'subagent thread', 'subagent threads')} not listed. Open one from the tool call that started it.
+          </div>
+        )}
       </div>
     </div>
   );
@@ -186,6 +232,9 @@ function ThreadRow({ t, on }: { t: MemoryLogThread; on: boolean }) {
 export function EventPane({ onBack }: { onBack?: () => void }) {
   const thread = useMemoryBrowser((s) => s.thread);
   const threads = useMemoryBrowser((s) => s.threads);
+  const threadInfo = useMemoryBrowser((s) => s.threadInfo);
+  const back = useMemoryBrowser((s) => s.back);
+  const projects = useMemoryBrowser((s) => s.projects);
   const selection = useMemoryBrowser((s) => s.selection);
   const events = useMemoryBrowser((s) => s.events);
   const lastOrd = useMemoryBrowser((s) => s.lastOrd);
@@ -193,7 +242,9 @@ export function EventPane({ onBack }: { onBack?: () => void }) {
   const kinds = useMemoryBrowser((s) => s.kinds);
   const loading = useMemoryBrowser((s) => s.loading);
   const scroller = useRef<HTMLDivElement>(null);
-  const info = threads?.find((t) => t.id === thread);
+  const info = threads?.find((t) => t.id === thread) ?? (threadInfo?.id === thread ? threadInfo : undefined);
+  const parentName = back ? threads?.find((t) => t.id === back.thread)?.name || back.thread : null;
+  const logProject = selection.kind === 'log' ? projects?.find((p) => p.id === selection.project) : undefined;
   const shown = useMemo(() => (kinds === 'all' ? events : events.filter((e) => e.kind === kinds)), [events, kinds]);
   // A cite: bring the first highlighted event into view once it is loaded.
   useEffect(() => {
@@ -208,24 +259,32 @@ export function EventPane({ onBack }: { onBack?: () => void }) {
   return (
     <div data-testid="memory-events" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderBottom: '1px solid var(--color-border)', flexWrap: 'wrap' }}>
+        {back && parentName && (
+          <div style={{ flexBasis: '100%', minWidth: 0, display: 'flex' }}>
+            <Button variant="ghost" size="sm" icon={<ArrowBendUpLeft size={13} />} title={`Back to ${parentName}`} style={{ maxWidth: '100%' }}
+              onClick={() => void b.goBack()}>
+              <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Back to {parentName}</span>
+            </Button>
+          </div>
+        )}
         {onBack && (
           <IconButton label="Back to the threads" icon={<ArrowLeft size={14} />} onClick={onBack} />
         )}
         <div style={{ flex: 1, minWidth: 140, display: 'flex', flexDirection: 'column' }}>
           <span style={{ fontSize: fontVar(13), fontWeight: 600, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info?.name ?? thread}</span>
           <span style={{ font: `400 ${fontVar(10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>
-            {info ? `${info.harness} · ` : ''}{events.length ? `#${first}–#${last} of ${n(lastOrd)}` : loading ? 'Loading…' : 'No events'}
+            {info?.parent ? 'subagent · ' : ''}{info ? `${info.harness} · ` : ''}{events.length ? `#${first}–#${last} of ${n(lastOrd)}` : loading ? 'Loading…' : 'No events'}
           </span>
         </div>
         <FilterSegments options={KIND_FILTERS} active={kinds} onSelect={(k) => b.setKinds(k as KindFilter)} />
-        {selection.kind === 'log' && <OpenThreadLink project={selection.project} thread={thread} />}
+        {selection.kind === 'log' && <OpenThreadLink project={selection.project} thread={info?.parent?.thread ?? thread} chat={!!logProject?.chat} />}
       </div>
       <div ref={scroller} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '10px 14px 40px' }}>
         {first > 1 && events.length > 0 && (
           <PageButton label="Older events" icon="up" disabled={loading} onClick={() => void b.loadOlder()} />
         )}
         {shown.length === 0 && events.length > 0 && <div style={{ ...noteText, padding: 8 }}>No {KIND_FILTERS.find((k) => k.key === kinds)?.label.toLowerCase()} in the events shown.</div>}
-        {shown.map((e) => <EventRow key={e.ord} e={e} lit={!!highlight && e.ord >= highlight.from && e.ord <= highlight.to} />)}
+        {shown.map((e) => <EventRow key={e.ord} e={e} lit={!!highlight && e.ord >= highlight.from && e.ord <= highlight.to} onSubagent={(t) => void b.openSubagent(t, e.ord)} />)}
         {last < lastOrd && events.length > 0 && (
           <PageButton label="Newer events" icon="down" disabled={loading} onClick={() => void b.loadNewer()} />
         )}
@@ -248,7 +307,7 @@ const prettyInput = (text: string): string => {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 };
 
-export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
+export function EventRow({ e, lit, onSubagent }: { e: MemoryLogEvent; lit: boolean; onSubagent?: (thread: string) => void }) {
   const Icon = KIND_ICON[e.kind];
   const long = e.kind === 'tool_result' && (e.text.length > COLLAPSE_CHARS || e.text.split('\n').length > COLLAPSE_LINES);
   const [open, setOpen] = useState(!long);
@@ -256,7 +315,19 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
   let body: React.ReactNode;
   if (e.kind === 'assistant') body = <div style={{ fontSize: fontVar(13), color: 'var(--color-text-body)' }}><Markdown source={e.text} /></div>;
   else if (e.kind === 'user') body = <div style={{ fontSize: fontVar(13), lineHeight: 1.55, color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{e.text}</div>;
-  else if (e.kind === 'tool_call') body = <pre style={mono}>{prettyInput(e.text)}</pre>;
+  else if (e.kind === 'tool_call') {
+    body = (
+      <>
+        <pre style={mono}>{prettyInput(e.text)}</pre>
+        {/* This call started a subagent: its turns are a thread of their own, in the same project's log. */}
+        {e.subagent && onSubagent && (
+          <div style={{ marginTop: 6 }}>
+            <Button variant="ghost" size="sm" icon={<ArrowSquareIn size={13} />} onClick={() => onSubagent(e.subagent!)}>Open subagent</Button>
+          </div>
+        )}
+      </>
+    );
+  }
   else {
     const text = open ? e.text : e.text.split('\n').slice(0, COLLAPSE_LINES).join('\n').slice(0, COLLAPSE_CHARS);
     body = (
@@ -295,9 +366,13 @@ export function EventRow({ e, lit }: { e: MemoryLogEvent; lit: boolean }) {
   );
 }
 
-/** Open the thread itself in the workspace, when it still exists (a deleted thread keeps its log only). */
-export function OpenThreadLink({ project, thread }: { project: string; thread: string }) {
+/**
+ * Open the thread itself, when it still exists (a deleted thread keeps its log only): in the workspace,
+ * or, for Chat's own conversation, Chat. A subagent's thread opens the thread that ran it.
+ */
+export function OpenThreadLink({ project, thread, chat = false }: { project: string; thread: string; chat?: boolean }) {
   return (
-    <IconButton label="Open the thread" icon={<ArrowSquareOut size={14} />} onClick={() => useNavigation.getState().navigate({ view: 'workspace', projectId: project, threadId: thread })} />
+    <IconButton label={chat ? 'Open Chat' : 'Open the thread'} icon={<ArrowSquareOut size={14} />}
+      onClick={() => useNavigation.getState().navigate(chat ? { view: 'chat' } : { view: 'workspace', projectId: project, threadId: thread })} />
   );
 }

@@ -702,7 +702,7 @@ export const api = {
   memorySearchLog: (q: string, project?: string | null) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
   /** Forget a project's event log (the file is deleted). */
   memoryLogProjects: () => req<{ projects: MemoryLogProject[] }>('/api/memory/log/projects'),
-  memoryLogThreads: (project: string) => req<{ project: { id: string; name: string }; threads: MemoryLogThread[]; more: number }>(`/api/memory/log/threads?project=${encodeURIComponent(project)}`),
+  memoryLogThreads: (project: string) => req<{ project: { id: string; name: string }; threads: MemoryLogThread[]; more: number; subagentThreads?: number }>(`/api/memory/log/threads?project=${encodeURIComponent(project)}`),
   memoryLogRead: (project: string, thread: string, from: number, to: number) =>
     req<MemoryLogRead>(`/api/memory/log/read?project=${encodeURIComponent(project)}&thread=${encodeURIComponent(thread)}&from=${from}&to=${to}`),
   memoryForgetLog: (project: string) => req<{ erased: string[] }>(`/api/memory/log?project=${encodeURIComponent(project)}`, { method: 'DELETE' }),

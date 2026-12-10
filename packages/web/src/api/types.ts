@@ -985,11 +985,25 @@ export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; 
 export type MemoryLogKind = 'user' | 'assistant' | 'tool_call' | 'tool_result';
 export interface MemoryLogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string }
 /** GET /api/memory/log/projects: one project that has a log (the Memory browser). */
-export interface MemoryLogProject { id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean }
+export interface MemoryLogProject {
+  id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean;
+  /** The size readout: bytes on disk (Chat: the bytes of its text, kept once in Chat's own table), the oldest event, the share of the text that is tool results (0..1). */
+  bytes: number; oldest: string | null; toolResultShare: number;
+  /** Chat's own conversation, which memory reads in place (the Chat scope). It has no log file of its own to forget. */
+  chat?: true;
+}
 /** One thread of a log: a snapshot, so the name stays when the thread is deleted. */
-export interface MemoryLogThread { id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number }
+export interface MemoryLogThread {
+  id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number;
+  /** A subagent's thread: the thread that ran it and the id of the tool call that started it. */
+  parent?: { thread: string; call: string | null };
+}
 /** One event of the log, verbatim (core memory/event-log.ts LogEvent). */
-export interface MemoryLogEvent { seq: number; thread: string; ord: number; kind: MemoryLogKind; tool: string | null; callId: string | null; error: boolean; cut: number; text: string; ref: string | null; at: string | null }
+export interface MemoryLogEvent {
+  seq: number; thread: string; ord: number; kind: MemoryLogKind; tool: string | null; callId: string | null; error: boolean; cut: number; text: string; ref: string | null; at: string | null;
+  /** A tool call that started a subagent: the log thread (same project) that holds the subagent's turns. */
+  subagent?: string;
+}
 export interface MemoryLogRead { project: { id: string; name: string }; thread: MemoryLogThread; events: MemoryLogEvent[]; truncated: boolean; next: number | null; last: number }
 export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean }
 export type MemoryProviderId = 'dispatch' | 'claude' | 'codex' | 'grok' | 'opencode';

@@ -55,6 +55,8 @@ export function MemoryScopePanel() {
   const [err, setErr] = useState('');
   const info = scopes?.find((s) => s.scope === scope);
   const projectId = projectOfScope(scope);
+  // Chat's own conversation (the `chat` flag of its log entry) has no log file to forget: memory reads Chat in place.
+  const chatLog = useMemoryBrowser((s) => s.projects?.some((p) => p.id === projectId && p.chat) ?? false);
   useEffect(() => { setOpenId(null); setOpenEntry(null); setErr(''); }, [scope]);
 
   const run = async (fn: () => Promise<unknown>) => { setErr(''); try { await fn(); await useMemory.getState().loadScope(); } catch (e) { setErr(message(e)); } };
@@ -99,7 +101,7 @@ export function MemoryScopePanel() {
       </SettingsGroup>
       <EntriesGroup entries={entries} providers={providers} onOpen={setOpenEntry} />
       <ProvidersGroup providers={providers} run={run} />
-      {projectId && <ForgetLog projectId={projectId} label={info?.label ?? 'this project'} run={run} />}
+      {projectId && !chatLog && <ForgetLog projectId={projectId} label={info?.label ?? 'this project'} run={run} />}
     </div>
   );
 }

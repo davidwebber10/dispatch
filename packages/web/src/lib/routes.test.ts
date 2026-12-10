@@ -61,6 +61,13 @@ describe('routes', () => {
     }
   });
 
+  it('a cite of the Chat scope and of a subagent thread parse and print as any cite', () => {
+    expect(parseRoute('/memory/chat/chat/3-5', '')).toEqual({ view: 'memory', cite: { project: 'chat', thread: 'chat', from: 3, to: 5 } });
+    expect(routeHref({ view: 'memory', cite: { project: 'chat', thread: 'chat', from: 3, to: 5 } }, '')).toBe('/memory/chat/chat/3-5');
+    expect(parseRoute('/memory/p1/t1~a1/2-4', '')).toEqual({ view: 'memory', cite: { project: 'p1', thread: 't1~a1', from: 2, to: 4 } });
+    expect(routeHref({ view: 'memory', cite: { project: 'p1', thread: 't1~a1', from: 2, to: 4 } }, '')).toBe('/memory/p1/t1~a1/2-4');
+  });
+
   it('a trailing slash is ignored', () => {
     expect(parseRoute('/p/p1/t/t1/', '')).toEqual({ view: 'workspace', projectId: 'p1', threadId: 't1' });
     expect(parseRoute('/settings/', '')).toEqual({ view: 'settings' });

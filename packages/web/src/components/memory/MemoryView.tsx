@@ -4,7 +4,7 @@ import { useMemory } from '../../stores/memory';
 import { Select } from '../common/Select';
 import { SettingsGroup, SettingsRow, noteText } from '../settings/ui';
 import { MemoryScopePanel, MemorySwitches, MemoryOffPanel } from './MemoryScopePanel';
-import { MemoryAsk, LogProjectList, ThreadList, EventPane } from './MemoryBrowser';
+import { MemoryAsk, LogProjectList, ThreadList, EventPane, LogSizeLine } from './MemoryBrowser';
 import { useMemoryBrowser } from '../../stores/memoryBrowser';
 import { fontVar } from '../../lib/fontSize';
 
@@ -21,6 +21,7 @@ export function MemoryView() {
   const selection = useMemoryBrowser((s) => s.selection);
   const projectName = useMemoryBrowser((s) => s.projectName);
   const browserError = useMemoryBrowser((s) => s.error);
+  const logProjects = useMemoryBrowser((s) => s.projects);
   useEffect(() => { void useMemory.getState().load(); void useMemoryBrowser.getState().loadProjects(); }, []);
   const active = scopes?.find((s) => s.scope === scope);
   const settings = useMemory((s) => s.settings);
@@ -33,6 +34,7 @@ export function MemoryView() {
     );
   }
   const logProject = selection.kind === 'log' ? selection.project : null;
+  const logInfo = logProject ? logProjects?.find((p) => p.id === logProject) : undefined;
 
   return (
     <div data-testid="memory-view" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--color-base)' }}>
@@ -74,9 +76,12 @@ export function MemoryView() {
         </div>
         {logProject ? (
           <div data-testid="memory-log-browser" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <div style={{ height: 44, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, padding: '0 22px', borderBottom: '1px solid var(--color-border)', background: 'var(--color-pane)' }}>
-              <h1 style={{ margin: 0, fontSize: fontVar(14), fontWeight: 600, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{projectName ?? 'Past threads'}</h1>
-              <span style={{ font: `400 ${fontVar(10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>past threads, word for word</span>
+            {/* At least the 44px of its neighbours; taller only when the size line wraps (a large text size). */}
+            <div style={{ minHeight: 44, flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 12px', padding: '6px 22px', boxSizing: 'border-box', borderBottom: '1px solid var(--color-border)', background: 'var(--color-pane)' }}>
+              <h1 style={{ margin: 0, minWidth: 0, maxWidth: '100%', fontSize: fontVar(14), fontWeight: 600, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{projectName ?? 'Past threads'}</h1>
+              {logInfo
+                ? <LogSizeLine project={logInfo} style={{ flex: '1 1 260px' }} />
+                : <span style={{ font: `400 ${fontVar(10.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>past threads, word for word</span>}
             </div>
             {browserError && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', padding: '8px 22px' }}>{browserError}</div>}
             <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
@@ -122,6 +127,7 @@ export function MemorySection() {
   useEffect(() => { void useMemory.getState().load(); void useMemoryBrowser.getState().loadProjects(); }, []);
   if (settings && !settings.enabled) return <MemoryOffPanel />;
   const value = selection.kind === 'log' ? `log:${selection.project}` : `scope:${scope}`;
+  const logInfo = selection.kind === 'log' ? projects?.find((p) => p.id === selection.project) : undefined;
   const pick = (v: string) => {
     if (v.startsWith('log:')) void useMemoryBrowser.getState().selectProject(v.slice(4));
     else useMemoryBrowser.getState().selectScope(v.slice(6));
@@ -135,12 +141,13 @@ export function MemorySection() {
         <SettingsGroup>
           <SettingsRow label="Show" control={<Select ariaLabel="Show" value={value} onChange={pick} style={{ width: 200 }}
             options={[
-              ...(projects ?? []).map((p) => ({ value: `log:${p.id}`, label: `${p.name}: past threads` })),
+              ...(projects ?? []).map((p) => ({ value: `log:${p.id}`, label: p.chat ? `${p.name}: its conversation` : `${p.name}: past threads` })),
               ...scopes.map((s) => ({ value: `scope:${s.scope}`, label: `${s.label}: pages and notes` })),
             ]} />} />
         </SettingsGroup>
       )}
       {error && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</div>}
+      {selection.kind === 'log' && logInfo && <LogSizeLine project={logInfo} style={{ marginTop: -8, padding: '0 2px' }} />}
       {selection.kind === 'log' ? (
         <div data-testid="memory-log-browser" style={{ height: '70vh', minHeight: 360, display: 'flex', flexDirection: 'column', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
           {thread ? <EventPane onBack={() => void useMemoryBrowser.getState().selectThread(null)} /> : <ThreadList />}
