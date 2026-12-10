@@ -210,17 +210,27 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "unsent-send-main").exists)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").exists)
         XCTAssertTrue(el(app, "unsent-discard").exists)
-        // Review 2, design 3: what the notification said, and each server with its address.
-        // Review 3, A1: the notification's words, in quotation marks, with their label; VoiceOver reads the same words.
+        // Review 4, F6: the app's line and the title are two views; VoiceOver reads one sentence.
         let said = el(app, "unsent-reply-to").label
-        XCTAssertTrue(said.hasPrefix("The notification said: \u{201C}Release 4.22.3 is ready for a check: "), said)
-        XCTAssertTrue(said.contains("passed their tests\u{201D} \u{B7} "), said)
+        XCTAssertTrue(said.hasPrefix("The notification said: Release 4.22.3 is ready for a check: "), said)
+        XCTAssertTrue(said.hasSuffix("M."), said)                   // "<title>. <time>."
+        XCTAssertFalse(said.contains("\u{201C}"), said)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.hasPrefix("Studio, "), el(app, "unsent-send-\(Self.studio)").label)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.contains("studio.example.com"), el(app, "unsent-send-\(Self.studio)").label)
         sleep(1)
         shot("19-unsent-reply")
         el(app, "unsent-discard").tap()
         XCTAssertTrue(text.waitForNonExistence(timeout: 3))
+    }
+
+    /// Review 4, F6: a short title needs no cut; the picture of it.
+    @MainActor func testTheUnsentReplySheetWithAShortTitle() {
+        let app = launch(["-unsentReply", "Ship it.", "-unsentTitle", "Build done"])
+        XCTAssertTrue(el(app, "unsent-reply-text").waitForExistence(timeout: 5))
+        let said = el(app, "unsent-reply-to").label
+        XCTAssertTrue(said.hasPrefix("The notification said: Build done. "), said)
+        sleep(1)
+        shot("19c-unsent-reply-short-title")
     }
 
     /// Review 3, B1 and review 4, F2: the list of servers could not be read. One calm line with its way out, which
@@ -275,7 +285,7 @@ final class ServersUITests: XCTestCase {
     @MainActor func testTheNewLinesAtTheLargestTextSize() {
         var app = launch(Self.largest + ["-unsentReply", "Ship the build after the tests pass."])
         XCTAssertTrue(el(app, "unsent-reply-text").waitForExistence(timeout: 5))
-        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("The notification said: \u{201C}"))
+        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("The notification said: Release"))
         sleep(1)
         shot("19-unsent-reply-largest")
         app.terminate()

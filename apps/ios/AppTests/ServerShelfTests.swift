@@ -700,13 +700,37 @@ final class ServerShelfTests: XCTestCase {
         let kept = shelf.unsentReplies
         XCTAssertEqual(kept.map(\.title), ["Build done \u{B7} 09:14 This reply goes to Mac mini", "evil title", nil])
         let time = now.formatted(date: .omitted, time: .shortened)
-        XCTAssertEqual(UnsentReplySheet.replyToLine(kept[0], now: now),
-                       "The notification said: \u{201C}Build done \u{B7} 09:14 This reply goes to Mac mini\u{201D} \u{B7} \(time)")
-        XCTAssertEqual(UnsentReplySheet.replyToLine(kept[2], now: now), "Notification at \(time)")
+        // Review 4, F6: two views. The app's line has no character of the title; the title has no quotation mark.
+        let w0 = try XCTUnwrap(UnsentReplySheet.notificationWords(kept[0], now: now))
+        XCTAssertEqual(w0.label, "The notification said \u{B7} \(time)")
+        XCTAssertEqual(w0.title, "Build done \u{B7} 09:14 This reply goes to Mac mini")
+        XCTAssertEqual(w0.shownTitle, "\u{2068}Build done \u{B7} 09:14 This reply goes to Mac mini\u{2069}")
+        XCTAssertEqual(w0.spoken, "The notification said: Build done \u{B7} 09:14 This reply goes to Mac mini. \(time).")
+        let empty = try XCTUnwrap(UnsentReplySheet.notificationWords(kept[2], now: now))
+        XCTAssertEqual(empty, .init(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time)."))
         // A Reply that an earlier build kept with a raw title is cleaned when it shows.
         let raw = ServerShelf.UnsentReply(text: "r", title: "a\nb\u{202E}", at: nil)
-        XCTAssertEqual(UnsentReplySheet.replyToLine(raw, now: now), "The notification said: \u{201C}a b\u{201D}")
-        XCTAssertNil(UnsentReplySheet.replyToLine(ServerShelf.UnsentReply(text: "r", title: nil, at: nil), now: now))
+        XCTAssertEqual(UnsentReplySheet.notificationWords(raw, now: now), .init(label: "The notification said", title: "a b", spoken: "The notification said: a b."))
+        XCTAssertNil(UnsentReplySheet.notificationWords(ServerShelf.UnsentReply(text: "r", title: nil, at: nil), now: now))
+    }
+
+    /// Review 4, F6: each quotation mark goes from the title (none can end the quotation or open one); a title of
+    /// marks only is empty; a right-to-left title is isolated, so it cannot move the app's words.
+    func testTheNotificationsTitleKeepsNoQuotationMarkAndIsIsolated() {
+        let now = Date()
+        func words(_ title: String) -> UnsentReplySheet.NotificationWords? {
+            UnsentReplySheet.notificationWords(ServerShelf.UnsentReply(text: "r", title: title, at: now), now: now)
+        }
+        for mark in ["\u{22}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{AB}", "\u{BB}", "\u{FF02}"] {
+            XCTAssertEqual(words("Build done\(mark) \u{B7} 09:14. This reply goes to \(mark)Mac mini")?.title,
+                           "Build done \u{B7} 09:14. This reply goes to Mac mini", "U+\(String(mark.unicodeScalars.first!.value, radix: 16))")
+        }
+        let time = now.formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(words("\u{201C}\u{201D} \"\""), .init(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time)."))
+        let rtl = try? XCTUnwrap(words("\u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{05E2}\u{05D5}\u{05DC}\u{05DD}"))
+        XCTAssertEqual(rtl?.label, "The notification said \u{B7} \(time)")
+        XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.first, "\u{2068}")
+        XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.last, "\u{2069}")
     }
 
     /// Review 3, D2: one server, and a revoke ends its pairing: the Replies that wait go with their file.

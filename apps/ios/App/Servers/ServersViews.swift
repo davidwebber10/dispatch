@@ -320,6 +320,11 @@ extension Theme.Metric {
     /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1). At the accessibility
     /// sizes two lines hold only the label and one word: `addressMaxLines` then.
     static let noteMaxLines = 2
+    /// The quote style of a notification's title on the unsent-reply sheet (review 4, F6): the rule's width, its gap to
+    /// the title, and the gap between the app's line and the quote.
+    static let quoteRule: CGFloat = 2
+    static let quoteRuleGap: CGFloat = 8
+    static let quoteGap: CGFloat = 6
     /// The gap above the "could not read the list" line on the pairing screen (review 4, F4).
     static let listProblemOnPairingTop: CGFloat = 24
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
@@ -475,18 +480,37 @@ struct UnsentReplySheet: View {
                 .foregroundStyle(Theme.Color.sec.swiftUI)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Theme.Metric.stateSubTop)
-            if let line = Self.replyToLine(reply) {
-                // Review 3, A1: the notification's own words (its server wrote them), one clean line in quotation
-                // marks with a label, so they never read as the app's. Cut in the middle at two lines: the label,
-                // the closing mark and the time stay.
-                Text(line)
-                    .themeText(Theme.Text.serverNote)
-                    .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(typeSize.isAccessibilitySize ? Theme.Metric.addressMaxLines : Theme.Metric.noteMaxLines)
-                    .truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Theme.Metric.paragraphGap)
-                    .accessibilityIdentifier("unsent-reply-to")
+            if let words = Self.notificationWords(reply) {
+                // Review 4, F6: the app's words and the notification's words are two views, so no character of the
+                // title (a quotation mark, a right-to-left letter) can sit in the app's own line. The title is in a
+                // quote style (a thin rule at its leading edge), isolated, with no quotation marks, cut at its end.
+                VStack(alignment: .leading, spacing: Theme.Metric.quoteGap) {
+                    Text(words.label)
+                        .themeText(Theme.Text.serverNote)
+                        .foregroundStyle(Theme.Color.sec.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("unsent-reply-said")
+                    if let title = words.shownTitle {
+                        HStack(alignment: .top, spacing: Theme.Metric.quoteRuleGap) {
+                            RoundedRectangle(cornerRadius: Theme.Metric.quoteRule / 2)
+                                .fill(Theme.Color.faint.swiftUI)
+                                .frame(width: Theme.Metric.quoteRule)
+                            Text(title)
+                                .themeText(Theme.Text.serverNote)
+                                .foregroundStyle(Theme.Color.body.swiftUI)
+                                .lineLimit(typeSize.isAccessibilitySize ? Theme.Metric.addressMaxLines : Theme.Metric.noteMaxLines)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("unsent-reply-title")
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, Theme.Metric.paragraphGap)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(words.spoken)
+                .accessibilityIdentifier("unsent-reply-to")
             }
             Text(reply.text)
                 .themeText(Theme.Text.kvLabel)
@@ -517,17 +541,40 @@ struct UnsentReplySheet: View {
 
     /// `The notification said: “<title>” · <time>` (review 3, A1), when the app knows what the notification said. The
     /// title is cleaned again here (a Reply of an earlier build kept it raw); an empty one gives `Notification at <time>`.
-    static func replyToLine(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> String? {
+    /// What the sheet says of the notification (review 4, F6): the app's line, the title alone (or nil), and the one
+    /// sentence that VoiceOver reads.
+    struct NotificationWords: Equatable {
+        let label: String
+        /// The clean title with no quotation marks; nil when nothing is left.
+        let title: String?
+        let spoken: String
+        /// The title as it shows: in a first-strong isolate (U+2068 ... U+2069), so a right-to-left title cannot move
+        /// the text around it.
+        var shownTitle: String? { title.map { "\u{2068}\($0)\u{2069}" } }
+    }
+
+    /// Every quotation mark: the app adds none, and the title keeps none (a mark cannot end or open a quotation).
+    static let quotationMarks: Set<Unicode.Scalar> = ["\u{22}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{AB}", "\u{BB}", "\u{FF02}"]
+
+    static func notificationWords(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> NotificationWords? {
         let time = reply.at.map { at in
             Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
                                                           : at.formatted(date: .abbreviated, time: .shortened)
         }
-        let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit)
+        let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit).flatMap { line -> String? in
+            let kept = String(String.UnicodeScalarView(line.unicodeScalars.filter { !quotationMarks.contains($0) }))
+            let words = kept.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return words.isEmpty ? nil : words
+        }
         switch (title, time) {
-        case let (title?, time?): return "The notification said: \u{201C}\(title)\u{201D} \u{B7} \(time)"
-        case let (title?, nil): return "The notification said: \u{201C}\(title)\u{201D}"
-        case let (nil, time?): return "Notification at \(time)"
-        case (nil, nil): return nil
+        case let (title?, time?):
+            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "The notification said: \(title). \(time).")
+        case let (title?, nil):
+            return NotificationWords(label: "The notification said", title: title, spoken: "The notification said: \(title).")
+        case let (nil, time?):
+            return NotificationWords(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time).")
+        case (nil, nil):
+            return nil
         }
     }
 }

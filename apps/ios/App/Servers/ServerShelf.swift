@@ -964,10 +964,13 @@ extension ServerShelf.Source {
         let plan = ScenePlan.load(name)
         if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
         plan?.apply(to: roots, keepDefaults: keep)
-        // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet).
+        // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet). `-unsentTitle <title>`
+        // gives the notification's title (else a long one that needs the cut).
+        let title = arguments.firstIndex(of: "-unsentTitle").flatMap { arguments.dropFirst($0 + 1).first }
+            ?? "Release 4.22.3 is ready for a check: the iPhone app, the daemon, the share extension, the widgets and the release note all passed their tests on the simulator and on the Mac mini"
         if let i = arguments.firstIndex(of: "-unsentReply"), i + 1 < arguments.count,
            let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1],
-                                                                         title: "Release 4.22.3 is ready for a check: the iPhone app, the daemon and the release note all passed their tests",
+                                                                         title: title,
                                                              at: Date().addingTimeInterval(-12 * 60))]) {
             try? FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
             try? data.write(to: roots.support.appendingPathComponent("unsent-replies.json"))
