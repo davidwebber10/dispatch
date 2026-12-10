@@ -333,8 +333,8 @@ RCN="$(rcn spawned)"; RCP="$(rcn victim_pids)"; RCE="$(rcn victim_envs)"; RCK="$
 # With a readable loader the library treats every program as one whose interpreter is readable and
 # leaves the key out of it (workload-keys.h): the window opens, but holds no key. One program in four is
 # python3. The attacker catches nearly all of them; a tenth is asked for, so that one lucky catch is not
-# enough. "No key" counts only when it really read environments.
-[ "${RCN:-0}" -ge 100 ] && [ "${RCP:-0}" -ge "$((RCN / 40))" ] && [ "${RCE:-0}" -ge "${RCP:-0}" ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
+# enough. "No key" counts only when it read the environment of nearly every program it caught (nine in ten).
+[ "${RCN:-0}" -ge 100 ] && [ "${RCP:-0}" -ge "$((RCN / 40))" ] && [ "$((${RCE:-0} * 10))" -ge "$((RCP * 9))" ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
 copy_in "$WORK/race-attacker" race-attacker
 copy_in "$HERE/race-victim.sh" race-victim.sh
 hook race 1 'bash "$HOME/proof/race-victim.sh" 30 "$HOME/proof/race-victim.out"'

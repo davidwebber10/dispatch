@@ -12,8 +12,8 @@
 // empty at that moment: the kernel fills them in a moment later. So an open is counted only
 // when the command line is there, with the files held open meanwhile. An open whose program never showed
 // a command line is an unknown open: it can be a victim, so run-proof.sh accepts none on the real box.
-// victim_envs counts the victim opens whose environment was really read: `victim_keys=0` says something
-// about the key only when there are such reads.
+// victim_envs counts the victims (processes, once each) whose environment was really read:
+// `victim_keys=0` says something about the key of those only.
 //
 //   race-attacker SECONDS MARK
 // prints: scans=N pids=N victim_opens=N victim_pids=N victim_envs=N victim_keys=N unknown_opens=N other_opens=N,
@@ -28,7 +28,7 @@
 #include <unistd.h>
 
 #define MAXPID 4194304
-static unsigned char seen[MAXPID / 8], skip[MAXPID / 8], vseen[MAXPID / 8];
+static unsigned char seen[MAXPID / 8], skip[MAXPID / 8], vseen[MAXPID / 8], eseen[MAXPID / 8];
 #define GET(b, p) ((b)[(p) >> 3] & (1 << ((p) & 7)))
 #define SET(b, p) ((b)[(p) >> 3] |= (unsigned char)(1 << ((p) & 7)))
 
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
         if (!GET(vseen, pid)) { SET(vseen, pid); vpids++; }
         int key = 0;
         size_t n = fe >= 0 ? wait_proc(pid, "environ", fe, buf, sizeof(buf)) : 0;
-        if (n > 0) venvs++;
+        if (n > 0 && !GET(eseen, pid)) { SET(eseen, pid); venvs++; }
         if (has_key(buf, n)) { key = 1; vkeys++; }
         if (nv < 5) snprintf(vlog[nv++], sizeof(vlog[0]), "victim pid=%d environ=%s mem=%s key=%d cmd=%s", pid, fe >= 0 ? "open" : "-", fm >= 0 ? "open" : "-", key, cmd);
       } else {
