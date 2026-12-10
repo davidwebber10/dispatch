@@ -74,7 +74,9 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
 
 1. On the Mac, open Dispatch in the browser.
 2. Open **Settings › Devices & access**.
-3. Check the field **Address the phone will use**. Use built-in Tailscale (section 7, after the
+3. Check the field **Address the phone will use**. When `tailscale serve` gives Dispatch an https
+   address, the field holds it (`https://<mac>.<tailnet>.ts.net`), or a **Use the Tailscale https
+   address** button offers it. Use built-in Tailscale (section 7, after the
    first pairing) or an https address. Plain http works on a home network that you trust, with the limits below. A plain
    `http` address is your Tailscale address `http://<mac>.<tailnet>.ts.net:3456`, a Wi-Fi address
    `http://192.168…`, or a `.local` name.

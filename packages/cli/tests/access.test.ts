@@ -167,6 +167,16 @@ describe('dispatch status', () => {
   };
   const writeAccess = (v: unknown) => fs.writeFileSync(path.join(dataDir, 'access.json'), JSON.stringify(v));
 
+  test('the Tailscale switch line: off when nothing is saved, and each saved value', () => {
+    expect(status()).toContain('Tailscale devices without sign-in: off (each device signs in once)');
+    writeAccess({ tailscaleMode: 'serve' });
+    expect(status()).toContain('Tailscale devices without sign-in: on, https through tailscale serve only');
+    writeAccess({ tailscaleMode: 'direct' });
+    expect(status()).toContain('Tailscale devices without sign-in: on, all Tailscale addresses (plain http too)');
+    writeAccess({ tailscaleMode: 'yes' });
+    expect(status()).toContain('Tailscale devices without sign-in: off');
+  });
+
   test('Cloudflare Access check: off, with no advice while no host is allow-listed', () => {
     expect(status()).toContain('Cloudflare Access check: off');
     expect(status()).not.toMatch(/Advice/);

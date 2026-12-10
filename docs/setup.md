@@ -81,7 +81,8 @@ Expected output (the pid differs):
 ```
 loaded yes (pid 43575)
 HTTP: reachable at http://localhost:3456
-Network: other devices need the access token (run "dispatch access"). Tailscale devices on your own account are allowed.
+Network: other devices need the access token or a sign-in code (run "dispatch access").
+Tailscale devices without sign-in: off (each device signs in once)
 Cloudflare Access check: off
 Listens on: all interfaces
   ...
@@ -143,12 +144,9 @@ To open the wizard again, go to **Settings → About & updates → Re-run setup 
 
 ### Sign in another device
 
-These need no sign-in:
-
-- a browser on the computer that runs Dispatch, at `localhost`;
-- your own devices on Tailscale (the same Tailscale account).
-
-Every other device signs in once per browser. Use one of these:
+A browser on the computer that runs Dispatch, at `localhost`, needs no sign-in. Every other
+device signs in once per browser, your own Tailscale devices too, unless you turn on **Settings →
+Devices & access → Tailscale** (off by default; see [network-access.md](network-access.md)). Use one of these:
 
 - **A code (best for a phone).** On a signed-in browser, open **Settings → Devices & access** and select **Make a code**. Scan the QR code with the phone. The code works once and lasts 5 minutes.
 - **The access token.** Run `./bin/dispatch access` on the computer that runs Dispatch. Paste the token on the other device's sign-in page.
@@ -166,7 +164,8 @@ Every other device signs in once per browser. Use one of these:
 
 **Tailscale.** Install Tailscale on this computer and on your phone, and sign in to the same
 account on both. Dispatch is then at `http://MACHINE:3456`. The wizard's **Mobile** step shows the
-exact address and a QR code.
+exact address and a QR code. Each device signs in once with a code, unless you turn on the Tailscale
+switch in **Settings → Devices & access**.
 
 **Alerts and the installed app need HTTPS.** On a plain `http://` address the browser gives no
 service worker, so the alert bells do not show and the app cannot be installed. To get an HTTPS
@@ -176,7 +175,9 @@ address on Tailscale, run this on the computer that runs Dispatch:
 tailscale serve --bg 3456
 ```
 
-Then open `https://MACHINE.TAILNET.ts.net` on the phone. On an iPhone, add Dispatch to the Home
+Then open `https://MACHINE.TAILNET.ts.net` on the phone. **Settings → Devices & access** puts this
+https address in the pairing QR code when it finds it (it is first choice when you open Settings on
+this computer; on another address a **Use the Tailscale https address** button offers it). On an iPhone, add Dispatch to the Home
 Screen from that address before you turn on alerts. If you added it from an `http://` address
 before, delete it and add it again from the HTTPS address.
 
@@ -308,7 +309,7 @@ After install method A this also deletes the app.
 | `command not found` for `claude` or `codex` in a thread | The CLI is not on your login shell `PATH`. Check `command -v claude` in a new terminal, then `./bin/dispatch restart`. |
 | A CLI works in your terminal but not in Dispatch | Sign in again as the same macOS user that runs the daemon, then `./bin/dispatch restart`. |
 | No alert bells, or no Install option for the app | The address is plain `http://`. Use an HTTPS address (`tailscale serve` or Cloudflare), see section 6. |
-| A phone shows the sign-in page | Expected for a device that is not on your Tailscale. Make a code in **Settings → Devices & access**. |
+| A phone shows the sign-in page | Expected: every device signs in once (a Tailscale device too, while the Tailscale switch is off). Make a code in **Settings → Devices & access**. |
 | `Run this in your own terminal, not in a Dispatch thread.` | `access` and `doctor` refuse inside a thread. Run them in a normal terminal. |
 | One thread is stuck | `./bin/dispatch doctor THREAD-ID` explains its state. |
 

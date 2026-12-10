@@ -135,7 +135,8 @@ export function runCommand(argv: string[], ctx: Ctx): void | Promise<void> {
       const s = ctx.daemon.status();
       console.log(s.loaded ? `loaded yes${s.pid ? ` (pid ${s.pid})` : ''}` : 'loaded no');
       console.log(probeHttp(ctx.port, ctx.probe));
-      console.log('Network: other devices need the access token (run "dispatch access"). Tailscale devices on your own account are allowed.');
+      console.log('Network: other devices need the access token or a sign-in code (run "dispatch access").');
+      console.log(tailscaleModeStatusLine(ctx.dataDir));
       for (const line of cloudflareAccessStatusLines(ctx.dataDir)) console.log(line);
       // Stage 1 counts need a request. A test that injects a probe and no HTTP client makes none.
       const reachable = probeHttp(ctx.port, ctx.probe).startsWith('HTTP: reachable');
@@ -325,6 +326,18 @@ async function printNoCredentialCounts(ctx: Ctx): Promise<void> {
 const CF_USAGE = 'usage: dispatch access cloudflare [--team-domain <name>.cloudflareaccess.com --aud <tag> | --off]';
 
 /**
+ * The `status` line for the Tailscale switch (Settings > Devices & access > Tailscale), read from
+ * `<dataDir>/access.json` like the Cloudflare lines below. A missing or unknown value is off.
+ */
+export function tailscaleModeStatusLine(dataDir: string | undefined): string {
+  let mode: unknown;
+  try { mode = (JSON.parse(fs.readFileSync(path.join(dataDir ?? '', 'access.json'), 'utf8')) as { tailscaleMode?: unknown })?.tailscaleMode; } catch { /* off */ }
+  if (mode === 'serve') return 'Tailscale devices without sign-in: on, https through tailscale serve only';
+  if (mode === 'direct') return 'Tailscale devices without sign-in: on, all Tailscale addresses (plain http too)';
+  return 'Tailscale devices without sign-in: off (each device signs in once)';
+}
+
+/**
  * The `status` lines for the Cloudflare Access check. `status` is synchronous and must work when
  * the daemon's code is stale, so it reads `<dataDir>/access.json` itself (the file that
  * `dispatch access cloudflare` writes through the access module). The aud tag is never printed.
@@ -454,7 +467,7 @@ async function cmdAccess(ctx: Ctx, args: string[]): Promise<void> {
       console.log('To sign in another device:');
       console.log(`  1. Open Dispatch on that device (for example http://THIS-COMPUTER:${ctx.port}).`);
       console.log('  2. Paste the token into the sign-in page.');
-      console.log('Your own Tailscale devices and this computer need no token.');
+      console.log('This computer needs no token. Your Tailscale devices need none only while Settings > Devices & access > Tailscale is on.');
       console.log('Keep the token private. "dispatch access rotate" makes a new one and signs out every device.');
       return;
     case '--link':

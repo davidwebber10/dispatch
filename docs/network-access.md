@@ -8,8 +8,8 @@ who can use it, how to sign in another device, and how to use the API from a scr
 | Caller | Signs in? |
 |---|---|
 | A browser, agent, hook or `dispatch` command on the computer that runs Dispatch | No |
-| Your own devices on Tailscale (same Tailscale account), direct or through `tailscale serve` | No |
 | Windows browser at `localhost` when Dispatch runs in WSL2 | No |
+| Your own devices on Tailscale (same Tailscale account, no tag) | Yes, once per device. No only when you turn on the Tailscale switch (next section) |
 | Any other device (another laptop on the same Wi-Fi, a coworker on a shared tailnet, a public tunnel) | Yes, once per browser |
 
 A request from this computer is trusted only when the `Host` header also names this computer
@@ -17,6 +17,46 @@ A request from this computer is trusted only when the `Host` header also names t
 A web page cannot make your browser send those names while it talks to another site, so a
 page you visit cannot drive Dispatch. Requests from a foreign `Origin`, WebSockets included,
 are refused.
+
+## Tailscale devices without sign-in (the switch)
+
+**Settings → Devices & access → Tailscale → Let my Tailscale devices in without sign-in.** It is
+**off** on every install, new or updated, on every platform. Off, a device on your tailnet signs in
+once with a code like any other device, it is in the device list, and a revoke stops it. Finding the
+Tailscale address (the QR code, the setup wizard) works whether the switch is on or off.
+
+On, choose the addresses:
+
+| Choice | Value in `~/.dispatch/access.json` (`tailscaleMode`) | Who gets in with no sign-in |
+|---|---|---|
+| Off | `off` (also when the value is missing) | Nobody, for being on the tailnet |
+| **https only** (recommended) | `serve` | A request that `tailscale serve` relays over https, with the login of your own Tailscale account, from one of your own untagged devices. Funnel traffic never. |
+| **All Tailscale addresses** | `direct` | `serve`, plus a request to this computer's tailnet address or name (`http://100.x.y.z:3456`, `http://<mac>.<tailnet>.ts.net:3456`), from an untagged device of your own Tailscale account, on a connection that came in on this computer's tailnet address |
+
+Turning it on picks **https only** when Dispatch finds a `tailscale serve` https address for its
+port, and otherwise **All Tailscale addresses**. The change counts at the next request; no restart.
+When you narrow it, each open WebSocket that only the switch let in is closed at once. (A change made
+by editing `access.json` by hand counts at the next request too, but does not close open sockets.)
+
+Who may change it: a device that signed in (code or token) or a browser on this computer. A device
+that got in only through the switch may read it, turn it off or narrow it, but never widen it. A
+thread key can do neither.
+
+What "on" means, plainly:
+
+- **Each untagged device of your Tailscale account gets full access:** threads, shells, settings,
+  sign-in codes. It is not in the device list, and **a revoke does not stop it**: the device has no
+  credential to revoke. Remove the device from your tailnet to stop it.
+- **A device that forwards other traffic counts as you.** A subnet router, a container behind NAT on
+  one of your nodes, a proxy or a jump host on your tailnet: whatever it forwards arrives from your
+  node's address and gets in. Tag such a node, or keep the switch off.
+- **Plain http (All Tailscale addresses) can be abused from a hostile network.** A Wi-Fi network you
+  do not trust can serve a page for `http://<mac>.<tailnet>.ts.net:3456` before the VPN connects. When
+  Tailscale then connects, that page's requests reach your computer from your own device and get in.
+  No check on the computer can tell them apart. Use **https only** when you can.
+- A raw `tailscale serve --tcp` forward to Dispatch's port is shown as a warning in Settings: a
+  caller there reaches Dispatch from loopback and can count as this computer, whatever the switch
+  says. Remove such a forward, or use https.
 
 ## Sign in another device
 
@@ -32,9 +72,12 @@ code** button. There are two ways through it.
 
 If you opened Settings on the computer itself (`localhost`, `127.0.0.1` or `::1`), a phone
 cannot use that address: on a phone, `localhost` means the phone. Dispatch then fills the field
-with an address for this computer that a phone can reach, with the same scheme and port. It
-prefers the Tailscale address when Tailscale is up, and otherwise the Wi-Fi (LAN) address, and a
-note says so. On WSL2 it offers only a Tailscale address that `tailscaled` inside WSL holds: a Tailscale on the Windows side does not forward Dispatch's port, so type an address yourself there. If it finds none, the field keeps the page address and the note asks you to type
+with an address for this computer that a phone can reach. It prefers, in this order: the
+`tailscale serve` https address for Dispatch's port (`https://<mac>.<tailnet>.ts.net`, no port, so the
+phone's browser gets a secure page and dictation works), the Tailscale address with the same scheme
+and port, the Wi-Fi (LAN) address. A note says which one. A Funnel address is never filled in. When
+the field holds a plain `http` address (you opened Settings on the Wi-Fi address, or you saved one)
+and an https Tailscale address exists, a **Use the Tailscale https address** button offers it. On WSL2 it offers only a Tailscale address that `tailscaled` inside WSL holds: a Tailscale on the Windows side does not forward Dispatch's port, so type an address yourself there. If it finds none, the field keeps the page address and the note asks you to type
 one. An address you type always wins, and a saved `localhost` address is ignored.
 
 The QR code carries the address in the **Address the phone will use** field plus the code,
@@ -67,8 +110,8 @@ last active. The row for the browser you are using is marked **This device**.
 **Revoke** on a row signs out that one device and no other. The device's open connections close
 at once, and it sees the sign-in page on its next request. **Sign out this device** on your own
 row signs you out here. Only the owner can list or revoke: an agent thread key gets `403` on
-these routes. A browser on the computer itself, or on your own Tailscale, needs no sign-in and
-has no row.
+these routes. A browser on the computer itself needs no sign-in and has no row, and so does a
+Tailscale device while the Tailscale switch is on.
 
 How it works: the cookie names the device and carries a signature that depends on the access
 token. Dispatch accepts the cookie only while the token is the same and the device row exists.
@@ -94,9 +137,10 @@ An address marked **(via proxy)** is what a proxy on this computer reported (`ta
 WSL2 mirrored mode a Windows browser at `localhost` arrives as `127.0.0.1` and shows as **This
 computer**; a LAN device shows its own address.
 
-Devices on your own Tailscale need no sign-in, so they do not appear in this list. Manage or remove
-them in the Tailscale admin console. To list a phone here, open the Wi-Fi (LAN) address instead of
-the Tailscale address.
+With the Tailscale switch off (the default), a Tailscale device signs in like any other and is
+listed here. With it on, a device that gets in through the switch is not listed and a revoke does
+not stop it: manage it in the Tailscale admin console. A phone that signed in with a code still has
+its row and its cookie in both cases.
 
 Up to 100 devices are kept. The least recently active ones drop off first.
 

@@ -186,7 +186,11 @@ export async function startServer(options?: { port?: number; allowRandomPortFall
   daemon.listening(port, port !== preferredPort ? { shimEnv: shimFor(port) } : undefined);
   console.log(`Dispatch server listening on port ${port}`);
   logDaemonStart(port, basePath, tokenMode);
-  if (daemon.services.accessGate) console.log('Network: other devices need the access token (run "dispatch access"). Tailscale devices on your own account are allowed.');
+  if (daemon.services.accessGate) {
+    console.log('Network: other devices need the access token or a sign-in code (run "dispatch access").');
+    const tsMode = daemon.services.tailscaleMode?.get() ?? 'off';
+    console.log(`Tailscale devices without sign-in: ${tsMode === 'off' ? 'off' : tsMode === 'serve' ? 'on, https only' : 'on, all Tailscale addresses'} (Settings > Devices & access > Tailscale).`);
+  }
 
   // Boot recovery does not block the start: it waits a short settle delay before it reads any status.
   void daemon.bootRecover().catch((err) => console.error('boot recovery failed', err));
