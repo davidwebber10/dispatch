@@ -18,6 +18,13 @@ import { applyLive, cleanLive, isValidPin, parseHostWire, type LiveText } from '
 
 const SECRET = 'S'.repeat(43);
 const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** Waits until each image prompt has left 'checking' (fetch, unseal and decode run on real I/O: a fixed few ms is too short on a loaded runner). */
+const imageSettled = (host: { of(t: string): any[] }, pids: string[]) => vi.waitFor(() => {
+  for (const pid of pids) {
+    const s = host.of('prompt-state').filter((f) => f.pid === pid).at(-1);
+    if (!s || s.state === 'checking') throw new Error(`prompt ${pid} has not settled`);
+  }
+}, { timeout: 5000, interval: 5 });
 
 class FakeHost implements HostLike {
   sent: any[] = [];
@@ -1512,13 +1519,6 @@ describe('ShareService: viewer images', () => {
   /** The sealed prompt names its image's SHA-256 (Fable L6). */
   const RAW_HASH = createHash('sha256').update(RAW).digest('hex');
   const imagePrompt = (text = 'look') => ({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text, imageId: IMAGE_ID, imageHash: RAW_HASH });
-  /** Waits until each image prompt has left 'checking' (fetch, unseal and decode run on real I/O: a fixed few ms is too short on a loaded runner). */
-  const imageSettled = (host: { of(t: string): any[] }, pids: string[]) => vi.waitFor(() => {
-    for (const pid of pids) {
-      const s = host.of('prompt-state').filter((f) => f.pid === pid).at(-1);
-      if (!s || s.state === 'checking') throw new Error(`prompt ${pid} has not settled`);
-    }
-  }, { timeout: 5000, interval: 5 });
 
   test('"Allow images" goes to the relay at create; only an Interact link on a Pretty thread with Ask me or AI filter', async () => {
     const k = imgSetup();
@@ -2225,6 +2225,7 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
   test('an image that does not open for the prompt’s writer (another vid) is blocked, never decoded', async () => {
     const pages = new Map<string, PageSeal>();
     let db: Database.Database | null = null;
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     const decode = vi.fn(async () => ({ mediaType: 'image/png' as const, data: Buffer.from('x'), width: 1, height: 1 }));
     const k = setup({
       threads: { t1: { structured: true } }, decode,
@@ -2233,14 +2234,15 @@ describe('ShareService: end-to-end encryption (protocol 2)', () => {
         const id = /\/api\/shares\/([a-z2-7]{12})\//.exec(url)![1];
         const row = getShare(db!, id)!;
         if (!pages.has(id)) { const p = await PageSeal.create(id, row.key!, row.pin); p.vid = 'someone-else'; pages.set(id, p); }
-        return new Response(await pages.get(id)!.sealImage(Buffer.from([0x89, 0x50, 0x4e, 0x47])) as BodyInit, { status: 200 });
+        return new Response(await pages.get(id)!.sealImage(bytes) as BodyInit, { status: 200 });
       },
     });
     db = k.db;
     await k.svc.create('t1', { mode: 'interact', tools: [], minutes: 30, approval: 'filter', images: true });
     k.hosts[0].open();
-    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'look', imageId: '0123456789abcdef0123456789abcdef' });
-    await flush(10);
+    // The right hash, so only the writer's vid can refuse the image.
+    k.hosts[0].room({ t: 'prompt', pid: 'p1', vid: 'v1', name: 'Ana', text: 'look', imageId: '0123456789abcdef0123456789abcdef', imageHash: createHash('sha256').update(bytes).digest('hex') });
+    await imageSettled(k.hosts[0], ['p1']);
     expect(k.hosts[0].of('prompt-state').at(-1)).toMatchObject({ pid: 'p1', state: 'blocked' });
     expect(decode).not.toHaveBeenCalled();
   });

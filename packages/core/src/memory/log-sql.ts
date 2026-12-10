@@ -18,9 +18,10 @@ import { privsep } from '../privsep/config.js';
  *     one native sqlite3_step (it kept a core busy and filled the temp folder after `terminate()`). So the
  *     query runs in a CHILD PROCESS that the daemon kills with SIGKILL when the limit passes. The child
  *     also limits itself through the operating system, so it dies even when the daemon is gone: a CPU-time
- *     rlimit (`ulimit -t`, SIGXCPU) and a file-size rlimit (`ulimit -f`) that caps each temp file SQLite
- *     writes for a sort (the write fails, and the query ends with an error). Its temp files go to a
- *     private folder, its heap is 256 MB, and its answer is read up to 1 MB;
+ *     rlimit (SIGXCPU at the soft limit; on Linux also SIGKILL at the hard limit, one second later; see
+ *     sqlLimits) and a file-size rlimit (`ulimit -f`) that caps each temp file SQLite writes for a sort (the
+ *     write fails, and the query ends with an error). Its temp files go to a private folder, its heap is
+ *     256 MB, and its answer is read up to 1 MB;
  *   - at most SQL_MAX_RUNNING queries at once in the daemon; more are refused;
  *   - none on a box with privilege separation: the spawn guard would run the child as the agent user,
  *     who must not read the log files.
@@ -122,6 +123,17 @@ const driverPath = (() => {
   return req.resolve('better-sqlite3');
 })();
 
+/**
+ * The shell commands that set the child's OS limits. `ulimit -t N` alone sets the soft AND the hard CPU limit to N;
+ * Linux checks the hard one first and sends SIGKILL, so the SIGXCPU that says "CPU time" never comes (macOS sends it).
+ * So the hard limit is one second above the soft one. The soft limit goes first: a hard limit below the current soft
+ * one (unlimited) is refused, and the child would then have no hard limit at all. No core file: SIGXCPU writes one
+ * where the system allows it, and it would hold text of the log.
+ */
+export function sqlLimits(cpuSeconds: number, fileBlocks: number): string {
+  return `ulimit -St ${cpuSeconds}; ulimit -Ht ${cpuSeconds + 1}; ulimit -f ${fileBlocks}; ulimit -c 0;`;
+}
+
 interface Running { child: ChildProcess; file: string }
 const running = new Set<Running>();
 let exitHookSet = false;
@@ -175,7 +187,7 @@ export function runLogSql(file: string, sql: unknown, opts: LogSqlOptions = {}):
   try { tmpDir = opts.tmpDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-sql-')); } catch (err) { return Promise.reject(new SqlRefused(`the query could not start: ${(err as Error).message}`)); }
   return new Promise<SqlAnswer>((resolve, reject) => {
     // `exec "$0" "$@"`: the shell sets the limits, then becomes node (the same pid), so a kill reaches node.
-    const child = spawn('/bin/sh', ['-c', `ulimit -t ${cpu}; ulimit -f ${blocks}; exec "$0" "$@"`, process.execPath, '--max-old-space-size=256', '-e', CHILD_SOURCE], {
+    const child = spawn('/bin/sh', ['-c', `${sqlLimits(cpu, blocks)} exec "$0" "$@"`, process.execPath, '--max-old-space-size=256', '-e', CHILD_SOURCE], {
       // Nothing of the daemon's environment (no keys) reaches the child.
       env: { SQLITE_TMPDIR: tmpDir, TMPDIR: tmpDir },
       stdio: ['pipe', 'pipe', 'ignore'],
