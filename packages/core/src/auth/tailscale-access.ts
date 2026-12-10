@@ -82,18 +82,23 @@ export function createTailscaleAccess(opts: { exec?: TsExec; now?: () => number 
     const out = await run(['status', '--json']);
     if (out) {
       try {
-        const s = JSON.parse(out)?.Self;
-        if (s && typeof s.UserID === 'number') {
+        const status = JSON.parse(out);
+        const s = status?.Self;
+        // A CLI that answers while Tailscale is stopped or signed out still prints Self: its addresses route nowhere
+        // then, so it is no tailnet (security review 1, finding 2).
+        if (status?.BackendState === 'Running' && s && typeof s.UserID === 'number') {
           const names: string[] = [];
           const dns = typeof s.DNSName === 'string' ? s.DNSName.replace(/\.$/, '').toLowerCase() : '';
           if (dns) { names.push(dns); names.push(dns.split('.')[0]); } // MagicDNS label, not the OS host name
           if (typeof s.HostName === 'string' && s.HostName) names.push(s.HostName.toLowerCase());
           const ips = Array.isArray(s.TailscaleIPs) ? s.TailscaleIPs.filter((i: unknown): i is string => typeof i === 'string') : [];
-          const login = JSON.parse(out)?.User?.[String(s.UserID)]?.LoginName;
+          const login = status?.User?.[String(s.UserID)]?.LoginName;
           value = { userId: s.UserID, login: typeof login === 'string' ? login.toLowerCase() : null, names: [...new Set(names)], ips };
         }
       } catch { /* leave null */ }
     }
+    // Another account (or no tailnet) now: an allowed peer of the old account must not stay allowed for its 5 minutes.
+    if (selfCache && selfCache.value?.userId !== value?.userId) peerCache.clear();
     selfCache = { at: now(), value };
     return value;
   }

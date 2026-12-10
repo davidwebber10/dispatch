@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createTailscaleAccess, execWith, isTailscaleAddress } from './tailscale-access.js';
 
 const STATUS = JSON.stringify({
+  BackendState: 'Running',
   User: { '7': { LoginName: 'Me@Example.com' } },
   Self: { UserID: 7, DNSName: 'mac.tail1234.ts.net.', HostName: 'Mac', TailscaleIPs: ['100.64.0.9', 'fd7a:115c:a1e0::9'] },
 });
@@ -41,7 +45,7 @@ describe('self', () => {
 
 describe('MagicDNS label', () => {
   test('the first label of DNSName counts even when the OS host name differs', async () => {
-    const status = JSON.stringify({ Self: { UserID: 7, DNSName: 'owners-laptop.t.ts.net.', HostName: "Owner's Laptop", TailscaleIPs: [] } });
+    const status = JSON.stringify({ BackendState: 'Running', Self: { UserID: 7, DNSName: 'owners-laptop.t.ts.net.', HostName: "Owner's Laptop", TailscaleIPs: [] } });
     const me = await harness({ status }).ts.self();
     expect(me?.names).toContain('owners-laptop');
   });
@@ -111,5 +115,59 @@ describe('the CLI runner', () => {
     expect(await createTailscaleAccess({ exec }).self()).not.toBeNull();
     expect(seen.map((c) => c.bin)).toEqual(['tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']);
     expect(seen.every((c) => c.env.TAILSCALE_BE_CLI === '1')).toBe(true);
+  });
+});
+
+describe('security review 1 (finding 2, finding 6)', () => {
+  test('a CLI that answers while Tailscale is not Running gives no self and no owner peer', async () => {
+    for (const state of ['Stopped', 'NeedsLogin', 'Starting', undefined]) {
+      const status = JSON.stringify({ ...JSON.parse(STATUS), BackendState: state });
+      const { ts } = harness({ status });
+      expect(await ts.self(), String(state)).toBeNull();
+      expect(await ts.isOwnerPeer('100.64.0.20'), String(state)).toBe(false);
+    }
+  });
+  test('no User map (login null): self still works, but the login is null', async () => {
+    const { ts } = harness({ status: JSON.stringify({ ...JSON.parse(STATUS), User: undefined }) });
+    expect((await ts.self())?.login).toBeNull();
+  });
+  test('a v4-mapped peer address is looked up in its plain form', async () => {
+    const { ts, calls } = harness();
+    expect(await ts.isOwnerPeer('::ffff:100.64.0.20')).toBe(true);
+    expect(calls).toContainEqual(['whois', '--json', '100.64.0.20']);
+  });
+  test('self is cached 60 s; an account switch shows after that, and the allowed peers of the old account are dropped', async () => {
+    let user = 7;
+    let t = 0;
+    const exec = async (_bin: string, args: string[]) => (args[0] === 'status'
+      ? JSON.stringify({ BackendState: 'Running', User: { [user]: { LoginName: `u${user}@example.com` } }, Self: { UserID: user, DNSName: 'mac.t.ts.net.', TailscaleIPs: ['100.64.0.9'] } })
+      : whois(7));
+    const ts = createTailscaleAccess({ exec, now: () => t });
+    expect(await ts.isOwnerPeer('100.64.0.20')).toBe(true); // a node of user 7, cached 5 minutes
+    user = 8;
+    t += 30_000;
+    expect((await ts.self())?.userId).toBe(7); // still the cached account: the limit of the cache
+    expect(await ts.isOwnerPeer('100.64.0.20')).toBe(true);
+    t += 31_000;
+    expect((await ts.self())?.userId).toBe(8);
+    expect(await ts.isOwnerPeer('100.64.0.20')).toBe(false); // the peer cache was cleared; whois says user 7
+  });
+});
+
+describe('whois: a captured shape (masked) and the nodes derived from it', () => {
+  const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/tailscale-whois-owner.json'), 'utf-8'));
+  const withNode = (node: Record<string, unknown>, profile?: Record<string, unknown>) =>
+    JSON.stringify({ ...fixture, Node: { ...fixture.Node, ...node }, ...(profile ? { UserProfile: { ...fixture.UserProfile, ...profile } } : {}) });
+  test("the owner's untagged node: allowed", async () => {
+    expect(await harness({ whois: JSON.stringify(fixture) }).ts.isOwnerPeer('100.64.0.2')).toBe(true);
+  });
+  test('a tagged node (Tags set, owned by the tagged-devices user): refused', async () => {
+    expect(await harness({ whois: withNode({ Tags: ['tag:server'], User: 123456 }, { ID: 123456, LoginName: 'tagged-devices' }) }).ts.isOwnerPeer('100.64.0.2')).toBe(false);
+  });
+  test('a tagged node that still names the owner as User: refused by its tags', async () => {
+    expect(await harness({ whois: withNode({ Tags: ['tag:server'] }) }).ts.isOwnerPeer('100.64.0.2')).toBe(false);
+  });
+  test('a node shared in from another tailnet (another user): refused', async () => {
+    expect(await harness({ whois: withNode({ User: 99 }, { ID: 99, LoginName: 'friend@other.example' }) }).ts.isOwnerPeer('100.64.0.2')).toBe(false);
   });
 });

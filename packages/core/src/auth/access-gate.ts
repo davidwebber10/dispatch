@@ -22,6 +22,16 @@ import { cfAccessVerifierFor, type CfAccessVerifier, type CloudflareAccessConfig
 export interface GateRequest {
   /** req.socket.remoteAddress. Never req.ip: that can come from X-Forwarded-For. */
   remoteAddress: string | undefined;
+  /**
+   * req.socket.localAddress: the address of this machine that the connection came in on. The direct Tailscale rule
+   * needs it to be one of this machine's tailnet addresses (security review 1, finding 2): a source address alone
+   * can be forged by a LAN route injection.
+   */
+  localAddress?: string;
+  /** The single X-Forwarded-Proto value (`http` or `https`), when present. Trusted only from a loopback or gateway peer. */
+  forwardedProto?: string;
+  /** The connection itself is TLS (the daemon serves https). */
+  encrypted?: boolean;
   host: string | undefined;
   origin: string | undefined;
   secFetchSite: string | undefined;
@@ -47,7 +57,13 @@ export interface GateDeps {
   getToken(): string;
   isGatewayPeer(addr: string | undefined): boolean;
   config: AccessConfig;
+  /** The reader of the serve rule (`isKnownLocalHost`). Production gives the one that the owner's switch gates (auth/tailscale-mode.ts). */
   tailscale: TailscaleAccess;
+  /**
+   * The reader of the direct rule in `decide`. Production gives the gated one (wire-auth.ts). Absent: `tailscale`
+   * (unit tests of the rules themselves).
+   */
+  tailscaleDirect?: TailscaleAccess;
   /** Signed-in devices. Absent on a hosted box and in tests that predate the device list: the cookie is then the old shared one. */
   devices?: DeviceStore;
   /** The Cloudflare Access verifier for a saved config. Tests pass a fake; the default keeps one per config, with its key cache. */
@@ -57,8 +73,11 @@ export interface GateDeps {
 /** What a request proved. A cookie names a device, or (deviceId null) is the shared cookie from before the device list. */
 export type Credential = { kind: 'token' } | { kind: 'cookie'; deviceId: string | null };
 
+/** Which Tailscale rule admitted a request that has no credential: the serve identity headers, or the direct tailnet address. */
+export type TailscalePath = 'serve' | 'direct';
+
 export type Decision =
-  | { ok: true; via: 'credential' | 'local' | 'tailscale'; credential?: Credential }
+  | { ok: true; via: 'credential' | 'local' | 'tailscale'; credential?: Credential; tailscalePath?: TailscalePath }
   | { ok: false; status: 401 | 403; error: 'auth_required' | 'origin_refused' };
 
 const DENY_AUTH: Decision = { ok: false, status: 401, error: 'auth_required' };
@@ -98,21 +117,24 @@ export function hasOwnerCredential(authorization: string | undefined, cookie: st
 export const GATE_VIA = Symbol('dispatch.gateVia');
 /** The device id the gate settled on for this request (a device cookie, or a device it just made from the old cookie). */
 export const GATE_DEVICE = Symbol('dispatch.gateDevice');
+/** Set when a request with no credential got in by a Tailscale rule ('serve' or 'direct'): the owner's switch governs it. */
+export const GATE_TAILSCALE_PATH = Symbol('dispatch.gateTailscalePath');
 
-async function isKnownLocalHost(req: GateRequest, host: string, deps: GateDeps): Promise<boolean> {
+/** Why a loopback (or gateway) peer counts as this machine: its own name, a name the owner vouched for, or `tailscale serve`. */
+async function knownLocalHost(req: GateRequest, host: string, deps: GateDeps): Promise<'host' | 'serve' | false> {
   // A loopback name does not prove the caller is local when a proxy relayed the request: some
   // tunnels rewrite Host to `localhost`. Such a request needs a name the owner vouched for.
-  if (!req.proxied && isLoopbackName(host)) return true;
+  if (!req.proxied && isLoopbackName(host)) return 'host';
   if (deps.config.allowedHosts().includes(host)) {
     // No Cloudflare Access check saved: the name alone vouches, as before.
     const cf = deps.config.cloudflareAccess();
-    if (!cf) return true;
+    if (!cf) return 'host';
     // Check on: the name counts only with an assertion that Cloudflare signed for the owner's team
     // and application. Without one the host is not vouched for here, and the request goes on to the
     // normal sign-in (cookie or token). This is never a hard refusal.
     if (cf.teamDomain && cf.aud && req.cfAccessJwt) {
       try {
-        if ((await (deps.cfAccess ?? cfAccessVerifierFor)(cf).verify(req.cfAccessJwt)).ok) return true;
+        if ((await (deps.cfAccess ?? cfAccessVerifierFor)(cf).verify(req.cfAccessJwt)).ok) return 'host';
       } catch { /* not vouched */ }
     }
   }
@@ -126,12 +148,30 @@ async function isKnownLocalHost(req: GateRequest, host: string, deps: GateDeps):
       // the client's Host and merely forwards the identity header would carry a different address,
       // so when the header is there it must name one of the owner's own devices.
       // Any relay header without a verified X-Forwarded-For (Forwarded, X-Real-IP, CF-Connecting-IP) is refused.
-      if (!req.proxied) return true;
+      if (!req.proxied) return 'serve';
       if (!req.forwardedFor) return false;
-      return isTailscaleAddress(req.forwardedFor) && (await deps.tailscale.isOwnerPeer(req.forwardedFor));
+      return isTailscaleAddress(req.forwardedFor) && (await deps.tailscale.isOwnerPeer(req.forwardedFor)) ? 'serve' : false;
     }
   }
   return false;
+}
+
+/**
+ * The scheme the browser used. A direct connection: TLS or not. A loopback or gateway peer (a proxy on this
+ * machine): its X-Forwarded-Proto, and null (unknown, the scheme is not checked) when the proxy sends none.
+ */
+function requestScheme(req: GateRequest): 'http' | 'https' | null {
+  // Only a proxy on this machine may name the scheme: a header from any other peer is its own claim.
+  const viaProxy = isLoopbackAddress(req.remoteAddress);
+  if (req.encrypted) return 'https';
+  if (!viaProxy) return 'http';
+  const p = req.forwardedProto?.trim().toLowerCase();
+  return p === 'https' || p === 'http' ? p : null;
+}
+
+function originScheme(origin: string): 'http' | 'https' | null {
+  const m = /^(https?):\/\//i.exec(origin.trim());
+  return m ? (m[1].toLowerCase() as 'http' | 'https') : null;
 }
 
 /** Port of a Host header, or null when it has none. */
@@ -154,7 +194,13 @@ export function originAllowed(req: GateRequest, config: AccessConfig): boolean {
   const host = normalizeHostHeader(req.host);
   if (!host) return false;
   const port = hostPort(req.host ?? '');
-  if (o.host === host && (port ? port === o.port : o.port === '80' || o.port === '443')) return true;
+  // The scheme must match too (security review 1, finding 3): through `tailscale serve` on 443 the Host has no
+  // port, and before this an `http://<name>` page (port 80) passed for the https site.
+  const scheme = requestScheme(req);
+  const oScheme = originScheme(req.origin);
+  const schemeOk = scheme === null || oScheme === scheme;
+  const portOk = port ? port === o.port : (oScheme === 'https' ? o.port === '443' : o.port === '80');
+  if (o.host === host && schemeOk && portOk) return true;
   // Vite dev server: page on localhost:5173, daemon on localhost:3456. Allowed only when the
   // browser says the page is the same origin as whatever it talked to (the dev proxy forwards
   // that label), so a page on another local port (same-site) is still refused.
@@ -167,18 +213,28 @@ export async function decide(req: GateRequest, deps: GateDeps): Promise<Decision
   const peer = req.remoteAddress;
 
   let via: 'credential' | 'local' | 'tailscale' | null = null;
+  let tailscalePath: TailscalePath | undefined;
   const credential = resolveCredential(req.authorization, req.cookie, deps.getToken(), deps.devices);
+  const direct = deps.tailscaleDirect ?? deps.tailscale;
+  const local = !credential && host && (isLoopbackAddress(peer) || deps.isGatewayPeer(peer)) ? await knownLocalHost(req, host, deps) : false;
   if (credential) {
     via = 'credential';
-  } else if (host && (isLoopbackAddress(peer) || deps.isGatewayPeer(peer)) && (await isKnownLocalHost(req, host, deps))) {
+  } else if (local) {
     via = 'local';
-  } else if (host && isTailscaleAddress(peer) && (await deps.tailscale.isOwnerPeer(peer))) {
-    const me = await deps.tailscale.self();
-    if (me && (me.names.includes(host) || me.ips.includes(host))) via = 'tailscale';
+    if (local === 'serve') tailscalePath = 'serve';
+  } else if (host && isTailscaleAddress(peer) && (await direct.isOwnerPeer(peer))) {
+    const me = await direct.self();
+    // The connection must have come in on this machine's tailnet address, not on a LAN address with a forged
+    // tailnet source (security review 1, finding 2).
+    const onTailnet = !!req.localAddress && !!me && me.ips.includes(stripMapped(req.localAddress));
+    if (me && onTailnet && (me.names.includes(host) || me.ips.includes(host))) { via = 'tailscale'; tailscalePath = 'direct'; }
   }
   if (!via) return DENY_AUTH;
-  return originAllowed(req, deps.config) ? { ok: true, via, ...(via === 'credential' ? { credential: credential! } : {}) } : DENY_ORIGIN;
+  if (!originAllowed(req, deps.config)) return DENY_ORIGIN;
+  return { ok: true, via, ...(via === 'credential' ? { credential: credential! } : {}), ...(tailscalePath ? { tailscalePath } : {}) };
 }
+
+const stripMapped = (a: string) => (a.startsWith('::ffff:') ? a.slice(7) : a);
 
 type Headers = IncomingMessage['headers'];
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -186,6 +242,14 @@ const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 /** Last X-Forwarded-For entry. Earlier entries are whatever the client sent; the last is the nearest proxy's view. */
 function lastForwarded(h: Headers): string | undefined {
   return one(h['x-forwarded-for'])?.split(',').pop()?.trim() || undefined;
+}
+
+/** The single X-Forwarded-Proto value, or undefined when absent, empty or a list. */
+function soleForwardedProto(h: Headers): string | undefined {
+  const raw = one(h['x-forwarded-proto']);
+  if (raw === undefined) return undefined;
+  const parts = raw.split(',').map((x) => x.trim());
+  return parts.length === 1 && parts[0] ? parts[0] : undefined;
 }
 
 /** The single X-Forwarded-For entry, or undefined when the header is absent, empty or a chain. */
@@ -199,13 +263,16 @@ function soleForwarded(h: Headers): string | undefined {
 }
 
 function factsFrom(
-  req: { socket: { remoteAddress?: string }; headers: Headers },
+  req: { socket: { remoteAddress?: string; localAddress?: string; encrypted?: boolean }; headers: Headers },
   isApi: boolean,
   isUpgrade: boolean,
 ): GateRequest {
   const h = req.headers;
   return {
     remoteAddress: req.socket.remoteAddress,
+    localAddress: req.socket.localAddress,
+    forwardedProto: soleForwardedProto(h),
+    encrypted: (req.socket as { encrypted?: boolean }).encrypted === true,
     host: one(h.host),
     origin: one(h.origin),
     secFetchSite: one(h['sec-fetch-site']),
@@ -367,6 +434,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
       if (d.ok) {
         const tagged = req as unknown as Record<symbol, unknown>;
         tagged[GATE_VIA] = d.via;
+        if (d.tailscalePath) tagged[GATE_TAILSCALE_PATH] = d.tailscalePath;
         const deviceId = noteDevice(facts, d, (id) => res.append('Set-Cookie', deviceCookieHeader(req, id)));
         if (deviceId) tagged[GATE_DEVICE] = deviceId;
         return next();

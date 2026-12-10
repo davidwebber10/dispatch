@@ -22,6 +22,7 @@ function deps(): GateDeps {
       allowedHosts: () => allowedHosts, allowedOrigins: () => allowedOrigins,
       addHost() {}, removeHost() {},
       cloudflareAccess: () => cloudflareAccess, setCloudflareAccess() {},
+      tailscaleMode: () => 'direct', setTailscaleMode() {},
     },
     cfAccess: (config) => ({ verify: async (jwt) => { cfCalls.push({ config, jwt }); return cfAnswer(jwt); } }),
     tailscale: {
@@ -121,7 +122,8 @@ describe('tailscale serve (loopback peer, ts.net Host)', () => {
 });
 
 describe('tailscale direct', () => {
-  const owner = { remoteAddress: '100.64.0.2' };
+  // The connection came in on this machine's tailnet address (security review 1, finding 2).
+  const owner = { remoteAddress: '100.64.0.2', localAddress: '100.64.0.9' };
   test('owner device with a tailnet Host passes', async () => {
     for (const host of ['mac.tail1.ts.net:3456', 'mac:3456', '100.64.0.9:3456']) {
       expect(await ok({ ...owner, host })).toBe(true);
@@ -364,5 +366,78 @@ describe('Cloudflare Access check on an allow-listed host', () => {
     cloudflareAccess = CF;
     cfAnswer = () => { throw new Error('boom'); };
     expect(await status({ ...tunnel, cfAccessJwt: 'good.jwt.sig' })).toBe('401:auth_required');
+  });
+});
+
+describe('security review 1: the direct rule needs the tailnet local address (finding 2)', () => {
+  const owner = { remoteAddress: '100.64.0.2', host: 'mac:3456' };
+  test('an owner source address that came in on a LAN address is refused', async () => {
+    expect(await status({ ...owner, localAddress: '192.168.1.5' })).toBe('401:auth_required');
+    expect(await status({ ...owner, localAddress: undefined })).toBe('401:auth_required');
+  });
+  test('the v4-mapped form of the local address counts', async () => {
+    expect(await ok({ ...owner, localAddress: '::ffff:100.64.0.9' })).toBe(true);
+  });
+  test('the direct rule reads its own reader: with that one closed, only the serve rule is left', async () => {
+    const d = { ...deps(), tailscaleDirect: { self: async () => null, isOwnerPeer: async () => false } };
+    expect((await decide(req({ ...owner, localAddress: '100.64.0.9' }), d)).ok).toBe(false);
+    const serve = req({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2' });
+    expect(await decide(serve, d)).toEqual({ ok: true, via: 'local', tailscalePath: 'serve' });
+  });
+  test('the decision names the Tailscale rule that admitted it', async () => {
+    expect(await decide(req({ ...owner, localAddress: '100.64.0.9' }), deps())).toEqual({ ok: true, via: 'tailscale', tailscalePath: 'direct' });
+    expect(await decide(req({}), deps())).toEqual({ ok: true, via: 'local' });
+  });
+});
+
+describe('security review 1: the serve rule with no login (finding 6)', () => {
+  test('me.login null (no User map): a serve request with any login is refused', async () => {
+    const d = deps();
+    d.tailscale = { ...d.tailscale, self: async () => ({ userId: 1, login: null, names: ['mac.tail1.ts.net', 'mac'], ips: ['100.64.0.9'] }) };
+    expect((await decide(req({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com' }), d)).ok).toBe(false);
+  });
+  test('a v4-mapped X-Forwarded-For is a tailnet address too', async () => {
+    ownerPeers.add('::ffff:100.64.0.2');
+    expect(await ok({ host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '::ffff:100.64.0.2' })).toBe(true);
+  });
+});
+
+describe('security review 1: the Origin scheme (finding 3)', () => {
+  const serve = { host: 'mac.tail1.ts.net', tailscaleUserLogin: 'me@example.com', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https' };
+  test('a page on the https serve origin passes', async () => {
+    expect(await status({ ...serve, origin: 'https://mac.tail1.ts.net' })).toBe(200);
+  });
+  test('the same on :8443', async () => {
+    expect(await status({ ...serve, host: 'mac.tail1.ts.net:8443', origin: 'https://mac.tail1.ts.net:8443' })).toBe(200);
+  });
+  test('ATTACK: an http page of the same name (port 80) is refused for the https site', async () => {
+    expect(await status({ ...serve, origin: 'http://mac.tail1.ts.net' })).toBe('403:origin_refused');
+    expect(await status({ ...serve, origin: 'http://mac.tail1.ts.net:443' })).toBe('403:origin_refused');
+  });
+  test('a direct plain-http page passes: tailnet name, LAN address, localhost', async () => {
+    expect(await status({ remoteAddress: '100.64.0.2', localAddress: '100.64.0.9', host: 'mac.tail1.ts.net:3456', origin: 'http://mac.tail1.ts.net:3456' })).toBe(200);
+    expect(await status({ remoteAddress: '192.168.1.9', host: '192.168.1.5:3456', origin: 'http://192.168.1.5:3456', cookie: `${COOKIE_NAME}=${cookieValue(TOKEN)}` })).toBe(200);
+    expect(await status({ host: 'localhost:3456', origin: 'http://localhost:3456' })).toBe(200);
+  });
+  test('a direct plain-http connection refuses an https Origin of the same host and port', async () => {
+    expect(await status({ remoteAddress: '100.64.0.2', localAddress: '100.64.0.9', host: 'mac.tail1.ts.net:3456', origin: 'https://mac.tail1.ts.net:3456' })).toBe('403:origin_refused');
+  });
+  test('a direct TLS connection takes an https Origin', async () => {
+    expect(await status({ remoteAddress: '192.168.1.9', host: '192.168.1.5:3456', origin: 'https://192.168.1.5:3456', encrypted: true, cookie: `${COOKIE_NAME}=${cookieValue(TOKEN)}` })).toBe(200);
+  });
+  test('the Cloudflare tunnel passes (https Origin, Host with no port, X-Forwarded-Proto https from loopback)', async () => {
+    allowedHosts = ['public.example.com'];
+    expect(await status({ host: 'public.example.com', proxied: true, forwardedProto: 'https', origin: 'https://public.example.com' })).toBe(200);
+    expect(await status({ host: 'public.example.com', proxied: true, forwardedProto: 'https', origin: 'http://public.example.com' })).toBe('403:origin_refused');
+  });
+  test('a local proxy that sends no X-Forwarded-Proto keeps the port rule (scheme unknown)', async () => {
+    allowedHosts = ['proxy.example.com'];
+    expect(await status({ host: 'proxy.example.com', proxied: true, origin: 'https://proxy.example.com' })).toBe(200);
+  });
+  test('X-Forwarded-Proto from a peer that is not this machine is not believed', async () => {
+    expect(await status({ remoteAddress: '192.168.1.9', host: '192.168.1.5:3456', origin: 'https://192.168.1.5:3456', proxied: true, forwardedProto: 'https', cookie: `${COOKIE_NAME}=${cookieValue(TOKEN)}` })).toBe('403:origin_refused');
+  });
+  test('the Vite dev server origin still passes', async () => {
+    expect(await status({ host: 'localhost:3456', origin: 'http://localhost:5173', secFetchSite: 'same-origin' })).toBe(200);
   });
 });
