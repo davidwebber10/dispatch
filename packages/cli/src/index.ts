@@ -321,11 +321,22 @@ async function daemonFetch(ctx: Ctx, fetchFn: typeof fetch, url: string, init: R
   }
 }
 
+/**
+ * The status requests to the local daemon (security review 3, F1): a 3 s time limit, no redirect, and the base path
+ * (DISPATCH_BASE_PATH) when the CLI knows it: the daemon's env first (ctx.env, the plist values), then this process's.
+ */
+function statusRequest(ctx: Ctx, apiPath: string): Promise<Response> {
+  const raw = (ctx.env?.DISPATCH_BASE_PATH ?? (ctx.processEnv ?? process.env).DISPATCH_BASE_PATH ?? '').trim();
+  const base = !raw || raw === '/' ? '' : '/' + raw.replace(/^\/+/, '').replace(/\/+$/, '');
+  return daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}${base}${apiPath}`,
+    { signal: AbortSignal.timeout(3000), redirect: 'error' });
+}
+
 /** Stage 1: how many requests reached the daemon with no credential. Owner only; any failure is silent. */
 async function printNoCredentialCounts(ctx: Ctx): Promise<void> {
   try {
     if (await inThreadMode(ctx)) return;
-    const res = await daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}/api/access/no-credential-stats`);
+    const res = await statusRequest(ctx, '/api/access/no-credential-stats');
     if (!res.ok) return;
     const s = (await res.json()) as { browser?: { total: number; top: { pattern: string; count: number }[] }; program?: { total: number; top: { pattern: string; count: number }[] } };
     if (!s?.browser || !s?.program) return;
@@ -357,9 +368,14 @@ const SWITCH_TEXT: Record<SwitchMode, string> = {
  * - `live`: the running daemon's answer. `userspace`: tailscaled uses userspace networking (`TUN: false`).
  * - `older`: the daemon runs but does not know the switch (it lets every untagged Tailscale device of the account in).
  * - `saved` / `stopped`: the value in access.json, when the daemon did not answer or does not run.
+ * - `not-here`: the daemon answers `not_available` (a hosted box has no switch).
  */
-export function tailscaleSwitchLines(mode: SwitchMode, from: 'live' | 'saved' | 'stopped' | 'older', userspace = false): string[] {
+export function tailscaleSwitchLines(mode: SwitchMode, from: 'live' | 'saved' | 'stopped' | 'older' | 'not-here', userspace = false): string[] {
   const out: string[] = [];
+  if (from === 'not-here') {
+    out.push('Tailscale devices without sign-in: not available here.');
+    return out;
+  }
   if (from === 'older') {
     out.push('Tailscale devices without sign-in: yes. The running daemon is older than this switch.');
     out.push(`  Run "dispatch restart" to apply the saved value: ${SWITCH_TEXT[mode]}.`);
@@ -379,8 +395,12 @@ async function liveTailscaleSwitchLines(ctx: Ctx): Promise<string[]> {
   try {
     // A thread key may not read the switch (owner only): no request from a thread.
     if (await inThreadMode(ctx)) return tailscaleSwitchLines(saved, 'saved');
-    const res = await daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}/api/access/tailscale`);
-    if (res.status === 404) return tailscaleSwitchLines(saved, 'older');
+    const res = await statusRequest(ctx, '/api/access/tailscale');
+    if (res.status === 404) {
+      // The route exists but has no switch here (a hosted box): not an older daemon.
+      const b = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      return tailscaleSwitchLines(saved, b?.error === 'not_available' ? 'not-here' : 'older');
+    }
     if (!res.ok) return tailscaleSwitchLines(saved, 'saved');
     const b = (await res.json()) as { mode?: unknown; userspace?: unknown };
     const mode = b.mode === 'serve' || b.mode === 'direct' || b.mode === 'off' ? b.mode : saved;

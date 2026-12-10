@@ -197,6 +197,40 @@ describe('dispatch status', () => {
     expect(older).not.toContain('tok-x');
   });
 
+  test('security review 3, F1: a time limit, no redirect, the base path, and not_available is not an older daemon', async () => {
+    writeAccess({ tailscaleMode: 'off' });
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const apiFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return String(url).endsWith('/api/access/tailscale')
+        ? new Response(JSON.stringify({ error: 'not_available' }), { status: 404 }) : new Response('{}', { status: 404 });
+    });
+    out.length = 0;
+    await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch,
+      env: { DISPATCH_BASE_PATH: 'u/x/dispatch/' }, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+    const text = out.join('\n');
+    expect(text).toContain('Tailscale devices without sign-in: not available here.');
+    expect(text).not.toContain('older');
+    const ts = calls.find((c) => c.url.endsWith('/api/access/tailscale'))!;
+    expect(ts.url).toBe('http://localhost:3456/u/x/dispatch/api/access/tailscale');
+    expect(ts.init?.redirect).toBe('error');
+    expect(ts.init?.signal).toBeInstanceOf(AbortSignal);
+    const stats = calls.find((c) => c.url.endsWith('/api/access/no-credential-stats'))!;
+    expect(stats.url).toBe('http://localhost:3456/u/x/dispatch/api/access/no-credential-stats');
+    expect(stats.init?.redirect).toBe('error');
+    expect(stats.init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test('a daemon that does not answer in time: the saved value', async () => {
+    writeAccess({ tailscaleMode: 'serve' });
+    const apiFetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_r, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+    }));
+    out.length = 0;
+    await runCommand(['status'], { daemon: { status: () => ({ loaded: true, pid: 1 }) } as any, port: 3456, probe: () => true, dataDir, apiFetch, processEnv: {}, readOwnerToken: () => 'tok-x' } as any);
+    expect(out.join('\n')).toContain('Tailscale devices without sign-in: on, https through tailscale serve only (saved value)');
+  }, 15_000);
+
   test('the saved value with no data folder is off, and nothing is read from the current folder', async () => {
     const { readSavedTailscaleMode } = await import('../src/index.js');
     const cwd = process.cwd();
