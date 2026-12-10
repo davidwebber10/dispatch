@@ -227,8 +227,6 @@ export interface DaemonServices {
   accessGate: AccessGate | undefined;
   pairCodes: PairCodes | undefined;
   devices: DeviceStore | undefined;
-  /** The owner's Tailscale switch (auth/tailscale-mode.ts). Absent without the access gate. */
-  tailscaleMode?: import('../auth/tailscale-mode.js').TailscaleModeService;
   authRequestService: AuthRequestService;
   claudeLogin: ClaudeLoginService;
   codexLogin: CodexLoginService;
@@ -1145,7 +1143,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   app.use(jsonErrorHandler);
 
   const services: DaemonServices = {
-    db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices, tailscaleMode: auth.tailscaleMode,
+    db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices,
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
     agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager,

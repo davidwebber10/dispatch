@@ -2,6 +2,8 @@
  * The entry of the daemon. Everything is built in `daemon/build.ts` (W3-A): `createApp` is the test
  * build of it, and `startServer` is the daemon: build, attach, listen, boot recover, start timers.
  */
+import { createAccessConfig } from './auth/known-hosts.js';
+import { networkStartLines } from './auth/tailscale-mode.js';
 import './privsep/install.js'; // FIRST: on a box with privilege separation, before any module can start a process or read a secret
 import { KILL_GRACE_MS } from './platform/kill-grace.js';
 import fs from 'fs';
@@ -186,11 +188,7 @@ export async function startServer(options?: { port?: number; allowRandomPortFall
   daemon.listening(port, port !== preferredPort ? { shimEnv: shimFor(port) } : undefined);
   console.log(`Dispatch server listening on port ${port}`);
   logDaemonStart(port, basePath, tokenMode);
-  if (daemon.services.accessGate) {
-    console.log('Network: other devices need the access token or a sign-in code (run "dispatch access").');
-    const tsMode = daemon.services.tailscaleMode?.get() ?? 'off';
-    console.log(`Tailscale devices without sign-in: ${tsMode === 'off' ? 'off' : tsMode === 'serve' ? 'on, https only' : 'on, all Tailscale addresses'} (Settings > Devices & access > Tailscale).`);
-  }
+  if (daemon.services.accessGate) console.log(networkStartLines(createAccessConfig(dataDir).tailscaleMode()));
 
   // Boot recovery does not block the start: it waits a short settle delay before it reads any status.
   void daemon.bootRecover().catch((err) => console.error('boot recovery failed', err));

@@ -51,3 +51,9 @@ export interface TailscaleModeService {
 }
 
 export class WidenRefused extends Error {}
+
+/** The daemon's start-up lines about the network (server.ts). */
+export function networkStartLines(mode: TailscaleMode): string {
+  const ts = mode === 'off' ? 'off' : mode === 'serve' ? 'on, https only' : 'on, all Tailscale addresses';
+  return `Network: other devices need the access token or a sign-in code (run "dispatch access").\nTailscale devices without sign-in: ${ts} (Settings > Devices & access > Tailscale).`;
+}
