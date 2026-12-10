@@ -134,6 +134,7 @@ describe('the pill, the list and the window', () => {
     render(<ThreadSubagentsPill terminalId="t1" />);
     fireEvent.click(await screen.findByTestId('subagents-pill'));
     const listEl = await screen.findByTestId('chat-threads');
+    fireEvent.click(within(listEl).getByRole('button', { name: 'Show 1 finished' }));
     expect(within(listEl).getByText('Review the diff')).toBeTruthy();
     expect(within(listEl).getByText(/Finished · 1/)).toBeTruthy();
     fireEvent.click(within(listEl).getByTestId('thread-a1'));
@@ -141,6 +142,70 @@ describe('the pill, the list and the window', () => {
     expect(api.getSubagentJournal).toHaveBeenCalledWith('t1', 'a1');
     expect(screen.queryByLabelText('Message the subagent')).toBeNull();
     expect(screen.queryByTitle('Stop this subagent')).toBeNull();
+  });
+
+  it('the list opens on the running subagents only; one control shows the finished ones and hides them again', async () => {
+    // Owner, 2026-12-10: a thread with 105 finished subagents grew the list past the screen.
+    const finished = Array.from({ length: 105 }, (_, i) => agent({ id: `f${i}`, title: `Finished ${i}`, startedAt: now - (i + 10) * 60_000 }));
+    render(<Pill terminalId="t1" list={list([...finished, agent({ id: 'r1', title: 'Still going', state: 'working' })])} />);
+    fireEvent.click(await screen.findByTestId('subagents-pill'));
+    const listEl = await screen.findByTestId('chat-threads');
+    expect(within(listEl).getByText('Still going')).toBeTruthy();
+    expect(within(listEl).getByText(/Running · 1/)).toBeTruthy();
+    expect(within(listEl).queryByText(/Finished · /)).toBeNull();
+    expect(within(listEl).queryByTestId('thread-f0')).toBeNull();
+    const more = within(listEl).getByRole('button', { name: 'Show 105 finished' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(more.querySelector('svg')).not.toBeNull(); // the Phosphor caret
+    fireEvent.click(more);
+    expect(within(listEl).getByText(/Finished · 105/)).toBeTruthy();
+    expect(within(listEl).getByTestId('thread-f104')).toBeTruthy();
+    const less = within(listEl).getByRole('button', { name: 'Show running only' });
+    expect(less.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(less);
+    expect(within(listEl).queryByText(/Finished · /)).toBeNull();
+    // A row still opens its window.
+    fireEvent.click(within(listEl).getByTestId('thread-r1'));
+    await waitFor(() => expect(api.getSubagentJournal).toHaveBeenCalledWith('t1', 'r1'));
+  });
+
+  it('the last one ends while the list is open: "No subagents running" and the same control', async () => {
+    const { rerender } = render(<Pill terminalId="t1" list={list([agent({ id: 'a1' }), agent({ id: 'r1', state: 'working' })])} />);
+    fireEvent.click(await screen.findByTestId('subagents-pill'));
+    rerender(<Pill terminalId="t1" list={list([agent({ id: 'a1' }), agent({ id: 'r1', state: 'done' })])} />);
+    const listEl = await screen.findByTestId('chat-threads');
+    expect(within(listEl).getByText('No subagents running')).toBeTruthy();
+    fireEvent.click(within(listEl).getByRole('button', { name: 'Show 2 finished' }));
+    expect(within(listEl).getByText(/Finished · 2/)).toBeTruthy();
+    expect(within(listEl).queryByText('No subagents running')).toBeNull();
+  });
+
+  it('the list body has a bounded height and scrolls; the title stays above it', async () => {
+    render(<Pill terminalId="t1" list={list([agent({ id: 'r1', state: 'working' })])} />);
+    fireEvent.click(await screen.findByTestId('subagents-pill'));
+    const body = await screen.findByTestId('subagents-list-body');
+    expect(body.style.overflowY).toBe('auto');
+    expect(body.style.maxHeight).toMatch(/70vh/);
+    const dialog = screen.getByRole('dialog', { name: 'Subagents' });
+    expect(dialog.contains(body)).toBe(true);
+    expect(body.contains(within(dialog).getByRole('heading', { name: 'Subagents' }))).toBe(false);
+  });
+
+  it('on the phone: the same list in the sheet, its body bounded under the sheet header and scrollable', async () => {
+    const width = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    try {
+      render(<Pill terminalId="t1" list={list([agent({ id: 'a1' }), agent({ id: 'r1', state: 'working' })])} />);
+      fireEvent.click(await screen.findByTestId('subagents-pill'));
+      const sheet = await screen.findByTestId('sheet-panel');
+      const body = within(sheet).getByTestId('subagents-list-body');
+      expect(body.style.overflowY).toBe('auto');
+      expect(body.style.maxHeight).toMatch(/dvh/);
+      expect(within(body).getByRole('button', { name: 'Show 1 finished' })).toBeTruthy();
+      expect(within(body).queryByTestId('thread-a1')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    }
   });
 
   it('with the flags on: Stop calls the subagent stop route; a message goes through the main agent', async () => {
