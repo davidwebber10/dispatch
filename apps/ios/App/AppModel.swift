@@ -14,8 +14,9 @@ import DispatchKit
     nonisolated static let macNameKey = "daemon.macName"
     /// The cache's key for the device id of the pairing whose rows it holds (whoami). Another id wipes the cache.
     nonisolated static let pairKey = "pairDeviceId"
-    /// The server's defaults key of the same id (whoami): a notification's `dispatch.device` names it (`ServerShelf`).
-    nonisolated static let deviceIdKey = "daemon.deviceId"
+    /// The server's defaults key: true when its daemon tags each notification with its pairing (`apns-from-v1`), false
+    /// when its capability list has no such entry; no value before the first facts (deviation (a): the update hint).
+    nonisolated static let tagsPushKey = "daemon.tagsPush"
 
     private(set) var phase: Phase
     private(set) var facts: DaemonFacts?
@@ -303,8 +304,8 @@ import DispatchKit
     private func signOutTailscaleNode() async {
         // Once: a late check of the old client can end here too (a revoke after a Disconnect).
         guard let tailscale, tailscale.signedIn || tailscale.wanted, !tailscaleSigningOut else { return }
-        // Security 7.7: the node is for every server of the app; it leaves only with the last one.
-        guard isLastServer() else { return }
+        // Security 7.7: the node is for every server of the app; it leaves only with the last one that uses it.
+        guard isLastServer() else { onNodeStays?(); return }
         tailscaleSigningOut = true
         defer { tailscaleSigningOut = false }
         let ok = await tailscaleLogout(nodeRunning: true, startForLogout: {},
@@ -485,7 +486,6 @@ import DispatchKit
             if socket != nil { Task { await chat.loadTail() } }
         }
         if kept != deviceId { cache.set(Self.pairKey, deviceId) }
-        if environment.defaults.string(forKey: Self.deviceIdKey) != deviceId { environment.defaults.set(deviceId, forKey: Self.deviceIdKey) }
     }
 
     /// The capabilities, the version and the name of the Mac. A slow or failed answer changes no pairing decision.
@@ -499,6 +499,7 @@ import DispatchKit
             facts = f
             clientIdSupport.has = f.has(.chatClientId)       // MARK: Send
             environment.defaults.set(f.macName, forKey: Self.macNameKey)
+            environment.defaults.set(f.tagsPushes, forKey: Self.tagsPushKey)   // from the server's own capability list
             await push.factsArrived(f)              // MARK: Notifications (the facts come after the connect)
         }
     }
@@ -641,7 +642,7 @@ import DispatchKit
         lastUnreachable = nil
         proofProblem = nil
         environment.defaults.removeObject(forKey: Self.macNameKey)
-        environment.defaults.removeObject(forKey: Self.deviceIdKey)
+        environment.defaults.removeObject(forKey: Self.tagsPushKey)
         removeFilesOfTheMac()                       // security A5
         clearFallback()                             // MARK: Settings
         // MARK: Notifications
@@ -998,9 +999,11 @@ import DispatchKit
 
     /// A switch stopped this model (`stop()`): nothing of it runs again, and a late answer changes nothing.
     @ObservationIgnored private(set) var stopped = false
-    /// True when no other server of the app keeps a pairing (security 7.7; `ServerShelf` sets it). The built-in node
-    /// and the APNs registration go only then.
+    /// True when no other server of the app keeps a pairing with a tailnet address (security 7.7, review A9;
+    /// `ServerShelf` sets it). The built-in node goes only then. (The APNs registration has its own rule: `PushModel`.)
     @ObservationIgnored var isLastServer: () -> Bool = { true }
+    /// The node stayed on for other servers at a path that ends on the pairing screen (the shelf says so).
+    @ObservationIgnored var onNodeStays: (() -> Void)?
     /// The name of another server of the app with this address; nil when none has it (`ServerShelf`).
     @ObservationIgnored var otherServerName: ((DaemonAddress) -> String?)?
     /// A pairing signed in and kept the address (`ServerShelf`: an added server becomes the active one).

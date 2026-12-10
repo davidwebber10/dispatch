@@ -25,6 +25,10 @@ public struct DaemonFacts: Sendable, Equatable {
     /// The capabilities that this daemon lacks, in the order of `Capability.allCases`.
     public var missing: [Capability] { Capability.allCases.filter { !has($0) } }
     public func has(_ c: Capability) -> Bool { capabilities.contains(c.rawValue) }
+    /// The daemon tags each APNs payload with the pairing it is for (`apns-from-v1`): with two or more servers, only
+    /// then can a tap or a Reply find its server. Not in `Capability` (no feature of one server needs it).
+    public var tagsPushes: Bool { capabilities.contains(Self.pushTagCapability) }
+    public static let pushTagCapability = "apns-from-v1"
 }
 
 public enum PairingCheck: Sendable, Equatable {

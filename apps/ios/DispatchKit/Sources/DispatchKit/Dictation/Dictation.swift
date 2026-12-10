@@ -132,6 +132,19 @@ public struct DictationRecording: Sendable, Equatable {
         phase = .idle
     }
 
+    /// A switch to another server (review 1, finding 11): whatever runs stops in any phase (a recording, an upload, a
+    /// wait for a new try), nothing of it reaches the composer, and the kept recording goes (no file stays with no owner).
+    public func abandon() {
+        stopTicker()
+        if phase == .recording { recorder.cancel() }
+        job?.cancel()
+        job = nil
+        attempt += 1                                // a late event of the upload changes nothing
+        waitsForActive = false
+        deleteRecording()
+        phase = .idle
+    }
+
     /// Done: the recording stops and its transcription starts.
     public func done() {
         guard phase == .recording else { return }
@@ -199,6 +212,7 @@ public struct DictationRecording: Sendable, Equatable {
         let audio: Data
         do { audio = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: rec.url) }.value }
         catch { phase = .failed("The recording cannot be read."); return }
+        guard !Task.isCancelled else { return }
         var tries = 0
         while true {
             attempt += 1
@@ -206,15 +220,19 @@ public struct DictationRecording: Sendable, Equatable {
             phase = .sending(0)
             do {
                 let setup = try await api.dictationSetup()
+                guard this == attempt, !Task.isCancelled else { return }
                 guard setup.isReady else { phase = .noSetup; return }
                 let text = try await api.transcribe(audio: audio, setup: setup, mimeType: Self.mimeType) { [weak self] part in
                     Task { @MainActor in self?.sent(part, attempt: this) }
                 }
+                guard this == attempt, !Task.isCancelled else { return }     // `abandon` ran meanwhile
                 finish(text, rec)
                 return
             } catch {
+                guard this == attempt, !Task.isCancelled else { return }
                 if Self.isNetwork(error), tries < Self.retryDelays.count {
                     await sleep(Self.retryDelays[tries])
+                    guard this == attempt, !Task.isCancelled else { return }
                     tries += 1
                     continue
                 }

@@ -23,10 +23,11 @@ struct StatusLine: View {
             - Theme.Metric.serverCaretGap - Theme.Metric.serverCaret
     }
 
-    /// The line's words: with a server name, the name first when the state's words do not say it.
+    /// The line's words: with a server name, the name first unless the state's words were built with that name
+    /// (review 1, finding 11: never a search in the text, so "Mac", "No" or "Tailscale" keep their name).
     static func text(_ status: ConnectionStatus, serverName: String?) -> String {
         let line = status.line
-        guard let serverName, !serverName.isEmpty, !line.contains(serverName) else { return line }
+        guard let serverName, !serverName.isEmpty, !(status.lineNamesMac && status.mac == serverName) else { return line }
         return "\(serverName) · \(line)"
     }
 

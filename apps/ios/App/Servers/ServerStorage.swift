@@ -58,7 +58,7 @@ struct ServerStorage {
     /// The keys of one server in a defaults store. For `main` they are in the app's defaults beside the keys of the
     /// whole app: a removal of `main` takes these keys only.
     static let serverKeys = [AppModel.addressKey, AppModel.macNameKey, AppModel.macNameOverrideKey, AppModel.fallbackKey,
-                             AppModel.deviceIdKey, PushModel.offKey, PushModel.pendingOffKey, PushRegistrar.deviceIdKey]
+                             AppModel.tagsPushKey, PushModel.offKey, PushModel.pendingOffKey, PushRegistrar.deviceIdKey]
 
     let id: String
     let roots: Roots
@@ -110,9 +110,12 @@ struct ServerStorage {
     var ownerName: String? { defaults.string(forKey: AppModel.macNameOverrideKey) }
     var daemonName: String? { defaults.string(forKey: AppModel.macNameKey) }
     var name: String { ServerName.display(owner: ownerName, daemon: daemonName, address: address) }
-    /// The device ids that this server gave this iPhone (whoami, and the APNs registration).
-    var deviceIds: Set<String> {
-        Set([defaults.string(forKey: AppModel.deviceIdKey), defaults.string(forKey: PushRegistrar.deviceIdKey)].compactMap { $0 }.filter { !$0.isEmpty })
+    /// False when the server's capability list has no `apns-from-v1`; nil before its first facts (deviation (a)).
+    var tagsPushes: Bool? { defaults.object(forKey: AppModel.tagsPushKey) as? Bool }
+    /// The server has no credential (a revoke that a stopped model heard). A Keychain that cannot be read now is not
+    /// "no credential" (no mark is shown then).
+    var lostPairing: Bool {
+        do { return try credentials.read() == nil } catch { return false }
     }
 
     /// Security 7.5: everything of this server goes, and nothing of another one. The caller stopped every model of

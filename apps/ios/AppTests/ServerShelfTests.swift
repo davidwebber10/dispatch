@@ -10,7 +10,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     let host: String
     let cookie: String
     private let inner: HTTPTransport
-    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false }
+    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false }
     private let state = Mutex(State())
 
     init(scene: String, host: String, cookie: String, deviceId: String, store: CredentialStore) {
@@ -24,6 +24,8 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     /// Requests that carried a cookie of another server, or went to another host.
     var wrong: [String] { state.withLock { $0.wrong } }
     func holdWhoami() { state.withLock { $0.holdWhoami = true } }
+    /// Each DELETE gets no answer (a server that is off).
+    func silenceDeletes() { state.withLock { $0.silentDeletes = true } }
     func releaseWhoami(with401: Bool) {
         let w = state.withLock { s in s.holdWhoami = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
         w.forEach { $0.resume() }
@@ -42,6 +44,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
 
     private func answer(_ r: URLRequest, _ go: () async throws -> (Data, HTTPURLResponse)) async throws -> (Data, HTTPURLResponse) {
         if check(r) { await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } } }
+        if r.httpMethod == "DELETE", state.withLock({ $0.silentDeletes }) { throw URLError(.timedOut) }
         if r.url?.path == "/api/whoami", state.withLock({ $0.whoami401 }) {
             return (Data(#"{"error":"unauthorized"}"#.utf8), HTTPURLResponse(url: r.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: [:])!)
         }
@@ -463,6 +466,119 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertFalse(shelf.showsStateScreen(for: shelf.active))
     }
 
+    // MARK: - Review 1: marks, Keep, the pinned address, the fallback rule
+
+    /// Review A4 and review 1, finding 11: a server that is not active and lost its pairing has a mark, and its menu
+    /// offers Remove; deviation (a): a server whose capability list has no `apns-from-v1` has the update hint.
+    func testTheRowsMarkALostPairingAndAnOldDaemon() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        var studio = try XCTUnwrap(shelf.rows.first { $0.id == b })
+        XCTAssertFalse(studio.lostPairing)
+        XCTAssertFalse(studio.needsUpdateForPush, "no facts yet: no guess")
+        XCTAssertFalse(try XCTUnwrap(shelf.rows.first { $0.isActive }).needsUpdateForPush, "the fixture has apns-from-v1")
+        let storage = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        storage.defaults.set(false, forKey: AppModel.tagsPushKey)
+        shelf.rename(b, to: "Studio")                          // the rows read the defaults again
+        studio = try XCTUnwrap(shelf.rows.first { $0.id == b })
+        XCTAssertTrue(studio.needsUpdateForPush)
+        store(storage.credentialService).clear()               // a revoke that a stopped model heard
+        shelf.rename(b, to: "Studio")
+        studio = try XCTUnwrap(shelf.rows.first { $0.id == b })
+        XCTAssertTrue(studio.lostPairing)
+        XCTAssertFalse(studio.needsUpdateForPush, "one line at a time: the mark")
+    }
+
+    /// With one server the hint never shows (a tap and a Reply find the one server).
+    func testTheUpdateHintNeedsTwoServers() async throws {
+        let shelf = try twoServers()
+        try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots)).defaults.set(false, forKey: AppModel.tagsPushKey)
+        await shelf.disconnect(b)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        XCTAssertFalse(try XCTUnwrap(shelf.rows.first).needsUpdateForPush)
+    }
+
+    /// The facts write the capability into the server's defaults (the row of a server that is not active reads it).
+    func testTheFactsKeepThePushTagCapability() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        XCTAssertEqual(try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots)).tagsPushes, true)
+    }
+
+    /// Review A10 (missing tests): a Disconnect of a server that does not answer keeps it until "Remove anyway";
+    /// "Keep" keeps it in the list.
+    func testANoAnswerKeepsTheServerUntilRemoveAnyway() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        let studio = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        wires[b] = ServerWire(scene: "studio", host: "studio.example.com", cookie: Self.bCookie, deviceId: "dev-studio1", store: store(studio.credentialService))
+        try XCTUnwrap(wires[b]).silenceDeletes()
+        await shelf.disconnect(b)
+        XCTAssertEqual(shelf.noAnswer, ServerShelf.NoAnswer(id: b, name: "Studio"))
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertNotNil(stores[try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService]?.read())
+        shelf.keep(b)
+        XCTAssertNil(shelf.noAnswer)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        await shelf.disconnect(b)
+        XCTAssertNotNil(shelf.noAnswer)
+        shelf.removeAnyway(b)
+        XCTAssertNil(shelf.noAnswer)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        XCTAssertNil(stores[try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService]?.read())
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+    }
+
+    /// Review 1, finding 11: "Keep" for the active server puts it fully in use again (the presence comes back).
+    func testKeepOfTheActiveServerPutsItInUseAgain() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        try XCTUnwrap(wires[ServerID.first]).silenceDeletes()
+        await shelf.disconnect(ServerID.first)
+        XCTAssertEqual(shelf.noAnswer?.id, ServerID.first)
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        shelf.keep(ServerID.first)
+        XCTAssertNil(shelf.noAnswer)
+        XCTAssertEqual(shelf.active.phase, .ready)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+    }
+
+    /// Review A5 (missing tests): with two servers, "Pair again" of a server accepts only that server's address.
+    func testPairAgainRefusesAnotherAddress() async throws {
+        let shelf = try twoServers(active: b)
+        let storage = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        store(storage.credentialService).clear()
+        let again = ServerShelf(source: source, relay: relay)
+        await again.start()
+        XCTAssertEqual(again.active.environment.serverId, b)
+        do {
+            try await again.active.pair(address: DaemonAddress("https://other.example.com")!, code: "ABCD2345")
+            XCTFail("another address was taken")
+        } catch {
+            XCTAssertEqual((error as? AppModel.PairingProblem), .otherAddress)
+            XCTAssertEqual(AppModel.pairingMessage(for: error, address: DaemonAddress("https://other.example.com")!), "This code is for another address.")
+        }
+        XCTAssertEqual(storage.address, Self.bAddress)
+        XCTAssertFalse(try XCTUnwrap(wires[b]).requests.contains("POST /api/access/login"))
+    }
+
+    /// Review A8 (missing tests): the fallback address of a server never is the address of another server.
+    func testTheFallbackCannotBeAnotherServersAddress() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let settings = SettingsModel(app: shelf.active)
+        settings.submitFallback(Self.bAddress)
+        XCTAssertEqual(settings.fallbackError, SettingsModel.otherServerText("Studio"))
+        XCTAssertNil(shelf.active.fallbackAddress)
+        settings.submitFallback("https://studio.example.com:443")
+        XCTAssertEqual(settings.fallbackError, SettingsModel.otherServerText("Studio"), "the same server in another form")
+        XCTAssertNil(shelf.active.fallbackAddress)
+    }
+
     // MARK: - Rename
 
     func testRenameKeepsNamesUnique() throws {
@@ -501,6 +617,11 @@ final class ServerShelfTests: XCTestCase {
 
     /// Two servers with tailnet addresses, the built-in node on and signed in, `main` on screen on the node's route.
     private func twoTailnetServersOnTheNode() async throws -> (ServerShelf, CountingNodeRoute) {
+        let (shelf, route, _) = try await twoTailnetServersWithTheirNode()
+        return (shelf, route)
+    }
+
+    private func twoTailnetServersWithTheirNode() async throws -> (ServerShelf, CountingNodeRoute, TestTailscaleNode) {
         let tailnetB = "http://studio.tail1a2b.ts.net:3456"
         wires[b] = ServerWire(scene: "studio", host: "studio.tail1a2b.ts.net", cookie: Self.bCookie, deviceId: "dev-studio1",
                               store: store("dispatch.access.\(b)"))
@@ -515,7 +636,50 @@ final class ServerShelfTests: XCTestCase {
         await shelf.start()
         await waitFor(.seconds(5)) { shelf.active.clientRouteKind == .tailscale }
         XCTAssertEqual(shelf.active.clientRouteKind, .tailscale, "the node did not come up")
-        return (shelf, route)
+        return (shelf, route, node)
+    }
+
+    /// Review A9 and review 1, finding 10: a Disconnect of a server that is not the last one on the node signs the node
+    /// out nowhere and keeps the notification registration; the owner hears that the node stays.
+    func testADisconnectOfANonLastServerLeavesTheNodeOn() async throws {
+        let (shelf, _, node) = try await twoTailnetServersWithTheirNode()
+        XCTAssertFalse(shelf.active.push.isLastServer(), "the APNs registration would go")
+        await shelf.disconnect(ServerID.first)
+        let signOuts = await node.signOuts
+        XCTAssertEqual(signOuts, 0)
+        XCTAssertEqual(shelf.notice, ServerShelf.nodeStaysText("Mac mini"))
+    }
+
+    /// The same for a revoke of the active server: no sign-out, and the "node stays" line.
+    func testARevokeOfTheActiveServerKeepsTheNodeForTheOther() async throws {
+        let (shelf, _, node) = try await twoTailnetServersWithTheirNode()
+        let wire = try XCTUnwrap(wires[ServerID.first])
+        wire.holdWhoami()
+        wire.releaseWhoami(with401: true)
+        await shelf.active.check()
+        await waitFor(.seconds(3)) { shelf.notice != nil }
+        XCTAssertEqual(shelf.active.phase, .pairing(address: Self.mainAddress))
+        let signOuts = await node.signOuts
+        XCTAssertEqual(signOuts, 0)
+        XCTAssertEqual(shelf.notice, ServerShelf.nodeStaysText("Mac mini"))
+    }
+
+    /// Review 1, finding 10: the node rule counts only the servers that the node can reach (a tailnet address); the
+    /// APNs rule counts every paired server.
+    func testTheNodeRuleNeedsAnotherTailnetServer() throws {
+        let shelf = try twoServers()                        // Studio is https: the node is not for it
+        XCTAssertTrue(shelf.active.isLastServer())
+        XCTAssertFalse(shelf.active.push.isLastServer())
+        XCTAssertFalse(shelf.usesTheNode(b))
+        XCTAssertTrue(shelf.usesTheNode(ServerID.first))
+    }
+
+    /// Review 1, finding 10: removing an https server shows no "node stays" line.
+    func testRemovingAServerOffTheTailnetSaysNothingOfTheNode() async throws {
+        let (shelf, _, _) = try await twoTailnetServersWithTheirNode()
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set(Self.bAddress, forKey: AppModel.addressKey)
+        await shelf.disconnect(b)
+        XCTAssertNil(shelf.notice)
     }
 
     /// Review 1, finding 1: after a switch the new server takes the node that is up already (no `onChange` comes).
@@ -574,13 +738,18 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.active.phase, .pairing(address: Self.mainAddress))
     }
 
-    /// Security 7.7 and review A9: the node and the APNs registration go only with the last server.
+    /// Security 7.7 and review A9: the APNs registration goes only with the last paired server; the node goes only
+    /// with the last paired server that has a tailnet address (Studio is https here).
     func testTheLastServerRule() throws {
         let shelf = try twoServers()
         XCTAssertFalse(shelf.isLast(except: ServerID.first))
+        XCTAssertFalse(shelf.active.push.isLastServer())
+        XCTAssertTrue(shelf.active.isLastServer(), "the node stays for an https server")
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set("http://studio.tail1a2b.ts.net:3456", forKey: AppModel.addressKey)
         XCTAssertFalse(shelf.active.isLastServer())
         stores["dispatch.access.\(b)"]?.clear()
         XCTAssertTrue(shelf.isLast(except: ServerID.first))
+        XCTAssertTrue(shelf.active.isLastServer())
     }
 
     // MARK: - The launch sweep (review 1, findings 2 and 7)
@@ -762,10 +931,46 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(wires[ServerID.first]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsA)
         XCTAssertEqual(wires[b]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsB)
         XCTAssertNil(shelf.active.composerCache.value(ComposerModel.draftKey))
+        XCTAssertEqual(shelf.unsentReplies, ["lost", "lost too"], "a second Reply replaced the first")
+        XCTAssertEqual(shelf.unsentReply, "lost")
+        shelf.discardUnsent()
         XCTAssertEqual(shelf.unsentReply, "lost too")
         shelf.discardUnsent()
         XCTAssertNil(shelf.unsentReply)
         noWrongCookie()
+    }
+
+    /// Review 1, finding 11 and the missing tests: the unsent Replies stay after a new launch; "Send to" sends the
+    /// first to the server that the owner picks; a swipe down hides the sheet until the next foreground.
+    func testUnsentRepliesStayAfterALaunchAndSendToThePickedServer() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let tasks = FakeBackgroundTasks()
+        await shelf.reply("first", payload: payload(from: nil), tasks: tasks)
+        await shelf.reply("second", payload: payload(from: nil), tasks: tasks)
+        shelf.showsUnsent = false                                    // the owner swiped the sheet down
+        XCTAssertNil(shelf.unsentReply)
+        await shelf.cameToForeground()
+        XCTAssertEqual(shelf.unsentReply, "first", "the sheet did not show again at the foreground")
+
+        let again = ServerShelf(source: source, relay: relay)       // a new launch
+        XCTAssertEqual(again.unsentReplies, ["first", "second"])
+        XCTAssertEqual(again.unsentReply, "first")
+        await again.start()
+        await again.sendUnsent(to: b)
+        await waitFor(.seconds(3)) { self.wires[self.b]!.requests.contains("POST /api/endless/send") }
+        XCTAssertTrue(wires[b]!.requests.contains("POST /api/endless/send"), "\(wires[b]!.requests)")
+        XCTAssertEqual(again.unsentReplies, ["second"])
+        XCTAssertEqual(again.unsentReply, "second")
+        XCTAssertEqual(again.active.environment.serverId, ServerID.first, "Send to switched the server")
+    }
+
+    func testTheUnsentListHasALimit() async throws {
+        let shelf = try twoServers()
+        let tasks = FakeBackgroundTasks()
+        for i in 0..<(ServerShelf.unsentLimit + 3) { await shelf.reply("r\(i)", payload: payload(from: nil), tasks: tasks) }
+        XCTAssertEqual(shelf.unsentReplies.count, ServerShelf.unsentLimit)
+        XCTAssertEqual(shelf.unsentReplies.first, "r3")
     }
 
     func testABannerOfAnUnknownTagNeverShows() throws {
@@ -778,18 +983,39 @@ final class ServerShelfTests: XCTestCase {
 
     /// `DaemonClient(` is made in one place of the app: `AppEnvironment.makeClient`.
     func testOneFactoryMakesEveryClient() throws {
-        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App")
-        let files = try XCTUnwrap(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
-        XCTAssertGreaterThan(files.count, 50)
-        var found: [String] = []
-        for f in files {
-            let text = try String(contentsOf: f, encoding: .utf8)
-            for (n, line) in text.components(separatedBy: "\n").enumerated() where line.contains("DaemonClient(") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
-                found.append("\(f.lastPathComponent):\(n + 1)")
-            }
+        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        // Every form of a maker: `DaemonClient(`, `DaemonClient.init(`, and `.init(` with the type before it.
+        // Also a bare `.init(address:` or `Self(address:` with the client's own first labels (an inferred type).
+        let makers = try NSRegularExpression(pattern: #"DaemonClient\s*(\.\s*init\s*)?\(|:\s*DaemonClient\??\s*=\s*\.init\(|(\.init|\bSelf)\s*\(\s*address:\s*[^,]*,\s*credentials:"#)
+        for form in ["let c = DaemonClient(address: a", "let c = DaemonClient.init(address: a", "let c: DaemonClient = .init(address: a",
+                     "var c: DaemonClient? = .init(address: a", "return .init(address: a, credentials: s", "Self(address: a, credentials: s"] {
+            XCTAssertNotNil(makers.firstMatch(in: form, range: NSRange(form.startIndex..., in: form)), "the scan misses: \(form)")
         }
-        XCTAssertEqual(found.count, 1, "\(found)")
-        XCTAssertTrue(found.first?.hasPrefix("AppEnvironment.swift") == true, "\(found)")
+        for other in ["PairingInput.init(address: a, code: c)", "let c: DaemonClient? = nil", "// DaemonClient(address:"] where !other.hasPrefix("//") {
+            XCTAssertNil(makers.firstMatch(in: other, range: NSRange(other.startIndex..., in: other)), "the scan is too wide: \(other)")
+        }
+        func scan(_ folder: URL) throws -> [String] {
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+            XCTAssertGreaterThan(files.count, 10, folder.path)
+            var found: [String] = []
+            for f in files {
+                let text = try String(contentsOf: f, encoding: .utf8)
+                for (n, line) in text.components(separatedBy: "\n").enumerated() {
+                    let code = line.trimmingCharacters(in: .whitespaces)
+                    guard !code.hasPrefix("//"), !code.hasPrefix("///") else { continue }
+                    if makers.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil { found.append("\(f.lastPathComponent):\(n + 1)") }
+                }
+            }
+            return found
+        }
+        // The app: the factory of `AppEnvironment` only.
+        let app = try scan(here.appendingPathComponent("App"))
+        XCTAssertEqual(app.count, 1, "\(app)")
+        XCTAssertTrue(app.first?.hasPrefix("AppEnvironment.swift") == true, "\(app)")
+        // The kit: only the files that the factory calls or that make a client of a client (allowed list).
+        let kit = try scan(here.appendingPathComponent("DispatchKit/Sources"))
+        let allowed: Set<String> = []                                  // the kit makes no client today
+        XCTAssertEqual(Set(kit.map { String($0.split(separator: ":")[0]) }).subtracting(allowed), [], "\(kit)")
     }
 }
 

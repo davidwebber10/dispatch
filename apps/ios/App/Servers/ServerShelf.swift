@@ -19,6 +19,11 @@ import DispatchKit
         /// The address as the list shows it (no scheme for plain http).
         let address: String?
         let isActive: Bool
+        /// A server of the list that is not active and has no pairing now (review A4, review 1 finding 11): a mark,
+        /// and its menu offers "Remove this server", not "Disconnect".
+        var lostPairing = false
+        /// Deviation (a): two or more servers and this server's capability list has no `apns-from-v1`.
+        var needsUpdateForPush = false
     }
 
     private(set) var list: ServerList
@@ -136,11 +141,16 @@ import DispatchKit
     var rows: [Row] {
         _ = revision
         return list.ids.map { id in
+            let many = list.ids.count > 1
             if id == active.environment.serverId {
-                return Row(id: id, name: active.macName, address: active.address.map(Self.shown), isActive: true)
+                let tags = active.facts?.tagsPushes ?? storage(id)?.tagsPushes
+                return Row(id: id, name: active.macName, address: active.address.map(Self.shown), isActive: true,
+                           needsUpdateForPush: many && tags == false && active.phase == .ready)
             }
             let s = storage(id)
-            return Row(id: id, name: s?.name ?? "Server", address: s?.address.flatMap(DaemonAddress.init).map(Self.shown), isActive: false)
+            let lost = s?.lostPairing ?? false
+            return Row(id: id, name: s?.name ?? "Server", address: s?.address.flatMap(DaemonAddress.init).map(Self.shown), isActive: false,
+                       lostPairing: lost, needsUpdateForPush: many && !lost && s?.tagsPushes == false)
         }
     }
 
@@ -201,7 +211,11 @@ import DispatchKit
         m.shelfOwnsTailscale = true
         m.makeTailscale = { [weak self] in self?.sharedTailscale(env) }
         m.onLateRevoke = { [weak self] in self?.lateRevoke(id) }
-        m.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
+        m.isLastServer = { [weak self] in self?.isLastOnTheNode(except: id) ?? true }
+        m.onNodeStays = { [weak self] in                    // a revoke or "Pair again" that left the node on
+            guard let self, self.active.environment.serverId == id, self.usesTheNode(id) else { return }
+            self.tailscaleNotice(self.name(of: id))
+        }
         m.push.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
         m.otherServerName = { [weak self] address in self?.serverName(with: address, except: id) }
         m.onDisconnect = { [weak self] in await self?.disconnect(id) }
@@ -406,6 +420,15 @@ import DispatchKit
         }
     }
 
+    /// "Keep" after a Disconnect with no answer (review 1, finding 11): the server is fully in use again. For the active
+    /// one the Disconnect stopped the presence and may have removed the APNs token on the server: they come back now.
+    func keep(_ id: String) {
+        noAnswer = nil
+        guard id == active.environment.serverId, active.phase == .ready else { return }
+        let m = active
+        Task { await m.push.resume(client: m.client, facts: m.facts) }
+    }
+
     /// "Remove anyway" after a Disconnect with no answer.
     func removeAnyway(_ id: String) {
         noAnswer = nil
@@ -424,6 +447,8 @@ import DispatchKit
     private func remove(_ id: String, model m: AppModel?) {
         guard list.ids.count > 1 else { return }
         let wasActive = id == active.environment.serverId
+        let name = name(of: id)
+        let onTheTailnet = usesTheNode(id)
         list.remove(id)
         save()
         if wasActive, let next = model(for: list.active, onScreen: true) {
@@ -433,7 +458,7 @@ import DispatchKit
         m?.forgetEverything()
         storage(id)?.remove()
         if naming == id { naming = nil }
-        tailscaleNotice()
+        if onTheTailnet { tailscaleNotice(name) }   // review 1, finding 10: only for a server that the node reached
         revision += 1
     }
 
@@ -445,14 +470,27 @@ import DispatchKit
         revision += 1
     }
 
-    /// Review A9: the node stays while another server needs it; the owner hears that the server that left may still
-    /// be reachable from this node.
-    private func tailscaleNotice() {
+    /// Review A9: the node stays while another server needs it; the owner hears that the server that left (`name`) may
+    /// still be reachable from this node.
+    private func tailscaleNotice(_ name: String) {
         guard let node = tailscale?.0, node.isConnected || node.wanted else { return }
-        notice = Self.nodeStaysText
+        notice = Self.nodeStaysText(name)
     }
 
-    static let nodeStaysText = "The built-in Tailscale stays on for your other servers. The server that you removed may still be reachable from this iPhone on your tailnet. To end that, remove this iPhone in the Tailscale admin console."
+    static func nodeStaysText(_ name: String) -> String {
+        "The built-in Tailscale stays on for your other servers. \(name) may still be reachable from this iPhone on your tailnet. To end that, remove this iPhone in the Tailscale admin console."
+    }
+
+    /// The server's address or its fallback address is on the tailnet (the built-in node can reach it).
+    func usesTheNode(_ id: String) -> Bool {
+        guard let s = storage(id) else { return false }
+        return [s.address, s.defaults.string(forKey: AppModel.fallbackKey)].compactMap { $0.flatMap(DaemonAddress.init) }.contains { $0.isTailnet }
+    }
+
+    /// Review A9 and review 1, finding 10: the node leaves only when no other server has a pairing AND a tailnet address.
+    func isLastOnTheNode(except id: String) -> Bool {
+        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id && usesTheNode($0) }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+    }
 
     /// `-resetState` (DEBUG): every server's storage goes, and the list (review A6: by a search, before the list goes).
     nonisolated static func removeEveryServer(roots: ServerStorage.Roots) {
@@ -491,37 +529,68 @@ import DispatchKit
     /// Each foreground: the notifications of a tag that no server makes go (A2), and the badge is the active
     /// server's count (iOS sets it from the last push of any server).
     func cameToForeground() async {
+        loadUnsent()                                        // a Reply of the background, or one that the owner hid
         await active.push.system.removeDelivered(notFrom: list.ids.compactMap(tag(of:)))
         await active.refreshUnread()
     }
 
     // MARK: A Reply that found no server (A3)
 
-    /// The text of a Reply that no server could be picked for. One slot for the app, in a file of Application
-    /// Support (not in a backup, not in a server's cache). The next open shows it with "Send to" and "Discard".
-    var unsentReply: String?
+    /// The texts of the Replies that no server could be picked for (review 1, finding 11: a list, not one slot, so a
+    /// second Reply never replaces the first), the oldest first, at most `unsentLimit`. A file of Application Support
+    /// (not in a backup, not in a server's cache). The sheet shows the first with "Send to" and "Discard".
+    private(set) var unsentReplies: [String] = []
+    /// The sheet is on screen. A swipe down hides it until the next foreground; the texts stay.
+    var showsUnsent = false
+    /// The Reply that the sheet shows.
+    var unsentReply: String? { showsUnsent ? unsentReplies.first : nil }
 
-    private var unsentURL: URL { source.roots.support.appendingPathComponent("unsent-reply.txt") }
+    static let unsentLimit = 20
+    private var unsentURL: URL { source.roots.support.appendingPathComponent("unsent-replies.json") }
+    /// The one-slot file of the first build of this branch: read once, then it goes.
+    private var oldUnsentURL: URL { source.roots.support.appendingPathComponent("unsent-reply.txt") }
 
     private func keepUnsent(_ text: String) {
-        unsentReply = text
+        loadUnsent()
+        unsentReplies.append(text)
+        // At the limit the oldest goes: a Reply from a flood of notifications is worth less than the newest.
+        if unsentReplies.count > Self.unsentLimit { unsentReplies.removeFirst(unsentReplies.count - Self.unsentLimit) }
+        writeUnsent()
+        showsUnsent = true
+    }
+
+    private func writeUnsent() {
         let fm = FileManager.default
+        guard !unsentReplies.isEmpty else { try? fm.removeItem(at: unsentURL); return }
         try? fm.createDirectory(at: source.roots.support, withIntermediateDirectories: true)
-        try? Data(text.utf8).write(to: unsentURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        guard let data = try? JSONEncoder().encode(unsentReplies) else { return }
+        try? data.write(to: unsentURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         var url = unsentURL
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
     }
 
-    private func loadUnsent() {
-        unsentReply = (try? Data(contentsOf: unsentURL)).flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 }
+    /// At the launch and at each foreground: the kept texts show again.
+    func loadUnsent() {
+        var texts = (try? Data(contentsOf: unsentURL)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        if let old = (try? Data(contentsOf: oldUnsentURL)).flatMap({ String(data: $0, encoding: .utf8) }), !old.isEmpty {
+            texts.insert(old, at: 0)
+        }
+        unsentReplies = Array(texts.filter { !$0.isEmpty }.suffix(Self.unsentLimit))
+        if FileManager.default.fileExists(atPath: oldUnsentURL.path) {
+            writeUnsent()
+            try? FileManager.default.removeItem(at: oldUnsentURL)
+        }
+        showsUnsent = !unsentReplies.isEmpty
     }
 
-    /// "Discard" of the unsent Reply.
+    /// "Discard" of the Reply on the sheet; the next one shows.
     func discardUnsent() {
-        unsentReply = nil
-        try? FileManager.default.removeItem(at: unsentURL)
+        guard !unsentReplies.isEmpty else { return }
+        unsentReplies.removeFirst()
+        writeUnsent()
+        showsUnsent = !unsentReplies.isEmpty
     }
 
     /// "Send to <name>": the text goes to that server through a client of its own record (its draft on a failure).
@@ -611,6 +680,11 @@ extension ServerShelf.Source {
         let plan = ScenePlan.load(name)
         if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
         plan?.apply(to: roots, keepDefaults: keep)
+        // Each server's credential exists before any read (the Servers list reads the others' credentials).
+        for entry in plan?.servers ?? [] {
+            guard let storage = ServerStorage(id: entry.id, roots: roots) else { continue }
+            _ = credentials.store(storage.credentialService, cookie: entry.paired ? "v2.\(entry.deviceId ?? "dev-scene").sig" : nil)
+        }
         var made: [String: AppEnvironment] = [:]
         let environment: @MainActor (ServerStorage) -> AppEnvironment? = { storage in
             if let e = made[storage.id] { return e }
@@ -690,13 +764,21 @@ struct ScenePlan: Decodable {
         var daemonName: String?
         var deviceId: String?
         var paired = true
-        private enum CodingKeys: String, CodingKey { case id, scene, address, name, daemonName, deviceId, paired }
+        /// The daemon's `apns-from-v1` (deviation (a)); nil: the facts of the scene say it.
+        var tagsPushes: Bool?
+        private enum CodingKeys: String, CodingKey { case id, scene, address, name, daemonName, deviceId, paired, tagsPushes }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id); scene = try c.decode(String.self, forKey: .scene)
             address = try c.decode(String.self, forKey: .address)
             name = try c.decodeIfPresent(String.self, forKey: .name); daemonName = try c.decodeIfPresent(String.self, forKey: .daemonName)
             deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId); paired = try c.decodeIfPresent(Bool.self, forKey: .paired) ?? true
+            tagsPushes = try c.decodeIfPresent(Bool.self, forKey: .tagsPushes)
+            // The pictures of a state: `-serverUnpaired <id>` (its pairing is gone), `-serverOld <id>` (no `apns-from-v1`).
+            let args = ProcessInfo.processInfo.arguments
+            func named(_ flag: String) -> Bool { args.firstIndex(of: flag).flatMap { args.dropFirst($0 + 1).first } == id }
+            if named("-serverUnpaired") { paired = false }
+            if named("-serverOld") { tagsPushes = false }
         }
     }
     var servers: [Entry]
@@ -724,7 +806,7 @@ struct ScenePlan: Decodable {
             d.set(e.address, forKey: AppModel.addressKey)
             d.set(e.name, forKey: AppModel.macNameOverrideKey)
             d.set(e.daemonName, forKey: AppModel.macNameKey)
-            d.set(e.deviceId, forKey: AppModel.deviceIdKey)
+            if let tags = e.tagsPushes { d.set(tags, forKey: AppModel.tagsPushKey) }
         }
     }
 }

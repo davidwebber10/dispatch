@@ -112,6 +112,33 @@ import Testing
         #expect(pushServer(from: a, servers: [PushServerCandidate(id: "main", tag: nil), servers[1]]) == .none)   // no credential
     }
 
+    /// Review A2 (missing tests): which delivered notifications are a server's. A tagged one is the server's only with
+    /// its own tag; an untagged one only when the app has one server.
+    @Test func anOriginOwnsOnlyItsOwnNotifications() throws {
+        let a = try #require(PushFromTag.make(cookieValue: "v2.device-aaaa.SIGA"))
+        let b = try #require(PushFromTag.make(cookieValue: "v2.device-bbbb.SIGB"))
+        let mine = PushOrigin(tag: a, sole: false)
+        #expect(mine.owns(threadId: "chat", group: "chat", from: a))
+        #expect(mine.owns(threadId: "\(a.prefix(8)):chat", group: "chat", from: a))
+        #expect(!mine.owns(threadId: "chat", group: "chat", from: b))
+        #expect(!mine.owns(threadId: "\(b.prefix(8)):chat", group: "chat", from: b))
+        #expect(!mine.owns(threadId: "chat", group: "chat", from: nil), "an untagged one with two servers")
+        #expect(!mine.owns(threadId: "inbox", group: "chat", from: a), "another group")
+        #expect(PushOrigin(tag: a, sole: true).owns(threadId: "chat", group: "chat", from: nil))
+        #expect(PushOrigin.single.owns(threadId: "chat", group: "chat", from: nil))
+        #expect(!PushOrigin(tag: nil, sole: false).owns(threadId: "chat", group: "chat", from: a), "no credential now")
+    }
+
+    /// Review A2: at each foreground the notifications of a tag that no server makes go; untagged ones stay.
+    @Test func aTagThatNoServerMakesIsStray() throws {
+        let a = try #require(PushFromTag.make(cookieValue: "v2.device-aaaa.SIGA"))
+        let b = try #require(PushFromTag.make(cookieValue: "v2.device-bbbb.SIGB"))
+        #expect(!PushOrigin.isStray(from: a, knownTags: [a, b]))
+        #expect(PushOrigin.isStray(from: b, knownTags: [a]))
+        #expect(PushOrigin.isStray(from: a, knownTags: []))
+        #expect(!PushOrigin.isStray(from: nil, knownTags: [a]))
+    }
+
     /// Review A1: B's daemon knows A's device id (it is not a secret), but not A's cookie: no form of that id routes to A.
     @Test func anotherServerCannotNameThisServer() throws {
         let a = try #require(PushFromTag.make(cookieValue: "v2.device-aaaa.SIGA"))

@@ -163,8 +163,8 @@ public enum ServerAdding {
     public static func alreadyAddedText(_ name: String) -> String { "This server is in the app already, as \(name)." }
 }
 
-/// Which server a notification is for (capability `apns-device-v1`: its `dispatch.device` names the device of the
-/// receiving iPhone at that server). `device` is untrusted: it only picks a server of the app by equality.
+/// Which server a notification is for (capability `apns-from-v1`: its `dispatch.from` tag names the pairing of the
+/// receiving iPhone at that server). The tag is untrusted: it only picks a server of the app by a compare.
 public enum PushServerRoute: Sendable, Equatable {
     case server(String)
     /// No server: the app opens and does not navigate; a Reply is not sent.
@@ -203,6 +203,13 @@ public struct PushOrigin: Sendable, Equatable {
         guard let from else { return sole && threadId == group }
         guard let tag, PushFromTag.equal(tag, from) else { return false }
         return threadId == group || threadId == "\(tag.prefix(8)):\(group)"
+    }
+
+    /// A delivered notification whose tag no server of the app makes (review A2: it goes at each foreground). One
+    /// with no tag is never stray (an older daemon; `owns` decides for it).
+    public static func isStray(from: String?, knownTags: [String]) -> Bool {
+        guard let from else { return false }
+        return !knownTags.contains { PushFromTag.equal($0, from) }
     }
 }
 

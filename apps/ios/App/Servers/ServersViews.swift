@@ -15,7 +15,7 @@ struct ServersSection: View {
             SettingsSection("Servers")
             SettingsList {
                 ForEach(shelf.rows) { row in
-                    ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: !row.isActive || shelf.active.phase == .ready,
+                    ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: row.isActive ? shelf.active.phase == .ready : !row.lostPairing,
                               open: { close(); shelf.switchTo(row.id) },
                               rename: { shelf.naming = row.id },
                               disconnect: { askDisconnect = row },
@@ -75,6 +75,21 @@ struct ServerRow: View {
                                 .truncationMode(.middle)
                                 .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                         }
+                        if row.lostPairing {
+                            // Review A4: a server of the list whose pairing is gone has a mark.
+                            Text(Self.notPairedText)
+                                .themeText(Theme.Text.meta)
+                                .foregroundStyle(Theme.Color.amber.swiftUI)
+                                .accessibilityIdentifier("server-unpaired-\(row.id)")
+                        } else if row.needsUpdateForPush {
+                            // Deviation (a): a calm hint, from the server's own capability list.
+                            Text(Self.updateForPushText)
+                                .themeText(Theme.Text.meta)
+                                .foregroundStyle(Theme.Color.sec.swiftUI)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("server-update-\(row.id)")
+                        }
                     }
                     Spacer(minLength: Theme.Metric.serverRowGap)
                     if row.isActive {
@@ -90,7 +105,9 @@ struct ServerRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([row.name, row.address, row.isActive ? "active" : "not active"].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel([row.name, row.address, row.isActive ? "active" : "not active",
+                                 row.lostPairing ? Self.notPairedText : nil, row.needsUpdateForPush ? Self.updateForPushText : nil]
+                .compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(row.isActive ? "" : "Switches to this server.")
             .accessibilityAddTraits(row.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("server-row-\(row.id)")
@@ -112,6 +129,9 @@ struct ServerRow: View {
             .padding(.trailing, Theme.Metric.serverMoreTrailing)
         }
     }
+
+    static let notPairedText = "Not paired"
+    static let updateForPushText = "Update Dispatch on this Mac to open its notifications here."
 
     private var dot: some View {
         Group {
@@ -208,11 +228,11 @@ struct ServerPrompts: ViewModifier {
             .alert("\(shelf.noAnswer?.name ?? "The server") did not answer",
                    isPresented: Binding(get: { shelf.noAnswer != nil }, set: { if !$0 { shelf.noAnswer = nil } }), presenting: shelf.noAnswer) { n in
                 Button("Remove anyway", role: .destructive) { shelf.removeAnyway(n.id) }
-                Button("Keep", role: .cancel) { shelf.noAnswer = nil }
+                Button("Keep", role: .cancel) { shelf.keep(n.id) }
             } message: { n in
                 Text("Its notifications can continue until you remove this iPhone on \(n.name): Settings › Devices & access.")
             }
-            .sheet(isPresented: Binding(get: { shelf.unsentReply != nil && shelf.adding == nil }, set: { if !$0 { shelf.unsentReply = nil } })) {
+            .sheet(isPresented: Binding(get: { shelf.unsentReply != nil && shelf.adding == nil }, set: { if !$0 { shelf.showsUnsent = false } })) {
                 if let text = shelf.unsentReply {
                     ScrollView { UnsentReplySheet(shelf: shelf, text: text).padding(.horizontal, Theme.Metric.listRowH) }
                         .presentationDetents([.medium, .large])

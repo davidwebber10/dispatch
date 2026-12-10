@@ -57,8 +57,7 @@ extension PushSystem {
     }
     func removeDelivered(notFrom tags: [String]) async {
         let ids = await center.deliveredNotifications().filter { n in
-            guard let from = PushPayload(userInfo: n.request.content.userInfo).from else { return false }
-            return !tags.contains { PushFromTag.equal($0, from) }
+            PushOrigin.isStray(from: PushPayload(userInfo: n.request.content.userInfo).from, knownTags: tags)
         }.map(\.request.identifier)
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }

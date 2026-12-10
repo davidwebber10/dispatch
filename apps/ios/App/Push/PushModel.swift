@@ -288,6 +288,15 @@ import DispatchKit
         return true
     }
 
+    /// "Keep" after a Disconnect that the server did not answer (review 1, finding 11): the server is in use again. The
+    /// token goes up again (the server may have deleted it while the device removal failed), and the presence of the
+    /// moment goes again (the Disconnect stopped it).
+    func resume(client: DaemonClient?, facts: DaemonFacts?) async {
+        await connected(client: client, facts: facts)
+        await reporter.stop()
+        await reporter.set(foreground: active, chatOnScreen: place == .chat)
+    }
+
     /// The pairing ended (a revoke, a disconnect, a new pairing): nothing of it stays.
     func forget() {
         navigator.forget()
