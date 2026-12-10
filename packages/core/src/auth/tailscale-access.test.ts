@@ -171,3 +171,12 @@ describe('whois: a captured shape (masked) and the nodes derived from it', () =>
     expect(await harness({ whois: withNode({ User: 99 }, { ID: 99, LoginName: 'friend@other.example' }) }).ts.isOwnerPeer('100.64.0.2')).toBe(false);
   });
 });
+
+describe('security review 4, A-4: isTailscaleAddress accepts only real addresses in the Tailscale ranges', () => {
+  test.each(['100.64.0.1', '100.127.255.255', '::ffff:100.100.1.2', 'fd7a:115c:a1e0::1', 'fd7a:115c:a1e0:ab12:4843:cd96:6258:b240', 'FD7A:115C:A1E0::9'])('accepts %s', (a) => {
+    expect(isTailscaleAddress(a)).toBe(true);
+  });
+  test.each(['100.064.0.1', '100.64.0.256', '100.64.0', '100.63.255.255', '100.128.0.1', '1100.64.0.1', 'fd7a:115c:a1e0:junk', 'fd7a:115c:a1e0:', 'fd7a:115c::1', 'fd7a:115c:a1e1::1', 'fe80::1', ''])('refuses %s', (a) => {
+    expect(isTailscaleAddress(a)).toBe(false);
+  });
+});

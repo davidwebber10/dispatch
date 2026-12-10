@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { TAILSCALE_MAC_APP_BIN, TAILSCALE_STATUS_MAX_BUFFER, tailscaleCliEnv } from '../platform/tailscale-env.js';
 
@@ -33,9 +34,16 @@ const stripMapped = (a: string) => (a.startsWith('::ffff:') ? a.slice(7) : a);
 export function isTailscaleAddress(addr: string | undefined): boolean {
   if (!addr) return false;
   const a = stripMapped(addr).toLowerCase();
-  const m = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(a);
-  if (m) { const o = Number(m[1]); return o >= 64 && o <= 127; }
-  return a.startsWith('fd7a:115c:a1e0:');
+  // Only a real address (security review 4, A-4): net.isIP refuses leading zeros, octets above 255 and junk.
+  const kind = net.isIP(a);
+  if (kind === 4) { const o = Number(a.split('.')[1]); return a.startsWith('100.') && o >= 64 && o <= 127; }
+  if (kind === 6) {
+    // fd7a:115c:a1e0::/48: the first three groups, read as numbers (a shortened form like fd7a:115c:a1e0::1 counts).
+    const groups = a.split('::')[0].split(':');
+    if (groups.length < 3) return false;
+    return parseInt(groups[0], 16) === 0xfd7a && parseInt(groups[1], 16) === 0x115c && parseInt(groups[2], 16) === 0xa1e0;
+  }
+  return false;
 }
 
 // `tailscale.exe` covers a WSL daemon whose Tailscale runs on the Windows host.
