@@ -58,6 +58,12 @@ export interface MemoryDeps {
    * now (the conversation catch-up and the Claude Code import), then as designed.
    */
   onActive?: () => void;
+  /**
+   * A switch went back on (a thread back on the record, a project remembered again, a pause ended): move these
+   * threads' log cursors past what is there now, keeping nothing (TurnIndexer.skipAhead). Called in the same
+   * tick as the switch, so a read under way keeps nothing of the time it was off.
+   */
+  onBackOn?: (threads: string[] | 'all') => void;
   /** The memory providers (memory/providers): Dispatch mirrors the harness ones. Absent: no mirror. */
   providers?: Partial<Record<ProviderId, MemoryProvider>>;
   /** The event log files, one for each project (memory/event-log.ts). Absent: no log (a bare test). */
@@ -89,16 +95,31 @@ export class MemoryService {
   settings(): MemorySettings & { available: boolean } { return { ...readMemorySettings(this.db), available: this.available() }; }
 
   updateSettings(patch: unknown): MemorySettings & { available: boolean } {
-    const before = this.active();
-    const beforeOff = new Set(readMemorySettings(this.db).projectsOff);
+    const prev = readMemorySettings(this.db);
+    const wasAvailable = this.available();
     updateMemorySettings(this.db, patch);
     this.changed(YOU);
-    // Off to on (or a pause ended, or a project is remembered again): run the catch-up once.
-    const back = readMemorySettings(this.db).projectsOff.length < beforeOff.size;
-    if (this.active() && (!before || back)) {
+    const now = readMemorySettings(this.db);
+    const backOn = (ids: string[] | 'all') => {
+      try { this.deps.onBackOn?.(ids); } catch (err) { console.warn('[memory] could not move the log cursors on:', err); }
+    };
+    if (this.available() && !wasAvailable) {
+      // Off to on: the catch-up reads the earlier threads of remembered projects once (the person opted in).
       try { this.deps.onActive?.(); } catch (err) { console.warn('[memory] catch-up failed to start:', err); }
+    } else if (this.available()) {
+      // A pause ended: nothing said during it comes in. A project remembered again: nothing of the time it was not.
+      if (prev.paused && !now.paused) backOn('all');
+      else {
+        const back = prev.projectsOff.filter((id) => !now.projectsOff.includes(id));
+        if (back.length) backOn(back.flatMap((sid) => this.threadsOf(sid)));
+      }
+      if (prev.paused && !now.paused) setImmediate(() => { try { this.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
     }
     return this.settings();
+  }
+
+  private threadsOf(sessionId: string): string[] {
+    return (this.db.prepare("SELECT id FROM terminals WHERE session_id = ? AND type != 'shell'").all(sessionId) as { id: string }[]).map((r) => r.id);
   }
 
   /** On, and not under the business profile. */
@@ -486,7 +507,9 @@ export class MemoryService {
   setOffRecord(terminalId: string, off: boolean): void {
     const t = terminalsDb.getById(this.db, terminalId);
     if (!t) throw new MemoryError('no such thread', 404);
+    const was = store.isOffRecord(this.db, terminalId);
     store.setOffRecord(this.db, terminalId, off);
+    if (was && !off) { try { this.deps.onBackOn?.([terminalId]); } catch (err) { console.warn('[memory] could not move the log cursor on:', err); } }
     if (off && this.log) {
       for (const project of new Set([t.session_id, ...this.log.projects()])) {
         if (this.log.thread(project, terminalId)) this.log.eraseThread(project, terminalId);

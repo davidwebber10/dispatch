@@ -15,7 +15,13 @@ import { subagentThreadId, type EventLog, type LogEventInput, type LogPosition, 
  *
  * A thread that is off the record, or whose project is not remembered, is read but not kept: its
  * cursor moves on, so a later switch back on does not bring the words of that time in.
- * Paused or off: nothing is read, and the cursor stays (the words come in when memory goes on).
+ * Paused: the same, for every thread: what is said during a pause is never kept (security review 2026-12-10).
+ * Off: nothing is read, and the cursor stays. The person has not opted in; turning memory on reads the
+ * earlier threads of remembered projects (spec decision 7).
+ *
+ * A switch back on (a thread back on the record, a project remembered again, a pause ended) first moves the
+ * thread's cursors past what is there (`skipAhead`), so a read that was still waiting does not keep the words
+ * of the time it was off.
  */
 export interface TurnIndexerDeps {
   db: Database.Database;
@@ -26,6 +32,8 @@ export interface TurnIndexerDeps {
   log: EventLog;
   /** Memory is on and not paused. */
   active: () => boolean;
+  /** Memory is on and paused: threads are read and nothing is kept. */
+  paused?: () => boolean;
   /** Off the record, or its project is not remembered: read, not kept. */
   skip: (terminalId: string) => boolean;
 }
@@ -36,6 +44,9 @@ const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 export class TurnIndexer {
   private readonly queue = new Set<string>();
   private draining: Promise<void> | null = null;
+  /** Threads whose next read keeps nothing (skipAhead), with the run number from which a read may clear the mark. */
+  private readonly forced = new Map<string, number>();
+  private runs = 0;
 
   constructor(private readonly deps: TurnIndexerDeps) {}
 
@@ -45,12 +56,34 @@ export class TurnIndexer {
     void this.drain();
   }
 
+  /**
+   * Move these threads' cursors past what their files hold now, keeping nothing ('all': every thread). The mark
+   * is set at once, so a read already under way keeps nothing either. Resolves when the reads are done.
+   */
+  skipAhead(ids: string[] | 'all'): Promise<void> {
+    const list = ids === 'all' ? this.allThreads() : ids;
+    for (const id of list) { this.forced.set(id, this.runs + 1); this.queue.add(id); }
+    return this.drain();
+  }
+
+  private allThreads(): string[] {
+    return (this.deps.db.prepare("SELECT id FROM terminals WHERE type != 'shell' ORDER BY created_at ASC").all() as { id: string }[]).map((r) => r.id);
+  }
+
+  /** On, or paused (read and keep nothing). */
+  private reading(): boolean { return this.deps.active() || (this.deps.paused?.() ?? false); }
+
+  /** Nothing of this thread is kept now: paused, marked by skipAhead, off the record or not remembered. */
+  private keepsNothing(terminalId: string): boolean {
+    return (this.deps.paused?.() ?? false) || this.forced.has(terminalId) || this.deps.skip(terminalId);
+  }
+
   /** Every thread of a harness that has words, once (the start catch-up). Resolves when the queue is empty. */
   catchUp(): Promise<void> {
-    // Memory off or paused: no harness file is read (the person has not opted in). Turning it on calls this again.
-    if (!this.deps.active()) return this.idle();
-    const rows = this.deps.db.prepare("SELECT id FROM terminals WHERE type != 'shell' ORDER BY created_at ASC").all() as { id: string }[];
-    for (const r of rows) this.queue.add(r.id);
+    // Memory off: no harness file is read (the person has not opted in). Turning it on calls this again.
+    // Paused: every thread is read and nothing is kept, so the words of the pause never come in.
+    if (!this.reading()) return this.idle();
+    for (const id of this.allThreads()) this.queue.add(id);
     return this.drain();
   }
 
@@ -80,7 +113,7 @@ export class TurnIndexer {
    * that names this thread and the tool call that started it; all in one transaction.
    */
   private keep(terminalId: string, events: LogEventInput[], pos: LogPosition, subagents?: Map<string, LogEventInput[]>): number {
-    if ((!events.length && !subagents?.size) || this.deps.skip(terminalId)) return 0;
+    if ((!events.length && !subagents?.size) || this.keepsNothing(terminalId)) return 0;
     const row = this.terminal(terminalId);
     if (!row) return 0;
     const thread: ThreadSnapshot = { id: terminalId, label: row.label, harness: row.type, createdAt: row.created_at };
@@ -112,14 +145,14 @@ export class TurnIndexer {
       const id = subagentThreadId(terminalId, f.agent);
       const snap: ThreadSnapshot = { id, label: f.label, harness: row.type, createdAt: null, parent: { thread: terminalId, call: f.parentCall } };
       for (;;) {
-        if (!db.open || !this.deps.active()) return kept;
+        if (!db.open || !this.reading()) return kept;
         const cur = store.getCursor(db, id);
         const pos = this.deps.log.position(row.session_id, id);
         if (pos && pos.src === cur.source && pos.offset > cur.fileOffset) { store.moveCursor(db, id, { fileOffset: pos.offset }); continue; }
         const inc = await readFileIncrement({ file: f.file, parseLine: loc.parseLine }, cur.source, cur.fileOffset);
         if (!inc || !db.open) break;
         if (inc.source === cur.source && inc.offset === cur.fileOffset) break;
-        if (inc.events.length && !this.deps.skip(terminalId)) {
+        if (inc.events.length && !this.keepsNothing(terminalId)) {
           kept += this.deps.log.appendBatch(row.session_id, [{ thread: snap, events: inc.events, pos: { src: inc.source, offset: inc.offset } }]);
         }
         store.moveCursor(db, id, { source: inc.source, fileOffset: inc.offset });
@@ -144,8 +177,17 @@ export class TurnIndexer {
 
   /** Read the thread to its end. Returns the number of events kept. */
   async indexThread(terminalId: string): Promise<number> {
+    const run = ++this.runs;
+    try { return await this.readThread(terminalId); } finally {
+      // A skipAhead mark set before this run began is spent: the cursors are past what it covered.
+      const from = this.forced.get(terminalId);
+      if (from !== undefined && from <= run) this.forced.delete(terminalId);
+    }
+  }
+
+  private async readThread(terminalId: string): Promise<number> {
     const { db } = this.deps;
-    if (!this.deps.active() || !db.open) return 0;
+    if (!this.reading() || !db.open) return 0;
     const row = db.prepare('SELECT type FROM terminals WHERE id = ?').get(terminalId) as { type: string } | undefined;
     if (!row) return 0;
     let kept = 0;

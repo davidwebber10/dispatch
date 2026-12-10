@@ -609,6 +609,8 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).
     providers: buildProviders({ db, home: os.homedir() }),
     // Turned on (memory is off by default): the conversation catch-up and the provider mirror, once.
+    // A switch back on (a pause ended, a thread back on the record, a project remembered again): the cursors move past what is there.
+    onBackOn: (threads) => { void memoryTurns.skipAhead(threads).catch((err) => console.warn('[memory] could not move the log cursors on:', err)); },
     onActive: () => {
       void memoryTurns.catchUp().catch((err) => console.warn('[memory] conversation catch-up failed:', err));
       setImmediate(() => { try { memory.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
@@ -618,7 +620,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const transcriptFiles = new ThreadTranscripts(db);
   const memoryTurns = new TurnIndexer({
     db, journal: journalWiring.journal, log: memoryLog, locate: (id) => transcriptFiles.transcriptLocation(id),
-    active: () => memory.active(), skip: (id) => memory.keepsOut(id),
+    active: () => memory.active(), paused: () => memory.available() && memory.settings().paused, skip: (id) => memory.keepsOut(id),
   });
   // Idle thread processes (os/process-reaper.ts): only when the host sets DISPATCH_IDLE_PROCESS_MINUTES or
   // DISPATCH_MAX_LIVE_PROCESSES. A local install sets neither: no reaper, no hook, nothing changes.

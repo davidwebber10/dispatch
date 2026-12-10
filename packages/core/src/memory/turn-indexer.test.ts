@@ -61,9 +61,9 @@ describe('event log writer', () => {
     journal.append('grokA', { kind: 'tool', payload: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'g1', content: 'Deploy on Fridays never.' }] } } } as any);
     journal.append('grokA', { kind: 'context', payload: { type: 'user', isMeta: true, message: { content: 'environment context' } } } as any);
     journal.append('grokA', { kind: 'assistant', payload: { type: 'assistant', parent_tool_use_id: 'sub1', message: { content: [{ type: 'text', text: 'subagent words' }] } } } as any);
-    memory = new MemoryService({ db, log, projects: () => projectsFromDb(db), onActive: () => { void indexer.catchUp(); } });
+    memory = new MemoryService({ db, log, projects: () => projectsFromDb(db), onActive: () => { void indexer.catchUp(); }, onBackOn: (t) => { void indexer.skipAhead(t); } });
     updateMemorySettings(db, { enabled: true }); // off by default
-    indexer = new TurnIndexer({ db, journal, log, locate: (id) => files[id] ?? null, active: () => memory.active(), skip: (id) => memory.keepsOut(id) });
+    indexer = new TurnIndexer({ db, journal, log, locate: (id) => files[id] ?? null, active: () => memory.active(), paused: () => memory.available() && memory.settings().paused, skip: (id) => memory.keepsOut(id) });
   });
   afterEach(() => { log.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
@@ -167,7 +167,7 @@ describe('event log writer', () => {
     expect(big.cut).toBeGreaterThan(17_000);
   });
 
-  it('off the record: not kept, and what the log held is erased; paused: not read at all', async () => {
+  it('off the record: not kept, and what the log held is erased; paused: what is said during the pause never comes in', async () => {
     await indexer.catchUp();
     expect(log.search('A', 'billing')).toHaveLength(2); // the question and the tool call
     memory.setOffRecord('claudeA', true);
@@ -178,13 +178,41 @@ describe('event log writer', () => {
     memory.setOffRecord('claudeA', false);
     await indexer.indexThread('claudeA');
     expect(log.search('A', 'secret')).toEqual([]); // the words of that time stay out
-    updateMemorySettings(db, { paused: true });
+    memory.updateSettings({ paused: true });
     fs.appendFileSync(files.codexA.file, codexLine('user', 'paused words') + '\n');
     await indexer.indexThread('codexA');
     expect(log.search('A', 'paused')).toEqual([]);
-    updateMemorySettings(db, { paused: false });
+    // Words said during the pause and not read before it ended stay out too (security review 2026-12-10).
+    fs.appendFileSync(files.codexA.file, codexLine('user', 'unread paused words') + '\n');
+    memory.updateSettings({ paused: false });
+    await indexer.idle();
     await indexer.indexThread('codexA');
-    expect(log.search('A', 'paused')).toHaveLength(1);
+    expect(log.search('A', 'paused')).toEqual([]);
+    fs.appendFileSync(files.codexA.file, codexLine('user', 'after the pause') + '\n');
+    await indexer.indexThread('codexA');
+    expect(log.search('A', 'after pause')).toHaveLength(1);
+  });
+
+  it('a switch back on keeps nothing of the time it was off, even when the read was still waiting (security review 2026-12-10)', async () => {
+    await indexer.catchUp();
+    // A thread off the record: words land, no read runs, the switch goes back on, then the read runs.
+    memory.setOffRecord('claudeA', true);
+    fs.appendFileSync(files.claudeA.file, claudeLine('user', 'unread secret words', 'u7') + '\n');
+    memory.setOffRecord('claudeA', false);
+    await indexer.idle();
+    await indexer.indexThread('claudeA');
+    expect(log.search('A', 'secret')).toEqual([]);
+    fs.appendFileSync(files.claudeA.file, claudeLine('user', 'back on the record', 'u8') + '\n');
+    await indexer.indexThread('claudeA');
+    expect(log.search('A', 'record')).toHaveLength(1);
+    // A project not remembered: the same.
+    memory.updateSettings({ projectsOff: ['B'] });
+    fs.appendFileSync(files.claudeB.file, claudeLine('user', 'unread forgotten words', 'b2') + '\n');
+    memory.updateSettings({ projectsOff: [] });
+    await indexer.idle();
+    await indexer.indexThread('claudeB');
+    expect(log.search('B', 'forgotten')).toEqual([]);
+    expect(log.search('B', 'Deploy notes')).toHaveLength(1);
   });
 
   it('a project that is not remembered keeps no log; forgetting a project deletes its file', async () => {
