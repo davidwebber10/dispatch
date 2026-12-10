@@ -377,6 +377,8 @@ export function tailscaleSwitchLines(mode: SwitchMode, from: 'live' | 'saved' | 
 async function liveTailscaleSwitchLines(ctx: Ctx): Promise<string[]> {
   const saved = readSavedTailscaleMode(ctx.dataDir);
   try {
+    // A thread key may not read the switch (owner only): no request from a thread.
+    if (await inThreadMode(ctx)) return tailscaleSwitchLines(saved, 'saved');
     const res = await daemonFetch(ctx, ctx.apiFetch ?? fetch, `http://localhost:${ctx.port}/api/access/tailscale`);
     if (res.status === 404) return tailscaleSwitchLines(saved, 'older');
     if (!res.ok) return tailscaleSwitchLines(saved, 'saved');

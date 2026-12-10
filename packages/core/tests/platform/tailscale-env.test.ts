@@ -52,7 +52,7 @@ describe('darwin tailscaleStatus', () => {
  * `deps.execFile`) must pass `tailscaleCliEnv(` in its own argument list, or start with a literal program that is not
  * Tailscale (`'which'`), or be one of the reviewed calls below. A second run in a file is not excused by the first.
  */
-export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)|(['"`])[^'"`\n]*[/\\]tailscale(?:\.exe)?(?=\2|\s)/;
+export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)|(['"`])(?![^'"`\n]*\/api\/)(?:\/|[A-Za-z]:\\)[^'"`\n]*[/\\]tailscale(?:\.exe)?(?=\2|\s)/;
 const EXEC_NAMES = 'execFileSync|execFile|execSync|exec|spawnSync|spawn|fork';
 
 /**
@@ -186,6 +186,9 @@ describe('the scan catches the three holes of the first one', () => {
     expect(run(`execFile('/usr/bin/tailscale', ['status']);`)).toHaveLength(1);
     expect(run(`execFile('C:\\\\Program Files\\\\Tailscale\\\\tailscale.exe', ['status']);`)).toHaveLength(1);
     expect(run(`execFile('/usr/bin/tailscale', ['status'], { env: tailscaleCliEnv() });`)).toEqual([]);
+    // An API path that ends in /tailscale is not a binary (the CLI asks the daemon for the switch).
+    expect(TS_FILE_MARK.test("fetch(`http://localhost:${port}/api/access/tailscale`); spawnSync(node, ['-e', x]);")).toBe(false);
+    expect(TS_FILE_MARK.test("const p = '/api/access/tailscale';")).toBe(false);
   });
   test('a member call (deps.execFile) counts, a regex .exec does not, a literal non-Tailscale program passes', () => {
     expect(run(`const b = 'tailscale.exe'; deps.execFile(b, []); /x/.exec(s); execFile('which', ['tailscale']);`)).toEqual(['x.ts execFile(b, [])']);
