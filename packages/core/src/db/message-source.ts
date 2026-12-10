@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 /** Who actually sent a turn — mirrors structured/manager.ts's MessageSource. Kept as an
  *  independent literal here (same rationale as cc-sessions.ts's WAKE_TOOLS duplication):
  *  this is a storage-layer module and shouldn't couple to the structured session manager. */
-export type MessageSource = 'user' | 'coordinator' | 'viewer';
+export type MessageSource = 'user' | 'coordinator' | 'viewer' | 'mcp';
 
 interface Row { uuid: string; source: MessageSource }
 

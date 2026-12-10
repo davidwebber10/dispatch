@@ -17,6 +17,9 @@
 //   thread:<id>   a message from another thread's key (message_thread, message_agent, spawn_agent)
 //   chat          a message from Chat's key
 //   viewer        a message from a person a thread is shared with (not the owner)
+//   mcp           the owner's credential with `source: "mcp"`: the host relays a message that an MCP
+//                 client sent in the person's name (another assistant, a script). The person did not
+//                 type it in this thread, so the host must ask before any write of that turn
 //   automation    any turn of a thread that a host's automation run started (origin kind automation)
 //   system        everything else: the daemon's own sends (notices, watches, recaps, resumes, a
 //                 queued task, an answer it gives for an automation), a turn the harness began by
@@ -44,7 +47,7 @@
 //   every daemon send on ThreadMessages, which marks `system` by default.
 // - Never derive `user` from anything a key principal sent.
 
-export type TurnSource = 'user' | 'user-unbound' | `thread:${string}` | 'chat' | 'viewer' | 'automation' | 'system';
+export type TurnSource = 'user' | 'user-unbound' | `thread:${string}` | 'chat' | 'viewer' | 'mcp' | 'automation' | 'system';
 
 export const TURN_SOURCE_HEADER = 'x-dispatch-turn-source';
 
@@ -165,6 +168,7 @@ export function turnSourceOfMessage(
   if (principal.kind === 'owner' || principal.kind === 'none') {
     if (bodySource === 'user') return 'user';
     if (bodySource === 'viewer') return 'viewer';
+    if (bodySource === 'mcp') return 'mcp';
     return 'system';
   }
   if (principal.kind === 'thread' && principal.terminalId) return `thread:${principal.terminalId}`;
