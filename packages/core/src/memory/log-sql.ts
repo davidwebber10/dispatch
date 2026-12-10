@@ -127,10 +127,11 @@ const driverPath = (() => {
  * The shell commands that set the child's OS limits. `ulimit -t N` alone sets the soft AND the hard CPU limit to N;
  * Linux checks the hard one first and sends SIGKILL, so the SIGXCPU that says "CPU time" never comes (macOS sends it).
  * So the hard limit is one second above the soft one. The soft limit goes first: a hard limit below the current soft
- * one (unlimited) is refused, and the child would then have no hard limit at all.
+ * one (unlimited) is refused, and the child would then have no hard limit at all. No core file: SIGXCPU writes one
+ * where the system allows it, and it would hold text of the log.
  */
 export function sqlLimits(cpuSeconds: number, fileBlocks: number): string {
-  return `ulimit -St ${cpuSeconds}; ulimit -Ht ${cpuSeconds + 1}; ulimit -f ${fileBlocks};`;
+  return `ulimit -St ${cpuSeconds}; ulimit -Ht ${cpuSeconds + 1}; ulimit -f ${fileBlocks}; ulimit -c 0;`;
 }
 
 interface Running { child: ChildProcess; file: string }

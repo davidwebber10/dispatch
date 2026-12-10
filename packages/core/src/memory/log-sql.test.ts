@@ -94,10 +94,10 @@ describe('memory_sql', () => {
     expect(alive(pid)).toBe(false);
   }, 30_000);
 
-  it('the CPU limit has a soft part and, one second later, a hard part', () => {
-    const r = spawnSync('/bin/sh', ['-c', `${sqlLimits(1, 4096)} ulimit -St; ulimit -Ht`], { encoding: 'utf8' });
+  it('the CPU limit has a soft part and, one second later, a hard part; no core file is written', () => {
+    const r = spawnSync('/bin/sh', ['-c', `${sqlLimits(1, 4096)} ulimit -St; ulimit -Ht; ulimit -c`], { encoding: 'utf8' });
     expect(r.stderr).toBe('');
-    expect(r.stdout.trim().split('\n')).toEqual(['1', '2']);
+    expect(r.stdout.trim().split('\n')).toEqual(['1', '2', '0']);
   });
 
   // Only Linux sends SIGKILL at the hard limit; macOS sends SIGXCPU at the soft one and no more.

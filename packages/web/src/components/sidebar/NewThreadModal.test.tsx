@@ -8,6 +8,9 @@ import { pickOption, selectedText } from '../../test/select';
 import { useUsageLimits } from '../../stores/usageLimits';
 import { useAccounts } from '../../stores/accounts';
 import { act } from '@testing-library/react';
+// The install and sign-in cards load lazily (LazyCliSetup). Loaded here first, so no test waits for a cold import.
+import '../setup/CliInstall';
+import '../setup/CliAppSignIn';
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -480,7 +483,7 @@ describe('NewThreadModal — uninstalled CLIs', () => {
     expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CLI mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-    // The command is shown so you can run it yourself instead. Its card loads lazily (LazyCliSetup), so wait for it.
+    // The command is shown so you can run it yourself instead. Its card loads lazily, so wait for it.
     expect(await screen.findByText('curl -fsSL https://x.ai/cli/install.sh | bash')).toBeInTheDocument();
   });
 

@@ -155,6 +155,13 @@ test('expanding the notes does not dismiss the modal', () => {
 });
 
 test('draws the rain only while an update is actually running', async () => {
+  // The game loads lazily: load it once, so a canvas that should not be there shows at once below.
+  useUpdate.setState({ inProgress: true });
+  const warm = render(<UpdateModal />);
+  await waitFor(() => expect(warm.container.querySelector('canvas')).not.toBeNull());
+  warm.unmount();
+  useUpdate.setState({ inProgress: false });
+
   useUpdate.setState({ available: { version: 'v1.2.0', url: null, publishedAt: null } });
   const { container, rerender } = render(<UpdateModal />);
   // Update available, not started: no canvas burning frames in the background.
@@ -162,8 +169,7 @@ test('draws the rain only while an update is actually running', async () => {
 
   useUpdate.setState({ inProgress: true });
   rerender(<UpdateModal />);
-  // The game's code loads lazily, so its canvas comes a moment after the card.
-  await waitFor(() => expect(container.querySelector('canvas')).not.toBeNull());
+  expect(container.querySelector('canvas')).not.toBeNull();
 });
 
 test('the game canvas is never announced', async () => {
