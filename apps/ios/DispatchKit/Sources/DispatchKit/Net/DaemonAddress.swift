@@ -70,6 +70,9 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         // URLComponents keeps the brackets of an IPv6 host. Its `host` is percent-DECODED.
         var host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         let isIPv6 = host.contains(":")
+        // Review 5, R5-3: a host with `:` is an IPv6 address that the system accepts, with at most a short zone id
+        // (`good.example%3A443` decodes to `good.example:443`; `[v1.x]` and `[x:y.local]` are not IPv6 addresses).
+        if isIPv6, !isIPv6Host(host) { return .failure(.noAddress) }
         // Review 4, F1: `%` is for an IPv6 zone id only (`[fe80::1%25en0]`). `good.example%40evil.example` decodes to
         // a host with an `@`, and the URL made from it goes to evil.example.
         if t.contains("%"), !isIPv6 { return .failure(.noAddress) }
@@ -83,6 +86,17 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         guard let url = URL(string: "\(scheme)://\(shownHost)\(port)"),
               let address = DaemonAddress(checked: url, host: host, port: c.port) else { return .failure(.noAddress) }
         return .success(address)
+    }
+
+    /// An IPv6 address that `inet_pton` accepts, then at most one zone id of 1 to 32 ASCII letters, digits, `_` or `-`.
+    static func isIPv6Host(_ host: String) -> Bool {
+        let parts = host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+        guard IPv6(String(parts[0])) != nil else { return false }
+        guard parts.count == 2 else { return true }
+        let zone = parts[1]
+        return (1...32).contains(zone.utf8.count) && zone.unicodeScalars.allSatisfy { s in
+            ("a"..."z").contains(s) || ("A"..."Z").contains(s) || ("0"..."9").contains(s) || s == "_" || s == "-"
+        }
     }
 
     /// `\`, `@`, or a scalar that is a control, a format character (U+200B, U+200E, U+202E, ...) or default-ignorable.
@@ -135,6 +149,8 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
                 || v4.in(127, 8) || v4.in(169 << 24 | 254 << 16, 16, raw: true) || v4.isCGNAT
         }
         if let v6 = IPv6(host) { return v6.isLoopback || v6.isUniqueLocal || v6.isLinkLocal }
+        // Review 5, R5-3: the name rules are for a name only (a host with `:` is an IPv6 address, zone id included).
+        guard !host.contains(":") else { return false }
         return host == "localhost" || isTailnetName || host.hasSuffix(".local") || isSingleLabelName
     }
 
@@ -164,7 +180,7 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         return host.split(separator: ".").first.map(String.init) ?? host
     }
 
-    private var isTailnetName: Bool { host.hasSuffix(".ts.net") }
+    private var isTailnetName: Bool { !host.contains(":") && host.hasSuffix(".ts.net") }
 }
 
 /// An IPv4 address as a number.

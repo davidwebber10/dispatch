@@ -33,6 +33,30 @@ import Testing
     }
 
     /// Review 3, DA-1: a text that the system can read as another host than the one that the owner sees is refused.
+    /// Review 5, R5-3: a host with `:` must be an IPv6 address that the system accepts, with a short zone id; the name
+    /// rules (`.ts.net`, `.local`, `localhost`) are never read from a zone id.
+    @Test func aHostWithAColonIsARealIPv6Address() {
+        let refused = [
+            "https://good.example%3A443", "http://a%3Ab", "a%3Ab", "a%3Ab:80",
+            "http://[x:y.local]", "http://[x:evil.ts.net]:80", "http://[v1.fe80::a+en1]", "http://[vF.good.example:80]",
+            "http://[::1%2540evil.example]", "http://[::1%25evil.ts.net]", "http://[2001:db8::1%25x.ts.net]",
+            "http://[fe80::1%25en%200]", "http://[fe80::1%25a.b]", "http://[fe80::1%25]",
+            "http://[fe80::1%25" + String(repeating: "a", count: 33) + "]",
+        ]
+        for t in refused {
+            #expect(DaemonAddress(t) == nil, "\(t)")
+            if case .success = DaemonAddress.parseFallback(t) { Issue.record("fallback accepted \(t)") }
+        }
+        for t in ["http://[fe80::1%25en0]:3456", "http://[::1]:3456", "::1", "fe80::1", "http://[fd7a:115c:a1e0::1]:3456",
+                  "http://[fe80::1%25" + String(repeating: "a", count: 32) + "]"] {
+            #expect(DaemonAddress(t) != nil, "\(t)")
+        }
+        #expect(DaemonAddress("http://[fe80::1%25en0]:3456")?.isPrivateOrTailnet == true)
+        #expect(DaemonAddress("http://[2001:db8::1]")?.isTailnet == false)
+        #expect(DaemonAddress("http://[2001:db8::1]")?.needsPlainHTTPWarning == true)
+        if case .success = DaemonAddress.parseFallback("http://[fd7a:115c:a1e0::1]:3456") {} else { Issue.record("a Tailscale IPv6 fallback was refused") }
+    }
+
     @Test func anAddressThatCanHideItsHostIsRefused() {
         let refused: [(String, AddressProblem)] = [
             (#"http://good.example.com\@evil.example.com"#, .noAddress),        // the backslash form
