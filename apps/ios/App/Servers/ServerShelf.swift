@@ -77,6 +77,7 @@ import DispatchKit
     init(source: Source, relay: PushRelay = .shared) {
         self.source = source
         self.relay = relay
+        madeLocked = !source.roots.protectedDataAvailable()
         let read = Self.readList(source.roots)
         // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch.
         try? FileManager.default.removeItem(at: InboxFileLoader.top)
@@ -238,24 +239,26 @@ import DispatchKit
     static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Restore the servers first."
     static let restoreText = "Restore the servers"
     static let relaunchTitle = "Close Dispatch and open it again"
-    static let relaunchMessage = "Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed."
+    static let relaunchLine = "Dispatch cannot read its settings in this session."
+    static let relaunchHow = "Close the app in the app switcher, then open it again. Nothing is removed."
+    static var relaunchMessage: String { "\(relaunchLine) \(relaunchHow)" }
 
-    /// "Restore the servers" found settings that this process cannot read (review 5, R5-2): the alert shows.
-    var restoreNeedsRelaunch = false
+    /// The process started before the first unlock after a restart (review 6, R6-1). It never changes: it is a fact of
+    /// this process (not `madeBeforeUnlock`, which a later model clears).
+    @ObservationIgnored let madeLocked: Bool
 
-    /// THE CANARY (review 5, R5-2): the app's defaults cannot be read in this process when `main` has a credential in
-    /// the Keychain and the defaults give no `daemon.address` for it (the place of `main`'s address). A Keychain that
-    /// cannot be read counts as a credential (the safe side). `main` with no credential and no address was never
-    /// paired: the defaults can be read.
-    static func settingsUnreadable(_ roots: ServerStorage.Roots) -> Bool {
-        guard let main = ServerStorage(id: ServerID.first, roots: roots), main.address == nil else { return false }
-        do { return try main.credentials.read() != nil } catch { return true }
-    }
+    /// Review 6, R6-1: the list is still not readable after the unlock, in a process that started locked. Its defaults
+    /// can still read as empty, so nothing may pair, remove, disconnect, add or restore: the owner opens the app again.
+    /// A process that started after the first unlock reads its defaults truly: there an empty read is a real loss, and
+    /// "Restore the servers" rebuilds the list. So one new launch ends this state.
+    var needsRelaunch: Bool { madeLocked && showsListProblem }
 
-    /// Review 5, R5-2: while the line shows and the canary fails, `main` reads as not paired from defaults that the app
-    /// could not read: it offers no Disconnect, no Remove and no "Pair again".
+    /// "Add a server" in the `needsRelaunch` state: the alert of `relaunchTitle` and `relaunchMessage` shows.
+    var showsRelaunchAlert = false
+
+    /// Review 6, R6-1: `main` offers no Disconnect, no Remove and no "Pair again" in the `needsRelaunch` state.
     func protectsMain(_ id: String) -> Bool {
-        id == ServerID.first && showsListProblem && Self.settingsUnreadable(source.roots)
+        id == ServerID.first && needsRelaunch
     }
 
     /// The way out of a list that cannot be read (review 4, F2). It removes NOTHING. It reads the list again first:
@@ -266,12 +269,9 @@ import DispatchKit
     func restoreTheServers() async {
         guard !listTrusted, source.roots.protectedDataAvailable() else { return }
         let read = Self.readList(source.roots)
-        // Review 5, R5-2: a rebuild would write the list into defaults that this process cannot read (the real list
-        // would go, and `main` would read as not paired). Nothing is written then; the owner opens the app again.
-        if read.read != .read, Self.settingsUnreadable(source.roots) {
-            restoreNeedsRelaunch = true
-            return
-        }
+        // Review 6, R6-1: in a process that started locked, a rebuild would write the list into defaults that this
+        // process may not read (the real list would go). Nothing is written then; the owner opens the app again.
+        if read.read != .read, madeLocked { return }
         if read.read == .read {
             list = read.list
         } else {
@@ -420,6 +420,7 @@ import DispatchKit
         }
         m.otherDeviceIds = { [weak self] in self?.deviceIds(except: id) ?? [] }
         m.namesServerInNotes = { [weak self] in (self?.list.ids.count ?? 1) > 1 }
+        m.pairingBlocked = { [weak self] in self?.needsRelaunch ?? false }      // review 6, R6-1
     }
 
     /// The push model of the active server gets the events of the system; it alone sets the badge.
@@ -996,8 +997,15 @@ extension ServerShelf.Source {
         let keep = arguments.contains("-keepDefaults")
         let prefix = "dispatch.scene.\(name)."
         let credentials = SceneCredentials()
-        let roots = ServerStorage.Roots(support: tmp.appendingPathComponent("scene-\(name)-servers", isDirectory: true), caches: tmp, temporary: tmp,
+        var roots = ServerStorage.Roots(support: tmp.appendingPathComponent("scene-\(name)-servers", isDirectory: true), caches: tmp, temporary: tmp,
                                         appDefaults: first.appDefaults, suitePrefix: prefix, credentials: { credentials.store($0) })
+        // `-madeLocked`: the shelf is made before the first unlock, and the unlock comes before the start (review 6,
+        // R6-1: the pictures of `needsRelaunch`, with `-listUnreadable`).
+        if arguments.contains("-madeLocked") {
+            let lock = SceneLock()
+            roots.protectedDataAvailable = { !lock.locked }
+            DispatchQueue.main.async { lock.locked = false }
+        }
         let plan = ScenePlan.load(name)
         if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
         plan?.apply(to: roots, keepDefaults: keep)
@@ -1043,6 +1051,11 @@ extension ServerShelf.Source {
 }
 
 #if DEBUG
+/// `-madeLocked`: protected data is not available until the first turn of the main queue after the launch.
+final class SceneLock: @unchecked Sendable {
+    var locked = true
+}
+
 /// The credentials of a scene's servers, in memory, by Keychain service.
 final class SceneCredentials: @unchecked Sendable {
     private var stores: [String: MemoryCredentialStore] = [:]
@@ -1146,8 +1159,9 @@ struct ScenePlan: Decodable {
             d.set(e.daemonName, forKey: AppModel.macNameKey)
             if let tags = e.tagsPushes { d.set(tags, forKey: AppModel.tagsPushKey) }
         }
-        // `-settingsUnreadable`: `main` keeps its credential, and its address reads as absent (review 5, R5-2, picture 24).
-        if args.contains("-settingsUnreadable") { roots.appDefaults.removeObject(forKey: AppModel.addressKey) }
+        // `-mainAddressGone`: `main` keeps its credential, and its address reads as absent (as the empty defaults of a
+        // process that started locked give it; review 6, R6-1, picture 24).
+        if args.contains("-mainAddressGone") { roots.appDefaults.removeObject(forKey: AppModel.addressKey) }
     }
 }
 #endif

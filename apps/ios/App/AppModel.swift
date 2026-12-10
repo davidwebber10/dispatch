@@ -192,6 +192,8 @@ import DispatchKit
     /// Signs in with a pairing code, keeps the address, and starts. Plain HTTP to an address that is not private
     /// sends nothing until the owner said yes to `plainHTTPQuestion` (`plainHTTPConfirmed`).
     func pair(address: DaemonAddress, code: String, plainHTTPConfirmed: Bool = false) async throws {
+        // Review 6, R6-1: no code is used, no cookie is written and no cache is wiped while the settings may not be read.
+        if pairingBlocked?() == true { throw PairingProblem.needsRelaunch }
         guard let normalized = PairingLink.normalize(code: code) else { throw PairingInput.Problem.badCode }
         guard !address.needsPlainHTTPWarning || plainHTTPConfirmed else { throw PairingProblem.plainHTTPNotConfirmed }
         // MARK: Servers (an address of another server of the app is refused before any sign-in)
@@ -1051,6 +1053,9 @@ import DispatchKit
     @ObservationIgnored var onDisconnect: (() async -> Void)?
     /// The address that a pairing of this server must have (`ServerShelf`: a server of a list of two or more).
     @ObservationIgnored var pinnedAddress: (() -> DaemonAddress?)?
+    /// Review 6, R6-1: true while the app's settings may not be readable in this process (`ServerShelf.needsRelaunch`):
+    /// `pair` refuses before any request.
+    @ObservationIgnored var pairingBlocked: (() -> Bool)?
     /// The device ids of the other servers' credentials (`ServerShelf`; review A1: a pairing that gives one of them is refused).
     @ObservationIgnored var otherDeviceIds: () -> Set<String> = { [] }
     /// Two or more servers: a "Not sent" note names this server (review A3).
@@ -1124,6 +1129,8 @@ import DispatchKit
         case sameDevice
         /// "Pair again" of a server of the list, with the code of another address.
         case otherAddress
+        /// The app's settings may not be readable in this process (review 6, R6-1).
+        case needsRelaunch
     }
 
     /// Asked before the app sends anything to a plain HTTP address that is not private (Cancel is the default).
@@ -1151,6 +1158,8 @@ import DispatchKit
             return sameDeviceText
         case PairingProblem.otherAddress:
             return otherAddressText
+        case PairingProblem.needsRelaunch:
+            return ServerShelf.relaunchMessage
         case DaemonError.http(status: 404, _, _), DaemonError.badAnswer:
             return "\(address.url.host(percentEncoded: false) ?? address.firstLabel) does not answer like Dispatch. Check the address."
         default:

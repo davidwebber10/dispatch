@@ -27,13 +27,13 @@ struct PairingView: View {
                 // At the large text sizes the column scrolls, and the link is at its end (not over the scan box).
                 ScrollView {
                     column
-                    typeAddress.padding(.vertical, Theme.Metric.pairLinkBottom)
+                    if !relaunch { typeAddress.padding(.vertical, Theme.Metric.pairLinkBottom) }
                 }
                 .scrollIndicators(.hidden)
             } else {
                 ZStack(alignment: .bottom) {
                     column
-                    typeAddress.padding(.bottom, Theme.Metric.pairLinkBottom)
+                    if !relaunch { typeAddress.padding(.bottom, Theme.Metric.pairLinkBottom) }
                 }
                 .ignoresSafeArea(edges: .bottom)
             }
@@ -54,6 +54,10 @@ struct PairingView: View {
         .plainHTTPQuestion($unconfirmed) { pair($0, confirmed: true) }
     }
 
+    /// Review 6, R6-1: the settings may not be readable in this process (`ServerShelf.needsRelaunch`): no scan box, no
+    /// path line and no "Type the address"; the two lines say what to do.
+    private var relaunch: Bool { listProblem?.needsRelaunch == true }
+
     private var typeAddress: some View {
         Button { showForm = true } label: {
             Text("Type the address")
@@ -68,17 +72,23 @@ struct PairingView: View {
         VStack(spacing: 0) {
             PairingMark()
                 .padding(.top, Theme.Metric.pairTop)
-            Text(serverName.map { "Pair again with \($0)" } ?? (onClose != nil ? "Add a server" : "Connect to your Mac"))
+            Text(relaunch ? ServerShelf.relaunchTitle : serverName.map { "Pair again with \($0)" } ?? (onClose != nil ? "Add a server" : "Connect to your Mac"))
                 .themeText(Theme.Text.pairTitle)
                 .foregroundStyle(Theme.Color.text.swiftUI)
                 .multilineTextAlignment(.center)
                 .padding(.top, Theme.Metric.pairTitleTop)
-            Text(serverName.map { "Scan the code that Dispatch shows on \($0)." } ?? "Scan the code that Dispatch shows on your Mac.")
-                .themeText(Theme.Text.pairText)
-                .foregroundStyle(Theme.Color.sec.swiftUI)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
-                .padding(.top, Theme.Metric.pairTextTop)
+            if relaunch {
+                RelaunchLines()
+                    .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                    .padding(.top, Theme.Metric.pairTextTop)
+            } else {
+                Text(serverName.map { "Scan the code that Dispatch shows on \($0)." } ?? "Scan the code that Dispatch shows on your Mac.")
+                    .themeText(Theme.Text.pairText)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                    .padding(.top, Theme.Metric.pairTextTop)
+            }
             if serverName != nil, let keptAddress, let a = DaemonAddress(keptAddress) {
                 Text(ServerShelf.shown(a))
                     .themeText(Theme.Text.meta)
@@ -86,10 +96,12 @@ struct PairingView: View {
                     .padding(.top, Theme.Metric.serverAddressTop)
                     .accessibilityIdentifier("pairing-server-address")
             }
-            ScanBox(onCode: scanned)
-                .padding(.top, Theme.Metric.scanTop)
-            hint
-                .padding(.top, Theme.Metric.hintTop)
+            if !relaunch {
+                ScanBox(onCode: scanned)
+                    .padding(.top, Theme.Metric.scanTop)
+                hint
+                    .padding(.top, Theme.Metric.hintTop)
+            }
             if let notice = model.disconnectNotice {
                 Text(notice)
                     .themeText(Theme.Text.preview)
@@ -114,7 +126,7 @@ struct PairingView: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, Theme.Metric.paragraphGap)
             }
-            if let listProblem, listProblem.showsListProblem {
+            if let listProblem, listProblem.showsListProblem, !relaunch {
                 ListProblemRow(shelf: listProblem, inList: false)
                     .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
                     .padding(.top, Theme.Metric.listProblemOnPairingTop)
