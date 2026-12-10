@@ -1,6 +1,7 @@
 import XCTest
 import Synchronization
 import Network
+import UserNotifications
 import DispatchKit
 @testable import DispatchApp
 
@@ -868,6 +869,7 @@ final class ServerShelfTests: XCTestCase {
     /// model that stops after it; the active server stays.
     func testKeepOfAServerThatIsNotActive() async throws {
         let shelf = try twoServers()
+        relay.token(Data([0xA1, 0xB2, 0xC3]))                // the APNs token of this launch
         await shelf.start()
         await connected(shelf.active)
         let studio = try XCTUnwrap(ServerStorage(id: b, roots: roots))
@@ -875,10 +877,16 @@ final class ServerShelfTests: XCTestCase {
         try XCTUnwrap(wires[b]).silenceDeletes()
         await shelf.disconnect(b)
         XCTAssertEqual(shelf.noAnswer?.id, b)
+        // Review 3: the APNs token of this launch goes to THAT server, and only to it.
+        let register = "POST /api/push/apns/devices"
+        let mainBefore = try XCTUnwrap(wires[ServerID.first]).requests.filter { $0 == register }.count
         let before = try XCTUnwrap(wires[b]).requests.filter { $0 == "GET /api/host-context" }.count
+        let registersBefore = try XCTUnwrap(wires[b]).requests.filter { $0 == register }.count
         shelf.keep(b)
         await shelf.keeping?.value
         XCTAssertGreaterThan(try XCTUnwrap(wires[b]).requests.filter { $0 == "GET /api/host-context" }.count, before)
+        XCTAssertEqual(try XCTUnwrap(wires[b]).requests.filter { $0 == register }.count, registersBefore + 1, "\(wires[b]!.requests)")
+        XCTAssertEqual(try XCTUnwrap(wires[ServerID.first]).requests.filter { $0 == register }.count, mainBefore, "the token went to the active server")
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
         XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
         noWrongCookie()
@@ -1627,6 +1635,24 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "the launch tap was taken twice")
         await relay.tapped(payload(from: Self.bCookie), requestId: "req-2")
         XCTAssertEqual(shelf.active.environment.serverId, b)
+    }
+
+    /// Review 3: the scene delegate's rule. A plain tap of the launch waits for the shelf and picks its server; a Reply
+    /// action of the launch does not go through it.
+    func testTheSceneDelegateTakesOnlyAPlainTap() async throws {
+        let shelf = try twoServers()
+        let tag = try XCTUnwrap(PushFromTag.make(cookieValue: Self.bCookie))
+        let info: [AnyHashable: Any] = ["dispatch": ["kind": "chat", "url": "/chat", "from": tag]]
+        XCTAssertEqual(PushPayload(userInfo: info).from, tag)
+        LaunchSceneDelegate.take(action: PushCategories.replyAction, userInfo: info, requestId: "r1", date: nil, relay: relay)
+        LaunchSceneDelegate.take(action: UNNotificationDismissActionIdentifier, userInfo: info, requestId: "r1", date: nil, relay: relay)
+        await shelf.start()
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "a Reply or a dismiss became a tap")
+        let other = PushRelay()
+        LaunchSceneDelegate.take(action: UNNotificationDefaultActionIdentifier, userInfo: info, requestId: "r2", date: nil, relay: other)
+        let shelf2 = ServerShelf(source: source, relay: other)
+        await shelf2.start()
+        XCTAssertEqual(shelf2.active.environment.serverId, b, "the plain tap of the launch did not pick its server")
     }
 
     /// Review 3, C1: a request id is the collapse id, and some kinds repeat it. A later tap with the same id routes:

@@ -365,6 +365,8 @@ import DispatchKit
         let f = await c.facts(deviceId: id, responseTime: nil)
         guard !stopped else { return }
         await push.resume(client: c, facts: f)
+        // Review 3: a model that is not on screen has not read the permission yet; with no "on" it sends no token.
+        await push.refreshPermission()
         if let token { await push.tokenArrived(token) }
     }
 

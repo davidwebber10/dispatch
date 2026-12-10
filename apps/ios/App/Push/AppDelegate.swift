@@ -166,10 +166,17 @@ struct PushNoteInfo: Sendable, Equatable {
 /// the window and the views; this class makes none.
 final class LaunchSceneDelegate: NSObject, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        guard let response = connectionOptions.notificationResponse,
-              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        let payload = PushPayload(userInfo: response.notification.request.content.userInfo)
+        guard let response = connectionOptions.notificationResponse else { return }
+        let action = response.actionIdentifier, userInfo = response.notification.request.content.userInfo
         let id = response.notification.request.identifier, date = response.notification.date
-        MainActor.assumeIsolated { PushRelay.shared.launchedBy(payload, requestId: id, date: date) }
+        MainActor.assumeIsolated { Self.take(action: action, userInfo: userInfo, requestId: id, date: date, relay: .shared) }
+    }
+
+    /// The delegate's own rule (a test calls it: UIKit has no public way to make the connection options or a
+    /// notification response): only a plain tap waits for the shelf; a Reply or another action does not (the
+    /// notification center's delegate gets those).
+    @MainActor static func take(action: String, userInfo: [AnyHashable: Any], requestId: String, date: Date?, relay: PushRelay) {
+        guard action == UNNotificationDefaultActionIdentifier else { return }
+        relay.launchedBy(PushPayload(userInfo: userInfo), requestId: requestId, date: date)
     }
 }
