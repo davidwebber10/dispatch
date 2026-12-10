@@ -229,6 +229,8 @@ final class ServersUITests: XCTestCase {
         app.buttons["status-line"].tap()
         XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
         shot("12-servers-sheet-largest")
+        app.swipeUp()
+        shot("12b-servers-sheet-largest-three-lines")
         el(app, "server-more-\(Self.studio)").tap()
         app.buttons["Rename"].tap()
         XCTAssertTrue(app.staticTexts["Name this server"].waitForExistence(timeout: 3))

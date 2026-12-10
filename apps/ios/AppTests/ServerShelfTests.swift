@@ -1240,6 +1240,14 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertFalse(ProtectedDataProbe.firstUnlockDone(in: file.appendingPathComponent("inside", isDirectory: true)))
     }
 
+    /// Review 2, design 5: the shown address breaks after a dot, a slash and a port's colon; the value is unchanged.
+    func testTheShownAddressBreaksAfterDotsAndSlashes() {
+        let z = "\u{200B}"
+        XCTAssertEqual(AddressText.breakable("https://studio.example.com/x"), "https://\(z)studio.\(z)example.\(z)com/\(z)x")
+        XCTAssertEqual(AddressText.breakable("mini.tail1a2b.ts.net:3456"), "mini.\(z)tail1a2b.\(z)ts.\(z)net:\(z)3456")
+        XCTAssertEqual(AddressText.breakable("mini.tail1a2b.ts.net:3456").replacingOccurrences(of: z, with: ""), "mini.tail1a2b.ts.net:3456")
+    }
+
     func testResetStateRemovesEveryServer() throws {
         _ = try twoServers()
         let r = roots

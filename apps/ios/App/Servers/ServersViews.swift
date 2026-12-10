@@ -255,8 +255,9 @@ extension Theme.Metric {
     static let serverAddressTop: CGFloat = 3
     static let serverRowV: CGFloat = 11
     static let serverCheck: CGFloat = 16
-    /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes.
-    static let addressMaxLines = 3
+    /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes: a
+    /// tailnet name with a port is four short parts.
+    static let addressMaxLines = 4
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20
@@ -361,14 +362,15 @@ struct AddressText: View {
             .accessibilityLabel(address)
     }
 
-    /// A zero-width space after each "." and "/" (not after the "//" of the scheme's first slash): the lines break there.
+    /// A zero-width space after each "." and "/" (not after the "//" of the scheme's first slash), and after the ":" of
+    /// a port (not the ":" of "://"): the lines break there.
     static func breakable(_ address: String) -> String {
         var out = ""
         let chars = Array(address)
         for (i, c) in chars.enumerated() {
             out.append(c)
             let next = i + 1 < chars.count ? chars[i + 1] : nil
-            if c == "." || (c == "/" && next != "/") { out.append("\u{200B}") }
+            if c == "." || (c == "/" && next != "/") || (c == ":" && next != "/") { out.append("\u{200B}") }
         }
         return out
     }
