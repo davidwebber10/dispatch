@@ -223,6 +223,59 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(text.waitForNonExistence(timeout: 3))
     }
 
+    /// Review 3, B1: the list of servers could not be read. One calm line with its way out; "Add a server" says why it
+    /// waits; the way out asks first, then keeps this server only.
+    @MainActor func testAListThatCannotBeReadShowsALineAndItsWayOut() {
+        let app = launch(["-listUnreadable"])
+        openServers(app)
+        let line = el(app, "server-list-problem")
+        XCTAssertTrue(line.waitForExistence(timeout: 3))
+        XCTAssertEqual(line.label, "Dispatch could not read the list of servers.")
+        let way = el(app, "server-start-over")
+        XCTAssertTrue(way.exists)
+        XCTAssertEqual(way.label, "Start with this server only")
+        sleep(1)
+        shot("20-list-problem")
+        if !el(app, "server-add").isHittable { app.swipeUp() }
+        el(app, "server-add").tap()
+        let notice = app.alerts.firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        shot("20b-add-while-list-problem")
+        notice.buttons["OK"].tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 3))
+        if !way.isHittable { app.swipeDown() }
+        way.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@", "Start with this server only")).allElementsBoundByIndex
+        XCTAssertTrue(app.staticTexts["Start with Mac mini only?"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Dispatch keeps Mac mini and removes the sign-ins")).firstMatch.exists)
+        XCTAssertGreaterThanOrEqual(confirm.count, 1)
+        sleep(1)
+        shot("21-start-over-question")
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Start with this server only", "server-start-over")).firstMatch.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(el(app, "server-start-over").exists)
+        XCTAssertTrue(el(app, "server-row-main").exists)
+    }
+
+    /// Review 3: the pictures 19 and 20 at the largest text size.
+    @MainActor func testTheNewLinesAtTheLargestTextSize() {
+        var app = launch(Self.largest + ["-unsentReply", "Ship the build after the tests pass."])
+        XCTAssertTrue(el(app, "unsent-reply-text").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("The notification said: \u{201C}"))
+        sleep(1)
+        shot("19-unsent-reply-largest")
+        app.terminate()
+        app = launch(Self.largest + ["-listUnreadable"])
+        openServers(app)
+        XCTAssertTrue(el(app, "server-list-problem").waitForExistence(timeout: 3))
+        sleep(1)
+        shot("20-list-problem-largest")
+        el(app, "server-list-problem").swipeUp()                    // the way out in full, for the picture
+        sleep(1)
+        XCTAssertTrue(el(app, "server-start-over").isHittable)
+        shot("20-list-problem-largest-way-out")
+    }
+
     @MainActor func testPicturesAtTheLargestTextSize() {
         // Review 2, design 6: Studio has the update hint, so the sheet has a row of three lines.
         let app = launch(Self.largest + ["-serverOld", Self.studio])

@@ -319,7 +319,8 @@ extension Theme.Metric {
     /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes: a
     /// tailnet name with a port is four short parts.
     static let addressMaxLines = 4
-    /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1).
+    /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1). At the accessibility
+    /// sizes two lines hold only the label and one word: `addressMaxLines` then.
     static let noteMaxLines = 2
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
@@ -444,6 +445,7 @@ struct AddressText: View {
 struct UnsentReplySheet: View {
     let shelf: ServerShelf
     let reply: ServerShelf.UnsentReply
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -480,7 +482,7 @@ struct UnsentReplySheet: View {
                 Text(line)
                     .themeText(Theme.Text.serverNote)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(Theme.Metric.noteMaxLines)
+                    .lineLimit(typeSize.isAccessibilitySize ? Theme.Metric.addressMaxLines : Theme.Metric.noteMaxLines)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Theme.Metric.paragraphGap)
