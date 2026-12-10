@@ -95,9 +95,16 @@ import DispatchKit
     /// A change of the network path (security check 4, F3). Plain http on the built-in route has no proof of the client
     /// (so no drop event): the page starts again (its web view proves first). The direct route has the drop event.
     func networkChanged() async {
-        guard let client, !client.proofNeeded, client.address.isPlainHTTP, !stopped else { return }
+        guard let client, Self.builtInPlain(client), !stopped else { return }
         await restart()
     }
+
+    /// Plain http on the built-in route: the page's web view proves the address itself for each new document (security
+    /// check 3, T4). The client proves too (multi-server review A9), but on another path (the node's transport, not
+    /// the web view's proxy): the page counts only the web view's own proof.
+    nonisolated static func builtInPlain(_ client: DaemonClient) -> Bool { client.route == .tailscale && client.address.isPlainHTTP }
+    /// The page follows its client's proof (its drops and its renewal): plain http on the direct route, and a fallback.
+    nonisolated static func gated(_ client: DaemonClient) -> Bool { client.proofNeeded && !builtInPlain(client) }
 
     /// The screen closed: the document and its store go.
     func close() async {
@@ -216,7 +223,7 @@ import DispatchKit
         // A drop since the gate allowed the cookie: no load; the next round proves again.
         let good = await client.proofIsGood
         guard await stillOpen(web) else { return }
-        if client.proofNeeded, !good { again = true; return }
+        if Self.gated(client), !good { again = true; return }
         load.problem = nil
         let page = target.flatMap { ThreadWebScreen.policy(for: $0, address: client.address, navigation: .other) == .allow ? $0 : nil }
             ?? source.url(client.address)
@@ -236,7 +243,7 @@ import DispatchKit
 
     /// A drop of the proof of the page's client. Over https or the built-in route a drop changes nothing here.
     private func dropped() async {
-        guard let client, client.proofNeeded, !stopped else { return }
+        guard let client, Self.gated(client), !stopped else { return }
         await restart()
     }
 
@@ -311,14 +318,14 @@ import DispatchKit
         if proving {
             return action.targetFrame?.isMainFrame == true && WebViewProof.isEmptyDocument(url, address: address) ? .allow : .cancel
         }
-        if client.proofNeeded, !Self.isBlank(url), await !client.proofIsGood {
+        if Self.gated(client), !Self.isBlank(url), await !client.proofIsGood {
             Task { [weak self] in await self?.restart() }
             return .cancel
         }
         // The built-in route has no proof of the client: each new document of the main frame (a reload, a navigation,
         // a redirect) proves again in a new web view first (security check 3, T4). The page's own load and a change
         // of the fragment keep the document.
-        if !client.proofNeeded, address.isPlainHTTP, action.targetFrame?.isMainFrame == true, !Self.isBlank(url),
+        if Self.builtInPlain(client), action.targetFrame?.isMainFrame == true, !Self.isBlank(url),
            ThreadWebScreen.policy(for: url, address: address, navigation: action.navigationType) == .allow {
             if ownLoad {
                 ownLoad = false
@@ -342,7 +349,7 @@ import DispatchKit
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard webView === web, let client, let address else { return Self.isBlank(response.response.url) ? .allow : .cancel }
         if proving { return WebViewProof.isEmptyDocument(response.response.url, address: address) ? .allow : .cancel }
-        if client.proofNeeded, !Self.isBlank(response.response.url), await !client.proofIsGood {
+        if Self.gated(client), !Self.isBlank(response.response.url), await !client.proofIsGood {
             Task { [weak self] in await self?.restart() }
             return .cancel
         }

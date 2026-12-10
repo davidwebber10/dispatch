@@ -152,6 +152,8 @@ struct ServerPrompts: ViewModifier {
     /// The text that the prompt filled in by itself (a later name of the server replaces it while the owner did not type).
     @State private var autoName = ""
     @State private var askName = false
+    /// The refusal of the last name (a name that another server has).
+    @State private var nameProblem: String?
 
     func body(content: Content) -> some View {
         content
@@ -182,12 +184,33 @@ struct ServerPrompts: ViewModifier {
                     .textInputAutocapitalization(.words)
                     .accessibilityIdentifier("server-name-field")
                 Button("Done") {
-                    if let id = shelf.naming { shelf.rename(id, to: nameDraft) }
-                    shelf.naming = nil
+                    guard let id = shelf.naming else { return }
+                    if let problem = shelf.rename(id, to: nameDraft) {
+                        nameProblem = problem
+                        Task { try? await Task.sleep(for: .milliseconds(350)); askName = true }   // the prompt again, with the reason
+                    } else {
+                        nameProblem = nil
+                        shelf.naming = nil
+                    }
                 }
                 .accessibilityIdentifier("server-name-done")
             } message: {
-                Text("The name shows at the top of Chat.")
+                Text(nameProblem ?? "The name shows at the top of Chat.")
+            }
+            .alert("\(shelf.noAnswer?.name ?? "The server") did not answer",
+                   isPresented: Binding(get: { shelf.noAnswer != nil }, set: { if !$0 { shelf.noAnswer = nil } }), presenting: shelf.noAnswer) { n in
+                Button("Remove anyway", role: .destructive) { shelf.removeAnyway(n.id) }
+                Button("Keep", role: .cancel) { shelf.noAnswer = nil }
+            } message: { n in
+                Text("Its notifications can continue until you remove this iPhone on \(n.name): Settings › Devices & access.")
+            }
+            .sheet(isPresented: Binding(get: { shelf.unsentReply != nil && shelf.adding == nil }, set: { if !$0 { shelf.unsentReply = nil } })) {
+                if let text = shelf.unsentReply {
+                    ScrollView { UnsentReplySheet(shelf: shelf, text: text).padding(.horizontal, Theme.Metric.listRowH) }
+                        .presentationDetents([.medium, .large])
+                        .presentationBackground(Theme.Color.bg.swiftUI)
+                        .preferredColorScheme(.dark)
+                }
             }
             .alert(shelf.notice ?? "", isPresented: Binding(get: { shelf.notice != nil }, set: { if !$0 { shelf.notice = nil } })) {
                 Button("OK", role: .cancel) { shelf.notice = nil }
@@ -206,6 +229,103 @@ extension Theme.Metric {
     static let serverMoreIcon: CGFloat = 20
     static let serverMoreTrailing: CGFloat = 4
     /// The caret at the end of Chat's top line, and its gap.
-    static let serverCaret: CGFloat = 13
-    static let serverCaretGap: CGFloat = 5
+    static let serverCaret: CGFloat = 10
+    static let serverCaretGap: CGFloat = 4
+}
+
+/// A server of a list of two or more whose pairing is gone (a revoke): its name and address, and three ways on (review
+/// A11). The pairing form never opens by itself: a server cannot bring up a form that would take a code of another one.
+struct ServerNeedsPairingView: View {
+    let shelf: ServerShelf
+    let model: AppModel
+    let address: String
+    @State private var showServers = false
+    @State private var askRemove = false
+
+    var body: some View {
+        ZStack {
+            ScrollView {
+                VStack(spacing: 0) {
+                    PairingMark()
+                        .padding(.top, Theme.Metric.pairTop)
+                    Text("\(model.macName) is not paired")
+                        .themeText(Theme.Text.pairTitle)
+                        .foregroundStyle(Theme.Color.text.swiftUI)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, Theme.Metric.pairTitleTop)
+                        .accessibilityIdentifier("server-unpaired-title")
+                    Text("This iPhone is no longer paired with \(model.macName). Pair again, or use another server.")
+                        .themeText(Theme.Text.pairText)
+                        .foregroundStyle(Theme.Color.sec.swiftUI)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: Theme.Metric.pairTextMaxWidth)
+                        .padding(.top, Theme.Metric.pairTextTop)
+                    SettingsList {
+                        SettingsActionRow(title: "Pair again with \(shownAddress)", color: Theme.Color.accent, id: "server-pair-again") {
+                            shelf.pairingAgain = model.environment.serverId
+                        }
+                        SettingsActionRow(title: "Switch server", color: Theme.Color.text, caret: true, id: "server-switch") { showServers = true }
+                        SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
+                    }
+                    .padding(.top, Theme.Metric.scanTop)
+                }
+                .padding(.horizontal, Theme.Metric.pairSide)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollIndicators(.hidden)
+            BottomSheet(isPresented: $showServers) {
+                ServersSection(shelf: shelf, close: { showServers = false })
+                    .padding(.bottom, Theme.Metric.listRowV)
+            }
+        }
+        .confirmationDialog("Remove \(model.macName) from this iPhone?", isPresented: $askRemove, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { shelf.remove(model.environment.serverId) }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var shownAddress: String { DaemonAddress(address).map(ServerShelf.shown) ?? address }
+}
+
+/// A Reply that the app could not give to one server (review A3): its text, "Send to" each server, and "Discard".
+struct UnsentReplySheet: View {
+    let shelf: ServerShelf
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("A reply was not sent")
+                .themeText(Theme.Text.statTitle)
+                .foregroundStyle(Theme.Color.text.swiftUI)
+                .padding(.horizontal, Theme.Metric.listRowH)
+                .padding(.top, Theme.Metric.listRowV)
+            Text("The app could not tell which server it was for.")
+                .themeText(Theme.Text.statSub)
+                .foregroundStyle(Theme.Color.sec.swiftUI)
+                .padding(.horizontal, Theme.Metric.listRowH)
+                .padding(.top, Theme.Metric.serverAddressTop)
+            Text(text)
+                .themeText(Theme.Text.kvLabel)
+                .foregroundStyle(Theme.Color.body.swiftUI)
+                .lineLimit(6)
+                .padding(Theme.Metric.listRowH)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.Color.listBg.swiftUI, in: RoundedRectangle(cornerRadius: Theme.Metric.listRadius, style: .continuous))
+                .padding(.top, Theme.Metric.listRowV)
+                .accessibilityIdentifier("unsent-reply-text")
+            SettingsSection("Send to")
+            SettingsList {
+                ForEach(shelf.rows) { row in
+                    SettingsActionRow(title: row.name, color: Theme.Color.accent, id: "unsent-send-\(row.id)") {
+                        Task { await shelf.sendUnsent(to: row.id) }
+                    }
+                }
+            }
+            SettingsList {
+                SettingsActionRow(title: "Discard", color: Theme.Color.red, id: "unsent-discard") { shelf.discardUnsent() }
+            }
+            .padding(.top, Theme.Metric.listRowV)
+        }
+        .padding(.bottom, Theme.Metric.listRowV)
+    }
 }

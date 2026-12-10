@@ -54,6 +54,16 @@ public final class KeychainCredentialStore: CredentialStore {
     }
 
     public func clear() { SecItemDelete(query as CFDictionary) }
+
+    /// The services of the app's Keychain items whose name starts with `prefix` (the launch sweep of the servers:
+    /// an add that did not end leaves a credential with no record).
+    public static func services(prefix: String) -> [String] {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecReturnAttributes as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitAll]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let items = out as? [[String: Any]] else { return [] }
+        return items.compactMap { $0[kSecAttrService as String] as? String }.filter { $0.hasPrefix(prefix) }
+    }
 }
 
 /// The credential in memory: for tests and scenes.

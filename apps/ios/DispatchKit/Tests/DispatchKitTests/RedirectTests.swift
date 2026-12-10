@@ -64,11 +64,13 @@ final class LoopbackServer: Sendable {
         return (a, b)
     }
 
-    /// `route: .tailscale` lets the cookie go with no proof (as on the built-in route): the transport itself must
-    /// then refuse the redirect. On the direct route the proof fails first (security A1).
-    private func client(_ a: LoopbackServer, _ store: CredentialStore, route: RouteKind = .tailscale) async throws -> DaemonClient {
+    /// `gated: false` lets the cookie go with no proof (as an https address does): the transport itself must then
+    /// refuse the redirect. With the gate the proof fails first (security A1).
+    private func client(_ a: LoopbackServer, _ store: CredentialStore, gated: Bool = false) async throws -> DaemonClient {
         let transport = URLSessionTransport(configuration: try await DirectRoute().configuration())
-        return DaemonClient(address: DaemonAddress("http://127.0.0.1:\(a.port)")!, credentials: store, transport: transport, appVersion: "1.0", route: route)
+        let address = DaemonAddress("http://127.0.0.1:\(a.port)")!
+        if !gated { return DaemonClient(noProofForTests: address, credentials: store, transport: transport) }
+        return DaemonClient(address: address, credentials: store, transport: transport, appVersion: "1.0")
     }
 
     @Test func aGetAPostAndTheSignInGoNowhereElse() async throws {
@@ -88,7 +90,7 @@ final class LoopbackServer: Sendable {
         #expect(b.requests.isEmpty, "B got: \(b.requests)")
 
         // The direct route: the proof (a POST with no cookie) gets the 307, so nothing with the cookie goes at all.
-        let gated = try await client(a, MemoryCredentialStore("v2.device-01.SECRETSIG"), route: .direct)
+        let gated = try await client(a, MemoryCredentialStore("v2.device-01.SECRETSIG"), gated: true)
         let before = a.requests.count
         await #expect(throws: DaemonError.notProven(.notMyMac)) { let _: WhoAmI = try await gated.get("/api/whoami") }
         #expect(Array(a.requests.dropFirst(before)) == ["POST /api/access/prove"], "A: \(a.requests)")
@@ -103,7 +105,7 @@ final class LoopbackServer: Sendable {
         await #expect(throws: (any Error).self) { _ = try await connector.connect(c.eventsRequest()) }
         #expect(a.requests.first == "GET /api/events", "A: \(a.requests)")
         #expect(b.requests.isEmpty, "B got: \(b.requests)")
-        let gated = try await client(a, MemoryCredentialStore("v2.device-01.SECRETSIG"), route: .direct)
+        let gated = try await client(a, MemoryCredentialStore("v2.device-01.SECRETSIG"), gated: true)
         await #expect(throws: DaemonError.notProven(.notMyMac)) { _ = try await gated.eventsRequest() }
     }
 

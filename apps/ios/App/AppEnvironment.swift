@@ -31,6 +31,34 @@ struct AppEnvironment {
 
     static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0" }
 
+    // MARK: - The one factory of clients (multi-server review A7)
+
+    /// The addresses that a client of this server may have.
+    enum ClientAddress {
+        /// The server's address, as its defaults keep it.
+        case first
+        /// The fallback address of its defaults: the client always proves first (A8).
+        case fallback
+        /// A pairing's address, before the record keeps it (`AppModel.pair`).
+        case pairing(DaemonAddress)
+    }
+
+    /// The only place that makes a `DaemonClient` (a source scan test checks it): the address and the credential come
+    /// from this one server's record, never from two (security 7.1). Nil: the record has no such address.
+    func makeClient(_ which: ClientAddress, plan: RoutePlan, proofActive: Bool) -> DaemonClient? {
+        let address: DaemonAddress?
+        switch which {
+        case .first: address = defaults.string(forKey: AppModel.addressKey).flatMap(DaemonAddress.init)
+        case .fallback: address = defaults.string(forKey: AppModel.fallbackKey).flatMap(DaemonAddress.init)
+        case .pairing(let a): address = a
+        }
+        guard let address else { return nil }
+        var fallback = false
+        if case .fallback = which { fallback = true }
+        return DaemonClient(address: address, credentials: credentials, transport: plan.transport, appVersion: appVersion, route: plan.kind,
+                            proofActive: proofActive, alwaysProve: fallback)
+    }
+
     /// The first server of the real app.
     static var live: AppEnvironment { live(ServerStorage(id: ServerID.first, roots: .live)!) }
 
@@ -71,14 +99,17 @@ struct AppEnvironment {
                               inboxFilesURL: tmp.appendingPathComponent("inbox-files", isDirectory: true).appendingPathComponent("scene-\(name)", isDirectory: true))
     }
 
-    /// A scene of an added server (`ServerShelf`): the fixtures of `scene`, the storage of `storage` (its own suite,
-    /// cache and folders), and a credential in memory (`credential`: kept by the shelf, so a switch back finds it).
-    static func scene(named name: String, storage: ServerStorage, credential: CredentialStore) -> AppEnvironment? {
+    /// A scene of a server of a scene with several (`ServerShelf`): the fixtures of `scene`, the storage of `storage`
+    /// (its own suite, cache and folders), and a credential in memory (`credential`: kept by the shelf, so a switch
+    /// back finds it). Each server of a scene has its own device id: its answers say `deviceId` where the fixtures say
+    /// `dev-scene` (its sign-in sets the cookie `v2.<deviceId>.sig`), so two servers never share a cookie.
+    static func scene(named name: String, storage: ServerStorage, credential: CredentialStore, deviceId: String) -> AppEnvironment? {
         guard let dir = Bundle.main.url(forResource: "Scenes", withExtension: nil)?.appendingPathComponent(name, isDirectory: true),
               FileManager.default.fileExists(atPath: dir.path) else { return nil }
         storage.makeFolders()
+        let fixtures = DeviceSceneTransport(inner: FixtureTransport(directory: dir, mac: credential), deviceId: deviceId)
         return AppEnvironment(serverId: storage.id, credentials: credential, defaults: storage.defaults, appDefaults: storage.roots.appDefaults,
-                              cacheURL: storage.cacheURL, appVersion: appVersion, transport: SceneTransport(FixtureTransport(directory: dir)),
+                              cacheURL: storage.cacheURL, appVersion: appVersion, transport: SceneTransport(fixtures),
                               connector: FixtureSocket(directory: dir), isScene: true, mediaURL: storage.mediaURL, inboxFilesURL: storage.inboxFilesURL)
     }
     #endif

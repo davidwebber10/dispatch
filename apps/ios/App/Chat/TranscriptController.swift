@@ -1309,13 +1309,15 @@ import DispatchKit
 
     func thumbnail(_ name: String, done: @escaping @MainActor (UIImage?) -> Void) {
         if sendThumbnail(name, done: done) { return }      // MARK: Send
-        if let image = thumbs.object(forKey: name as NSString) { done(image); return }
+        // Keyed by the server too (multi-server review A5): the same media name of two servers is two pictures.
+        let key = "\(model.environment.serverId)/\(name)" as NSString
+        if let image = thumbs.object(forKey: key) { done(image); return }
         guard let loader = mediaLoader() else { done(nil); return }
         let side = Theme.Metric.mediaTile, scale = traitCollection.displayScale
         Task { @MainActor [weak self] in
             guard let url = try? await loader.file(named: name) else { done(nil); return }
             let image = await Task.detached(priority: .userInitiated) { MediaLoader.thumbnail(of: url, side: side, scale: scale) }.value
-            if let image { self?.thumbs.setObject(image, forKey: name as NSString) }
+            if let image { self?.thumbs.setObject(image, forKey: key) }
             done(image)
         }
     }

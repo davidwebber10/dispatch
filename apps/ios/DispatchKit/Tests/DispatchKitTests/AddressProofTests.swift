@@ -387,9 +387,9 @@ final class ScriptTransport: HTTPTransport {
 
     // MARK: - Where no proof is needed
 
-    @Test func httpsAndTheBuiltInRouteMakeNoProof() async throws {
+    @Test func httpsMakesNoProof() async throws {
         for (text, route) in [("https://mac.example.com", RouteKind.direct), ("https://mac.tail1234.ts.net", .direct),
-                              ("http://mac.tail1234.ts.net:3456", .tailscale), ("http://100.101.102.103:3456", .tailscale)] {
+                              ("https://mac.tail1234.ts.net", .tailscale)] {
             let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: nil)
             let c = DaemonClient(address: DaemonAddress(text)!, credentials: MemoryCredentialStore(Self.cookie), transport: t, appVersion: "1.0", route: route)
             let _: WhoAmI = try await c.get("/api/whoami")
@@ -397,6 +397,28 @@ final class ScriptTransport: HTTPTransport {
             #expect(t.requests.allSatisfy { $0.url?.path != AddressProof.path })
             #expect(t.requests[0].value(forHTTPHeaderField: "Cookie") == "dispatch_access=\(Self.cookie)")
         }
+    }
+
+    /// Multi-server review A9: one tailnet holds other machines, so plain http proves on the built-in route too.
+    @Test func plainHTTPOnTheBuiltInRouteProvesFirst() async throws {
+        for text in ["http://mac.tail1234.ts.net:3456", "http://100.101.102.103:3456"] {
+            let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: nil)
+            let c = DaemonClient(address: DaemonAddress(text)!, credentials: MemoryCredentialStore(Self.cookie), transport: t, appVersion: "1.0", route: .tailscale)
+            #expect(c.proofNeeded, "\(text)")
+            await #expect(throws: DaemonError.self) { let _: WhoAmI = try await c.get("/api/whoami") }
+            #expect(t.requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil }, "\(text): the cookie went with no proof")
+        }
+    }
+
+    /// Multi-server review A8: a client of a fallback address proves before the cookie goes, also on https.
+    @Test func aFallbackClientProvesAlsoOnHTTPS() async throws {
+        let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: nil)
+        let c = DaemonClient(address: DaemonAddress("https://other.example.com")!, credentials: MemoryCredentialStore(Self.cookie), transport: t,
+                             appVersion: "1.0", alwaysProve: true)
+        #expect(c.proofNeeded)
+        await #expect(throws: DaemonError.self) { let _: WhoAmI = try await c.get("/api/whoami") }
+        #expect(t.requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
+        #expect(t.requests.first?.url?.path == AddressProof.path)
     }
 
     @Test func theClientThatSignedInCountsAsProven() async throws {

@@ -88,27 +88,47 @@ import Testing
 
     // MARK: - The routing of a notification
 
-    @Test func aDeviceThatOneServerHasPicksThatServer() {
-        let servers = [PushServerCandidate(id: "main", devices: ["dev-a"]), PushServerCandidate(id: "b", devices: ["dev-b", "dev-b2"])]
-        #expect(pushServer(device: "dev-b2", servers: servers) == .server("b"))
-        #expect(pushServer(device: "dev-a", servers: servers) == .server("main"))
-        #expect(pushServer(device: "dev-x", servers: servers) == .none)           // no server has it
-        #expect(pushServer(device: nil, servers: servers) == .none)               // an older daemon, several servers
-        #expect(pushServer(device: "", servers: servers) == .none)
-        #expect(pushServer(device: nil, servers: [servers[0]]) == .server("main"))   // one server: as before
-        #expect(pushServer(device: "dev-x", servers: [servers[0]]) == .none)      // named, but not this one
-        // Two servers that claim the same device: none (equality picks one server or nothing).
-        #expect(pushServer(device: "dev-a", servers: [servers[0], PushServerCandidate(id: "c", devices: ["dev-a"])]) == .none)
+    /// The vector of the daemon's test (packages/core src/push/note.test.ts, PUSH_TAG_VECTOR).
+    static let vector = (cookie: "v2.iphone-0001.IHAai-M55hC91vjqO1kFP1GfcV7SS1VoP1iIBjswIfo", tag: "5120eae66ed604708a6cb73150e4ddc3")
+
+    @Test func theTagIsTheDaemonsTag() {
+        #expect(PushFromTag.make(cookieValue: Self.vector.cookie) == Self.vector.tag)
+        #expect(PushFromTag.make(cookieValue: "not-a-cookie") == nil)
+        // Another device id in the same cookie shape: another tag.
+        #expect(PushFromTag.make(cookieValue: "v2.iphone-0002.IHAai-M55hC91vjqO1kFP1GfcV7SS1VoP1iIBjswIfo") != Self.vector.tag)
     }
 
-    @Test func thePayloadsDeviceIsCheckedByTheIdRule() {
-        func payload(_ device: String) -> PushPayload {
-            let json = #"{"aps":{},"dispatch":{"kind":"chat","device":\#(device)}}"#
+    @Test func aTagThatOneServerMakesPicksThatServer() throws {
+        let a = try #require(PushFromTag.make(cookieValue: "v2.device-aaaa.SIGA"))
+        let b = try #require(PushFromTag.make(cookieValue: "v2.device-bbbb.SIGB"))
+        let servers = [PushServerCandidate(id: "main", tag: a), PushServerCandidate(id: "b", tag: b)]
+        #expect(pushServer(from: b, servers: servers) == .server("b"))
+        #expect(pushServer(from: a, servers: servers) == .server("main"))
+        #expect(pushServer(from: String(repeating: "0", count: 32), servers: servers) == .none)   // a wrong tag
+        #expect(pushServer(from: nil, servers: servers) == .none)               // an older daemon, several servers
+        #expect(pushServer(from: nil, servers: [servers[0]]) == .server("main"))   // one server: as before
+        #expect(pushServer(from: b, servers: [servers[0]]) == .none)            // a tag, but not this server's
+        #expect(pushServer(from: a, servers: [servers[0], PushServerCandidate(id: "c", tag: a)]) == .none)   // two: none
+        #expect(pushServer(from: a, servers: [PushServerCandidate(id: "main", tag: nil), servers[1]]) == .none)   // no credential
+    }
+
+    /// Review A1: B's daemon knows A's device id (it is not a secret), but not A's cookie: no form of that id routes to A.
+    @Test func anotherServerCannotNameThisServer() throws {
+        let a = try #require(PushFromTag.make(cookieValue: "v2.device-aaaa.SIGA"))
+        let servers = [PushServerCandidate(id: "main", tag: a), PushServerCandidate(id: "b", tag: PushFromTag.make(cookieValue: "v2.device-bbbb.SIGB"))]
+        for forged in ["device-aaaa", "v2.device-aaaa", PushFromTag.make(cookieValue: "v2.device-aaaa.SIGB")!, a.uppercased()] {
+            #expect(pushServer(from: forged, servers: servers) != .server("main"), "\(forged)")
+        }
+    }
+
+    @Test func thePayloadsTagMustBe32LowerCaseHex() {
+        func payload(_ from: String) -> PushPayload {
+            let json = #"{"aps":{},"dispatch":{"kind":"chat","from":\#(from)}}"#
             return PushPayload(userInfo: try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [AnyHashable: Any])
         }
-        #expect(payload(#""dev-a1""#).device == "dev-a1")
-        for bad in [#""..""#, #""a/b""#, #""""#, #"12"#, #"true"#, "\"\(String(repeating: "x", count: 129))\"", #""a b""#] {
-            #expect(payload(bad).device == nil, "\(bad)")
+        #expect(payload("\"\(Self.vector.tag)\"").from == Self.vector.tag)
+        for bad in [#""..""#, #""""#, #"12"#, #"true"#, "\"\(Self.vector.tag.uppercased())\"", "\"\(Self.vector.tag)0\"", "\"\(Self.vector.tag.dropLast())\""] {
+            #expect(payload(bad).from == nil, "\(bad)")
         }
     }
 

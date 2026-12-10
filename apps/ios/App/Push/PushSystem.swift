@@ -22,8 +22,15 @@ struct LocalNote: Equatable, Sendable {
     /// The phone stops showing the pushes of its token (`unregisterForRemoteNotifications`).
     func unregisterForRemote()
     func setBadge(_ n: Int) async
-    /// Removes the delivered notifications of one `thread-id` group (`chat`, `thread:<id>`, `inbox`).
-    func removeDelivered(group: String) async
+    /// Removes the delivered notifications of one `thread-id` group (`chat`, `thread:<id>`, `inbox`) that are this
+    /// server's (`PushOrigin`, multi-server review A2).
+    func removeDelivered(group: String, origin: PushOrigin) async
+    /// Removes the delivered notifications whose `dispatch.from` is a tag that no server of the app makes (A2).
+    func removeDelivered(notFrom tags: [String]) async
+}
+
+extension PushSystem {
+    func removeDelivered(notFrom tags: [String]) async {}
 }
 
 /// The system of the real app.
@@ -41,8 +48,18 @@ struct LocalNote: Equatable, Sendable {
         content.sound = .default
         try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
-    func removeDelivered(group: String) async {
-        let ids = await center.deliveredNotifications().filter { $0.request.content.threadIdentifier == group }.map(\.request.identifier)
+    func removeDelivered(group: String, origin: PushOrigin) async {
+        let ids = await center.deliveredNotifications().filter { n in
+            let c = n.request.content
+            return origin.owns(threadId: c.threadIdentifier, group: group, from: PushPayload(userInfo: c.userInfo).from)
+        }.map(\.request.identifier)
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+    func removeDelivered(notFrom tags: [String]) async {
+        let ids = await center.deliveredNotifications().filter { n in
+            guard let from = PushPayload(userInfo: n.request.content.userInfo).from else { return false }
+            return !tags.contains { PushFromTag.equal($0, from) }
+        }.map(\.request.identifier)
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }
 }
@@ -63,14 +80,24 @@ enum PushCategories {
 /// The push values of one server (`push.off`, `push.pendingOff`, `push.deviceId`) in that server's defaults; `push.asked`
 /// (whether the app showed the permission sheet) in the app's defaults. `UserDefaults` is thread-safe (Apple's
 /// documentation), but not marked Sendable: hence `@unchecked`.
-struct ServerPushStore: KeyValueStore, @unchecked Sendable {
+final class ServerPushStore: KeyValueStore, @unchecked Sendable {
     let server: UserDefaults
     let app: UserDefaults
+    /// The model of this server stopped: a late write (the registrar's answer) does not make the suite again (review A6).
+    private let closed = Mutex(false)
+
+    init(server: UserDefaults, app: UserDefaults) {
+        self.server = server
+        self.app = app
+    }
+
     private func defaults(_ key: String) -> UserDefaults { key == PushModel.askedKey ? app : server }
     func string(_ key: String) -> String? { defaults(key).string(forKey: key) }
     func set(_ key: String, _ value: String?) {
+        guard !closed.withLock({ $0 }) else { return }
         if let value { defaults(key).set(value, forKey: key) } else { defaults(key).removeObject(forKey: key) }
     }
+    func close() { closed.withLock { $0 = true } }
 }
 
 /// The push routes on the client of the moment. With no client each call fails as if there were no network.

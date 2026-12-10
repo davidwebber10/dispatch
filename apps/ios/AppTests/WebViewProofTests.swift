@@ -36,8 +36,12 @@ final class WebViewProofTests: XCTestCase {
     }
 
     private func client(_ s: HostileServer, route: RouteKind) async throws -> DaemonClient {
-        DaemonClient(address: DaemonAddress("http://\(s.host):\(s.port)")!, credentials: MemoryCredentialStore(Self.cookie),
-                     transport: URLSessionTransport(configuration: try await DirectRoute().configuration()), appVersion: "1.0", route: route)
+        let direct = URLSessionTransport(configuration: try await DirectRoute().configuration())
+        // The built-in route: the client's own proof (multi-server review A9) goes through the node in the app, to the
+        // Mac; here a stand-in answers it as the Mac. The web view's proof goes to the machine under test.
+        let transport: HTTPTransport = route == .tailscale ? NodeProofTransport(inner: direct, cookie: Self.cookie) : direct
+        return DaemonClient(address: DaemonAddress("http://\(s.host):\(s.port)")!, credentials: MemoryCredentialStore(Self.cookie),
+                            transport: transport, appVersion: "1.0", route: route)
     }
 
     /// What the page did with each web view: the cookies of its store just before its release.
@@ -243,5 +247,32 @@ final class WebViewProofTests: XCTestCase {
         XCTAssertEqual(s.proofs.count, 2)
         XCTAssertEqual(s.pageLoads.count, 1)
         XCTAssertNil(p.load.problem)
+    }
+}
+
+/// The node's path to the Mac, for the client's own proof (multi-server review A9): `POST /api/access/prove` gets the
+/// Mac's answer, made here from the cookie; every other request goes to `inner`.
+struct NodeProofTransport: HTTPTransport {
+    let inner: HTTPTransport
+    let cookie: String
+
+    private func proof(_ r: URLRequest) -> (Data, HTTPURLResponse)? {
+        guard r.httpMethod == "POST", r.url?.path == AddressProof.path, let body = r.httpBody,
+              let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let nonce = json["nonce"] as? String,
+              let hex = AddressProof.proofHex(cookieValue: cookie, nonce: nonce) else { return nil }
+        let response = HTTPURLResponse(url: r.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        return (Data(#"{"proof":"\#(hex)"}"#.utf8), response)
+    }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if let p = proof(request) { return p }
+        return try await inner.send(request)
+    }
+    func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
+        if let p = proof(request) { return p }
+        return try await inner.send(request, limit: limit)
+    }
+    func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        if let p = proof(request) { return p }
+        return try await inner.send(request, sent: sent)
     }
 }

@@ -65,6 +65,8 @@ final class RoutePlanTests: XCTestCase {
     }
 
     static let junkProof = #"{"proof":"\#(String(repeating: "00", count: 32))"}"#
+    /// From now on the direct route reaches the machine that never proves.
+    static func nodeDown(_ gate: GateTransport) { gate.answer(AddressProof.path, junkProof) }
 
     static func tailnetAddress() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?
@@ -93,7 +95,9 @@ final class RoutePlanTests: XCTestCase {
         var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
         env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("plan-\(UUID().uuidString).sqlite")
         let gate = GateTransport(scene: "chat")
-        gate.answer(AddressProof.path, Self.junkProof)              // no client on the direct route ever proves
+        // The gate answers the proof as the Mac through the node (multi-server review A9: plain http proves on the
+        // built-in route too). When the node goes down, `nodeDown` makes it answer junk: no client on the direct route
+        // ever proves.
         env.transport = gate
         env.connector = nil                                         // the socket: a real one
         env.defaults.set("http://\(s.host):\(s.port)", forKey: AppModel.addressKey)
@@ -120,6 +124,7 @@ final class RoutePlanTests: XCTestCase {
         let start = Task { await m.start() }
         await waitFor(.seconds(5)) { m.clientRouteKind == .tailscale && gate.count("/api/whoami") >= 1 }
         XCTAssertEqual(m.clientRouteKind, .tailscale, "no client on the built-in route")
+        Self.nodeDown(gate)
         await node.send(.needsLogin)                                 // the node is not connected any more
         await waitFor(.seconds(3)) { m.route.kind == .direct }
         XCTAssertEqual(m.route.kind, .direct)
@@ -142,6 +147,7 @@ final class RoutePlanTests: XCTestCase {
             let (m, gate) = try model(s, node: node, route: DeadNodeRoute(delay: moment == .reading ? .milliseconds(500) : .zero))
             var fired = false
             let goDown: @MainActor () async -> Void = {
+                Self.nodeDown(gate)
                 await node.send(.needsLogin)
                 await waitFor(.seconds(3)) { m.route.kind == .direct }
             }

@@ -32,6 +32,8 @@ import DispatchKit
     var notice: String?
     /// The Servers list over the pairing screen (a revoked server while other servers are paired).
     var showServers = false
+    /// "Pair again with <address>" of a server whose pairing is gone: its pairing screen shows (review A11).
+    var pairingAgain: String?
     /// Goes up when a name or an address of a server that is not active changes (the rows read the defaults again).
     private var revision = 0
 
@@ -58,13 +60,16 @@ import DispatchKit
         let d = source.roots.appDefaults
         let list = ServerList(ids: d.stringArray(forKey: Self.idsKey), active: d.string(forKey: Self.activeKey))
         self.list = list
-        // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch.
+        // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch,
+        // and the storage of each server that is not in the list (review A6).
         try? FileManager.default.removeItem(at: InboxFileLoader.top)
+        ServerStorage.sweep(keeping: list.ids, roots: source.roots)
         let storage = ServerStorage(id: list.active, roots: source.roots)!
         active = AppModel(environment: source.environment(storage) ?? .live)
         wire(active)
-        attach(active)
         relay.router = self
+        attach(active)
+        loadUnsent()
     }
 
     // MARK: - The list
@@ -99,8 +104,15 @@ import DispatchKit
 
     /// The launch: the active model draws its cache, then connects.
     func start() async {
+        // Review A3: the tap that launched the app picks its server before any model starts, so the server that was
+        // active last gets no socket and no presence first.
+        let tap = relay.takeWaitingTap()
+        if let tap, case .server(let id) = pushRoute(tap), id != active.environment.serverId, tag(of: id) != nil {
+            switchTo(id)
+        }
         started = true
         await active.start()
+        if let tap, case .server(let id) = pushRoute(tap), id == active.environment.serverId { await active.push.tapped(tap) }
     }
 
     /// A model of one server, from its own storage. `onScreen`: false for a model that only removes a server or sends
@@ -120,11 +132,20 @@ import DispatchKit
     private func wire(_ m: AppModel) {
         let id = m.environment.serverId
         let env = m.environment
+        m.shelfOwnsTailscale = true
         m.makeTailscale = { [weak self] in self?.sharedTailscale(env) }
+        m.onLateRevoke = { [weak self] in self?.lateRevoke(id) }
         m.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
         m.push.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
         m.otherServerName = { [weak self] address in self?.serverName(with: address, except: id) }
         m.onDisconnect = { [weak self] in await self?.disconnect(id) }
+        m.push.origin = { [weak self] in self?.origin(of: id) ?? .single }
+        m.pinnedAddress = { [weak self] in
+            guard let self, self.list.ids.count > 1, self.list.ids.contains(id) else { return nil }
+            return self.storage(id)?.address.flatMap(DaemonAddress.init)
+        }
+        m.otherDeviceIds = { [weak self] in self?.deviceIds(except: id) ?? [] }
+        m.namesServerInNotes = { [weak self] in (self?.list.ids.count ?? 1) > 1 }
     }
 
     /// The push model of the active server gets the events of the system; it alone sets the badge.
@@ -137,6 +158,11 @@ import DispatchKit
         if !tailscaleMade {
             tailscaleMade = true
             tailscale = makeTailscale(environment)
+            // Only the model on screen hears the node (and the add screen's model): a stopped one never does.
+            tailscale?.0.onChange = { [weak self] in
+                self?.active.tailscaleChanged()
+                self?.adding?.tailscaleChanged()
+            }
         }
         return tailscale
     }
@@ -155,8 +181,13 @@ import DispatchKit
     }
 
     /// The name of the server of the list (but `id`) with this address.
+    /// The first address and the fallback address of each other record count (review A8, A11: normalized).
     private func serverName(with address: DaemonAddress, except id: String) -> String? {
-        ServerAdding.existing(address, in: rows.map { r in KnownServer(id: r.id, name: r.name, address: storage(r.id)?.address) }, except: id)
+        let known = rows.flatMap { r in
+            [storage(r.id)?.address, storage(r.id)?.defaults.string(forKey: AppModel.fallbackKey)].compactMap { $0 }
+                .map { KnownServer(id: r.id, name: r.name, address: $0) }
+        }
+        return ServerAdding.existing(address, in: known, except: id)
     }
 
     // MARK: - A switch
@@ -171,12 +202,14 @@ import DispatchKit
 
     /// `next` is on screen now; the old model stops before (security 7.3).
     private func show(_ next: AppModel) {
+        SecretPaste.clearIfOurs()
         active.stop()
         active = next
         list.activate(next.environment.serverId)
         save()
         attach(next)
         showServers = false
+        pairingAgain = nil
         revision += 1
     }
 
@@ -185,6 +218,7 @@ import DispatchKit
     /// "Add a server": the pairing screen of a new server, over Chat. Nothing is kept until its pairing signs in.
     func beginAdding() {
         guard adding == nil, let m = model(for: ServerID.make(), onScreen: true) else { return }
+        active.voice.hangUp()                       // review A5: no call runs with no control on screen
         m.onPaired = { [weak self, weak m] in
             guard let self, let m, self.adding === m else { return }
             self.added(m)
@@ -197,13 +231,18 @@ import DispatchKit
     func cancelAdding() {
         guard let m = adding else { return }
         adding = nil
-        m.stop()
+        m.forgetEverything()
         storage(m.environment.serverId)?.remove()
     }
 
     /// The pairing signed in: the new server joins the list and becomes the active one; the app asks its name.
     private func added(_ m: AppModel) {
         let id = m.environment.serverId
+        // Review A11: the names that the other servers show now are kept as their names (a server cannot change its
+        // shown name later).
+        for r in rows where storage(r.id)?.ownerName == nil {
+            if r.isActive { active.setMacNameOverride(r.name) } else { storage(r.id)?.defaults.set(r.name, forKey: AppModel.macNameOverrideKey) }
+        }
         list.add(id)
         adding = nil
         show(m)
@@ -212,14 +251,21 @@ import DispatchKit
 
     // MARK: - Rename
 
-    /// The owner's name for a server (empty: the server's own name again).
-    func rename(_ id: String, to name: String) {
+    /// The owner's name for a server. Review A11: the prompt always saves a name (an empty field saves the name shown
+    /// now), so a server can never change its shown name later; names are unique, letter case aside. Returns the text
+    /// of a refusal, or nil when the name was saved.
+    @discardableResult func rename(_ id: String, to name: String) -> String? {
+        guard list.ids.contains(id) || adding?.environment.serverId == id else { return nil }
+        let chosen = ServerName.clean(name) ?? self.name(of: id)
+        let known = rows.map { KnownServer(id: $0.id, name: $0.name, address: nil) }
+        if ServerName.isTaken(chosen, by: known, except: id) { return ServerName.takenText(chosen) }
         if id == active.environment.serverId {
-            active.setMacNameOverride(name)
+            active.setMacNameOverride(chosen)
         } else if let s = storage(id) {
-            s.defaults.set(ServerName.clean(name), forKey: AppModel.macNameOverrideKey)
+            s.defaults.set(chosen, forKey: AppModel.macNameOverrideKey)
         }
         revision += 1
+        return nil
     }
 
     /// The text that the name prompt starts with: the owner's name, else the server's own name.
@@ -231,28 +277,51 @@ import DispatchKit
 
     // MARK: - Disconnect and remove
 
+    /// A server that did not answer its Disconnect: the app asks "Remove anyway" or "Keep" (review A10).
+    struct NoAnswer: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+    var noAnswer: NoAnswer?
+
     /// "Disconnect" of a server. The server forgets this device and its APNs token, then the phone forgets the pairing
     /// and every file of that server (security 7.5). The last server stays in the list, on its pairing screen (as
-    /// with one server). Another server is removed from the list; the active one makes the first server left active.
+    /// with one server). Another server leaves the list; for the active one the first server left becomes active.
+    /// A server that is not the last one and does not answer is kept until the owner says "Remove anyway".
     func disconnect(_ id: String) async {
-        let name = name(of: id)
-        let m: AppModel
-        if id == active.environment.serverId {
-            m = active
-        } else {
-            guard let helper = model(for: id, onScreen: false) else { return }
-            m = helper
+        guard list.ids.contains(id) else { return }
+        let isActive = id == active.environment.serverId
+        if list.ids.count == 1 {
+            await active.disconnectThisIPhone()
+            return
         }
-        await m.disconnectThisIPhone()
-        guard list.ids.count > 1 else { return }
-        if m.disconnectNotice != nil { notice = Self.noAnswerText(name) }
-        if m !== active { m.stop() }
+        guard let m = isActive ? active : model(for: id, onScreen: false) else { return }
+        let name = name(of: id)
+        if await m.askServerToForget() {
+            remove(id, model: m)
+        } else {
+            if !isActive { m.stop() }
+            noAnswer = NoAnswer(id: id, name: name)
+        }
+    }
+
+    /// "Remove anyway" after a Disconnect with no answer.
+    func removeAnyway(_ id: String) {
+        noAnswer = nil
         remove(id)
     }
 
-    /// "Remove this server" of the pairing screen (its pairing is gone already: a revoke, "Pair again").
+    /// "Remove" of a server whose pairing is gone (a revoke), or "Remove anyway".
     func remove(_ id: String) {
-        guard list.ids.count > 1, list.ids.contains(id) else { return }
+        guard list.ids.contains(id), list.ids.count > 1 else { return }
+        let m = id == active.environment.serverId ? active : model(for: id, onScreen: false)
+        remove(id, model: m)
+    }
+
+    /// Review A6, in this order: the model stops, its Outbox and cache are wiped, then the storage goes. The record
+    /// leaves the list first, so no switch can reach it meanwhile. The active one: the first server left comes on screen.
+    private func remove(_ id: String, model m: AppModel?) {
+        guard list.ids.count > 1 else { return }
         let wasActive = id == active.environment.serverId
         list.remove(id)
         save()
@@ -260,49 +329,140 @@ import DispatchKit
             show(next)
             if started { Task { await next.start() } }
         }
+        m?.forgetEverything()
         storage(id)?.remove()
+        if naming == id { naming = nil }
+        tailscaleNotice()
         revision += 1
     }
 
-    static func noAnswerText(_ name: String) -> String {
-        "\(name) did not answer. Remove this iPhone on \(name): Dispatch › Settings › Devices & access."
+    /// A revoke that a model heard after a switch stopped it (review A4): that server's pairing and files go, its record
+    /// stays (the list shows that it needs a pairing). The node, the badge and the screen of the active server do not change.
+    func lateRevoke(_ id: String) {
+        guard id != active.environment.serverId, list.ids.contains(id) else { return }
+        storage(id)?.forgetPairing()
+        revision += 1
     }
 
-    /// `-resetState` (DEBUG): every server's storage goes, and the list.
+    /// Review A9: the node stays while another server needs it; the owner hears that the server that left may still
+    /// be reachable from this node.
+    private func tailscaleNotice() {
+        guard let node = tailscale?.0, node.isConnected || node.wanted else { return }
+        notice = Self.nodeStaysText
+    }
+
+    static let nodeStaysText = "The built-in Tailscale stays on for your other servers. The server that you removed may still be reachable from this iPhone on your tailnet. To end that, remove this iPhone in the Tailscale admin console."
+
+    /// `-resetState` (DEBUG): every server's storage goes, and the list (review A6: by a search, before the list goes).
     nonisolated static func removeEveryServer(roots: ServerStorage.Roots) {
         let ids = Set((roots.appDefaults.stringArray(forKey: idsKey) ?? []) + [ServerID.first])
         for id in ids { ServerStorage(id: id, roots: roots)?.remove() }
+        ServerStorage.sweep(keeping: [], roots: roots)
         try? FileManager.default.removeItem(at: roots.support.appendingPathComponent("servers", isDirectory: true))
+        try? FileManager.default.removeItem(at: InboxFileLoader.top)
         roots.appDefaults.removeObject(forKey: idsKey)
         roots.appDefaults.removeObject(forKey: activeKey)
     }
 
-    // MARK: - Notifications (security 7.6: `dispatch.device` only picks one of the app's servers by equality)
+    // MARK: - Notifications (multi-server review A1 to A3)
 
-    func pushRoute(_ payload: PushPayload) -> PushServerRoute {
-        pushServer(device: payload.device, servers: list.ids.map { PushServerCandidate(id: $0, devices: storage($0)?.deviceIds ?? []) })
+    /// The tag of a server's pairing (`PushFromTag`), made from its Keychain value each time (kept in memory only).
+    private func tag(of id: String) -> String? {
+        guard let s = storage(id), let value = try? s.credentials.read() else { return nil }
+        return PushFromTag.make(cookieValue: value)
     }
+
+    /// The server of a notification: the one whose pairing makes its `from` tag (constant-time compare), else none.
+    func pushRoute(_ payload: PushPayload) -> PushServerRoute {
+        pushServer(from: payload.from, servers: list.ids.map { PushServerCandidate(id: $0, tag: tag(of: $0)) })
+    }
+
+    /// Which delivered notifications are the server's (A2).
+    private func origin(of id: String) -> PushOrigin { PushOrigin(tag: tag(of: id), sole: list.ids.count == 1) }
+
+    /// The device id of each other server's credential (A1: two records never share a device id).
+    private func deviceIds(except id: String) -> Set<String> {
+        Set(list.ids.filter { $0 != id }.compactMap { other in
+            (try? storage(other)?.credentials.read()).flatMap { $0 }.flatMap { AddressProof.deviceId(cookieValue: $0) }
+        })
+    }
+
+    /// Each foreground: the notifications of a tag that no server makes go (A2), and the badge is the active
+    /// server's count (iOS sets it from the last push of any server).
+    func cameToForeground() async {
+        await active.push.system.removeDelivered(notFrom: list.ids.compactMap(tag(of:)))
+        await active.refreshUnread()
+    }
+
+    // MARK: A Reply that found no server (A3)
+
+    /// The text of a Reply that no server could be picked for. One slot for the app, in a file of Application
+    /// Support (not in a backup, not in a server's cache). The next open shows it with "Send to" and "Discard".
+    var unsentReply: String?
+
+    private var unsentURL: URL { source.roots.support.appendingPathComponent("unsent-reply.txt") }
+
+    private func keepUnsent(_ text: String) {
+        unsentReply = text
+        let fm = FileManager.default
+        try? fm.createDirectory(at: source.roots.support, withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: unsentURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var url = unsentURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    private func loadUnsent() {
+        unsentReply = (try? Data(contentsOf: unsentURL)).flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// "Discard" of the unsent Reply.
+    func discardUnsent() {
+        unsentReply = nil
+        try? FileManager.default.removeItem(at: unsentURL)
+    }
+
+    /// "Send to <name>": the text goes to that server through a client of its own record (its draft on a failure).
+    func sendUnsent(to id: String) async {
+        guard let text = unsentReply, list.ids.contains(id) else { return }
+        discardUnsent()
+        let m = id == active.environment.serverId ? active : model(for: id, onScreen: false)
+        guard let handler = await m?.replyHandler() else { return }
+        await handler.reply(text)
+        if let m, m !== active { m.stop() }
+    }
+
+    static let unsentNote = LocalNote(title: "Not sent", body: "Open Dispatch to send it.")
 }
 
 extension ServerShelf: PushRouting {
-    /// A tap: the server of the notification becomes the active one, then the tap goes on as with one server. No
-    /// server (an older daemon with several servers, an unknown device): the app opens and does not navigate.
+    /// A tap: the server of the notification becomes the active one (only a server that is paired), then the tap goes
+    /// on as with one server. No server (an older daemon with several servers, a wrong tag): the app opens and does
+    /// not navigate.
     func tapped(_ payload: PushPayload) async {
         guard case .server(let id) = pushRoute(payload) else { return }
-        if id != active.environment.serverId { switchTo(id) }
+        if id != active.environment.serverId {
+            guard tag(of: id) != nil else { return }        // A11: only a server that is paired (`.ready` at its start)
+            switchTo(id)
+        }
         guard id == active.environment.serverId else { return }
         await active.push.tapped(payload)
     }
 
-    /// A notification in the foreground: another server's always shows; the active server's by its own rule.
+    /// A notification in the foreground: another server's always shows; the active server's by its own rule; one with
+    /// a tag that no server makes never shows (A2).
     func showsBanner(_ payload: PushPayload) -> Bool {
-        guard case .server(let id) = pushRoute(payload), id == active.environment.serverId else { return true }
-        return active.push.showsBanner(payload)
+        switch pushRoute(payload) {
+        case .server(let id) where id == active.environment.serverId: return active.push.showsBanner(payload)
+        case .server: return true
+        case .none: return payload.from == nil
+        }
     }
 
     /// A Reply goes to the server that sent the notification (active or not), through a client of that server's own
-    /// address and credential, with that server's draft as the fallback. No server: nothing is sent; the text goes to
-    /// the active server's draft and "Not sent" shows.
+    /// address and credential, with that server's draft as the fallback. No server: nothing is sent and no draft
+    /// gets it (one tap on Send would send it to the wrong server); it waits in the app's slot (A3).
     func reply(_ text: String, payload: PushPayload, tasks: BackgroundTasks) async {
         switch pushRoute(payload) {
         case .server(let id) where id == active.environment.serverId:
@@ -310,8 +470,12 @@ extension ServerShelf: PushRouting {
         case .server(let id):
             guard let m = model(for: id, onScreen: false) else { return }
             await m.push.reply(text, tasks: tasks)
+            m.stop()
         case .none:
-            await ReplyHandler(api: nil, cache: active.composerCache, notify: active.push.system).reply(text)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            keepUnsent(trimmed)
+            await active.push.system.show(Self.unsentNote)
         }
     }
 }
@@ -351,11 +515,17 @@ extension ServerShelf.Source {
             if let e = made[storage.id] { return e }
             let e: AppEnvironment?
             if let entry = plan?.servers.first(where: { $0.id == storage.id }) {
-                e = AppEnvironment.scene(named: entry.scene, storage: storage, credential: credentials.store(storage.credentialService, cookie: entry.paired))
+                let device = entry.deviceId ?? "dev-scene"
+                e = AppEnvironment.scene(named: entry.scene, storage: storage,
+                                         credential: credentials.store(storage.credentialService, cookie: entry.paired ? "v2.\(device).sig" : nil),
+                                         deviceId: device)
             } else if storage.id == ServerID.first {
                 e = first
             } else {
-                e = AppEnvironment.scene(named: "pairing", storage: storage, credential: credentials.store(storage.credentialService))
+                // An added server answers from the `pairing` scene, with a device id of its own.
+                let device = "dev-" + storage.id.prefix(8)
+                e = AppEnvironment.scene(named: "pairing", storage: storage, credential: credentials.store(storage.credentialService, cookie: nil),
+                                         deviceId: String(device))
             }
             made[storage.id] = e
             return e
@@ -371,14 +541,40 @@ final class SceneCredentials: @unchecked Sendable {
     private var stores: [String: MemoryCredentialStore] = [:]
     private let lock = NSLock()
 
-    func store(_ service: String) -> CredentialStore { store(service, cookie: false) }
+    func store(_ service: String) -> CredentialStore { store(service, cookie: nil) }
 
-    func store(_ service: String, cookie: Bool) -> MemoryCredentialStore {
+    func store(_ service: String, cookie: String?) -> MemoryCredentialStore {
         lock.lock(); defer { lock.unlock() }
         if let s = stores[service] { return s }
-        let s = MemoryCredentialStore(cookie ? FixtureTransport.sceneCookie : nil)
+        let s = MemoryCredentialStore(cookie)
         stores[service] = s
         return s
+    }
+}
+
+/// A scene server's answers with its own device id (`dev-scene` of the fixtures becomes `deviceId`).
+struct DeviceSceneTransport: HTTPTransport {
+    let inner: HTTPTransport
+    let deviceId: String
+
+    private func swap(_ r: (Data, HTTPURLResponse)) -> (Data, HTTPURLResponse) {
+        guard deviceId != "dev-scene" else { return r }
+        let body = Data(String(decoding: r.0, as: UTF8.self).replacingOccurrences(of: "dev-scene", with: deviceId).utf8)
+        var headers: [String: String] = [:]
+        for (k, v) in r.1.allHeaderFields { if let k = k as? String, let v = v as? String { headers[k] = v.replacingOccurrences(of: "dev-scene", with: deviceId) } }
+        return (body, HTTPURLResponse(url: r.1.url!, statusCode: r.1.statusCode, httpVersion: "HTTP/1.1", headerFields: headers)!)
+    }
+    /// The fixtures' routes name `dev-scene`: a request for this server's device id asks for it.
+    private func back(_ r: URLRequest) -> URLRequest {
+        guard deviceId != "dev-scene", let url = r.url?.absoluteString, url.contains(deviceId) else { return r }
+        var out = r
+        out.url = URL(string: url.replacingOccurrences(of: deviceId, with: "dev-scene"))
+        return out
+    }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { swap(try await inner.send(back(request))) }
+    func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) { swap(try await inner.send(back(request), limit: limit)) }
+    func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        swap(try await inner.send(back(request), sent: sent))
     }
 }
 
@@ -421,6 +617,7 @@ struct ScenePlan: Decodable {
         }
         for e in servers {
             guard let s = ServerStorage(id: e.id, roots: roots) else { continue }
+            if !keepDefaults, let suite = s.suiteName { roots.appDefaults.removePersistentDomain(forName: suite) }
             let d = s.defaults
             if keepDefaults, d.string(forKey: AppModel.addressKey) != nil { continue }
             d.set(e.address, forKey: AppModel.addressKey)

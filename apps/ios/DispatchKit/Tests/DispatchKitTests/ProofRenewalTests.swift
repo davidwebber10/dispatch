@@ -132,8 +132,8 @@ final class ManualClock: Sendable {
         #expect(t.proves.count == 1, "a renewal with no page open")
     }
 
-    @Test func httpsAndTheBuiltInRouteSendNoDropAndNoProof() async throws {
-        for (text, route) in [("https://mac.example.com", RouteKind.direct), ("http://100.101.102.103:3456", .tailscale)] {
+    @Test func httpsSendsNoDropAndNoProof() async throws {
+        for (text, route) in [("https://mac.example.com", RouteKind.direct), ("https://mac.tail1234.ts.net", .tailscale)] {
             let clock = ManualClock()
             let t = RecordingTransport(byPath: ["/api/whoami": .json(200, #"{"kind":"owner","deviceId":"iphone-0001"}"#)], mac: nil)
             let c = DaemonClient(address: DaemonAddress(text)!, credentials: MemoryCredentialStore(Self.cookie), transport: t, appVersion: "1.0",

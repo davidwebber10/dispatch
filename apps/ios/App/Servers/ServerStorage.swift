@@ -27,6 +27,10 @@ struct ServerStorage {
         var suitePrefix: String
         /// The credential of a Keychain service (the real app), or a store of a scene or a test.
         var credentials: (_ service: String) -> CredentialStore
+        /// The services of the credentials of added servers that exist now (the launch sweep).
+        var credentialServices: () -> [String] = { [] }
+        /// The names of the suites of added servers that exist now (the launch sweep).
+        var suiteNames: () -> [String] = { [] }
 
         static var live: Roots {
             let fm = FileManager.default
@@ -35,7 +39,14 @@ struct ServerStorage {
                          temporary: fm.temporaryDirectory,
                          appDefaults: .standard,
                          suitePrefix: "dispatch.server.",
-                         credentials: { KeychainCredentialStore(service: $0) })
+                         credentials: { KeychainCredentialStore(service: $0) },
+                         credentialServices: { KeychainCredentialStore.services(prefix: ServerStorage.addedServicePrefix) },
+                         suiteNames: {
+                             // A suite is a plist in Library/Preferences.
+                             let prefs = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Preferences", isDirectory: true)
+                             let names = (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
+                             return names.filter { $0.hasPrefix("dispatch.server.") && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
+                         })
         }
     }
 
@@ -56,7 +67,8 @@ struct ServerStorage {
 
     private var isFirst: Bool { id == ServerID.first }
 
-    var credentialService: String { isFirst ? "dispatch.access" : "dispatch.access.\(id)" }
+    static let addedServicePrefix = "dispatch.access."
+    var credentialService: String { isFirst ? "dispatch.access" : Self.addedServicePrefix + id }
     var credentials: CredentialStore { roots.credentials(credentialService) }
 
     var suiteName: String? { isFirst ? nil : roots.suitePrefix + id }
@@ -89,10 +101,12 @@ struct ServerStorage {
         Set([defaults.string(forKey: AppModel.deviceIdKey), defaults.string(forKey: PushRegistrar.deviceIdKey)].compactMap { $0 }.filter { !$0.isEmpty })
     }
 
-    /// Security 7.5: everything of this server goes, and nothing of another one. The credential, the defaults (the
-    /// suite, or the server's keys of `main`), the cache with its -wal and -shm, the Outbox, the media and the Inbox files.
+    /// Security 7.5: everything of this server goes, and nothing of another one. The caller stopped every model of
+    /// this id and wiped its Outbox and cache first (`AppModel.forgetEverything`, review A6). The files go (the cache
+    /// with its -wal and -shm, the Outbox, the server's folder, the media, the Inbox files), then the defaults (the
+    /// suite, or the server's keys of `main`), then the Keychain item.
     func remove() {
-        credentials.clear()
+        removeFiles()
         if let suiteName {
             let d = defaults
             for key in d.dictionaryRepresentation().keys { d.removeObject(forKey: key) }
@@ -100,6 +114,21 @@ struct ServerStorage {
         } else {
             for key in Self.serverKeys { roots.appDefaults.removeObject(forKey: key) }
         }
+        credentials.clear()
+    }
+
+    /// A revoke that a stopped model heard (review A4): the pairing and every file go; the record stays (the address and
+    /// the names), so the list shows a server that needs a pairing.
+    func forgetPairing() {
+        removeFiles()
+        let d = defaults
+        for key in Self.serverKeys where ![AppModel.addressKey, AppModel.macNameKey, AppModel.macNameOverrideKey].contains(key) {
+            d.removeObject(forKey: key)
+        }
+        credentials.clear()
+    }
+
+    private func removeFiles() {
         let fm = FileManager.default
         Outbox.waitForDisk()
         for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: cacheURL.path + suffix) }
@@ -107,5 +136,32 @@ struct ServerStorage {
         if let folder { try? fm.removeItem(at: folder) }
         try? fm.removeItem(at: mediaURL)
         try? fm.removeItem(at: inboxFilesURL)
+    }
+
+    /// The launch sweep (review A6): the credential, the folder and the suite of each added server that is not in
+    /// `ids` go (an add that was cancelled or that a crash ended writes a credential before its record exists).
+    static func sweep(keeping ids: [String], roots: Roots) {
+        let keep = Set(ids)
+        let fm = FileManager.default
+        for service in roots.credentialServices() where service.hasPrefix(addedServicePrefix) {
+            let id = String(service.dropFirst(addedServicePrefix.count))
+            if !keep.contains(id) { roots.credentials(service).clear() }
+        }
+        let servers = roots.support.appendingPathComponent("servers", isDirectory: true)
+        for name in (try? fm.contentsOfDirectory(atPath: servers.path)) ?? [] where !keep.contains(name) {
+            try? fm.removeItem(at: servers.appendingPathComponent(name, isDirectory: true))
+        }
+        for suite in roots.suiteNames() where suite.hasPrefix(roots.suitePrefix) {
+            let id = String(suite.dropFirst(roots.suitePrefix.count))
+            if !keep.contains(id), let s = ServerStorage(id: id, roots: roots) { s.remove() }
+            else if !keep.contains(id) { roots.appDefaults.removePersistentDomain(forName: suite) }
+        }
+        for name in (try? fm.contentsOfDirectory(atPath: roots.caches.path)) ?? [] where name.hasPrefix("media-") {
+            if !keep.contains(String(name.dropFirst("media-".count))) { try? fm.removeItem(at: roots.caches.appendingPathComponent(name)) }
+        }
+        // The temporary caches of `openCache` (a cache file that SQLite could not open).
+        for name in (try? fm.contentsOfDirectory(atPath: roots.temporary.path)) ?? [] where name.hasPrefix("chat-cache-") {
+            try? fm.removeItem(at: roots.temporary.appendingPathComponent(name))
+        }
     }
 }

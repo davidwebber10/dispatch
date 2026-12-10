@@ -113,7 +113,9 @@ final class TryAgainAndStatusTests: XCTestCase {
         for status in texts {
             let line = status.line
             let normal = width(line, .large), largest = width(line, .accessibilityExtraExtraExtraLarge)
-            let extra: CGFloat = status.showsOpenTailscale ? width("Open Tailscale", .large) + Theme.Metric.statusDotGap : 0
+            // "Open Tailscale" takes the room of the Servers caret, which hides then.
+            let extra: CGFloat = status.showsOpenTailscale
+                ? width("Open Tailscale", .large) + Theme.Metric.statusDotGap - Theme.Metric.serverCaret - Theme.Metric.serverCaretGap : 0
             print("STATUS-WIDTH \"\(line)\" default=\(Int(normal)) largest=\(Int(largest)) room=\(Int(room))")
             XCTAssertLessThanOrEqual(normal + extra, room, "\"\(line)\" does not fit at the default size")
             open.remove(line)

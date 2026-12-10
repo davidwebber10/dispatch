@@ -6,6 +6,9 @@ struct StatusLine: View {
     let status: ConnectionStatus
     /// The caret after the name: the line opens the Servers list too (Chat; not a thread page).
     var showsServers = true
+    /// With two or more servers: the server's name, which the line shows in every state (multi-server review A11:
+    /// the owner always sees which server gets a message).
+    var serverName: String?
     let onTap: () -> Void
     @Environment(\.openURL) private var openURL
 
@@ -14,23 +17,33 @@ struct StatusLine: View {
     static let buttonsWidth = Theme.Metric.topBarTrailing + 3 * Theme.Metric.roundButton + 2 * Theme.Metric.roundButtonGap
         + Theme.Metric.statusDotGap
 
-    /// The width for the text of the line in Chat on a screen of `screenWidth`.
+    /// The width for the text of the line in Chat on a screen of `screenWidth` (the caret of the Servers list after it).
     static func room(screenWidth: CGFloat) -> CGFloat {
         screenWidth - Theme.Metric.topBarLeading - buttonsWidth - Theme.Metric.statusDot - Theme.Metric.statusDotGap
             - Theme.Metric.serverCaretGap - Theme.Metric.serverCaret
     }
+
+    /// The line's words: with a server name, the name first when the state's words do not say it.
+    static func text(_ status: ConnectionStatus, serverName: String?) -> String {
+        let line = status.line
+        guard let serverName, !serverName.isEmpty, !line.contains(serverName) else { return line }
+        return "\(serverName) · \(line)"
+    }
+
+    /// The caret shows but when "Open Tailscale" takes its room.
+    private var caret: Bool { showsServers && !status.showsOpenTailscale }
 
     var body: some View {
         HStack(spacing: Theme.Metric.statusDotGap) {
             Button(action: onTap) {
                 HStack(spacing: Theme.Metric.statusDotGap) {
                     StatusDot(status: status)
-                    Text(status.line)
+                    Text(Self.text(status, serverName: serverName))
                         .themeText(Theme.Text.status)
                         .foregroundStyle(Theme.Color.body.swiftUI)
                         .lineLimit(1)
                         .truncationMode(.tail)          // one line, cut before the buttons (security check 3, T7c)
-                    if showsServers {
+                    if caret {
                         IconView(.caretUpDown, size: Theme.Metric.serverCaret)
                             .foregroundStyle(Theme.Color.sec.swiftUI)
                             .padding(.leading, Theme.Metric.serverCaretGap - Theme.Metric.statusDotGap)
@@ -40,7 +53,7 @@ struct StatusLine: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(status.line)
+            .accessibilityLabel(Self.text(status, serverName: serverName))
             .accessibilityValue(StatusDot.words(status))          // the dot's colour in words
             .accessibilityIdentifier("status-line")
             .accessibilityHint(showsServers ? "Servers and connection details" : "Connection details")

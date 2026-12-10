@@ -13,6 +13,7 @@ final class ChatMenuTests: XCTestCase {
         var env = try XCTUnwrap(AppEnvironment.scene(named: "fold-done"))
         defaults.set(env.defaults.string(forKey: AppModel.addressKey), forKey: AppModel.addressKey)     // the scene is paired
         env.defaults = defaults
+        env.appDefaults = defaults                                  // Tool calls is a value of the whole app
         env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("menu-\(UUID().uuidString).sqlite")
         let model = AppModel(environment: env)
         await model.start()
@@ -101,6 +102,7 @@ final class ChatMenuTests: XCTestCase {
         var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
         defaults.set(env.defaults.string(forKey: AppModel.addressKey), forKey: AppModel.addressKey)     // the scene is paired
         env.defaults = defaults
+        env.appDefaults = defaults                                  // Tool calls is a value of the whole app
         env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("jump-\(UUID().uuidString).sqlite")
         let model = AppModel(environment: env)
         await model.start()

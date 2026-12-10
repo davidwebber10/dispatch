@@ -33,9 +33,13 @@ import DispatchKit
     private var expired = false
 
     /// `credential`: the read of the Keychain. A read that throws (a locked Keychain) or gives nil: no send.
+    /// The "Not sent" note of this Reply (with several servers it names the server: multi-server review A3).
+    private let notSentNote: LocalNote
+
     init(api: ChatAPI?, cache: ChatCache, notify: LocalNotifier, credential: @escaping () throws -> String? = { "" },
          clientId: @escaping () -> String = ReplyHandler.newClientId,
-         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }, notSent: LocalNote = ReplyHandler.notSent) {
+        self.notSentNote = notSent
         self.api = api
         self.cache = cache
         self.notify = notify
@@ -146,7 +150,7 @@ import DispatchKit
     }
 
     private func failed() async -> Bool {
-        await notify.show(Self.notSent)
+        await notify.show(notSentNote)
         return false
     }
 

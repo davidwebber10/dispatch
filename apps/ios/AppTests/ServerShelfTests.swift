@@ -1,0 +1,473 @@
+import XCTest
+import Synchronization
+import DispatchKit
+@testable import DispatchApp
+
+/// One server's network in a test: the answers of a scene folder, with the server's own device id, and a check that
+/// its cookie goes only to its own address (multi-server review B: two servers, two cookie values).
+final class ServerWire: HTTPTransport, @unchecked Sendable {
+    let host: String
+    let cookie: String
+    private let inner: HTTPTransport
+    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false }
+    private let state = Mutex(State())
+
+    init(scene: String, host: String, cookie: String, deviceId: String, store: CredentialStore) {
+        self.host = host
+        self.cookie = cookie
+        let dir = Bundle.main.url(forResource: "Scenes", withExtension: nil)!.appendingPathComponent(scene, isDirectory: true)
+        inner = DeviceSceneTransport(inner: FixtureTransport(directory: dir, mac: store), deviceId: deviceId)
+    }
+
+    var requests: [String] { state.withLock { $0.requests } }
+    /// Requests that carried a cookie of another server, or went to another host.
+    var wrong: [String] { state.withLock { $0.wrong } }
+    func holdWhoami() { state.withLock { $0.holdWhoami = true } }
+    func releaseWhoami(with401: Bool) {
+        let w = state.withLock { s in s.holdWhoami = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
+        w.forEach { $0.resume() }
+    }
+
+    private func check(_ r: URLRequest) -> Bool {
+        let path = r.url?.path ?? ""
+        let sent = r.value(forHTTPHeaderField: "Cookie")
+        let hold = state.withLock { s in
+            s.requests.append("\(r.httpMethod ?? "GET") \(path)")
+            if r.url?.host != host || (sent != nil && sent != "dispatch_access=\(cookie)") { s.wrong.append("\(r.url?.absoluteString ?? "") \(sent ?? "")") }
+            return path == "/api/whoami" && s.holdWhoami
+        }
+        return hold
+    }
+
+    private func answer(_ r: URLRequest, _ go: () async throws -> (Data, HTTPURLResponse)) async throws -> (Data, HTTPURLResponse) {
+        if check(r) { await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } } }
+        if r.url?.path == "/api/whoami", state.withLock({ $0.whoami401 }) {
+            return (Data(#"{"error":"unauthorized"}"#.utf8), HTTPURLResponse(url: r.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        }
+        return try await go()
+    }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await answer(request) { try await inner.send(request) } }
+    func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) { try await answer(request) { try await inner.send(request, limit: limit) } }
+    func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        try await answer(request) { try await inner.send(request, sent: sent) }
+    }
+}
+
+/// The shelf of servers (multi-server brief and review): storage, a switch, add, rename, disconnect, and the routing of
+/// notifications. Two servers: `main` ("chat" rows, a tailnet address) and `b` ("studio" rows, an https address), each
+/// with its own cookie and device id.
+@MainActor
+final class ServerShelfTests: XCTestCase {
+    static let mainCookie = "v2.dev-main01.sig", bCookie = "v2.dev-studio1.sig"
+    static let mainAddress = "http://mini.tail1a2b.ts.net:3456", bAddress = "https://studio.example.com"
+    let b = "b0b0b0b0-0000-4000-8000-000000000001"
+
+    private var root: URL!
+    private var suite: String!
+    private var stores: [String: MemoryCredentialStore] = [:]
+    private var wires: [String: ServerWire] = [:]
+    /// The device id that a server that the add flow makes gets (a test can give one of another server).
+    private var addedDevice: (String) -> String = { "dev-" + $0.prefix(8) }
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        suite = "shelf-test-\(UUID().uuidString)"
+    }
+
+    override func tearDown() async throws {
+        if let d = UserDefaults(suiteName: suite) {
+            for id in d.stringArray(forKey: ServerShelf.idsKey) ?? [] { d.removePersistentDomain(forName: "\(suite!).\(id)") }
+        }
+        UserDefaults().removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func store(_ service: String) -> MemoryCredentialStore {
+        if let s = stores[service] { return s }
+        let s = MemoryCredentialStore()
+        stores[service] = s
+        return s
+    }
+
+    private var roots: ServerStorage.Roots {
+        ServerStorage.Roots(support: root.appendingPathComponent("support", isDirectory: true), caches: root.appendingPathComponent("caches", isDirectory: true),
+                            temporary: root.appendingPathComponent("tmp", isDirectory: true), appDefaults: UserDefaults(suiteName: suite)!,
+                            suitePrefix: "\(suite!).", credentials: { [unowned self] in self.store($0) })
+    }
+
+    private var source: ServerShelf.Source {
+        ServerShelf.Source(roots: roots) { [unowned self] storage in
+            let (scene, host, cookie, device): (String, String, String, String)
+            switch storage.id {
+            case ServerID.first: (scene, host, cookie, device) = ("chat", "mini.tail1a2b.ts.net", Self.mainCookie, "dev-main01")
+            case b: (scene, host, cookie, device) = ("studio", "studio.example.com", Self.bCookie, "dev-studio1")
+            default:
+                let d = addedDevice(storage.id)
+                (scene, host, cookie, device) = ("pairing", "new.example.com", "v2.\(d).sig", d)
+            }
+            let credential = store(storage.credentialService)
+            let wire = wires[storage.id] ?? ServerWire(scene: scene, host: host, cookie: cookie, deviceId: device, store: credential)
+            wires[storage.id] = wire
+            storage.makeFolders()
+            return AppEnvironment(serverId: storage.id, credentials: credential, defaults: storage.defaults, appDefaults: storage.roots.appDefaults,
+                                  cacheURL: storage.cacheURL, appVersion: "1.0", transport: wire,
+                                  connector: FixtureSocket(directory: Bundle.main.url(forResource: "Scenes", withExtension: nil)!.appendingPathComponent(scene)),
+                                  isScene: true, mediaURL: storage.mediaURL, inboxFilesURL: storage.inboxFilesURL)
+        }
+    }
+
+    /// Two paired servers: `main` active, `b` in the list.
+    private func twoServers(active: String = ServerID.first) throws -> ServerShelf {
+        let r = roots
+        r.appDefaults.set([ServerID.first, b], forKey: ServerShelf.idsKey)
+        r.appDefaults.set(active, forKey: ServerShelf.activeKey)
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: r)), other = try XCTUnwrap(ServerStorage(id: b, roots: r))
+        main.defaults.set(Self.mainAddress, forKey: AppModel.addressKey)
+        main.defaults.set("Mac mini", forKey: AppModel.macNameOverrideKey)
+        other.defaults.set(Self.bAddress, forKey: AppModel.addressKey)
+        other.defaults.set("Studio", forKey: AppModel.macNameOverrideKey)
+        try store(main.credentialService).write(Self.mainCookie)
+        try store(other.credentialService).write(Self.bCookie)
+        return ServerShelf(source: source, relay: PushRelay())
+    }
+
+    private func connected(_ m: AppModel) async {
+        await waitFor(.seconds(5)) { m.status == .connected(mac: m.macName) && m.facts != nil }
+    }
+
+    private func noWrongCookie(file: StaticString = #filePath, line: UInt = #line) {
+        for (id, w) in wires { XCTAssertEqual(w.wrong, [], "\(id): a cookie went to the wrong place", file: file, line: line) }
+    }
+
+    // MARK: - Storage
+
+    /// Review B: a key of `main` in the app's defaults is not in an added server's suite.
+    func testAKeyOfTheAppsDefaultsIsNotInASuite() throws {
+        let keys = [AppModel.addressKey, AppModel.fallbackKey, AppModel.macNameOverrideKey, PushRegistrar.deviceIdKey]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (k, v) in zip(keys, saved) { UserDefaults.standard.set(v, forKey: k) } }
+        for k in keys { UserDefaults.standard.set("value-of-main", forKey: k) }
+        let id = ServerID.make()
+        let d = try XCTUnwrap(UserDefaults(suiteName: "dispatch.server.\(id)"))
+        defer { UserDefaults.standard.removePersistentDomain(forName: "dispatch.server.\(id)") }
+        for k in keys { XCTAssertNil(d.string(forKey: k), k) }
+    }
+
+    func testEachServerHasItsOwnStorage() throws {
+        let r = roots
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: r)), other = try XCTUnwrap(ServerStorage(id: b, roots: r))
+        XCTAssertEqual(main.credentialService, "dispatch.access")
+        XCTAssertEqual(other.credentialService, "dispatch.access.\(b)")
+        XCTAssertNotEqual(main.cacheURL, other.cacheURL)
+        XCTAssertNotEqual(main.mediaURL, other.mediaURL)
+        XCTAssertNotEqual(main.inboxFilesURL, other.inboxFilesURL)
+        XCTAssertFalse(other.cacheURL.path.hasPrefix(main.mediaURL.path))
+        // Review A5: an added server's folders are never inside the folders of `main`.
+        for a in [main.mediaURL, main.inboxFilesURL] {
+            for x in [other.cacheURL, other.mediaURL, other.inboxFilesURL] { XCTAssertFalse(x.path.hasPrefix(a.path + "/"), "\(x.path) in \(a.path)") }
+        }
+        main.defaults.set("A", forKey: AppModel.addressKey)
+        XCTAssertNil(other.defaults.string(forKey: AppModel.addressKey))
+        XCTAssertNil(ServerStorage(id: "../x", roots: r))
+        XCTAssertNil(ServerStorage(id: "A", roots: r))
+    }
+
+    /// Review B: making the candidate of an add changes nothing of the active server.
+    func testACandidateChangesNothingOfTheActiveServer() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let main = shelf.active
+        await connected(main)
+        let media = main.environment.mediaURL.appendingPathComponent("photo.png")
+        try FileManager.default.createDirectory(at: main.environment.mediaURL, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: media)
+        let inbox = main.environment.inboxFilesURL.appendingPathComponent("d1/f1/report.pdf")
+        try FileManager.default.createDirectory(at: inbox.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: inbox)
+        main.environment.defaults.set("1", forKey: PushModel.pendingOffKey)
+        shelf.beginAdding()
+        let candidate = try XCTUnwrap(shelf.adding)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: media.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: inbox.path))
+        XCTAssertEqual(main.environment.defaults.string(forKey: PushModel.pendingOffKey), "1")
+        XCTAssertTrue(shelf.active === main)
+        XCTAssertNil(candidate.environment.defaults.string(forKey: PushRegistrar.deviceIdKey), "the candidate reads another server's push.deviceId")
+        shelf.cancelAdding()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: media.path))
+    }
+
+    // MARK: - A switch
+
+    /// Brief 2 and review A4: after a switch nothing of the old server runs, and its triggers send nothing.
+    func testASwitchStopsTheOldServerForEver() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let old = shelf.active
+        await connected(old)
+        shelf.switchTo(b)
+        XCTAssertTrue(old.stopped)
+        XCTAssertNil(old.client)
+        XCTAssertEqual(shelf.list.active, b)
+        XCTAssertEqual(roots.appDefaults.string(forKey: ServerShelf.activeKey), b)
+        await connected(shelf.active)
+        XCTAssertEqual(shelf.active.macName, "Studio")
+        try await Task.sleep(for: .milliseconds(400))               // the last presence post of the old model
+        let before = try XCTUnwrap(wires[ServerID.first]).requests.count
+        // Every trigger of the old model.
+        await old.start()
+        old.requestCheck()
+        await old.check()
+        old.applyRoute()
+        old.tailscaleChanged()
+        await old.pathChanged(up: true, signature: PathSignature(status: "satisfied", interfaces: ["en9:wifi"], gateways: ["10.9.9.9:0"]))
+        old.setFallbackAddress(DaemonAddress("https://fallback.example.com"))
+        await old.sceneBecameActive()
+        await old.protectedDataBecameAvailable()
+        await old.scenePhaseChanged(.active).value
+        await old.refreshUnread()
+        let handler = await old.replyHandler()
+        XCTAssertNotNil(handler)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(try XCTUnwrap(wires[ServerID.first]).requests.count, before, "the old server got: \(wires[ServerID.first]!.requests.dropFirst(before))")
+        XCTAssertNil(old.client)
+        XCTAssertTrue(old.outbox.closed)
+        noWrongCookie()
+    }
+
+    /// Review B: a switch during a whoami that then answers 401: A's storage is empty, B is unchanged, A stays in the list.
+    func testARevokeThatComesAfterASwitchWipesOnlyThatServer() async throws {
+        let shelf = try twoServers()
+        let mainWire = { self.wires[ServerID.first]! }
+        _ = shelf.active                                            // the wire exists
+        mainWire().holdWhoami()
+        let started = Task { await shelf.start() }
+        await waitFor(.seconds(5)) { mainWire().requests.contains("GET /api/whoami") }
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        shelf.switchTo(b)
+        await connected(shelf.active)
+        mainWire().releaseWhoami(with401: true)
+        await started.value
+        await waitFor(.seconds(3)) { self.stores["dispatch.access"]?.read() == nil }
+        XCTAssertNil(stores["dispatch.access"]?.read())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: main.cacheURL.path), "the revoked server's cache stays")
+        XCTAssertEqual(main.address, Self.mainAddress, "the record stays (the list shows a server to pair)")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+        XCTAssertEqual(stores["dispatch.access.\(b)"]?.read(), Self.bCookie)
+        XCTAssertEqual(shelf.active.phase, .ready)
+        noWrongCookie()
+    }
+
+    // MARK: - Add
+
+    func testAddPairsANewServerAndMakesItActive() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345")
+        XCTAssertNil(shelf.adding)
+        XCTAssertTrue(shelf.active === m)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b, id])
+        XCTAssertEqual(shelf.naming, id)
+        // A11: the names that the others showed are kept.
+        XCTAssertEqual(ServerStorage(id: ServerID.first, roots: roots)?.ownerName, "Mac mini")
+        noWrongCookie()
+    }
+
+    func testAnAddressOfTheListIsRefusedBeforeAnySignIn() async throws {
+        let shelf = try twoServers()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        do {
+            try await m.pair(address: DaemonAddress("https://STUDIO.example.com:443")!, code: "ABCD2345")
+            XCTFail("an address of the list was paired")
+        } catch {
+            XCTAssertEqual(AppModel.pairingMessage(for: error, address: DaemonAddress(Self.bAddress)!), "This server is in the app already, as Studio.")
+        }
+        XCTAssertEqual(wires[m.environment.serverId]?.requests ?? [], [], "a request went before the refusal")
+        shelf.cancelAdding()
+        XCTAssertNil(stores["dispatch.access.\(m.environment.serverId)"]?.read())
+    }
+
+    /// Review A1: a server that hands this iPhone the device id of another server of the app is refused.
+    func testTwoRecordsNeverShareADeviceId() async throws {
+        let shelf = try twoServers()
+        addedDevice = { _ in "dev-studio1" }
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        do {
+            try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345")
+            XCTFail("a pairing with the device id of another server was kept")
+        } catch {
+            XCTAssertEqual(error as? AppModel.PairingProblem, .sameDevice)
+        }
+        XCTAssertNil(stores["dispatch.access.\(m.environment.serverId)"]?.read())
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+    }
+
+    func testCancelOfAnAddKeepsNothing() async throws {
+        let shelf = try twoServers()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        try store("dispatch.access.\(id)").write("v2.dev-left0001.sig")         // a sign-in that ended
+        let storage = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        shelf.cancelAdding()
+        XCTAssertNil(shelf.adding)
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(storage.folder).path))
+        XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
+    }
+
+    // MARK: - Rename
+
+    func testRenameKeepsNamesUnique() throws {
+        let shelf = try twoServers()
+        XCTAssertEqual(shelf.rename(b, to: "mac MINI"), ServerName.takenText("mac MINI"))
+        XCTAssertEqual(shelf.name(of: b), "Studio")
+        XCTAssertNil(shelf.rename(b, to: "  Render box "))
+        XCTAssertEqual(shelf.name(of: b), "Render box")
+        XCTAssertNil(shelf.rename(b, to: ""))                       // an empty field keeps the name shown now
+        XCTAssertEqual(ServerStorage(id: b, roots: roots)?.ownerName, "Render box")
+        XCTAssertNil(shelf.rename(ServerID.first, to: "Office"))
+        XCTAssertEqual(shelf.active.macName, "Office")
+    }
+
+    // MARK: - Disconnect and remove
+
+    func testDisconnectOfAServerThatIsNotActive() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        let other = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        try FileManager.default.createDirectory(at: other.mediaURL, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: other.mediaURL.appendingPathComponent("a.png"))
+        await shelf.disconnect(b)
+        XCTAssertTrue(try XCTUnwrap(wires[b]).requests.contains("DELETE /api/access/devices/dev-studio1"), "\(wires[b]!.requests)")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        XCTAssertNil(stores["dispatch.access.\(b)"]?.read())
+        XCTAssertNil(other.defaults.string(forKey: AppModel.addressKey))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: other.mediaURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(other.folder).path))
+        // The active server is untouched.
+        XCTAssertEqual(stores["dispatch.access"]?.read(), Self.mainCookie)
+        XCTAssertEqual(shelf.active.phase, .ready)
+        noWrongCookie()
+    }
+
+    func testDisconnectOfTheActiveServerMovesToTheOther() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let main = shelf.active
+        await connected(main)
+        await shelf.disconnect(ServerID.first)
+        XCTAssertNil(shelf.noAnswer, "\(wires[ServerID.first]!.requests)")
+        XCTAssertTrue(main.stopped)
+        XCTAssertEqual(shelf.list.ids, [b])
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertNil(stores["dispatch.access"]?.read())
+        XCTAssertNil(roots.appDefaults.string(forKey: AppModel.addressKey), "main's keys stay in the app's defaults")
+        await connected(shelf.active)
+        noWrongCookie()
+    }
+
+    func testDisconnectOfTheLastServerKeepsTheRecord() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await shelf.disconnect(b)
+        await shelf.disconnect(ServerID.first)
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        XCTAssertEqual(shelf.active.phase, .pairing(address: Self.mainAddress))
+    }
+
+    /// Security 7.7 and review A9: the node and the APNs registration go only with the last server.
+    func testTheLastServerRule() throws {
+        let shelf = try twoServers()
+        XCTAssertFalse(shelf.isLast(except: ServerID.first))
+        XCTAssertFalse(shelf.active.isLastServer())
+        stores["dispatch.access.\(b)"]?.clear()
+        XCTAssertTrue(shelf.isLast(except: ServerID.first))
+    }
+
+    func testResetStateRemovesEveryServer() throws {
+        _ = try twoServers()
+        let r = roots
+        let other = try XCTUnwrap(ServerStorage(id: b, roots: r))
+        other.makeFolders()
+        ServerShelf.removeEveryServer(roots: r)
+        XCTAssertNil(stores["dispatch.access"]?.read())
+        XCTAssertNil(stores["dispatch.access.\(b)"]?.read())
+        XCTAssertNil(r.appDefaults.stringArray(forKey: ServerShelf.idsKey))
+        XCTAssertNil(other.defaults.string(forKey: AppModel.addressKey))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(other.folder).path))
+    }
+
+    // MARK: - Notifications
+
+    private func payload(from cookie: String?, kind: PushKind = .chat) -> PushPayload {
+        PushPayload(kind: kind, url: "/chat", from: cookie.flatMap(PushFromTag.make(cookieValue:)))
+    }
+
+    func testATapOfAnotherServerSwitchesToIt() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await shelf.tapped(payload(from: Self.bCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        // A wrong tag and no tag (several servers): no switch.
+        await shelf.tapped(payload(from: "v2.dev-main01.WRONG"))
+        await shelf.tapped(payload(from: nil))
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        await shelf.tapped(payload(from: Self.mainCookie))
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+    }
+
+    func testAReplyGoesToTheServerOfItsTagOnly() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        let tasks = FakeBackgroundTasks()
+        await shelf.reply("to studio", payload: payload(from: Self.bCookie), tasks: tasks)
+        XCTAssertTrue(try XCTUnwrap(wires[b]).requests.contains("POST /api/endless/send"), "\(wires[b]!.requests)")
+        XCTAssertFalse(try XCTUnwrap(wires[ServerID.first]).requests.contains("POST /api/endless/send"))
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "a Reply switched the server")
+        // A tag that no server makes (B's daemon with A's device id): nothing is sent, no draft gets it.
+        let sendsA = wires[ServerID.first]!.requests.filter { $0 == "POST /api/endless/send" }.count
+        let sendsB = wires[b]!.requests.filter { $0 == "POST /api/endless/send" }.count
+        await shelf.reply("lost", payload: payload(from: "v2.dev-main01.FORGED"), tasks: tasks)
+        await shelf.reply("lost too", payload: payload(from: nil), tasks: tasks)
+        XCTAssertEqual(wires[ServerID.first]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsA)
+        XCTAssertEqual(wires[b]!.requests.filter { $0 == "POST /api/endless/send" }.count, sendsB)
+        XCTAssertNil(shelf.active.composerCache.value(ComposerModel.draftKey))
+        XCTAssertEqual(shelf.unsentReply, "lost too")
+        shelf.discardUnsent()
+        XCTAssertNil(shelf.unsentReply)
+        noWrongCookie()
+    }
+
+    func testABannerOfAnUnknownTagNeverShows() throws {
+        let shelf = try twoServers()
+        XCTAssertFalse(shelf.showsBanner(payload(from: "v2.dev-other01.sig")))
+        XCTAssertTrue(shelf.showsBanner(payload(from: Self.bCookie)))
+    }
+
+    // MARK: - One factory (review A7)
+
+    /// `DaemonClient(` is made in one place of the app: `AppEnvironment.makeClient`.
+    func testOneFactoryMakesEveryClient() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 50)
+        var found: [String] = []
+        for f in files {
+            let text = try String(contentsOf: f, encoding: .utf8)
+            for (n, line) in text.components(separatedBy: "\n").enumerated() where line.contains("DaemonClient(") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                found.append("\(f.lastPathComponent):\(n + 1)")
+            }
+        }
+        XCTAssertEqual(found.count, 1, "\(found)")
+        XCTAssertTrue(found.first?.hasPrefix("AppEnvironment.swift") == true, "\(found)")
+    }
+}
+

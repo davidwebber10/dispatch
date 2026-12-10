@@ -24,6 +24,7 @@ struct DispatchApp: App {
                 // The gate's state follows `.active` also before the first start ended (a launch in the background).
                 .onChange(of: scenePhase) { _, phase in
                     shelf.active.scenePhaseChanged(phase, started: started)
+                    if phase == .active, started { Task { await shelf.cameToForeground() } }
                 }
                 // A start that found the Keychain locked goes on at the unlock.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -52,7 +53,14 @@ struct RootView: View {
             Group {
                 switch model.phase {
                 case .pairing(let address):
-                    PairingView(model: model, keptAddress: address)
+                    // Review A11: with other servers, a server whose pairing is gone shows its state first, never
+                    // the pairing form by itself.
+                    if shelf.list.ids.count > 1, let address, shelf.pairingAgain != model.environment.serverId {
+                        ServerNeedsPairingView(shelf: shelf, model: model, address: address)
+                    } else {
+                        PairingView(model: model, keptAddress: address, serverName: shelf.list.ids.count > 1 ? model.macName : nil,
+                                    onBack: shelf.list.ids.count > 1 ? { shelf.pairingAgain = nil } : nil)
+                    }
                 case .ready:
                     ChatScreen(model: model)
                 }

@@ -6,6 +6,7 @@ import DispatchKit
 struct ChatScreen: View {
     let model: AppModel
     @State private var showConnection = false
+    @Environment(ServerShelf.self) private var shelf: ServerShelf?
 
     var body: some View {
         ZStack {
@@ -62,7 +63,7 @@ struct ChatScreen: View {
     private var topBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: Theme.Metric.statusDotGap) {
-                StatusLine(status: model.status) { showConnection = true }
+                StatusLine(status: model.status, serverName: shelf.flatMap { $0.list.ids.count > 1 ? model.macName : nil }) { showConnection = true }
                 Spacer(minLength: 0)
             }
             .padding(.leading, Theme.Metric.topBarLeading)

@@ -256,7 +256,11 @@ import DispatchKit
 
     /// A switch to another server: the server hears that Chat is not in the foreground (one report, best effort), and
     /// then nothing of this model runs (no presence timer, no retry, no tap that waits).
+    /// Which delivered notifications are this server's (`ServerShelf` sets it; one server: every one of the group).
+    @ObservationIgnored var origin: () -> PushOrigin = { .single }
+
     func leave() {
+        (store as? ServerPushStore)?.close()
         navigator.forget()
         uploadRetry?.cancel(); uploadRetry = nil
         isConnected = false
@@ -356,8 +360,8 @@ import DispatchKit
         place = now
         if changed {
             switch now {
-            case .chat: await system.removeDelivered(group: "chat")
-            case .thread(let id): await system.removeDelivered(group: "thread:\(id)")
+            case .chat: await system.removeDelivered(group: "chat", origin: origin())
+            case .thread(let id): await system.removeDelivered(group: "thread:\(id)", origin: origin())
             default: break
             }
         }

@@ -86,6 +86,8 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
     @ObservationIgnored private var requests: [String: Task<SendAnswer, Error>] = [:]
     /// Sends that were interrupted before their request: the delivery chain does not send them when it reaches them.
     @ObservationIgnored private var held: Set<String> = []
+    /// `close()` ran: nothing is sent and nothing is written again.
+    @ObservationIgnored public private(set) var closed = false
 
     public init(api: ChatAPI, folder: URL, hasClientId: @escaping () -> Bool, newId: @escaping () -> String = { UUID().uuidString },
                 now: @escaping () -> Date = Date.init, uptime: @escaping () -> TimeInterval = Outbox.continuousSeconds) {
@@ -113,7 +115,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         let p = PendingSend(clientId: id, body: b, state: .sending, createdAt: now(), projectName: projectName)
         pending.append(p)
         born[id] = uptime()
-        disk.write(p)
+        if !closed { disk.write(p) }
         return p
     }
 
@@ -249,13 +251,21 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
         recentlyConfirmed = []
     }
 
+    /// The app's model of this server stopped (a switch to another server, a removal): the requests that run are
+    /// cancelled, no send goes again, and no file is written again (a removal deletes the folder after this).
+    public func close() {
+        closed = true
+        held.formUnion(pending.map(\.clientId))
+        requests.values.forEach { $0.cancel() }
+    }
+
     /// Tests: the disk writes of every Outbox are done.
     public nonisolated static func waitForDisk() { OutboxDisk.queue.sync {} }
 
     // MARK: - Inside
 
     private func post(_ clientId: String) async {
-        guard let k = index(clientId), !held.contains(clientId) else { return }
+        guard !closed, let k = index(clientId), !held.contains(clientId) else { return }
         pending[k].state = .sending
         let body = pending[k].body
         let result: PendingSend.State?
@@ -270,6 +280,7 @@ public struct PendingSend: Sendable, Equatable, Identifiable, Codable {
             result = Self.state(for: error)
         }
         requests[clientId] = nil
+        guard !closed else { return }                         // a stopped server: its sends stay as the file keeps them
         guard let k2 = index(clientId) else { return }        // confirmed or discarded while the request ran
         if let result {
             taken[clientId] = nil

@@ -1,0 +1,46 @@
+{
+ "claude": [
+  {
+   "id": "ultra-1",
+   "label": "Ultra 1",
+   "isCli": false,
+   "kind": "folder",
+   "addedAt": "2026-11-06T10:00:00.000Z",
+   "threadCount": 0,
+   "signedIn": true
+  },
+  {
+   "id": "team",
+   "label": "Team",
+   "isCli": false,
+   "kind": "folder",
+   "addedAt": "2026-11-06T10:00:00.000Z",
+   "threadCount": 0,
+   "signedIn": true
+  },
+  {
+   "id": "ultra-2",
+   "label": "Ultra 2",
+   "isCli": false,
+   "kind": "folder",
+   "addedAt": "2026-11-06T10:00:00.000Z",
+   "threadCount": 0,
+   "signedIn": true
+  }
+ ],
+ "codex": [
+  {
+   "id": "cli",
+   "label": "CLI login (this computer)",
+   "isCli": true,
+   "kind": "cli",
+   "addedAt": null,
+   "threadCount": 0
+  }
+ ],
+ "defaults": {
+  "claude": "team",
+  "codex": "cli"
+ },
+ "claudeFullSignIn": true
+}

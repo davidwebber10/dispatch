@@ -49,6 +49,8 @@ import DispatchKit
     /// Saves the typed fallback address (the keyboard's Done; never when the page closes). "" removes it. Another
     /// text must pass `DaemonAddress.parseFallback` (https or a Tailscale address; no path, a good port) and not be
     /// the first address. A refused text saves nothing and sets `fallbackError`.
+    static func otherServerText(_ name: String) -> String { "That address is another server in the app: \(name)." }
+
     func submitFallback(_ text: String) {
         if text.isEmpty {
             fallbackError = nil
@@ -60,6 +62,9 @@ import DispatchKit
             fallbackError = problem.text
         case .success(let a) where a == app.address:
             fallbackError = Self.sameAddressText
+        case .success(let a) where app.otherServerName?(a) != nil:
+            // Multi-server review A8: the fallback of one server never is the address of another (its cookie would go there).
+            fallbackError = Self.otherServerText(app.otherServerName?(a) ?? "")
         case .success(let a):
             fallbackError = nil
             app.setFallbackAddress(a)

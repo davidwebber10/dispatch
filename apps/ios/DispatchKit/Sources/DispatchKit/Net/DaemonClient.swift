@@ -33,13 +33,25 @@ public actor DaemonClient {
     private let proof: ProofGate
 
     public init(address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport, appVersion: String,
-                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init(), proofActive: Bool = true) {
+                route: RouteKind = .direct, proofOptions: ProofGate.Options = .init(), proofActive: Bool = true,
+                alwaysProve: Bool = false) {
         self.address = address
         self.credentials = credentials
         self.route = route
         self.transport = transport
         self.userAgent = DispatchKit.userAgent(version: appVersion)
-        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions, active: proofActive)
+        self.proof = ProofGate(address: address, route: route, transport: transport, userAgent: userAgent, options: proofOptions, active: proofActive,
+                               always: alwaysProve)
+    }
+
+    /// Tests only (`@testable`): a client whose gate asks for no proof, to test what the transport itself refuses.
+    init(noProofForTests address: DaemonAddress, credentials: CredentialStore, transport: HTTPTransport) {
+        self.address = address
+        self.credentials = credentials
+        self.route = .direct
+        self.transport = transport
+        self.userAgent = DispatchKit.userAgent(version: "1.0")
+        self.proof = ProofGate(address: address, route: .direct, transport: transport, userAgent: userAgent, options: .init(), neverForTests: true)
     }
 
     /// A request with the headers of the app but no cookie. The query items are sorted by name.

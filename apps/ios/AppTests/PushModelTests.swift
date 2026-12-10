@@ -20,7 +20,7 @@ import DispatchKit
     func registerForRemote() { registeredForRemote += 1 }
     func setBadge(_ n: Int) async { badges.append(n) }
     func show(_ note: LocalNote) async { shown.append(note) }
-    func removeDelivered(group: String) async { removedGroups.append(group) }
+    func removeDelivered(group: String, origin: PushOrigin) async { removedGroups.append(group) }
 }
 
 /// The push routes, as a test sees them.

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// The id of a server of the app (one Dispatch daemon that this iPhone is paired with). The first server of an
 /// install is `main` (its storage is the storage of the app before it had more than one server); an added server
@@ -59,19 +60,43 @@ public enum ServerName {
     /// The most characters of a name that the owner types.
     public static let maxLength = 60
 
+    /// The most characters of a server's own name (multi-server review A11).
+    public static let daemonMaxLength = 30
+
     /// The owner's name for it, else the server's own name, else the first label of its address, else "Server".
     public static func display(owner: String?, daemon: String?, address: String?) -> String {
         if let n = clean(owner) { return n }
-        if let n = clean(daemon) { return n }
+        if let n = cleanDaemon(daemon) { return n }
         if let a = address.flatMap(DaemonAddress.init) { return a.firstLabel }
         return "Server"
     }
 
-    /// A name with no white space at its ends, at most `maxLength` characters; nil when nothing is left.
-    public static func clean(_ text: String?) -> String? {
-        guard let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-        return String(t.prefix(maxLength))
+    /// A name with no control or direction characters, no white space at its ends, at most `maxLength` characters;
+    /// nil when nothing is left.
+    public static func clean(_ text: String?) -> String? { clean(text, limit: maxLength) }
+
+    /// A server's own name (its daemon sends it): the same rule, at most `daemonMaxLength` characters (A11: a server
+    /// cannot show a long name, or one that reads the other way, to pass as another server).
+    public static func cleanDaemon(_ text: String?) -> String? { clean(text, limit: daemonMaxLength) }
+
+    private static func clean(_ text: String?, limit: Int) -> String? {
+        guard let text else { return nil }
+        // Cc (control) and Cf (format: the bidi marks and overrides, zero-width characters) go.
+        let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+        }))
+        let t = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        return String(t.prefix(limit)).trimmingCharacters(in: .whitespaces)
     }
+
+    /// Names are unique in the list, letter case aside (A11). The name `name` for `id` is refused when another server has it.
+    public static func isTaken(_ name: String, by servers: [KnownServer], except id: String) -> Bool {
+        let n = name.lowercased()
+        return servers.contains { $0.id != id && $0.name.lowercased() == n }
+    }
+
+    public static func takenText(_ name: String) -> String { "Another server has the name \(name). Choose another name." }
 }
 
 extension DaemonAddress {
@@ -114,19 +139,65 @@ public enum PushServerRoute: Sendable, Equatable {
     case none
 }
 
-/// One server for the routing of a notification: its id and the device ids that it gave this iPhone.
+/// One server for the routing of a notification: its id and the tag of its pairing (`PushFromTag.make`, from the
+/// Keychain value; nil when the server has no credential now).
 public struct PushServerCandidate: Sendable, Equatable {
     public var id: String
-    public var devices: Set<String>
-    public init(id: String, devices: Set<String>) { self.id = id; self.devices = devices }
+    public var tag: String?
+    public init(id: String, tag: String?) { self.id = id; self.tag = tag }
 }
 
-/// A `device` that exactly one server has: that server. No `device` (a daemon older than `apns-device-v1`): the one
-/// server when the app has one, else none. A device that no server has, or that two have: none.
-public func pushServer(device: String?, servers: [PushServerCandidate]) -> PushServerRoute {
-    guard let device, !device.isEmpty else { return servers.count == 1 ? .server(servers[0].id) : .none }
-    let matches = servers.filter { $0.devices.contains(device) }
+/// Multi-server review A1: a `from` tag that exactly one server's pairing makes: that server (the compare is in
+/// constant time). No `from` (a daemon older than `apns-from-v1`): the one server when the app has one, else none.
+/// A tag that no server makes, or that two make: none.
+public func pushServer(from: String?, servers: [PushServerCandidate]) -> PushServerRoute {
+    guard let from else { return servers.count == 1 ? .server(servers[0].id) : .none }
+    let matches = servers.filter { s in s.tag.map { PushFromTag.equal($0, from) } ?? false }
     return matches.count == 1 ? .server(matches[0].id) : .none
+}
+
+/// Which delivered notifications are one server's (multi-server review A2): a notification with a `from` is this
+/// server's when its tag is this server's tag (its `thread-id` is the group, with or without the tag's prefix); one
+/// with no `from` (an older daemon) only when the app has one server.
+public struct PushOrigin: Sendable, Equatable {
+    /// The tag of this server's pairing (nil: no credential now).
+    public var tag: String?
+    /// The app has this one server only.
+    public var sole: Bool
+    public static let single = PushOrigin(tag: nil, sole: true)
+    public init(tag: String?, sole: Bool) { self.tag = tag; self.sole = sole }
+
+    public func owns(threadId: String, group: String, from: String?) -> Bool {
+        guard let from else { return sole && threadId == group }
+        guard let tag, PushFromTag.equal(tag, from) else { return false }
+        return threadId == group || threadId == "\(tag.prefix(8)):\(group)"
+    }
+}
+
+/// The tag of a pairing in its APNs payloads (`dispatch.from`, daemon capability `apns-from-v1`): the first 16 bytes,
+/// in lower-case hex, of HMAC-SHA256(SHA-256(cookie value), "dispatch-push-v1|<deviceId>"). The device id comes from
+/// the cookie value itself (`AddressProof.deviceId`), never from an answer of the server.
+public enum PushFromTag {
+    public static func make(cookieValue: String) -> String? {
+        guard let id = AddressProof.deviceId(cookieValue: cookieValue) else { return nil }
+        let key = SymmetricKey(data: SHA256.hash(data: Data(cookieValue.utf8)))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data("dispatch-push-v1|\(id)".utf8), using: key)
+        return AddressProof.hex(Data(mac).prefix(16))
+    }
+
+    /// True for 32 lower-case hex characters.
+    public static func isWellFormed(_ s: String) -> Bool {
+        s.utf8.count == 32 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    /// Constant time for two tags of the same length.
+    public static func equal(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var d: UInt8 = 0
+        for i in 0..<x.count { d |= x[i] ^ y[i] }
+        return d == 0
+    }
 }
 
 /// Security A4 with several servers: the built-in Tailscale node and the APNs registration of the app are for

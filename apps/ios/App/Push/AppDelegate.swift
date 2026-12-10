@@ -61,7 +61,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         waiters = []
         w.forEach { $0.resume() }
         if let t = launchToken { Task { await model.tokenArrived(t) } }
-        if let p = waitingTap { waitingTap = nil; Task { await self.tapped(p) } }
+        // With a router the tap of a cold start waits for `takeWaitingTap` (the shelf routes it before any start).
+        if router == nil, let p = waitingTap { waitingTap = nil; Task { await model.tapped(p) } }
+    }
+
+    /// The tap that launched the app, once.
+    func takeWaitingTap() -> PushPayload? {
+        defer { waitingTap = nil }
+        return waitingTap
     }
 
     func token(_ data: Data) {
