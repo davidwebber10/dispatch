@@ -33,6 +33,60 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
     }
 
+    /// Settings shows the same "Servers" section first (the owner looked for the servers there): each server, the
+    /// active one marked, and "Add a server". A tap on another server closes Settings and switches to it.
+    @MainActor func testSettingsShowsTheServers() {
+        let app = launch()
+        openServers(app)
+        let open = el(app, "connection-settings")
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        open.tap()
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        let main = root.descendants(matching: .any)["server-row-main"].firstMatch
+        let studio = root.descendants(matching: .any)["server-row-\(Self.studio)"].firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout: 3), "Settings has no row of the active server")
+        XCTAssertTrue(main.label.hasSuffix(", active"), main.label)
+        XCTAssertTrue(studio.exists && studio.label.hasSuffix(", not active"), studio.label)
+        XCTAssertTrue(root.descendants(matching: .any)["server-add"].firstMatch.exists)
+        // The section is the first one: above the field of the name.
+        XCTAssertLessThan(main.frame.minY, root.descendants(matching: .any)["settings-name"].firstMatch.frame.minY)
+        sleep(1)
+        shot("25-settings-servers")
+        studio.tap()
+        XCTAssertTrue(root.waitForNonExistence(timeout: 3), "a switch must close Settings")
+        let line = app.buttons["status-line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Studio'"), object: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed, line.label)
+    }
+
+    /// A name typed in Settings keeps its space while the owner types (the field follows the saved name only when
+    /// the name changed outside the field), and the row of the section above shows the new name.
+    @MainActor func testANameTypedInSettingsKeepsItsSpaceAndTheRowFollows() {
+        let app = launch(["-open", "settings"])
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        let field = root.textFields["settings-name"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        // The text sits at the right edge of the field: a tap there puts the cursor after it.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+        field.typeText("Home Mac")
+        XCTAssertEqual(field.value as? String, "Home Mac")
+        let main = root.descendants(matching: .any)["server-row-main"].firstMatch
+        XCTAssertTrue(main.label.hasPrefix("Home Mac, "), main.label)
+    }
+
+    @MainActor func testSettingsShowsTheServersAtTheLargestText() {
+        let app = launch(Self.largest + ["-open", "settings"])
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        XCTAssertTrue(root.descendants(matching: .any)["server-row-main"].firstMatch.waitForExistence(timeout: 3))
+        sleep(1)
+        shot("25-settings-servers-largest")
+    }
+
     @MainActor func testTheListShowsEachServer() {
         let app = launch()
         XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))

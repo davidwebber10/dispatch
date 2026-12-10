@@ -38,6 +38,8 @@ struct SettingsScreen: View {
     @State private var askDisconnect = false
     @State private var showLicences = false
     @Environment(\.openURL) private var openURL
+    /// The list of servers (nil in a preview with no list): Settings shows the same section as the Connection sheet.
+    @Environment(ServerShelf.self) private var shelf: ServerShelf?
 
     init(model: AppModel, onBack: @escaping () -> Void) {
         self.model = model
@@ -58,6 +60,9 @@ struct SettingsScreen: View {
                             .padding(.horizontal, Theme.Metric.sectionLabelH)
                             .padding(.top, Theme.Metric.bigTitleTop)
                             .accessibilityAddTraits(.isHeader)
+                        // First, as in the Connection sheet: the owner looks for the servers in Settings. A switch, an
+                        // add or a removal closes Settings (the page is the page of one server).
+                        if let shelf { ServersSection(shelf: shelf, close: { model.showSettings = false }) }
                         mac
                         connection
                         notifications
@@ -94,6 +99,9 @@ struct SettingsScreen: View {
             await settings.load()
         }
         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await settings.load() } }
+        // A Rename from the row's menu changes the name outside the field: the field follows. Not while the field
+        // itself is the source (the saved name is the typed text made clean; a typed space must stay in the field).
+        .onChange(of: model.macNameOverride) { _, name in if ServerName.clean(nameDraft) != name { nameDraft = name ?? "" } }
         .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.requestDisconnect() } }
             Button("Cancel", role: .cancel) {}
