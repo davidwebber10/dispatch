@@ -160,6 +160,58 @@ final class ServersUITests: XCTestCase {
     }
 
     /// The largest text size: the sheet, the prompt and the add screen. Pictures only, the audit is in AccessibilityUITests.
+    /// Deviation (a): a server whose capability list has no `apns-from-v1` has a calm hint in its row.
+    @MainActor func testAnOldDaemonHasTheUpdateHint() {
+        let app = launch(["-serverOld", Self.studio])
+        openServers(app)
+        let hint = el(app, "server-update-\(Self.studio)")
+        XCTAssertTrue(hint.waitForExistence(timeout: 3))
+        XCTAssertEqual(hint.label, "Update Dispatch on this Mac to open its notifications here.")
+        XCTAssertFalse(el(app, "server-update-main").exists)
+        XCTAssertTrue(el(app, "server-row-\(Self.studio)").label.contains("Update Dispatch"), el(app, "server-row-\(Self.studio)").label)
+        shot("15-update-hint")
+    }
+
+    /// Review A4: a server of the list that lost its pairing has a mark, and its menu offers Remove.
+    @MainActor func testAServerThatLostItsPairingHasAMark() {
+        let app = launch(["-serverUnpaired", Self.studio])
+        openServers(app)
+        let mark = el(app, "server-unpaired-\(Self.studio)")
+        XCTAssertTrue(mark.waitForExistence(timeout: 3))
+        XCTAssertEqual(mark.label, "Not paired")
+        shot("16-not-paired-mark")
+        el(app, "server-more-\(Self.studio)").tap()
+        XCTAssertTrue(app.buttons["Remove this server"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Disconnect"].exists)
+        shot("17-not-paired-menu")
+    }
+
+    /// Review A11: the active server with no pairing shows its state with Pair again, Switch server and Remove.
+    @MainActor func testTheActiveServerWithNoPairingShowsItsState() {
+        let app = launch(["-server", Self.studio, "-serverUnpaired", Self.studio])
+        let title = el(app, "server-unpaired-title")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Studio is not paired")
+        XCTAssertTrue(el(app, "server-pair-again").exists)
+        XCTAssertTrue(el(app, "server-switch").exists)
+        XCTAssertTrue(el(app, "server-remove").exists)
+        shot("18-is-not-paired")
+    }
+
+    /// Review 1, finding 11: the Reply that found no server waits in a sheet with "Send to" and "Discard".
+    @MainActor func testTheUnsentReplySheet() {
+        let app = launch(["-unsentReply", "Ship the build after the tests pass."])
+        let text = el(app, "unsent-reply-text")
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "unsent-send-main").exists)
+        XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").exists)
+        XCTAssertTrue(el(app, "unsent-discard").exists)
+        sleep(1)
+        shot("19-unsent-reply")
+        el(app, "unsent-discard").tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 3))
+    }
+
     @MainActor func testPicturesAtTheLargestTextSize() {
         let app = launch(Self.largest)
         XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))

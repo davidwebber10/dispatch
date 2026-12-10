@@ -680,6 +680,12 @@ extension ServerShelf.Source {
         let plan = ScenePlan.load(name)
         if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
         plan?.apply(to: roots, keepDefaults: keep)
+        // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet).
+        if let i = arguments.firstIndex(of: "-unsentReply"), i + 1 < arguments.count,
+           let data = try? JSONEncoder().encode([arguments[i + 1]]) {
+            try? FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
+            try? data.write(to: roots.support.appendingPathComponent("unsent-replies.json"))
+        }
         // Each server's credential exists before any read (the Servers list reads the others' credentials).
         for entry in plan?.servers ?? [] {
             guard let storage = ServerStorage(id: entry.id, roots: roots) else { continue }
