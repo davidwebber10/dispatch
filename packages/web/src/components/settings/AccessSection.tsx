@@ -90,11 +90,26 @@ export function cleanAddress(v: string): string {
   return v.replace(ADDRESS_JUNK, '');
 }
 
-/** An address a QR code can carry: http or https, a host, and no user name or password. */
+/**
+ * An address a QR code can carry (security review 4, E-1 and E-3): http or https, a host, no user name or password, and
+ * text that every URL parser reads the same way. The typed text must start with `<scheme>//<host[:port]>` exactly as
+ * the browser's parser writes it (scheme and host compared without case), followed by `/` or the end. So `\`, `@`,
+ * `?` and `#` are refused (the iPhone's parser can read another host from them), and so is a host that the parser
+ * changed (punycode of a look-alike, a fraction slash, a short IPv4 form).
+ */
 export function isUsableAddress(address: string): boolean {
+  const typed = cleanAddress(address).trim();
+  if (/[\\@?#]/.test(typed)) return false;
   let u: URL;
-  try { u = new URL(address.trim()); } catch { return false; }
-  return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password;
+  try { u = new URL(typed); } catch { return false; }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return false;
+  const head = `${u.protocol}//${u.host}`;
+  if (typed.slice(0, head.length).toLowerCase() !== head.toLowerCase()) return false;
+  let rest = typed.slice(head.length);
+  // The parser leaves out a default port (`:443` for https, `:80` for http); typed, it is still the same address.
+  const def = u.protocol === 'https:' ? ':443' : ':80';
+  if (!u.port && rest.startsWith(def)) rest = rest.slice(def.length);
+  return rest === '' || rest.startsWith('/');
 }
 
 /** The link the QR code carries: the address plus the code in the fragment, which browsers never send to a server. */
@@ -179,7 +194,8 @@ export function AccessSection() {
   const live = pair && pair.expiresAt > now ? pair : null;
 
   useEffect(() => {
-    if (!live) { setQr(null); return; }
+    // No QR code for an address that is not usable (review 4, E-2): the code must not go to another host.
+    if (!live || !isUsableAddress(address)) { setQr(null); return; }
     let on = true;
     // Loaded on demand: the QR library is not needed at launch.
     import('qrcode').then(({ default: QRCode }) => QRCode.toDataURL(pairLink(address, live.code), { width: 220, margin: 1 }))
@@ -306,7 +322,9 @@ export function AccessSection() {
                 {qr && <img src={qr} alt="QR code: scan with the phone's camera to sign in" width={180} height={180} style={{ borderRadius: 'var(--radius-md)', background: '#fff', padding: 6, flexShrink: 0 }} />}
                 <ol style={{ margin: 0, paddingLeft: 18, fontSize: fontVar(12.5), lineHeight: 1.6, color: 'var(--color-text-secondary)', alignSelf: 'stretch', overflowWrap: 'anywhere' }}>
                   <li>Scan the QR code with the phone's camera and open the link.</li>
-                  <li>Or open <span style={{ fontFamily: 'var(--font-mono)' }}>{address.trim() || 'the address'}</span> on the phone, tap <b>Enter a code</b>, and type the code.</li>
+                  {isUsableAddress(address) && (
+                    <li>Or open <span style={{ fontFamily: 'var(--font-mono)' }}>{address.trim()}</span> on the phone, tap <b>Enter a code</b>, and type the code.</li>
+                  )}
                 </ol>
                 <Button variant="ghost" size="sm" style={{ alignSelf: 'flex-end' }} onClick={() => { setPair(null); setError(null); }}>Clear code</Button>
               </div>

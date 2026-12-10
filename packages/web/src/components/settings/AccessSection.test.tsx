@@ -321,3 +321,38 @@ describe('the address check (security review 3, G)', () => {
     expect(screen.queryByTestId('address-invalid')).toBeNull();
   });
 });
+
+describe('the address check, review 4 E-1 to E-3', () => {
+  it.each([
+    ['https://good.example\\@evil.example', false],
+    ['https://user@good.example', false],
+    ['https://good.example⁄evil.example', false], // fraction slash
+    ['https://аpple.com', false], // Cyrillic a
+    ['https://good.example/?x=1', false],
+    ['https://good.example/#x', false],
+    ['http://0x7f.1:3456', false], // the parser writes 127.0.0.1
+    ['HTTPS://MAC.Example.TS.NET', true],
+    ['https://mac.example.ts.net/dispatch', true],
+    ['https://mac.example.ts.net:8443/', true],
+    ['https://mac.example.ts.net:443', true],
+    ['http://[::1]:3456', true],
+    ['http://192.168.1.5:3456', true],
+  ])('%s -> %s', (value, want) => {
+    expect(isUsableAddress(value)).toBe(want);
+  });
+
+  it('E-2: while a code is live, an edit to an unusable address removes the QR code and the address line', async () => {
+    (api.makePairCode as any).mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 5 * 60_000 });
+    render(<AccessSection />);
+    const field = screen.getByLabelText('Address the phone will use');
+    fireEvent.change(field, { target: { value: 'https://d.example.com' } });
+    fireEvent.click(await readyMakeCode());
+    expect(await screen.findByAltText(/QR code/)).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: 'https://d.example.com\\@evil.example' } });
+    await waitFor(() => expect(screen.queryByAltText(/QR code/)).toBeNull());
+    expect(screen.queryByText(/Or open/)).toBeNull();
+    expect(screen.getByTestId('address-invalid')).toHaveTextContent('Use an address that starts with http:// or https://.');
+    fireEvent.change(field, { target: { value: 'https://d.example.com' } });
+    expect(await screen.findByAltText(/QR code/)).toBeInTheDocument();
+  });
+});
