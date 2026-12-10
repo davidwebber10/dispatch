@@ -757,9 +757,15 @@ export const api = {
   // Signed-in devices (Settings → Devices & access). 404 on a hosted box.
   // Addresses a phone could use to reach this computer (a browser on it only knows `localhost`). Owner only.
   /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.24.0). */
-  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[] }>('/api/access/addresses'),
+  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[]; tailscaleServeClash?: number[] }>('/api/access/addresses'),
   /** The switch for the credential-free Tailscale path (4.24.0). 404 before it, and on a hosted box. */
-  getTailscaleAccess: () => req<TailscaleAccessState>('/api/access/tailscale'),
+  /** `timeoutMs`: a time limit (the re-read after a failed change, review 4 E-5). None: no limit, as before. */
+  getTailscaleAccess: (timeoutMs?: number) => {
+    if (!timeoutMs) return req<TailscaleAccessState>('/api/access/tailscale');
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    return req<TailscaleAccessState>('/api/access/tailscale', { signal: ctl.signal }).finally(() => clearTimeout(t));
+  },
   /** With a time limit (default 10 s): after it, the request is dropped and the caller reads the daemon's value again. */
   setTailscaleAccess: (mode: TailscaleMode, timeoutMs = 10_000) => {
     const ctl = new AbortController();

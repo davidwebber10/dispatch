@@ -21,6 +21,8 @@ export const TS_NO_WIDEN = 'Change this on the Mac, or on a device that signed i
 export const TS_NOT_RUNNING = 'Tailscale is not running on this computer.';
 export const TS_NOT_RUNNING_ON = 'Tailscale is not running on this computer. Turn this off to keep it closed when Tailscale starts again.';
 export const TS_SAVE_FAILED = 'Could not change this. Try again.';
+export const TS_FUNNEL_ONLY = 'tailscale serve is public here (Funnel), so it does not count.';
+export const tsClashLine = (port: number) => `Dispatch cannot tell tailscale serve from a direct request when both use port ${port}. Use another https port for tailscale serve.`;
 
 const RANK: Record<TailscaleMode, number> = { off: 0, serve: 1, direct: 2 };
 
@@ -38,9 +40,13 @@ function WarningLine({ testId, children }: { testId: string; children: React.Rea
   );
 }
 
-export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', onModeChange }: {
+export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', onModeChange, funnelOrigin = false, serveClash = [] }: {
   /** The first `tailscale serve` https origin that leads to this daemon, or null. */
   httpsOrigin: string | null;
+  /** A serve origin leads to this daemon but Funnel makes it public (review 4, I-1): it never counts. */
+  funnelOrigin?: boolean;
+  /** Serve https ports that are also the daemon's own port (review 4, A-1): they never count. */
+  serveClash?: number[];
   /** Tailnet ports that `tailscale serve --tcp` forwards raw to the daemon. */
   tcpForward: number[];
   /** Until the lookup answers, the switch stays off-limits: it must not pick the wide value by timing (finding 6). */
@@ -71,7 +77,10 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
   const isOn = state.mode !== 'off';
   const mayPick = (m: TailscaleMode) => mayWiden || RANK[m] <= RANK[state.mode];
   // On: https only, unless the lookup answered and found no https address. A failed lookup picks the narrow value.
-  const onValue: TailscaleMode = lookup === 'ok' && !httpsOrigin ? 'direct' : 'serve';
+  // A serve origin that does not count (Funnel, or a port clash) still means the owner chose serve: never pick the wide
+  // plain-http value by itself then (review 4, I-1). The hint says why nobody comes in yet.
+  const unusableServe = funnelOrigin || serveClash.length > 0;
+  const onValue: TailscaleMode = lookup === 'ok' && !httpsOrigin && !unusableServe ? 'direct' : 'serve';
 
   async function change(next: TailscaleMode) {
     if (!state || next === state.mode) return;
@@ -89,12 +98,17 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
       try {
         const r = await api.setTailscaleAccess(target);
         known = { ...known, mode: r.mode, mayWiden: r.mayWiden };
-        setState((s) => (s ? { ...s, mode: queued.current ?? r.mode, mayWiden: r.mayWiden } : s));
+        // Read the queue now (review 4, E-4): React may run the updater after the loop has cleared it.
+        const shown = queued.current ?? r.mode;
+        setState((s) => (s ? { ...s, mode: shown, mayWiden: r.mayWiden } : s));
       } catch (e) {
         setError(e instanceof ApiError && e.status === 403 ? TS_NO_WIDEN : TS_SAVE_FAILED);
         // The daemon may have saved it, or the time limit dropped the answer (findings 7 and I1): show what it says.
-        try { known = await api.getTailscaleAccess(); } catch { /* keep the last known value */ }
-        setState(queued.current ? { ...known, mode: queued.current } : known);
+        // The re-read has the same time limit (review 4, E-5). If it fails too, the error line stays and a queued
+        // narrower press is still sent below: narrowing is always safe to send.
+        try { known = await api.getTailscaleAccess(10_000); } catch { /* keep the last known value */ }
+        const pending = queued.current;
+        setState(pending ? { ...known, mode: pending } : known);
       }
       target = queued.current;
       queued.current = null;
@@ -116,13 +130,19 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
   for (const h of state.allowedTailnetHosts ?? []) {
     warnings.push(<WarningLine key={`host-${h}`} testId="tailscale-host-warning">{`${h} is in your allowed hosts. Requests to it get in without sign-in in every position of this switch. Remove it with dispatch access remove-host ${h}.`}</WarningLine>);
   }
+  for (const p of running ? serveClash : []) {
+    warnings.push(<WarningLine key={`clash-${p}`} testId="tailscale-clash-warning">{tsClashLine(p)}</WarningLine>);
+  }
   if (running && state.userspace) {
     warnings.push(<WarningLine key="userspace" testId="tailscale-userspace-warning">Tailscale uses userspace networking on this computer. A Tailscale device then reaches Dispatch from this computer's own address and can count as this computer, whatever this switch says.</WarningLine>);
   }
 
   const serveHint = httpsOrigin
     ? <>Recommended. Devices come in at<span data-testid="tailscale-https-origin" style={mono}>{httpsOrigin}</span></>
-    : lookup === 'failed' ? 'Recommended. Through tailscale serve, over https.' : 'No https address. Run tailscale serve for this port.';
+    : lookup === 'failed' ? 'Recommended. Through tailscale serve, over https.'
+    : funnelOrigin ? TS_FUNNEL_ONLY
+    : serveClash.length > 0 ? tsClashLine(serveClash[0])
+    : 'No https address. Run tailscale serve for this port.';
 
   return (
     <SettingsGroup title="Tailscale" footer={warnings.length ? <span style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{warnings}</span> : undefined}>

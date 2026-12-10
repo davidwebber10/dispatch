@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TailscaleAccessGroup, TS_HINT_OFF, TS_HINT_ON, TS_LABEL, TS_NO_WIDEN } from './TailscaleAccessGroup';
+import { TailscaleAccessGroup, TS_FUNNEL_ONLY, TS_HINT_OFF, TS_HINT_ON, TS_LABEL, TS_NO_WIDEN, tsClashLine } from './TailscaleAccessGroup';
 import { api, ApiError } from '../../api/client';
 
 vi.mock('../../api/client', async (orig) => {
@@ -194,5 +194,43 @@ describe('<TailscaleAccessGroup> review 3, I1', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not change this. Try again.');
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     expect(await sw()).toHaveAttribute('aria-checked', 'false');
+  });
+});
+
+describe('<TailscaleAccessGroup> review 4, A-1 and I-1', () => {
+  it('a Funnel-only serve origin: turning it on picks https only (never plain http by itself) and says why nobody comes in yet', async () => {
+    get.mockResolvedValue({ mode: 'off', mayWiden: true, running: true });
+    set.mockResolvedValue({ mode: 'serve', mayWiden: true });
+    render(<TailscaleAccessGroup httpsOrigin={null} funnelOrigin tcpForward={[]} />);
+    fireEvent.click(await sw());
+    expect(set).toHaveBeenCalledWith('serve');
+    expect(await screen.findByText(TS_FUNNEL_ONLY)).toBeInTheDocument();
+  });
+  it('a serve port that is the daemon port: one calm warning, the switch picks https only, and no origin is offered', async () => {
+    get.mockResolvedValue({ mode: 'off', mayWiden: true, running: true });
+    set.mockResolvedValue({ mode: 'serve', mayWiden: true });
+    render(<TailscaleAccessGroup httpsOrigin={null} serveClash={[3456]} tcpForward={[]} />);
+    expect(await screen.findByTestId('tailscale-clash-warning')).toHaveTextContent(tsClashLine(3456));
+    expect(tsClashLine(3456)).toBe('Dispatch cannot tell tailscale serve from a direct request when both use port 3456. Use another https port for tailscale serve.');
+    fireEvent.click(await sw());
+    expect(set).toHaveBeenCalledWith('serve');
+    expect(screen.queryByTestId('tailscale-https-origin')).toBeNull();
+  });
+});
+
+describe('<TailscaleAccessGroup> review 4, E-4 and E-5', () => {
+  it('the PUT and the re-read both fail: the error line stays, and a queued off is still sent', async () => {
+    get.mockResolvedValueOnce({ mode: 'off', mayWiden: true, running: true }).mockRejectedValueOnce(new Error('timeout'));
+    let reject!: (e: unknown) => void;
+    set.mockReturnValueOnce(new Promise((_r, j) => { reject = j; })).mockResolvedValueOnce({ mode: 'off', mayWiden: true });
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
+    fireEvent.click(await sw()); // serve, in flight
+    fireEvent.click(await sw()); // off, queued
+    reject(new Error('network'));
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    expect(set).toHaveBeenLastCalledWith('off');
+    expect(get).toHaveBeenLastCalledWith(10_000);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not change this. Try again.');
+    await waitFor(async () => expect(await sw()).toHaveAttribute('aria-checked', 'false'));
   });
 });

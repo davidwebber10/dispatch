@@ -162,6 +162,8 @@ export function AccessSection() {
   // For the Tailscale group: the first serve origin (no base path) and the raw TCP forwards to the daemon.
   const [serveOrigin, setServeOrigin] = useState<string | null>(null);
   const [tcpForward, setTcpForward] = useState<number[]>([]);
+  const [funnelOrigin, setFunnelOrigin] = useState(false);
+  const [serveClash, setServeClash] = useState<number[]>([]);
   const [pair, setPair] = useState<{ code: string; expiresAt: number } | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,7 +197,7 @@ export function AccessSection() {
     // One lookup at open, in every case: the Tailscale group below needs the serve origins too.
     let failed = false;
     api.getAccessAddresses()
-      .catch(() => { failed = true; return { tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[], tailscaleTcpForward: [] as number[] }; })
+      .catch(() => { failed = true; return { tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[], tailscaleTcpForward: [] as number[], tailscaleFunnel: [] as string[], tailscaleServeClash: [] as number[] }; })
       .then((r) => {
         if (!on) return;
         setLookup(failed ? 'failed' : 'ok');
@@ -203,6 +205,8 @@ export function AccessSection() {
         const https = r.tailscaleHttps?.[0];
         setServeOrigin(https ?? null);
         setTcpForward(r.tailscaleTcpForward ?? []);
+        setFunnelOrigin(!https && (r.tailscaleFunnel ?? []).length > 0);
+        setServeClash(r.tailscaleServeClash ?? []);
         if (https && (fill || suggest)) setTsHttps(`${https}${BASE}`);
         if (!fill || typed.current) return;
         if (https) { setAddress(`${https}${BASE}`); setAuto('tailscale-https'); return; }
@@ -310,7 +314,7 @@ export function AccessSection() {
           </SettingsRow>
         </SettingsGroup>
       )}
-      {!subPage && <TailscaleAccessGroup httpsOrigin={serveOrigin} tcpForward={tcpForward} lookup={lookup} onModeChange={setTsMode} />}
+      {!subPage && <TailscaleAccessGroup httpsOrigin={serveOrigin} tcpForward={tcpForward} lookup={lookup} onModeChange={setTsMode} funnelOrigin={funnelOrigin} serveClash={serveClash} />}
       <DevicesList tailscaleOn={tsMode !== 'off'} openId={page.openId} onOpen={page.open} onClose={page.close} onRenamed={page.retitle} backLink={page.backLink} extra={tokenDisclosure} />
     </SettingsPage>
     </div>
