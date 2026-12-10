@@ -73,7 +73,7 @@ Three setups let a Tailscale device in whatever the switch says. Settings shows 
   can count as this computer. `dispatch status` warns about it too. Use the kernel interface (the
   macOS app does), or a firewall in front of the port.
 
-## After the update to 4.23.0
+## After the update to 4.24.0
 
 The switch starts **off**, so a phone or browser that used to come in over Tailscale with no
 sign-in now sees the sign-in page. Do one of these:

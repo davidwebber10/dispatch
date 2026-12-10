@@ -756,9 +756,9 @@ export const api = {
   makePairCode: () => req<{ code: string; expiresAt: number }>('/api/access/pair-code', { method: 'POST' }),
   // Signed-in devices (Settings → Devices & access). 404 on a hosted box.
   // Addresses a phone could use to reach this computer (a browser on it only knows `localhost`). Owner only.
-  /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.22.4). */
+  /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.24.0). */
   getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[] }>('/api/access/addresses'),
-  /** The switch for the credential-free Tailscale path (4.22.4). 404 before it, and on a hosted box. */
+  /** The switch for the credential-free Tailscale path (4.24.0). 404 before it, and on a hosted box. */
   getTailscaleAccess: () => req<TailscaleAccessState>('/api/access/tailscale'),
   /** With a time limit (default 10 s): after it, the request is dropped and the caller reads the daemon's value again. */
   setTailscaleAccess: (mode: TailscaleMode, timeoutMs = 10_000) => {

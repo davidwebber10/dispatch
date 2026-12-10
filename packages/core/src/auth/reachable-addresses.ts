@@ -11,7 +11,7 @@ export interface Reachable {
   lan: string[];
   /**
    * https origins of `tailscale serve` that lead to this daemon and stay in the tailnet (auth/tailscale-serve.ts),
-   * port 443 first. A phone's browser has a secure context there (the microphone works). Added in 4.22.4: an older
+   * port 443 first. A phone's browser has a secure context there (the microphone works). Added in 4.24.0: an older
    * page ignores it.
    */
   tailscaleHttps: string[];
