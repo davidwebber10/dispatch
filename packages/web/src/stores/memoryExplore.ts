@@ -189,6 +189,9 @@ export const useMemoryExplore = create<MemoryExploreState>((set, get) => ({
     const text = q.trim();
     if (!text) return;
     const mine = ++askReq;
+    // A new question starts clean: the reader opens again from the answer's cites. "Ask about this
+    // thread" keeps that thread open under the answer.
+    if (!about) useMemoryBrowser.getState().closeReader();
     set({ mode: 'ask', ask: { q: text, busy: true, result: null, error: null, about }, activeSource: null });
     try {
       const result = await api.memoryAsk({ q: text, project: about ? null : get().project, thread: about ? { project: about.project, thread: about.thread } : null });

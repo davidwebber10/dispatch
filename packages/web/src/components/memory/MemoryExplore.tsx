@@ -255,7 +255,7 @@ function RecentRow({ t, on }: { t: MemoryRecentThread; on: boolean }) {
       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name || t.id}</span>
         <span style={{ ...mono(11.5), color: 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {t.project.name} · {t.harness} · {clock(threadTime(t))}
+          {[t.project.name, t.project.chat ? null : t.harness, clock(threadTime(t))].filter(Boolean).join(' · ')}
         </span>
       </span>
     </button>
@@ -275,9 +275,10 @@ function HitList({ groups, flat, cursor, empty, onOpen }: { groups: ReturnType<t
     <div ref={box} role="listbox" aria-label="Passages">
       {groups.map((g) => (
         <section key={g.key} data-testid="memory-hit-group" style={{ paddingBottom: 4 }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '10px 10px 3px', minWidth: 0 }}>
-            <span style={{ flex: 1, minWidth: 0, fontSize: fontVar(12.5), fontWeight: 600, color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.threadName}</span>
-            <span style={{ ...quiet, flexShrink: 0 }}>{[project ? null : g.projectName, shortDate(g.at)].filter(Boolean).join(' · ')}</span>
+          {/* The name wraps rather than cut (a narrow column, a large text size); the facts go right, or under it. */}
+          <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 8px', padding: '10px 10px 3px', minWidth: 0 }}>
+            <span style={{ flex: '1 1 150px', minWidth: 0, fontSize: fontVar(12.5), fontWeight: 600, lineHeight: 1.35, color: 'var(--color-text-primary)', overflowWrap: 'anywhere' }}>{g.threadName}</span>
+            <span style={{ ...quiet, flexShrink: 0, marginLeft: 'auto' }}>{[project ? null : g.projectName, shortDate(g.at)].filter(Boolean).join(' · ')}</span>
           </div>
           {g.hits.map((h) => {
             const i = flat.indexOf(h);
@@ -504,10 +505,14 @@ function Reader() {
         <div style={column}>
           {first > 1 && <MoreButton label={`Show ${READER_STEP} earlier events`} disabled={b.loading} onClick={() => void b.loadOlder(READER_STEP)} />}
           {b.loading && !b.events.length && <div style={{ display: 'flex', justifyContent: 'center', padding: 28 }}><Spinner size={16} /></div>}
-          {b.events.map((e) => (
-            <ReaderEvent key={e.ord} e={e} lit={!!b.highlight && e.ord >= b.highlight.from && e.ord <= b.highlight.to} dim={!!b.highlight}
-              onSubagent={(t) => void b.openSubagent(t, e.ord)} />
-          ))}
+          {b.events.map((e, i) => {
+            const isLit = (x: MemoryLogEvent | undefined) => !!x && !!b.highlight && x.ord >= b.highlight.from && x.ord <= b.highlight.to;
+            // A passage of several events is one tinted block: only its first and last events round and space it.
+            return (
+              <ReaderEvent key={e.ord} e={e} lit={isLit(e)} litTop={!isLit(b.events[i - 1])} litBottom={!isLit(b.events[i + 1])} dim={!!b.highlight}
+                onSubagent={(t) => void b.openSubagent(t, e.ord)} />
+            );
+          })}
           {b.events.length > 0 && last < b.lastOrd && <MoreButton label={`Show ${READER_STEP} later events`} disabled={b.loading} onClick={() => void b.loadNewer(READER_STEP)} />}
           {b.events.length > 0 && (
             <div style={{ marginTop: 22, display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', background: 'var(--color-pane)' }}>
@@ -546,7 +551,7 @@ const prettyInput = (text: string): string => {
  * context around it is dimmed. No rail and no inset shadow (lib/noLeftRails.test.ts). Tool calls and
  * results are one line each until opened.
  */
-function ReaderEvent({ e, lit, dim, onSubagent }: { e: MemoryLogEvent; lit: boolean; dim: boolean; onSubagent: (thread: string) => void }) {
+function ReaderEvent({ e, lit, litTop = true, litBottom = true, dim, onSubagent }: { e: MemoryLogEvent; lit: boolean; litTop?: boolean; litBottom?: boolean; dim: boolean; onSubagent: (thread: string) => void }) {
   const tool = e.kind === 'tool_call' || e.kind === 'tool_result';
   const [open, setOpen] = useState(false);
   let body: React.ReactNode;
@@ -576,8 +581,10 @@ function ReaderEvent({ e, lit, dim, onSubagent }: { e: MemoryLogEvent; lit: bool
   return (
     <div data-testid="memory-event" data-ord={e.ord} data-kind={e.kind} data-lit={lit ? 'true' : undefined} title={`#${e.ord}${e.at ? ` · ${new Date(e.at).toLocaleString()}` : ''}`}
       style={{
-        display: 'flex', gap: 14, padding: lit ? '12px 16px' : tool ? '5px 0' : '9px 0', margin: lit ? '6px -16px' : 0,
-        borderRadius: lit ? 'var(--radius-md)' : undefined,
+        display: 'flex', gap: 14, padding: lit ? `${litTop ? 12 : 8}px 16px ${litBottom ? 12 : 8}px` : tool ? '5px 0' : '9px 0',
+        margin: lit ? `${litTop ? 6 : 0}px -16px ${litBottom ? 6 : 0}px` : 0,
+        borderTopLeftRadius: lit && litTop ? 'var(--radius-md)' : undefined, borderTopRightRadius: lit && litTop ? 'var(--radius-md)' : undefined,
+        borderBottomLeftRadius: lit && litBottom ? 'var(--radius-md)' : undefined, borderBottomRightRadius: lit && litBottom ? 'var(--radius-md)' : undefined,
         background: lit ? 'color-mix(in srgb, var(--color-accent) 11%, transparent)' : undefined,
         opacity: dim && !lit ? 0.6 : 1,
       }}>

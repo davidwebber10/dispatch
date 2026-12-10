@@ -309,6 +309,17 @@ describe('Ask', () => {
     expect(screen.getByTestId('memory-answer')).toBeTruthy();
   });
 
+  it('a new question closes the reader; the reader opens again from the answer\'s cites', async () => {
+    vi.spyOn(api, 'memoryAsk').mockResolvedValue(answer);
+    render(<MemoryView />);
+    await act(async () => { await useMemoryBrowser.getState().openPassage({ project: 'p2', thread: 't9', from: 30, to: 30 }); });
+    expect(await screen.findByTestId('memory-reader')).toBeTruthy();
+    await act(async () => { await useMemoryExplore.getState().askNow('rule?'); });
+    expect(await screen.findByTestId('memory-answer')).toBeTruthy();
+    expect(screen.queryByTestId('memory-reader')).toBeNull();
+    expect(screen.getByText(/Click a cite to read its source here/)).toBeTruthy();
+  });
+
   it('says what went wrong, and keeps "Continue in Chat"', async () => {
     vi.spyOn(api, 'memoryAsk').mockRejectedValue(new Error('POST /api/memory/ask failed: 504'));
     const send = vi.spyOn(useEndless.getState(), 'send').mockResolvedValue();
