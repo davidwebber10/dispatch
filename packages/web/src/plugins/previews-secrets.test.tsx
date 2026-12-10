@@ -66,19 +66,19 @@ describe('Send a secret: the sheet', () => {
     const value = within(dialog).getByLabelText('Value');
     expect(value).toHaveAttribute('type', 'password');
     expect(value).toHaveAttribute('autocomplete', 'new-password');
-    const sw = within(dialog).getByRole('switch', { name: 'Let the thread read it' });
-    expect(sw).toHaveAttribute('aria-checked', 'false');
+    // The thread can always read the value (owner, 2026-12-10): no switch.
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+    expect(within(dialog).queryByText('Let the thread read it')).toBeNull();
     expect(within(dialog).getByText(/any thread of Alpha/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
-  it('send (project scope) posts the value once, then shows the ID, a Copy ID and a Copy line; the value is gone from the page', async () => {
+  it('send (project scope) posts the value once, then shows the ID with one copy icon; the value is gone from the page', async () => {
     const { Sheet, openSheet, calls, copy } = setup();
     render(<Sheet />);
     openSheet();
     fireEvent.click(await screen.findByRole('button', { name: 'Send Secret' }));
     fill();
-    fireEvent.click(screen.getByRole('switch', { name: 'Let the thread read it' }));
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByTestId('secret-id')).toHaveTextContent('K7Q2M4');
     const post = calls.filter((c) => c.method === 'POST');
@@ -89,11 +89,12 @@ describe('Send a secret: the sheet', () => {
     expect(calls.every((c) => /\/api\/plugins\/previews\/(secrets|settings)/.test(c.url) && c.bound === 'previews')).toBe(true);
     expect(document.body.innerHTML).not.toContain(VALUE);
     const sheet = screen.getByTestId('send-secret');
+    // One small copy icon right of the code; no Copy line button and no line under it.
     fireEvent.click(within(sheet).getByRole('button', { name: 'Copy ID' }));
     expect(copy).toHaveBeenLastCalledWith('K7Q2M4');
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Copy line' }));
-    expect(copy).toHaveBeenLastCalledWith('The secret "Stripe key" is in my Inbox: K7Q2M4');
-    expect(within(sheet).getByText('The secret "Stripe key" is in my Inbox: K7Q2M4')).toBeInTheDocument();
+    expect(within(sheet).queryByRole('button', { name: 'Copy line' })).toBeNull();
+    expect(within(sheet).queryByText(/is in my Inbox/)).toBeNull();
+    expect(within(sheet).getByTestId('secret-id').parentElement).toContainElement(within(sheet).getByRole('button', { name: 'Copy ID' }));
     // The new secret is in the list under the sheet at once.
     expect(screen.getAllByTestId('sent-secret')).toHaveLength(1);
   });
@@ -106,7 +107,7 @@ describe('Send a secret: the sheet', () => {
     fill();
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByTestId('secret-id');
-    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ name: 'Stripe key', value: VALUE, sessionId: 's1', terminalId: 't1', allowReveal: false });
+    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ name: 'Stripe key', value: VALUE, sessionId: 's1', terminalId: 't1', allowReveal: true });
   });
 
   it('from the Inbox view a project is required', async () => {

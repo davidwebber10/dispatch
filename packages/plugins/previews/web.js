@@ -564,14 +564,14 @@ export default function activate(d) {
 
   // ── Send a secret (2026-11-12): the owner hands a thread a secret by a short ID ─────────────
   // The scope: a thread (from its tab) or a project (from its sheet; from the Inbox view, a picked project). The
-  // value goes to the daemon once and is never shown again: after Send, the sheet shows the ID and a line to copy.
+  // value goes to the daemon once and is never shown again: after Send, the sheet shows the ID with a copy icon.
+  // The thread may always read the value (owner, 2026-12-10): there is no read switch; allowReveal is always true.
   const label = { display: 'flex', flexDirection: 'column', gap: 5, fontSize: rem(12), fontWeight: 600, color: 'var(--color-text-secondary)' };
   const field = { height: 36, padding: '0 10px', background: 'var(--color-pane)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', font: `400 ${rem(15)} var(--font-sans)`, minWidth: 0 };
   function SendSecret({ sessionId, terminalId, terminalLabel, onClose }) {
     const projects = useProjects();
     const [name, setName] = useState('');
     const [value, setValue] = useState('');
-    const [reveal, setReveal] = useState(false);
     const [picked, setPicked] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
@@ -583,7 +583,7 @@ export default function activate(d) {
       if (!ready) return;
       setBusy(true); setError(null);
       try {
-        const r = await secretApi('POST', '/api/plugins/previews/secrets', { name: name.trim(), value, sessionId: project, ...(terminalId ? { terminalId } : {}), allowReveal: reveal });
+        const r = await secretApi('POST', '/api/plugins/previews/secrets', { name: name.trim(), value, sessionId: project, ...(terminalId ? { terminalId } : {}), allowReveal: true });
         setValue(''); // the value leaves the page at once
         setMade(r);
         usePv.getState().addSecret(r);
@@ -593,18 +593,14 @@ export default function activate(d) {
     const scope = terminalId
       ? `For ${terminalLabel ? `${terminalLabel}, ` : ''}this thread only.`
       : project ? `For any thread of ${projectName || 'this project'}.` : null;
-    const line = made ? `The secret "${made.name}" is in my ${NAME}: ${made.id}` : '';
     return h(ui.Modal, { open: true, sheet: true, title: made ? 'Secret sent' : 'Send a secret', onClose },
       h('div', { 'data-testid': 'send-secret', style: { display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 8 } },
         made
           ? h(Fragment, null,
             h('div', { style: { fontSize: rem(13), lineHeight: 1.5, color: 'var(--color-text-secondary)' } }, 'Give the thread this ID. It works once, for 24 hours. The value is not shown again.'),
-            h('div', { style: { ...block, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '14px 12px' } },
-              h('span', { 'data-testid': 'secret-id', style: { font: `700 ${rem(30)}/1.1 var(--font-mono)`, letterSpacing: '6px', color: 'var(--color-text-primary)', userSelect: 'all', WebkitUserSelect: 'all' } }, made.id)),
-            h('div', { style: row },
-              h(CopyButton, { text: made.id, label: 'Copy ID' }),
-              h(CopyButton, { text: line, label: 'Copy line', aria: 'Copy line' })),
-            h('div', { style: { ...block, ...mono, fontSize: rem(12.5), padding: '8px 12px', color: 'var(--color-text-secondary)' } }, line),
+            h('div', { style: { ...block, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, padding: '14px 12px' } },
+              h('span', { 'data-testid': 'secret-id', style: { font: `700 ${rem(30)}/1.1 var(--font-mono)`, letterSpacing: '6px', color: 'var(--color-text-primary)', userSelect: 'all', WebkitUserSelect: 'all' } }, made.id),
+              h(CopyButton, { text: made.id, aria: 'Copy ID', compact: true })),
             h('div', null, h('button', { type: 'button', onClick: onClose, style: solid }, 'Done')))
           : h(Fragment, null,
             !sessionId && !terminalId && h('div', { style: label }, 'Project',
@@ -616,11 +612,6 @@ export default function activate(d) {
             h('label', { style: label }, 'Value',
               h('input', { type: 'password', 'aria-label': 'Value', value, autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'off', autoCorrect: 'off', 'data-1p-ignore': true, 'data-lpignore': 'true',
                 onChange: (e) => setValue(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') void send(); }, style: { ...field, fontFamily: 'var(--font-mono)' } })),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-              h('div', { style: { flex: 1, minWidth: 0 } },
-                h('div', { style: { fontSize: rem(13), fontWeight: 600, color: 'var(--color-text-primary)' } }, 'Let the thread read it'),
-                h('div', { style: { fontSize: rem(11.5), lineHeight: 1.45, color: 'var(--color-text-tertiary)' } }, reveal ? 'The thread may get the value itself.' : 'Off: the thread can only write it to a file or to Doppler.')),
-              h(ui.Toggle, { on: reveal, onClick: () => setReveal((v) => !v), label: 'Let the thread read it' })),
             error && h('div', { role: 'alert', style: { fontSize: rem(12.5), color: 'var(--color-status-red)' } }, error),
             h('div', { style: row },
               h('button', { type: 'button', disabled: !ready, onClick: () => void send(), style: { ...solid, opacity: ready ? 1 : 0.5, cursor: ready ? 'pointer' : 'default' } },
@@ -661,7 +652,7 @@ export default function activate(d) {
         h('span', { 'data-testid': 'sent-secret-id', style: { font: `700 ${rem(15)} var(--font-mono)`, letterSpacing: '2px', color: r.state === 'waiting' ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)', userSelect: 'all', WebkitUserSelect: 'all' } }, r.id),
         r.state === 'waiting' && h(CopyButton, { text: r.id, aria: 'Copy ID', compact: true }),
         h('span', { style: { display: 'inline-flex', alignItems: 'center', height: 20, padding: '0 8px', borderRadius: 'var(--radius-pill)', background: `color-mix(in srgb, ${st.color} 15%, transparent)`, color: st.color, font: `600 ${rem(10.5)} var(--font-sans)` } }, st.label),
-        r.allowReveal && h('span', { title: 'The thread may read the value', style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: rem(11.5), color: 'var(--color-text-tertiary)' } }, h(icons.eye, { size: 13 }), 'Readable')),
+        ),
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, font: `400 ${rem(11.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', overflowWrap: 'anywhere' } },
         h('span', null, scope),
         h('span', { style: { color: r.state === 'used' ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)' } }, detail),
