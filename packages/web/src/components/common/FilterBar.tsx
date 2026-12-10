@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { CaretDown, Check, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Modal } from './Modal';
-import { isTopLayer, pushLayer, useLayerOrder } from '../ui/layers';
+import { focusableIn, isTopLayer, pushLayer, useLayerOrder } from '../ui/layers';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
@@ -118,9 +118,20 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
     const id = Symbol('filters');
     const pop = pushLayer(id, order.current ?? undefined);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || !isTopLayer(id)) return;
-      e.preventDefault();
-      closeRef.current();
+      if (e.defaultPrevented || !isTopLayer(id)) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeRef.current(); return; }
+      // Tab cycles inside the panel: past its last control, native Tab would leave the body for
+      // the browser, or for the page behind a Modal whose own trap now skips this layer.
+      const panel = panelRef.current;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.key !== 'Tab' || !panel || !active || !panel.contains(active)) return;
+      const items = focusableIn(panel);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey ? active === first || active === panel : active === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     };
     // Focus that lands outside the panel and its button closes it: a dialog opened from the row
     // (the + opens New thread) takes focus, and the panel, on the dropdown layer, would cover it.

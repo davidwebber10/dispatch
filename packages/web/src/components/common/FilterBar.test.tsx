@@ -145,7 +145,16 @@ describe('FilterBar', () => {
     fireEvent.keyDown(facet, { key: 'Tab' });
     expect(document.activeElement).toBe(facet);
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
-    fireEvent.keyDown(facet, { key: 'Escape' });
+    // From the last control (Done), Tab goes back to the first; Shift+Tab from the first goes to Done.
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    const done = within(panel).getByRole('button', { name: 'Done' });
+    const first = within(panel).getAllByRole('button')[0];
+    done.focus();
+    fireEvent.keyDown(done, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(done);
+    fireEvent.keyDown(done, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button);
