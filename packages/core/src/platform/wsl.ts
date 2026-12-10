@@ -3,18 +3,19 @@ import { linux } from './linux.js';
 import type { Platform } from './types.js';
 import { isLoopbackAddress, isLoopbackHost } from '../files/reveal.js';
 import { createWslDaemon, defaultWslDaemonDeps } from './daemon-wsl.js';
+import { tailscaleCliEnv } from './tailscale-env.js';
 
 export interface WslDeps {
-  execFile(cmd: string, args: string[]): Promise<{ stdout: string }>;
+  execFile(cmd: string, args: string[], opts?: { env?: Record<string, string> }): Promise<{ stdout: string }>;
   readFileSync(p: string): string;
   env: NodeJS.ProcessEnv;
 }
 
 const defaultDeps: WslDeps = {
-  execFile: async (cmd, args) => {
+  execFile: async (cmd, args, opts) => {
     const { execFile } = await import('child_process');
     const { promisify } = await import('util');
-    return promisify(execFile)(cmd, args, { timeout: 5000 }) as Promise<{ stdout: string }>;
+    return promisify(execFile)(cmd, args, { timeout: 5000, ...(opts?.env ? { env: opts.env } : {}) }) as Promise<{ stdout: string }>;
   },
   readFileSync: (p) => fs.readFileSync(p, 'utf-8'),
   env: process.env,
@@ -108,7 +109,8 @@ export function createWslPlatform(deps: WslDeps = defaultDeps): Platform {
     tailscaleStatus: async () => {
       for (const bin of ['tailscale', 'tailscale.exe']) {
         try {
-          const { stdout } = await deps.execFile(bin, ['status', '--json']);
+          // Only Self is read: no peer list. The env is the one of every Tailscale run (platform/tailscale-env.ts).
+          const { stdout } = await deps.execFile(bin, ['status', '--json', '--peers=false'], { env: tailscaleCliEnv(deps.env) });
           const s = JSON.parse(stdout);
           const self = s.Self ?? {};
           return { ip: self.TailscaleIPs?.[0] ?? null, hostname: self.HostName ?? null, online: !!self.Online };

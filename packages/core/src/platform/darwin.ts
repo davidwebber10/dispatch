@@ -6,9 +6,41 @@ import { encodeClaudeProjectDir } from './encode.js';
 import { installBrowserShim } from '../auth/shim.js';
 import { createDarwinDaemon } from './daemon-darwin.js';
 import { isLoopbackAddress, isLoopbackHost } from '../files/reveal.js';
+import { TAILSCALE_MAC_APP_BIN, TAILSCALE_STATUS_MAX_BUFFER, tailscaleCliEnv } from './tailscale-env.js';
 
-/** Absolute path to the Tailscale CLI bundled inside the macOS app. */
-const TAILSCALE_BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+type TsStatusRunner = (
+  bin: string, args: string[], opts: { timeout: number; maxBuffer: number; env: Record<string, string> },
+  cb: (err: Error | null, stdout: string) => void,
+) => unknown;
+
+const NO_TAILSCALE: TailscaleStatus = { ip: null, hostname: null, online: false };
+
+/**
+ * This Mac's Tailscale status (GET /api/state/tailscale). Only `Self` is read, so `--peers=false` keeps the
+ * output small on any tailnet; the buffer bound is a second guard. The env makes the app binary a CLI
+ * under launchd (platform/tailscale-env.ts).
+ */
+export function tailscaleStatusWith(run: TsStatusRunner): Promise<TailscaleStatus> {
+  return new Promise<TailscaleStatus>((resolve) => {
+    run(
+      TAILSCALE_MAC_APP_BIN, ['status', '--json', '--peers=false'],
+      { timeout: 5000, maxBuffer: TAILSCALE_STATUS_MAX_BUFFER, env: tailscaleCliEnv() },
+      (err, stdout) => {
+        if (err) return resolve(NO_TAILSCALE);
+        try {
+          const self = JSON.parse(stdout).Self || {};
+          resolve({
+            ip: (self.TailscaleIPs || [])[0] || null,
+            hostname: self.HostName || null,
+            online: self.Online || false,
+          });
+        } catch {
+          resolve(NO_TAILSCALE);
+        }
+      },
+    );
+  });
+}
 
 type LoginRunner = (cmd: string, args: string[], opts: { encoding: 'utf-8'; timeout: number; stdio: ['ignore', 'pipe', 'ignore']; cwd: string }) => string | Buffer;
 
@@ -72,21 +104,5 @@ export const darwin: Platform = {
   isLocalClient: (c) => !c.proxied && isLoopbackAddress(c.remoteAddress) && isLoopbackHost(c.host),
   isHostGatewayPeer: () => false,
   toolPlatformKey: () => (process.arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64'),
-  tailscaleStatus: () =>
-    new Promise<TailscaleStatus>((resolve) => {
-      execFile(TAILSCALE_BIN, ['status', '--json'], { timeout: 5000 }, (err, stdout) => {
-        if (err) return resolve({ ip: null, hostname: null, online: false });
-        try {
-          const status = JSON.parse(stdout);
-          const self = status.Self || {};
-          resolve({
-            ip: (self.TailscaleIPs || [])[0] || null,
-            hostname: self.HostName || null,
-            online: self.Online || false,
-          });
-        } catch {
-          resolve({ ip: null, hostname: null, online: false });
-        }
-      });
-    }),
+  tailscaleStatus: () => tailscaleStatusWith((bin, args, opts, cb) => execFile(bin, args, { ...opts, encoding: 'utf-8' }, (err, stdout) => cb(err, String(stdout ?? '')))),
 };

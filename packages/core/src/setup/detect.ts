@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { childEnv } from '../platform/inherited-env.js';
 import { findAgy } from './agy-path.js';
+import { TAILSCALE_MAC_APP_BIN, tailscaleCliEnv } from '../platform/tailscale-env.js';
 
 const exec = promisify(execFile);
 
@@ -271,14 +272,13 @@ export async function isProviderInstalled(name: ProviderName): Promise<boolean> 
 /** Exposed for tests: how each CLI's status output is read. */
 export const _AUTH_PROBES = AUTH_PROBES;
 
-const TS_APP_BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-
 export async function detectTailscale(port: number): Promise<TailscaleStatus> {
   let bin = await which('tailscale');
-  if (!bin && existsSync(TS_APP_BIN)) bin = TS_APP_BIN;
+  if (!bin && existsSync(TAILSCALE_MAC_APP_BIN)) bin = TAILSCALE_MAC_APP_BIN;
   if (!bin) return { installed: false, running: false };
   try {
-    const { stdout } = await exec(bin, ['status', '--json'], { timeout: 2000 });
+    // Only Self and BackendState are read: no peer list. The env makes the macOS app binary a CLI.
+    const { stdout } = await exec(bin, ['status', '--json', '--peers=false'], { timeout: 2000, env: tailscaleCliEnv() });
     const data = JSON.parse(stdout);
     const dnsName = data?.Self?.DNSName ? String(data.Self.DNSName).replace(/\.$/, '') : undefined;
     const running = data?.BackendState === 'Running';

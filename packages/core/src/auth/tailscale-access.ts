@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { TAILSCALE_MAC_APP_BIN, TAILSCALE_STATUS_MAX_BUFFER, tailscaleCliEnv } from '../platform/tailscale-env.js';
 
 /**
  * Tailscale facts for the access gate (network exposure spec, 7.1 rule 3 and 7.2).
@@ -28,14 +29,27 @@ export function isTailscaleAddress(addr: string | undefined): boolean {
   return a.startsWith('fd7a:115c:a1e0:');
 }
 
-const MAC_APP_BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 // `tailscale.exe` covers a WSL daemon whose Tailscale runs on the Windows host.
-const BINS = ['tailscale', MAC_APP_BIN, 'tailscale.exe'];
+const BINS = ['tailscale', TAILSCALE_MAC_APP_BIN, 'tailscale.exe'];
 
-const defaultExec: TsExec = (bin, args) =>
-  new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: 4000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
-  });
+type ExecFileLike = (
+  bin: string, args: string[], opts: { timeout: number; maxBuffer: number; env: Record<string, string> },
+  cb: (err: Error | null, stdout: string) => void,
+) => unknown;
+
+/**
+ * The CLI runner of the gate. `status --json` keeps the peer list here: `self()` reads the owner's login
+ * from its `User` map, which `--peers=false` empties. The env makes the macOS app binary a CLI under launchd.
+ */
+export function execWith(run: ExecFileLike): TsExec {
+  return (bin, args) =>
+    new Promise((resolve, reject) => {
+      run(bin, args, { timeout: 4000, maxBuffer: TAILSCALE_STATUS_MAX_BUFFER, env: tailscaleCliEnv() }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+    });
+}
+
+const defaultExec: TsExec = execWith((bin, args, opts, cb) =>
+  execFile(bin, args, { ...opts, encoding: 'utf-8' }, (err, stdout) => cb(err, String(stdout ?? ''))));
 
 const SELF_TTL_MS = 60_000;
 const ALLOW_TTL_MS = 5 * 60_000;
