@@ -47,6 +47,7 @@ const REQUIRED_FIELDS: Record<KnownServerEventType, Record<string, FieldKind>> =
   'analytics-dirty': {},
   'ledger:changed': { sessionId: 'string' },
   'memory:changed': { scope: 'string' },
+  'memory:retrieval': { retrieval: 'object' },
   'usage-limits': { warnPercent: 'number', providers: 'array', paused: 'array' },
   'endless:message': { message: 'object' },
   'endless:delta': { kind: 'string', text: 'string' },

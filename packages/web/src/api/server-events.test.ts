@@ -19,6 +19,12 @@ describe('parseServerEvent', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('a memory:retrieval frame must carry its retrieval object', () => {
+    expect(parseServerEvent(JSON.stringify({ type: 'memory:retrieval', id: 'r1' }))).toBeNull();
+    const e = parseServerEvent(JSON.stringify({ type: 'memory:retrieval', retrieval: { id: 'r1' } }));
+    expect(e).toEqual({ type: 'memory:retrieval', retrieval: { id: 'r1' } });
+  });
+
   it('an unknown type passes as UnknownServerEvent', () => {
     const e = parseServerEvent(JSON.stringify({ type: 'plugin:job', id: 'coach', at: 'now', extra: [1, 2] }));
     expect(e).toEqual({ type: 'plugin:job', id: 'coach', at: 'now', extra: [1, 2] });
