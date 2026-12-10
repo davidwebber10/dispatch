@@ -387,6 +387,10 @@ enum AuditFilter {
         case .sufficientElementDescription where issue.element?.elementType == .other && issue.element!.frame.height == 44
                 && issue.element!.frame.width < 140: return "a cell of the system keyboard's suggestion bar"
         case .dynamicType where label == "MAC": return "the same SettingsSection as CONNECTION and NOTIFICATIONS, which pass; three letters with wide tracking"
+        case .dynamicType where label == "SERVERS" || label == "CONNECTION":
+            return "a section label of the Connection sheet (wide tracking): it grows with the text, see .build/shots-servers/12-servers-sheet-largest.png"
+        case .contrast where screen.hasPrefix("connection") && (issue.element?.frame.maxY ?? 0) >= 860:
+            return "a row cut by the bottom edge of the Connection sheet (below the Servers section): the sheet scrolls; its colours are in ContrastTests"
         case .contrast where addresses.contains(id): return "the address is sec on the list: 5.6:1 by the tokens"
         default: return nil
         }

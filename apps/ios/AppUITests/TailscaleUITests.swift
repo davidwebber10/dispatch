@@ -37,7 +37,7 @@ final class TailscaleUITests: XCTestCase {
         XCTAssertEqual(stateText(app), "Off. Not signed in to Tailscale.")
         XCTAssertFalse(app.buttons["tailscale-sign-out"].exists)
         XCTAssertTrue(app.staticTexts["Direct address"].exists)
-        XCTAssertTrue(app.staticTexts["Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale."].exists)
+        XCTAssertTrue(app.staticTexts["Disconnect this iPhone ends the pairing with Mac mini and signs this iPhone out of Tailscale."].exists)
     }
 
     @MainActor
