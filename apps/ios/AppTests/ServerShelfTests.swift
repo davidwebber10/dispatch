@@ -705,6 +705,51 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertNil(UnsentReplySheet.replyToLine(ServerShelf.UnsentReply(text: "r", title: nil, at: nil), now: now))
     }
 
+    /// Review 3, D2: one server, and a revoke ends its pairing: the Replies that wait go with their file.
+    func testARevokeOfTheOnlyServerRemovesTheUnsentReplies() async throws {
+        let r = roots
+        r.appDefaults.set([ServerID.first], forKey: ServerShelf.idsKey)
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: r))
+        main.defaults.set(Self.mainAddress, forKey: AppModel.addressKey)
+        try store(main.credentialService).write(Self.mainCookie)
+        let file = try writeUnsentFile(["an old Reply"])
+        // A file of an earlier build goes at the launch.
+        let old = r.support.appendingPathComponent("unsent-reply.txt")
+        try Data("older".utf8).write(to: old)
+        let shelf = ServerShelf(source: source, relay: relay)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["an old Reply"])
+        let wire = { self.wires[ServerID.first]! }
+        wire().holdWhoami()
+        let started = Task { await shelf.start() }
+        await waitFor(.seconds(5)) { wire().requests.contains("GET /api/whoami") }
+        wire().releaseWhoami(with401: true)
+        await started.value
+        await waitFor(.seconds(3)) { shelf.unsentReplies.isEmpty }
+        XCTAssertTrue(shelf.unsentReplies.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Review 3, D2: "Pair again" of the last paired server (the other one lost its pairing) removes them too.
+    func testPairAgainOfTheLastPairedServerRemovesTheUnsentReplies() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        store(try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService).clear()
+        await shelf.reply("an old Reply", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        XCTAssertEqual(shelf.unsentReplies.count, 1)
+        await shelf.active.pairAgain()
+        XCTAssertTrue(shelf.unsentReplies.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: roots.support.appendingPathComponent("unsent-replies.json").path))
+    }
+
+    private func writeUnsentFile(_ texts: [String]) throws -> URL {
+        let url = roots.support.appendingPathComponent("unsent-replies.json")
+        try FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
+        try JSONEncoder().encode(texts.map { ServerShelf.UnsentReply(text: $0) }).write(to: url)
+        return url
+    }
+
     /// Review 3, D1: a Reply that the owner discarded while the file could not be written does not come back at the
     /// next foreground; a later good write makes the file right.
     func testARemovalWhoseWriteFailedStaysRemoved() async throws {
@@ -1337,6 +1382,32 @@ final class ServerShelfTests: XCTestCase {
 
     /// Before the first unlock the list reads as empty: no sweep, no save of the short list. At the unlock the real
     /// list comes back, the server that was active comes on screen, and only then does the sweep run.
+    /// Review 3, B2: the list becomes trusted through a route (no sweep then); an add starts and signs in; the unlock's
+    /// late sweep keeps the server that is being added.
+    func testALateSweepKeepsTheServerThatIsBeingAdded() async throws {
+        _ = try twoServers()
+        dataAvailable = false
+        appDefaults.locked = true
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        await shelf.start()
+        appDefaults.locked = false                            // the defaults read again, the probe still says "locked"
+        _ = shelf.showsBanner(payload(from: Self.bCookie))  // a route reads the list again
+        XCTAssertTrue(shelf.listTrusted)
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let candidate = try XCTUnwrap(ServerStorage(id: m.environment.serverId, roots: roots))
+        try store(candidate.credentialService).write("v2.dev-new00001.sig")
+        candidate.defaults.set("https://new.example.com", forKey: AppModel.addressKey)
+        candidate.makeFolders()
+        dataAvailable = true
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertEqual(stores[candidate.credentialService]?.read(), "v2.dev-new00001.sig", "the sweep took the candidate's sign-in")
+        XCTAssertEqual(candidate.address, "https://new.example.com")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(candidate.folder).path))
+        shelf.cancelAdding()
+    }
+
     func testNothingIsSweptOrSavedBeforeTheFirstUnlock() async throws {
         _ = try twoServers(active: b)
         let other = try leaveFiles(of: b, cookie: Self.bCookie)

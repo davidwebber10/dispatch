@@ -275,6 +275,7 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        onPairingEnded?()
         leaveTheBuiltInRoute()
         await signOutTailscaleNode()
     }
@@ -639,6 +640,7 @@ import DispatchKit
         connection = nil
         chatAPI.set(nil)
         phase = .pairing(address: address?.url.absoluteString)
+        onPairingEnded?()
         leaveTheBuiltInRoute()
         await stopSocket()
         await signOutTailscaleNode()                // MARK: Tailscale (security A4)
@@ -1036,6 +1038,9 @@ import DispatchKit
     @ObservationIgnored var shelfOwnsTailscale = false
     /// A stopped model heard that its server revoked this iPhone (`ServerShelf` wipes that server's storage only).
     @ObservationIgnored var onLateRevoke: (() -> Void)?
+    /// The pairing of this server ended (a Disconnect, a revoke, "Pair again"): the shelf checks that a server is
+    /// left for a Reply that waits (review 3, D2).
+    @ObservationIgnored var onPairingEnded: (() -> Void)?
     /// The dictation of the composer ends (a switch; `ComposerModel` sets it).
     @ObservationIgnored var cancelDictation: (() -> Void)?
 

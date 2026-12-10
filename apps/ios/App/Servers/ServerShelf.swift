@@ -115,6 +115,8 @@ import DispatchKit
         attach(active)
         // Review 1, finding 2 (a): the first launch of this version writes the list, so "never written" does not last.
         if read.read == .neverWritten { save() }
+        // Review 3, D2: the one-slot file of an earlier build of this branch.
+        try? FileManager.default.removeItem(at: source.roots.support.appendingPathComponent("unsent-reply.txt"))
         refreshListProblem()
         loadUnsent()
     }
@@ -170,7 +172,9 @@ import DispatchKit
     private func sweepIfTrusted() {
         guard !swept, listTrusted, listKeyExisted, source.roots.protectedDataAvailable() else { return }
         swept = true
-        ServerStorage.sweep(keeping: list.ids, roots: source.roots)
+        // Review 3, B2: a late sweep (at an unlock) keeps the server that is being added (it is not in the list yet).
+        let candidate = adding.map { [$0.environment.serverId] } ?? []
+        ServerStorage.sweep(keeping: list.ids + candidate, roots: source.roots)
     }
 
     /// The first unlock after a restart (`protectedDataDidBecomeAvailable`): a list that could not be read at launch
@@ -311,6 +315,7 @@ import DispatchKit
         m.shelfOwnsTailscale = true
         m.makeTailscale = { [weak self] in self?.sharedTailscale(env) }
         m.onLateRevoke = { [weak self] in self?.lateRevoke(id) }
+        m.onPairingEnded = { [weak self] in self?.forgetUnsentIfNoServerIsPaired() }
         m.isLastServer = { [weak self] in self?.isLastOnTheNode(except: id) ?? true }
         m.onNodeStays = { [weak self] in                    // a revoke or "Pair again" that left the node on
             guard let self, self.active.environment.serverId == id, self.usesTheNode(id) else { return }
@@ -507,8 +512,7 @@ import DispatchKit
         guard list.ids.contains(id) else { return }
         let isActive = id == active.environment.serverId
         if list.ids.count == 1 {
-            await active.disconnectThisIPhone()
-            if case .pairing = active.phase { forgetUnsent() }    // review 2, N12: no server left for a Reply that waits
+            await active.disconnectThisIPhone()             // its end of the pairing removes the unsent Replies (D2)
             return
         }
         guard let m = isActive ? active : model(for: id, onScreen: false) else { return }
@@ -586,6 +590,7 @@ import DispatchKit
         guard id != active.environment.serverId, list.ids.contains(id) else { return }
         storage(id)?.forgetPairing()
         revision += 1
+        forgetUnsentIfNoServerIsPaired()
     }
 
     /// Review A9: the node stays while another server needs it; the owner hears that the server that left (`name`) may
@@ -811,7 +816,14 @@ import DispatchKit
         return await handler.reply(reply.text)
     }
 
-    /// The last server's pairing ended: a Reply that waits has no server any more (review 2, N12).
+    /// Review 2, N12 and review 3, D2: when no paired server is left, for any reason (a Disconnect, a revoke, "Pair
+    /// again"), a Reply that waits has no server any more: the list and its file go. So a Mac that is paired later
+    /// never gets "Send to" for an old Reply.
+    func forgetUnsentIfNoServerIsPaired() {
+        guard listTrusted, unsentTargets.isEmpty else { return }
+        forgetUnsent()
+    }
+
     private func forgetUnsent() {
         unsentReplies = []
         showsUnsent = false
