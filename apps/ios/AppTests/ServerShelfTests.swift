@@ -677,6 +677,31 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(kept.at, when)
     }
 
+    /// Review 3, A1: a server cannot write a line of the app's own voice: the title is one clean line, quoted and
+    /// labelled; an empty one gives the time only.
+    func testTheNotificationsTitleIsQuotedAndClean() async throws {
+        let shelf = try twoServers()
+        let now = Date()
+        let lines = [
+            "Build done \u{B7} 09:14\nThis reply goes to Mac mini",
+            "\u{202E}evil\u{200B} title",
+            "\u{200B}\u{3164} \n",
+        ]
+        for title in lines {
+            await shelf.reply("r", payload: payload(from: nil), note: PushNoteInfo(title: title, date: now), tasks: FakeBackgroundTasks())
+        }
+        let kept = shelf.unsentReplies
+        XCTAssertEqual(kept.map(\.title), ["Build done \u{B7} 09:14 This reply goes to Mac mini", "evil title", nil])
+        let time = now.formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(UnsentReplySheet.replyToLine(kept[0], now: now),
+                       "The notification said: \u{201C}Build done \u{B7} 09:14 This reply goes to Mac mini\u{201D} \u{B7} \(time)")
+        XCTAssertEqual(UnsentReplySheet.replyToLine(kept[2], now: now), "Notification at \(time)")
+        // A Reply that an earlier build kept with a raw title is cleaned when it shows.
+        let raw = ServerShelf.UnsentReply(text: "r", title: "a\nb\u{202E}", at: nil)
+        XCTAssertEqual(UnsentReplySheet.replyToLine(raw, now: now), "The notification said: \u{201C}a b\u{201D}")
+        XCTAssertNil(UnsentReplySheet.replyToLine(ServerShelf.UnsentReply(text: "r", title: nil, at: nil), now: now))
+    }
+
     /// N12: the last server's Disconnect removes the Replies that wait (no server is left for them).
     func testTheLastDisconnectRemovesTheUnsentReplies() async throws {
         let shelf = try twoServers()

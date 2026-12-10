@@ -711,7 +711,7 @@ import DispatchKit
     private func keepUnsent(_ text: String, title: String?, at: Date?) {
         loadUnsent()
         let reply = UnsentReply(text: Self.cut(text, bytes: Self.unsentTextLimit),
-                                title: title.map { String($0.prefix(Self.unsentTitleLimit)) }.flatMap { $0.isEmpty ? nil : $0 }, at: at)
+                                title: ServerName.cleanLine(title, limit: Self.unsentTitleLimit), at: at)
         unsentReplies.append(reply)
         // At the limit the oldest goes: a Reply from a flood of notifications is worth less than the newest.
         if unsentReplies.count > Self.unsentLimit { unsentReplies.removeFirst(unsentReplies.count - Self.unsentLimit) }
@@ -875,7 +875,8 @@ extension ServerShelf.Source {
         plan?.apply(to: roots, keepDefaults: keep)
         // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet).
         if let i = arguments.firstIndex(of: "-unsentReply"), i + 1 < arguments.count,
-           let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1], title: "Release 4.22.3 is ready for a check",
+           let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1],
+                                                                         title: "Release 4.22.3 is ready for a check: the iPhone app, the daemon and the release note all passed their tests",
                                                              at: Date().addingTimeInterval(-12 * 60))]) {
             try? FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
             try? data.write(to: roots.support.appendingPathComponent("unsent-replies.json"))

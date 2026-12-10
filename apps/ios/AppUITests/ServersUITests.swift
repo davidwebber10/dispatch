@@ -211,7 +211,10 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").exists)
         XCTAssertTrue(el(app, "unsent-discard").exists)
         // Review 2, design 3: what the notification said, and each server with its address.
-        XCTAssertTrue(el(app, "unsent-reply-to").label.hasPrefix("Reply to: Release 4.22.3 is ready for a check · "), el(app, "unsent-reply-to").label)
+        // Review 3, A1: the notification's words, in quotation marks, with their label; VoiceOver reads the same words.
+        let said = el(app, "unsent-reply-to").label
+        XCTAssertTrue(said.hasPrefix("The notification said: \u{201C}Release 4.22.3 is ready for a check: "), said)
+        XCTAssertTrue(said.contains("passed their tests\u{201D} \u{B7} "), said)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.hasPrefix("Studio, "), el(app, "unsent-send-\(Self.studio)").label)
         XCTAssertTrue(el(app, "unsent-send-\(Self.studio)").label.contains("studio.example.com"), el(app, "unsent-send-\(Self.studio)").label)
         sleep(1)

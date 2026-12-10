@@ -319,6 +319,8 @@ extension Theme.Metric {
     /// The most lines of an address (and of a notification's title on the unsent-reply sheet) at the largest sizes: a
     /// tailnet name with a port is four short parts.
     static let addressMaxLines = 4
+    /// The most lines of the notification's words on the unsent-reply sheet (review 3, A1).
+    static let noteMaxLines = 2
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20
@@ -472,11 +474,14 @@ struct UnsentReplySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Theme.Metric.stateSubTop)
             if let line = Self.replyToLine(reply) {
-                // The notification's own words (its server wrote them): labelled as such.
+                // Review 3, A1: the notification's own words (its server wrote them), one clean line in quotation
+                // marks with a label, so they never read as the app's. Cut in the middle at two lines: the label,
+                // the closing mark and the time stay.
                 Text(line)
                     .themeText(Theme.Text.serverNote)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
-                    .lineLimit(Theme.Metric.addressMaxLines)
+                    .lineLimit(Theme.Metric.noteMaxLines)
+                    .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Theme.Metric.paragraphGap)
                     .accessibilityIdentifier("unsent-reply-to")
@@ -508,16 +513,18 @@ struct UnsentReplySheet: View {
         }
     }
 
-    /// "Reply to: <title> · <time>", when the app knows what the notification said.
+    /// `The notification said: “<title>” · <time>` (review 3, A1), when the app knows what the notification said. The
+    /// title is cleaned again here (a Reply of an earlier build kept it raw); an empty one gives `Notification at <time>`.
     static func replyToLine(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> String? {
         let time = reply.at.map { at in
             Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
                                                           : at.formatted(date: .abbreviated, time: .shortened)
         }
-        switch (reply.title, time) {
-        case let (title?, time?): return "Reply to: \(title) · \(time)"
-        case let (title?, nil): return "Reply to: \(title)"
-        case let (nil, time?): return "Reply to a notification of \(time)"
+        let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit)
+        switch (title, time) {
+        case let (title?, time?): return "The notification said: \u{201C}\(title)\u{201D} \u{B7} \(time)"
+        case let (title?, nil): return "The notification said: \u{201C}\(title)\u{201D}"
+        case let (nil, time?): return "Notification at \(time)"
         case (nil, nil): return nil
         }
     }
