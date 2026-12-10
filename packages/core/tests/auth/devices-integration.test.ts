@@ -220,6 +220,8 @@ describe.skipIf(!lanIp)('device list over the real daemon', () => {
     expect(Array.isArray(body.tailscale)).toBe(true);
     expect(body.lan).toContain(lanIp); // the machine's own LAN address is offered
     for (const ip of [...body.tailscale, ...body.lan]) expect(ip).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    const https = body as unknown as { tailscaleHttps: string[]; tailscaleFunnel: string[] };
+    for (const o of [...https.tailscaleHttps, ...https.tailscaleFunnel]) expect(o).toMatch(/^https:\/\/[^/]+$/);
     expect(r.headers['cache-control']).toContain('no-store');
     expect((await call({ path: '/api/access/addresses', headers: { Authorization: `Bearer ${threadKey}` }, lan: false })).status).toBe(403);
     expect((await call({ path: '/api/access/addresses', lan: false })).status).toBe(200); // the browser on this computer
