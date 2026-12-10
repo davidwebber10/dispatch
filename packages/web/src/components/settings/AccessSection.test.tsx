@@ -198,12 +198,61 @@ describe('<AccessSection> address for the phone', () => {
     expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBeNull();
   });
 
-  it('on a non-loopback origin, shows no note and does not look anything up', async () => {
+  it('on a non-loopback plain-http origin, shows no note and fills nothing in', async () => {
     setOrigin('http://192.168.4.60:3494/');
-    (api.getAccessAddresses as any).mockClear();
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: ['192.168.4.60'] });
     render(<AccessSection />);
+    await new Promise((r) => setTimeout(r, 30));
     expect(box().value).toBe('http://192.168.4.60:3494');
     expect(screen.queryByTestId('loopback-note')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument(); // no https origin: nothing to offer
+  });
+
+  it('on localhost, the Tailscale https origin comes first, with no daemon port, and the note names it', async () => {
+    setOrigin('http://localhost:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({
+      tailscale: ['100.96.27.65'], lan: ['192.168.4.60'], tailscaleHttps: ['https://mini.tail1a2b.ts.net', 'https://mini.tail1a2b.ts.net:8443'], tailscaleFunnel: [],
+    });
+    render(<AccessSection />);
+    await waitFor(() => expect(box().value).toBe('https://mini.tail1a2b.ts.net'));
+    expect(screen.getByTestId('loopback-note')).toHaveTextContent("this computer's Tailscale https address");
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+    expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBeNull();
+  });
+
+  it('a Funnel origin is never filled in: the plain Tailscale address is', async () => {
+    setOrigin('http://localhost:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: [], tailscaleFunnel: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    await waitFor(() => expect(box().value).toBe('http://100.96.27.65:3494'));
+  });
+
+  it('on a plain-http LAN page, offers the Tailscale https address as a button; a click saves it', async () => {
+    setOrigin('http://192.168.4.60:3494/');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: ['192.168.4.60'], tailscaleHttps: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    const hint = await screen.findByTestId('https-suggestion');
+    expect(box().value).toBe('http://192.168.4.60:3494'); // not changed until the owner says so
+    fireEvent.click(within(hint).getByRole('button', { name: 'Use the Tailscale https address' }));
+    expect(box().value).toBe('https://mini.tail1a2b.ts.net');
+    expect(localStorage.getItem(PAIR_ADDRESS_KEY)).toBe('https://mini.tail1a2b.ts.net');
+    expect(screen.queryByTestId('https-suggestion')).not.toBeInTheDocument();
+  });
+
+  it('a saved plain-http address gets the same offer, also on localhost', async () => {
+    setOrigin('http://localhost:3494/');
+    localStorage.setItem(PAIR_ADDRESS_KEY, 'http://192.168.4.60:3494');
+    (api.getAccessAddresses as any).mockResolvedValue({ tailscale: ['100.96.27.65'], lan: [], tailscaleHttps: ['https://mini.tail1a2b.ts.net'] });
+    render(<AccessSection />);
+    expect(await screen.findByTestId('https-suggestion')).toBeInTheDocument();
+    expect(box().value).toBe('http://192.168.4.60:3494');
+  });
+
+  it('on an https page, does not look anything up', async () => {
+    setOrigin('https://mini.tail1a2b.ts.net/');
+    (api.getAccessAddresses as any).mockClear();
+    render(<AccessSection />);
+    expect(box().value).toBe('https://mini.tail1a2b.ts.net');
     expect(api.getAccessAddresses).not.toHaveBeenCalled();
   });
 });

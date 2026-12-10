@@ -710,7 +710,8 @@ export const api = {
   makePairCode: () => req<{ code: string; expiresAt: number }>('/api/access/pair-code', { method: 'POST' }),
   // Signed-in devices (Settings → Devices & access). 404 on a hosted box.
   // Addresses a phone could use to reach this computer (a browser on it only knows `localhost`). Owner only.
-  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[] }>('/api/access/addresses'),
+  /** `tailscaleHttps` / `tailscaleFunnel`: `tailscale serve` https origins that lead to this daemon (absent before 4.22.4). */
+  getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[] }>('/api/access/addresses'),
   getDevices: () => req<DeviceList>('/api/access/devices'),
   renameDevice: (id: string, name: string) =>
     req<void>(`/api/access/devices/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ name }) }),

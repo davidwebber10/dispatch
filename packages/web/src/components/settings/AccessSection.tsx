@@ -77,6 +77,11 @@ function hasChosenAddress(): boolean {
   } catch { return false; }
 }
 
+/** True for an address that a phone would open over plain http (its browser then gives no microphone). */
+export function isPlainHttpAddress(address: string): boolean {
+  return /^http:\/\//i.test(address.trim());
+}
+
 /** The link the QR code carries: the address plus the code in the fragment, which browsers never send to a server. */
 export function pairLink(address: string, code: string): string {
   return `${address.trim().replace(/\/+$/, '')}/#code=${encodeURIComponent(code)}`;
@@ -87,8 +92,10 @@ export function AccessSection() {
   // This page is open on localhost, which a phone cannot use. Ask the daemon for an address it can,
   // unless the user already chose one. 'auto' = filled in for them; 'none' = nothing found.
   const loopbackPage = useState(pageIsLoopback)[0];
-  const [auto, setAuto] = useState<null | 'tailscale' | 'lan' | 'none'>(null);
+  const [auto, setAuto] = useState<null | 'tailscale-https' | 'tailscale' | 'lan' | 'none'>(null);
   const typed = useRef(hasChosenAddress());
+  // A `tailscale serve` https address of this computer (with the base path), offered when the field holds plain http.
+  const [tsHttps, setTsHttps] = useState<string | null>(null);
   const [pair, setPair] = useState<{ code: string; expiresAt: number } | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,12 +121,21 @@ export function AccessSection() {
   }, [live, address]);
 
   useEffect(() => {
-    if (!loopbackPage || typed.current) return;
+    // Fill: the page is on localhost and the user chose nothing. Suggest: the field holds a plain http address
+    // (the page's own LAN or tailnet address, or one the user saved), so the https address is offered as a button.
+    const fill = loopbackPage && !typed.current;
+    const suggest = !fill && isPlainHttpAddress(address);
+    if (!fill && !suggest) return;
     let on = true;
     api.getAccessAddresses()
-      .catch(() => ({ tailscale: [] as string[], lan: [] as string[] }))
+      .catch(() => ({ tailscale: [] as string[], lan: [] as string[], tailscaleHttps: [] as string[] }))
       .then((r) => {
-        if (!on || typed.current) return;
+        if (!on) return;
+        // An https origin has no daemon port of its own: `tailscale serve` ends TLS on 443 or the port it names.
+        const https = r.tailscaleHttps?.[0];
+        if (https) setTsHttps(`${https}${BASE}`);
+        if (!fill || typed.current) return;
+        if (https) { setAddress(`${https}${BASE}`); setAuto('tailscale-https'); return; }
         const ts = r.tailscale[0];
         const lan = r.lan[0];
         const host = ts ?? lan;
@@ -128,6 +144,8 @@ export function AccessSection() {
         setAuto(ts ? 'tailscale' : 'lan');
       });
     return () => { on = false; };
+    // Once, at open: the lookup answers for the page's own address and the saved one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loopbackPage]);
 
   function saveAddress(v: string) {
@@ -186,7 +204,13 @@ export function AccessSection() {
               <div data-testid="loopback-note" style={{ ...note, marginTop: -2 }}>
                 {auto === 'none'
                   ? 'A phone cannot open localhost, and no other address was found. Type the address the phone will use.'
-                  : `A phone cannot open localhost, so Dispatch filled in this computer's ${auto === 'tailscale' ? 'Tailscale' : 'Wi-Fi'} address.`}
+                  : `A phone cannot open localhost, so Dispatch filled in this computer's ${auto === 'tailscale-https' ? 'Tailscale https' : auto === 'tailscale' ? 'Tailscale' : 'Wi-Fi'} address.`}
+              </div>
+            )}
+            {tsHttps && isPlainHttpAddress(address) && (
+              <div data-testid="https-suggestion" style={{ ...note, marginTop: -2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span>On plain http the phone's browser gives no microphone, so dictation does not work.</span>
+                <Button variant="secondary" size="sm" onClick={() => saveAddress(tsHttps)}>Use the Tailscale https address</Button>
               </div>
             )}
           </SettingsRow>
