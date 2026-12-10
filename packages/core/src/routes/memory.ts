@@ -297,7 +297,11 @@ export function createMemoryRouter(svc: MemoryService): Router {
   // Every project log plus Chat, newest thread first (the Memory tab's left column; the person only).
   router.get('/log/recent', ownerOnlyStrict, handle(200, (req) => {
     const before = str(req.query.before) || null;
-    return svc.recentThreads(Number(req.query.limit) || 50, { before, subagents: req.query.subagents === '1' });
+    // beforeProject + beforeThread: the last row of the page before (a tie-safe cursor; `before` is its time, if any).
+    const bp = str(req.query.beforeProject);
+    const bt = str(req.query.beforeThread);
+    const after = bp && bt ? { project: bp.slice(0, 200), thread: bt.slice(0, 200) } : null;
+    return svc.recentThreads(Number(req.query.limit) || 50, { before, after, subagents: req.query.subagents === '1' });
   }));
   router.get('/log/describe', readKey, handle(200, (req, res) => {
     // Chat with no project: the list of projects that have a log, with their counts.

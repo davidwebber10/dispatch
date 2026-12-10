@@ -231,6 +231,13 @@ export function isSecretValueTool(name: string | null | undefined): boolean {
   return !!name && /(?:^|[^A-Za-z0-9])inbox_secret$/i.test(name);
 }
 
+/**
+ * Where a page of the recent threads ended: the last row's `lastAt ?? createdAt` (null: it has no time), its
+ * project and its thread id. The merged order is that time newest first (no time last), then project id, then
+ * thread id (plain string order), so rows with the same time are neither skipped nor listed twice.
+ */
+export interface RecentCursor { at: string | null; project: string; thread: string }
+
 interface EventRow { seq: number; thread_id: string; ord: number; kind: LogKind; tool_name: string | null; call_id: string | null; is_error: number; text: string; cut: number; ref: string | null; at: string | null }
 const toEvent = (r: EventRow): LogEvent => ({
   seq: r.seq, thread: r.thread_id, ord: r.ord, kind: r.kind, tool: r.tool_name, callId: r.call_id, error: r.is_error === 1, cut: r.cut, text: r.text, ref: r.ref, at: r.at,
@@ -416,15 +423,27 @@ export class EventLog {
 
   /**
    * The newest threads of a project's log, by `COALESCE(last_at, created_at)`, strictly older than `before`
-   * when given. Subagents' threads only with `subagents`. A thread with neither time comes last.
+   * when given; with `cursor`, strictly after that row (tie-safe paging, see RecentCursor). Subagents' threads only with `subagents`. A thread with neither time comes last.
    */
-  recent(project: string, limit: number, opts: { before?: string | null; subagents?: boolean } = {}): LogThread[] {
+  recent(project: string, limit: number, opts: { before?: string | null; cursor?: RecentCursor | null; subagents?: boolean } = {}): LogThread[] {
     const db = this.handle(project, false);
     if (!db) return [];
     const where: string[] = [];
     const args: unknown[] = [];
     if (!opts.subagents) where.push('parent_thread IS NULL');
-    if (opts.before) { where.push('COALESCE(last_at, created_at) < ?'); args.push(opts.before); }
+    const c = opts.cursor;
+    if (c) {
+      // Strictly after the cursor's row in the merged order (time desc, no time last, then project, then thread id).
+      const tie = project > c.project ? '1' : project < c.project ? '0' : 'thread_id > ?';
+      const tieArgs = project === c.project ? [c.thread] : [];
+      if (c.at !== null) {
+        where.push(`(COALESCE(last_at, created_at) < ? OR COALESCE(last_at, created_at) IS NULL OR (COALESCE(last_at, created_at) = ? AND ${tie}))`);
+        args.push(c.at, c.at, ...tieArgs);
+      } else {
+        where.push(`(COALESCE(last_at, created_at) IS NULL AND ${tie})`);
+        args.push(...tieArgs);
+      }
+    } else if (opts.before) { where.push('COALESCE(last_at, created_at) < ?'); args.push(opts.before); }
     const rows = db.prepare(`SELECT * FROM threads ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY COALESCE(last_at, created_at) IS NULL, COALESCE(last_at, created_at) DESC, thread_id LIMIT ?`).all(...args, limit) as ThreadRow[];
     return rows.map(toThread);

@@ -713,10 +713,11 @@ export const api = {
   memorySearch: (q: string, scope?: string) => req<{ results: MemorySearchHit[] }>(`/api/memory/search?q=${encodeURIComponent(q)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}`),
   memorySearchLog: (q: string, project?: string | null, limit?: number) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}${limit ? `&limit=${limit}` : ''}`),
   /** Every stored thread of every project and Chat, newest first; `before` pages older. */
-  memoryRecent: (opts: { limit?: number; before?: string | null; subagents?: boolean } = {}) => {
+  memoryRecent: (opts: { limit?: number; before?: string | null; beforeProject?: string; beforeThread?: string; subagents?: boolean } = {}) => {
     const q = new URLSearchParams();
     if (opts.limit) q.set('limit', String(opts.limit));
     if (opts.before) q.set('before', opts.before);
+    if (opts.beforeProject && opts.beforeThread) { q.set('beforeProject', opts.beforeProject); q.set('beforeThread', opts.beforeThread); }
     if (opts.subagents) q.set('subagents', '1');
     const s = q.toString();
     return req<{ threads: MemoryRecentThread[]; more: boolean }>(`/api/memory/log/recent${s ? `?${s}` : ''}`);

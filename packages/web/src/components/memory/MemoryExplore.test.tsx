@@ -94,9 +94,22 @@ describe('the left column', () => {
     expect(days.slice(0, 2)).toEqual(['Today', 'Yesterday']);
     expect(days).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Load older threads' }));
-    await waitFor(() => expect(api.memoryRecent).toHaveBeenLastCalledWith({ limit: 50, before: '2026-12-01T12:00:00Z' }));
+    // The cursor is the last row: its time by the server's key (lastAt ?? createdAt), its project and thread (ties).
+    await waitFor(() => expect(api.memoryRecent).toHaveBeenLastCalledWith({ limit: 50, before: '2026-12-01T12:00:00Z', beforeProject: 'p1', beforeThread: 't3' }));
     expect(await screen.findByTestId('memory-recent-p1-t5')).toHaveTextContent('Old thread');
     expect(screen.queryByRole('button', { name: 'Load older threads' })).toBeNull();
+  });
+
+  it('Load more uses the server\'s sort key: lastAt ?? createdAt (not firstAt); a last row with no time still pages', async () => {
+    const noLast = { ...rt('t3', 'p1', 'Earlier', '2026-12-01T12:00:00Z'), lastAt: null, firstAt: '2026-12-01T13:00:00Z', createdAt: '2026-12-01T11:00:00Z' };
+    vi.mocked(api.memoryRecent).mockResolvedValueOnce({ threads: [rt('t9', 'p2', 'Share relay', '2026-12-10T12:00:00Z'), noLast], more: true });
+    render(<MemoryView />);
+    await screen.findByTestId('memory-recent-p1-t3');
+    fireEvent.click(screen.getByRole('button', { name: 'Load older threads' }));
+    await waitFor(() => expect(api.memoryRecent).toHaveBeenLastCalledWith({ limit: 50, before: '2026-12-01T11:00:00Z', beforeProject: 'p1', beforeThread: 't3' }));
+    act(() => useMemoryExplore.setState({ recent: [{ ...noLast, createdAt: null, firstAt: null }], recentMore: true, recentLoading: false }));
+    await act(async () => { await useMemoryExplore.getState().loadMoreRecent(); });
+    expect(api.memoryRecent).toHaveBeenLastCalledWith({ limit: 50, before: null, beforeProject: 'p1', beforeThread: 't3' });
   });
 
   it('a stored thread opens in the reader from its start', async () => {

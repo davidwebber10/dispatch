@@ -91,6 +91,28 @@ describe('memory redesign routes', () => {
       expect((await request(app).get('/api/memory/log/recent').query({ limit: 5000 })).status).toBe(200);
     });
 
+    it('a compound cursor (before + beforeProject + beforeThread) pages tie-safe: equal times and threads with no time are each listed once', async () => {
+      const T = '2026-12-05T09:00:00Z';
+      const th = (id: string, createdAt: string | null) => ({ id, label: id, harness: 'claude-code', createdAt });
+      for (const id of ['t1', 't2', 't3']) log.append('A', th(id, T), [{ kind: 'user', text: id }]);
+      for (const id of ['t1', 't2']) log.append('B', th(id, T), [{ kind: 'user', text: id }]);
+      log.append('A', th('old', '2026-12-01T09:00:00Z'), [{ kind: 'user', text: 'old' }]);
+      log.append('A', th('n1', null), [{ kind: 'user', text: 'no time' }]);
+      log.append('B', th('n2', null), [{ kind: 'user', text: 'no time' }]);
+      const seen: string[] = [];
+      let q: Record<string, string> = { limit: '2' };
+      for (let i = 0; i < 10; i++) {
+        const r = await request(app).get('/api/memory/log/recent').query(q);
+        expect(r.status).toBe(200);
+        seen.push(...r.body.threads.map((t: any) => `${t.project.id}/${t.id}`));
+        if (!r.body.more) break;
+        const last = r.body.threads[r.body.threads.length - 1];
+        const at = last.lastAt ?? last.createdAt;
+        q = { limit: '2', beforeProject: last.project.id, beforeThread: last.id, ...(at ? { before: at } : {}) };
+      }
+      expect(seen).toEqual(['A/t1', 'A/t2', 'A/t3', 'B/t1', 'B/t2', 'A/old', 'A/n1', 'B/n2']);
+    });
+
     it('is the person\'s only', async () => {
       seed();
       expect((await request(app).get('/api/memory/log/recent').set(key('cA'))).status).toBe(403);

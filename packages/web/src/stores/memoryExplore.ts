@@ -38,8 +38,8 @@ export function saidByMatches(kind: MemoryLogHit['kind'], saidBy: SaidBy | null)
   return saidBy === 'you' ? kind === 'user' : kind !== 'user';
 }
 
-/** The newest time of a stored thread. */
-export const threadTime = (t: Pick<MemoryRecentThread, 'lastAt' | 'firstAt' | 'createdAt'>): string | null => t.lastAt ?? t.firstAt ?? t.createdAt;
+/** The newest time of a stored thread: the server's sort key (`lastAt ?? createdAt`), so days follow its order. */
+export const threadTime = (t: Pick<MemoryRecentThread, 'lastAt' | 'createdAt'>): string | null => t.lastAt ?? t.createdAt;
 
 /** Hits grouped under their thread, in the order of each thread's best hit. */
 export interface HitGroup { key: string; project: string; projectName: string; thread: string; threadName: string; at: string | null; hits: MemoryLogHit[] }
@@ -162,12 +162,13 @@ export const useMemoryExplore = create<MemoryExploreState>((set, get) => ({
     const { recent, recentMore, recentLoading, project } = get();
     if (!recent || !recentMore || recentLoading || project) return;
     const last = recent[recent.length - 1];
-    const before = last ? threadTime(last) : null;
-    if (!before) return;
+    if (!last) return;
     const mine = ++recentReq;
     set({ recentLoading: true });
     try {
-      const r = await api.memoryRecent({ limit: RECENT_PAGE, before });
+      // The cursor is the last row in the server's own order: its time (`lastAt ?? createdAt`, null when it has
+      // none), its project and its thread id, so threads with the same time are neither skipped nor listed twice.
+      const r = await api.memoryRecent({ limit: RECENT_PAGE, before: last.lastAt ?? last.createdAt ?? null, beforeProject: last.project.id, beforeThread: last.id });
       if (mine !== recentReq) return;
       const seen = new Set(recent.map((t) => `${t.project.id}\u0000${t.id}`));
       set({ recent: [...recent, ...r.threads.filter((t) => !seen.has(`${t.project.id}\u0000${t.id}`))], recentMore: r.more, recentLoading: false });

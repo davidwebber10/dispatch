@@ -4,7 +4,7 @@ import * as store from '../db/memory.js';
 import { MemoryError, YOU, projectScope, scopeProject, type MemoryScope, type MemoryPage, type MemoryNote, type MemorySearchHit } from '../db/memory.js';
 import { readMemorySettings, updateMemorySettings, projectRemembered, providerRead, type MemorySettings } from './settings.js';
 import { buildBlock, type LogScent } from './block.js';
-import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit, type LogSearchOptions, type LogThread } from './event-log.js';
+import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit, type LogSearchOptions, type LogThread, type RecentCursor } from './event-log.js';
 import { ChatLog, CHAT_SCHEMA_DESCRIPTION, CHAT_SCOPE, CHAT_THREAD } from './chat-log.js';
 import { runLogSql, killLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
 import { catalogModelChoices } from '../providers/slash-commands.js';
@@ -390,20 +390,29 @@ export class MemoryService {
    * Every project log plus Chat, the newest thread first (`lastAt ?? createdAt`); `before` pages older
    * (strictly). Subagents' threads only with `subagents`. `more`: there are older threads.
    */
-  recentThreads(limit = 50, opts: { before?: string | null; subagents?: boolean } = {}): { threads: RecentThread[]; more: boolean } {
+  recentThreads(limit = 50, opts: { before?: string | null; after?: { project: string; thread: string } | null; subagents?: boolean } = {}): { threads: RecentThread[]; more: boolean } {
     const n = Math.max(1, Math.min(Math.floor(limit) || 50, 200));
     const before = opts.before ?? null;
     if (before !== null && !Number.isFinite(Date.parse(before))) throw new MemoryError('before is a date (ISO 8601)');
+    // With the last row's project and thread: a tie-safe cursor (no `before`: that row had no time).
+    const cursor: RecentCursor | null = opts.after ? { at: before, project: opts.after.project, thread: opts.after.thread } : null;
     const out: RecentThread[] = [];
     for (const id of this.log?.projects() ?? []) {
       if (id === CHAT_SCOPE) continue;
       const project = { id, name: this.projectName(id) };
-      for (const t of this.log!.recent(id, n + 1, { before, subagents: opts.subagents })) out.push({ ...t, project });
+      for (const t of this.log!.recent(id, n + 1, { before, cursor, subagents: opts.subagents })) out.push({ ...t, project });
     }
     const chat = this.chat?.thread();
     const when = (t: LogThread) => { const v = Date.parse(t.lastAt ?? t.createdAt ?? ''); return Number.isFinite(v) ? v : -Infinity; };
-    if (chat && (before === null || when(chat) < Date.parse(before))) out.push({ ...chat, project: { id: CHAT_SCOPE, name: 'Chat', chat: true } });
-    out.sort((a, b) => when(b) - when(a) || a.project.id.localeCompare(b.project.id) || a.id.localeCompare(b.id));
+    // Plain string order for the ties, as the log's SQL orders them, so a cursor means the same row everywhere.
+    const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+    const order = (a: RecentThread, b: RecentThread) => when(b) - when(a) || cmp(a.project.id, b.project.id) || cmp(a.id, b.id);
+    if (chat) {
+      const row: RecentThread = { ...chat, project: { id: CHAT_SCOPE, name: 'Chat', chat: true } };
+      const c = cursor ? { ...row, id: cursor.thread, project: { id: cursor.project, name: '' }, lastAt: cursor.at, createdAt: cursor.at } : null;
+      if (c ? order(c, row) < 0 : before === null || when(chat) < Date.parse(before)) out.push(row);
+    }
+    out.sort(order);
     return { threads: out.slice(0, n), more: out.length > n };
   }
 
