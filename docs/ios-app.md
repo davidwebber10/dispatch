@@ -163,6 +163,11 @@ daemon). Tap the line at the top of Chat: the sheet starts with **Servers**.
   `apns-from-v1` of the daemon). A tap opens that server. A Reply goes to that server
   only. With two servers and an older daemon, a tap opens the app and a Reply is not sent: the app
   shows the text with **Send to** each server and **Discard**.
+- If the app cannot read its list of servers, the Servers section and the pairing screen show
+  "Dispatch could not read the list of servers." with **Restore the servers**. The action reads the
+  list again, or makes it again from the servers on the iPhone. It removes nothing. A server with no
+  sign-in comes back as "Not paired". If the app cannot read its settings at all in that session, it
+  writes nothing and asks you to close the app and open it again.
 - Limits: a new notification token reaches only the server in use until the next switch. To add a
   server that is reachable only through the built-in Tailscale node, the Tailscale app must be on,
   or the server must have an https address, for the pairing. Each server that you add is a machine
@@ -348,7 +353,7 @@ The simulator cannot do these. Do each list one time on the iPhone.
 5. Leave the app for 1 minute, change the network (Wi-Fi off), and answer a notification with Reply.
    The reply must arrive.
 
-**More than one server (4 steps).** Pair two Macs (**Settings › Servers › Add a server**).
+**More than one server (4 steps).** Pair two Macs (tap the line at the top of Chat, then **Add a server**).
 
 1. Make the first Mac the active server. Close the app (swipe it up in the app switcher). Send a
    notification from the second Mac, and tap it. The app opens on the second Mac, at the item of the
