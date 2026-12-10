@@ -1273,6 +1273,23 @@ final class ServerShelfTests: XCTestCase {
         noWrongCookie()
     }
 
+    /// Review 2, N6: the tap that the scene's connection options give (before SwiftUI's first task) picks its server
+    /// before any start, and the same tap from the notification center's delegate later is not taken a second time.
+    func testTheTapOfTheSceneOptionsPicksItsServerOneTime() async throws {
+        let shelf = try twoServers()
+        relay.launchedBy(payload(from: Self.bCookie), requestId: "req-1")
+        await shelf.start()
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        await connected(shelf.active)
+        XCTAssertEqual(try XCTUnwrap(wires[ServerID.first]).requests, [], "main was started first")
+        // The same response through the delegate: nothing. Another tap: it goes.
+        shelf.switchTo(ServerID.first)
+        await relay.tapped(payload(from: Self.bCookie), requestId: "req-1")
+        XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "the launch tap was taken twice")
+        await relay.tapped(payload(from: Self.bCookie), requestId: "req-2")
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+    }
+
     /// After the start a tap goes to the router at once.
     func testATapAfterTheStartSwitchesAtOnce() async throws {
         let shelf = try twoServers()
