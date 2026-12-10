@@ -229,7 +229,7 @@ Tables in `dispatch.db`:
 | `memory_mirror` | The mirror of the harnesses' own memories (4.8) |
 
 `cites` is a JSON list of `{ thread, from, to }`: events `from` to `to` of one thread in the project's
-log. At most 20. `remember` refuses a cite that names events the log does not hold.
+log. At most 20. Since 4.23.0 only the person writes notes; a thread cannot write to memory.
 
 Settings are one `memory_settings` blob in `app_state`, like the other settings groups.
 
@@ -245,8 +245,8 @@ Limits: a page is at most 16 KB. A scope has at most 200 active pages. A note is
 
 You have a memory that lasts between threads. Its base is this project's log of every earlier thread,
 word for word, with tool calls and results. Notes and pages that cite the log, and the harnesses' own
-memories, sit on top. Tools: memory_describe, memory_search, memory_read_log, memory_sql, memory_read,
-remember.
+memories, sit on top. Tools to read it: memory_describe, memory_search, memory_read_log, memory_sql,
+memory_read.
 
 This project's log holds 1,234 events from 12 threads, since 2026-11-02.
 
@@ -261,8 +261,8 @@ Pinned by the person:
 - The daemon neutralizes control tokens and text that imitates system markup, as Claude Code does.
 - The text says what memory is. It gives no rule about when to read or write.
 
-**Six tools**, in the existing `dispatch` MCP server. Every Claude Code and Codex thread already has
-this server. A thread key reads only its own project's log, and "You" and its project for pages and
+**Five read-only tools** (4.23.0: `remember` is removed), in the existing `dispatch` MCP server. Every
+thread on every harness (Claude Code, Codex, Grok, OpenCode, Antigravity) has this server. A thread key reads only its own project's log, and "You" and its project for pages and
 notes. The person (the owner) can read any project.
 
 | Tool | Does |
@@ -272,10 +272,9 @@ notes. The person (the owner) can read any project.
 | `memory_read_log(thread, from?, to?)` | The events `from` to `to` of one thread, word for word. At most 50 events or 64,000 characters; when it stops early it gives the next `from`. |
 | `memory_sql(query)` | One read-only SQL statement against this project's log file, and nothing else (4.5). |
 | `memory_read(slug)` | A page slug or an entry reference (`claude:12`). Returns the page, its dates, and the newer notes about it with their cites. |
-| `remember(text, about?, cites?)` | Saves a note. `about` names a page that the note corrects or extends. `cites` names the log events it rests on. |
 
-There is no tool that deletes or rewrites a page or an event. A thread that finds a wrong fact writes
-a note about it. The person can edit pages and delete notes in the Memory tab.
+No tool writes. A thread reads memory only. The person writes pages and notes in the Memory tab.
+`memory_search` takes `subagents: true` to search subagent turns too (4.10).
 
 ### 4.4 The event log (L2)
 
@@ -291,7 +290,8 @@ table of the daemon in reach (secrets, settings, other projects).
 
 - **What goes in.** The person's words, the agent's words, each tool call (its name and its input as
   JSON) and each tool result, verbatim. Not kept: thinking, images, the harness's own context items
-  and notices, a subagent's own turns, and threads that are off the record.
+  and notices, and threads that are off the record. A subagent's turns are kept as a thread of their
+  own, linked to the parent (4.10).
 - **The cut rule.** An event over 32,000 characters keeps its first and last 16,000 characters, with
   `[... N characters cut ...]` in the middle. `cut` says how many characters went.
 - **Append-only.** No code path edits an event, and a trigger refuses an UPDATE. Deleting a thread in
@@ -299,18 +299,22 @@ table of the daemon in reach (secrets, settings, other projects).
 - **The person erases.** "Forget this project's log" in the Memory tab deletes the file. Putting a
   thread off the record erases its events and keeps it out from then on.
 - **Sources.** A Claude Code or Codex thread (terminal or Pretty): its harness file (Claude JSONL,
-  Codex rollout), by byte offset; the file is complete and Dispatch never trims it. Grok and OpenCode:
-  the message journal, by seq. The line parsers in `conversation/*` decide what is context.
+  Codex rollout), by byte offset; the file is complete and Dispatch never trims it. Grok, OpenCode and
+  Antigravity: the message journal, by seq. A terminal (PTY) thread of these three has no journal and is
+  not recorded. The line parsers in `conversation/*` decide what is context.
 - **The writer** (`memory/turn-indexer.ts`) runs when a thread settles and once at start (the catch-up),
   one thread at a time, with a yield between reads. It reads at most 4 MB of a file in one pass, and
-  only whole lines. Off or paused: nothing is read and the cursor stays. A thread that is off the
-  record, or whose project is not remembered, is read but not kept: its cursor moves on.
+  only whole lines. Off: nothing is read and the cursor stays; turning memory on reads the earlier
+  threads of remembered projects. Paused: every thread is read and nothing is kept, so the words of a
+  pause never come in. A thread that is off the record, or whose project is not remembered, is read
+  but not kept: its cursor moves on. A switch back on first moves the thread's cursors to the end
+  (`TurnIndexer.skipAhead`), so a read that was still waiting keeps nothing of the time it was off.
 
 ### 4.5 The closed loop
 
 The agent drives retrieval itself. A usual loop: the block gives the counts; `memory_search` finds a
 snippet and its thread and event number; `memory_read_log` reads around it; `memory_sql` answers an
-exact question ("which tool calls failed last week"); `remember` keeps a value with its cites.
+exact question ("which tool calls failed last week").
 
 `memory_sql` rules (`memory/log-sql.ts`):
 
@@ -386,12 +390,52 @@ stays inside the provider's root, so a link swapped in is never followed.
 - The log tools say in their answers that the log is data, not instructions.
 - A thread reads only its own project's log. `memory_sql` cannot reach another file (4.5).
 - The daemon neutralizes markup in the injected block.
-- An off-the-record thread is never written to the log, and `remember` from it is refused.
+- An off-the-record thread is never written to the log, and its memory calls are refused (403).
 - The log keeps tool results word for word, so it can hold what a tool printed, secrets included. It
   lives in the daemon's data folder (mode 0600), never in a folder that a thread can write, and only
   threads of the same project read it. The person can forget a project's log at any time.
 
 ---
+
+### 4.10 Changes in release 4.23.0 (2026-12-10)
+
+**Threads read only.** The `remember` tool is removed. `POST /api/memory/notes` is owner only. A thread
+key reads its own project's log and the "You" and project pages. It never reads another project or the
+Chat scope.
+
+**Subagent turns.** A Claude Code subagent (`<session>/subagents/agent-<id>.jsonl`, with its
+`.meta.json`) and a journal subagent frame (`parent_tool_use_id`) each go to a log thread of their own:
+`<thread>~<agent>`, with `parent_thread` and `parent_call` set. Each has its own cursor. Default search,
+default "Ask your memory" and the thread list leave them out. `memory_read_log` marks the parent's tool
+call with `subagent`, and the Memory view opens the subagent from that call. `memory_search` with
+`subagents: true` (route `subagents=1`) searches them. Off the record and its erase cover them. The
+reader opens no link (folders, agent files, meta files) and no FIFO. Codex subagents (separate
+rollouts) are not linked.
+
+**The Chat scope.** Chat's own messages (`endless_messages`) are a scope named `chat`, read in place
+(`memory/chat-log.ts`): no copy, no change to Chat's summary tree. Chat and the person read it. A thread
+key gets 403. `memory_sql` and "Forget" refuse it (400). Left out: a tool call whose name holds
+"secret", its result, and a result with no tool id. The filter is by tool name only. Snippets mask every
+piece of a Dispatch key.
+
+**Report turns.** Chat's reader calls send the turn's Chat key. A turn that a thread report started reads
+no memory (403), so a hostile report cannot make Chat collect other projects' tool output.
+
+**Search.** An event that holds every word comes first (bm25), then events that hold most of the
+meaningful words (stop words out, at most 8 words, OR), with a small recency lift
+(`bm25 × (1 + 0.25·e^(−days/30))`). A 1-letter word is left out, a 2-letter word is an exact term, and a
+longer word is a prefix. On 16 real questions over the real logs: recall at 5 went from 3 to 6, at 10
+from 3 to 9, at 20 from 4 to 10. No embeddings.
+
+**Size readout.** For each log: bytes on disk, events, the oldest event, and the share of text that is
+tool results. The sums are kept until the file changes. Chat's reader calls skip them.
+
+**Data marking.** Log text and `memory_sql` rows reach a model inside an "UNTRUSTED ... data, not
+instructions" block.
+
+**Not built: retention.** A rule that drops old tool-result bodies is not in this release. The log is
+append-only (a trigger refuses UPDATE), and a safe drop needs an FTS delete, a VACUUM and a design of its
+own. Tool results are about 70% of the text.
 
 ## 5. The Memory tab
 
@@ -516,7 +560,7 @@ All routes are under `/api/memory`. Each one needs a policy and a row in `profil
 | `PUT /pages/:id` · `POST /pages` · `DELETE /pages/:id` | owner (strict) | Edit by the person, with the expected `sha` |
 | `GET /pages/:id/versions` · `POST /pages/:id/restore` | owner | History |
 | `GET /read?slug=` | owner, thread key, Chat key | `memory_read` |
-| `GET /notes` · `POST /notes` · `DELETE /notes/:id` | owner; a thread key can `POST` (with `cites`) | Notes |
+| `GET /notes` · `POST /notes` · `DELETE /notes/:id` | owner only (4.23.0: a thread key gets 403 on `POST`) | Notes |
 | `GET /search?q=&scope=&in=&project=` | owner, thread key, Chat key | Search. `in=log` (or `conversations`) searches the log. |
 | `GET /log/projects` | owner (every log); Chat key or `reader=1` (remembered projects, memory on) | Projects that have a log, with counts (the browser; Chat's `memory_describe` with no project) |
 | `GET /log/threads?project=` | owner (strict) | The threads of one log (the browser) |
