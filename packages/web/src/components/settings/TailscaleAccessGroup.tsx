@@ -88,7 +88,8 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
   }
 
   // Off is always offered. On needs Tailscale, the answer of the lookup, and a caller that may widen.
-  const toggleBlocked = busy || (!isOn && (!running || lookup === 'pending' || !mayPick(onValue)));
+  // Not disabled while a change is saved: a disabled control drops the keyboard focus. `change` ignores a second press.
+  const toggleBlocked = !isOn && (!running || lookup === 'pending' || !mayPick(onValue));
   const reason = running && !isOn && !mayWiden ? TS_NO_WIDEN : null;
   const hint = !running && !isOn ? TS_NOT_RUNNING : isOn ? TS_HINT_ON : TS_HINT_OFF;
 
@@ -129,8 +130,8 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
             value={state.mode}
             onChange={(v) => void change(v as TailscaleMode)}
             options={[
-              { value: 'serve', label: 'https only', hint: serveHint, disabled: busy || !mayPick('serve') },
-              { value: 'direct', label: 'All Tailscale addresses', hint: 'Also plain http. On a network that you do not trust, a page can act as you.', disabled: busy || !mayPick('direct') },
+              { value: 'serve', label: 'https only', hint: serveHint, disabled: !mayPick('serve') },
+              { value: 'direct', label: 'All Tailscale addresses', hint: 'Also plain http. On a network that you do not trust, a page can act as you.', disabled: !mayPick('direct') },
             ]}
           />
         </SettingsRow>

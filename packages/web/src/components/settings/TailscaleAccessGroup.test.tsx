@@ -36,8 +36,12 @@ describe('<TailscaleAccessGroup>', () => {
     const group = screen.getByRole('radiogroup', { name: 'Addresses' });
     expect(within(group).getByRole('radio', { name: 'https only' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('tailscale-https-origin')).toHaveTextContent(ORIGIN);
+    // The controls stay enabled while it saves (a disabled control drops the keyboard focus); a second press waits.
+    expect(await sw()).not.toBeDisabled();
+    fireEvent.click(await sw());
+    expect(set).toHaveBeenCalledTimes(1);
     resolve({ mode: 'serve', mayWiden: true });
-    await waitFor(() => expect(within(group).getByRole('radio', { name: 'https only' })).not.toBeDisabled());
+    await waitFor(() => expect(within(group).getByRole('radio', { name: 'https only' })).toHaveAttribute('aria-checked', 'true'));
   });
 
   it('with no https origin, turning it on picks all addresses; https only says how to get one', async () => {
