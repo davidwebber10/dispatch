@@ -22,6 +22,8 @@ export const TS_NOT_RUNNING = 'Tailscale is not running on this computer.';
 export const TS_NOT_RUNNING_ON = 'Tailscale is not running on this computer. Turn this off to keep it closed when Tailscale starts again.';
 export const TS_SAVE_FAILED = 'Could not change this. Try again.';
 export const TS_FUNNEL_ONLY = 'tailscale serve is public here (Funnel), so it does not count.';
+/** The selector's hint in the clash state. The full sentence is the warning under the card: it shows one time. */
+export const TS_CLASH_HINT = 'No https address counts yet. See the warning below.';
 export const tsClashLine = (port: number) => `Dispatch cannot tell tailscale serve from a direct request when both use port ${port}. Use another https port for tailscale serve.`;
 
 const RANK: Record<TailscaleMode, number> = { off: 0, serve: 1, direct: 2 };
@@ -141,7 +143,7 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
     ? <>Recommended. Devices come in at<span data-testid="tailscale-https-origin" style={mono}>{httpsOrigin}</span></>
     : lookup === 'failed' ? 'Recommended. Through tailscale serve, over https.'
     : funnelOrigin ? TS_FUNNEL_ONLY
-    : serveClash.length > 0 ? tsClashLine(serveClash[0])
+    : serveClash.length > 0 ? TS_CLASH_HINT
     : 'No https address. Run tailscale serve for this port.';
 
   return (

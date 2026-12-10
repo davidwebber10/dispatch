@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TailscaleAccessGroup, TS_FUNNEL_ONLY, TS_HINT_OFF, TS_HINT_ON, TS_LABEL, TS_NO_WIDEN, tsClashLine } from './TailscaleAccessGroup';
+import { TailscaleAccessGroup, TS_CLASH_HINT, TS_FUNNEL_ONLY, TS_HINT_OFF, TS_HINT_ON, TS_LABEL, TS_NO_WIDEN, tsClashLine } from './TailscaleAccessGroup';
 import { api, ApiError } from '../../api/client';
 
 vi.mock('../../api/client', async (orig) => {
@@ -215,6 +215,9 @@ describe('<TailscaleAccessGroup> review 4, A-1 and I-1', () => {
     fireEvent.click(await sw());
     expect(set).toHaveBeenCalledWith('serve');
     expect(screen.queryByTestId('tailscale-https-origin')).toBeNull();
+    // With the switch on, the sentence still shows one time only: the selector's hint points to the warning.
+    expect(await screen.findByText(TS_CLASH_HINT)).toBeInTheDocument();
+    expect(screen.getAllByText(tsClashLine(3456))).toHaveLength(1);
   });
 });
 
