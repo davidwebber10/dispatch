@@ -19,6 +19,10 @@ struct AppEnvironment {
     /// A scene's transport and socket. Nil: the app makes them from the route (`URLSessionTransport`, `URLSessionConnector`).
     var transport: HTTPTransport?
     var connector: SocketConnector?
+    #if DEBUG
+    /// A test's transport for the built-in route only (the machine at the address answers the direct route).
+    var nodeTransport: HTTPTransport?
+    #endif
     /// True for a scene: no network monitor, no Keychain.
     var isScene: Bool
     /// Chat's media of this server (Caches; `MediaLoader`), and its Inbox files (tmp; `InboxFileLoader`).

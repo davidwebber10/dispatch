@@ -27,6 +27,18 @@ struct DeadNodeRoute: DaemonRoute {
 /// The machine at the Mac's address is `HostileServer` on a 100.64/10 address of this Mac (the Tailscale app): it
 /// never proves. HTTP answers from the scene (as the Mac through the node), and it answers each proof with junk, so a
 /// client on the direct route never sends the cookie. The socket is real: it takes the configuration of its plan.
+/// The built-in route of a test: the Mac answers the proof; every other request goes to the gate (its holds and counts).
+final class MacThroughTheNode: HTTPTransport, @unchecked Sendable {
+    let gate: GateTransport, mac: HTTPTransport
+    init(gate: GateTransport, mac: HTTPTransport) { self.gate = gate; self.mac = mac }
+    private func to(_ r: URLRequest) -> HTTPTransport { r.url?.path == AddressProof.path ? mac : gate }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await to(request).send(request) }
+    func send(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) { try await to(request).send(request, limit: limit) }
+    func send(_ request: URLRequest, sent: @escaping @Sendable (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
+        try await to(request).send(request, sent: sent)
+    }
+}
+
 /// A route as `TailscaleRoute`: its configuration throws while the node is not signed in.
 struct SwitchedNodeRoute: DaemonRoute {
     final class Flag: Sendable { let up = Mutex(true) }
@@ -65,7 +77,7 @@ final class RoutePlanTests: XCTestCase {
     }
 
     static let junkProof = #"{"proof":"\#(String(repeating: "00", count: 32))"}"#
-    /// From now on the direct route reaches the machine that never proves.
+    /// The direct route reaches the machine that never proves (its proof is junk from the start: `model`).
     static func nodeDown(_ gate: GateTransport) { gate.answer(AddressProof.path, junkProof) }
 
     static func tailnetAddress() -> String? {
@@ -95,10 +107,11 @@ final class RoutePlanTests: XCTestCase {
         var env = try XCTUnwrap(AppEnvironment.scene(named: "chat"))
         env.cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("plan-\(UUID().uuidString).sqlite")
         let gate = GateTransport(scene: "chat")
-        // The gate answers the proof as the Mac through the node (multi-server review A9: plain http proves on the
-        // built-in route too). When the node goes down, `nodeDown` makes it answer junk: no client on the direct route
-        // ever proves.
+        // The direct route reaches the machine that never proves: its proof is junk, so no client on it ever proves.
+        // The built-in route reaches the Mac (multi-server review A9: plain http proves on the built-in route too).
+        gate.answer(AddressProof.path, Self.junkProof)
         env.transport = gate
+        env.nodeTransport = MacThroughTheNode(gate: gate, mac: FixtureTransport(directory: Bundle.main.url(forResource: "Scenes", withExtension: nil)!.appendingPathComponent("chat", isDirectory: true)))
         env.connector = nil                                         // the socket: a real one
         env.defaults.set("http://\(s.host):\(s.port)", forKey: AppModel.addressKey)
         env.defaults.set(true, forKey: TailscaleController.wantedKey)

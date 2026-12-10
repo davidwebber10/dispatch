@@ -97,7 +97,10 @@ struct ConnectionSheet: View {
             }
             // MARK: Tailscale
             if model.tailscale != nil {
-                Text("Disconnect this iPhone ends the pairing with the Mac and signs this iPhone out of Tailscale.")
+                // Multi-server review A9: the node stays while another server of the app needs it.
+                Text(model.isLastServer()
+                     ? "Disconnect this iPhone ends the pairing with \(model.macName) and signs this iPhone out of Tailscale."
+                     : "Disconnect this iPhone ends the pairing with \(model.macName). Tailscale stays on for your other servers.")
                     .themeText(Theme.Text.meta)
                     .foregroundStyle(Theme.Color.dim.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)

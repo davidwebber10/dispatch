@@ -51,6 +51,20 @@ final class AccessibilityUITests: XCTestCase {
         audit(app, "chat")
     }
 
+    /// More than one server: the Servers section of the Connection sheet, and the add screen.
+    @MainActor func testServers() {
+        let app = launch(["-scene", "servers"])
+        XCTAssertTrue(app.buttons["status-line"].waitForExistence(timeout: 5))
+        audit(app, "servers chat")
+        app.buttons["status-line"].tap()
+        XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
+        audit(app, "connection, with servers")   // the Connection sheet: its rows under the edge scroll
+        if !el(app, "server-add").isHittable { app.swipeUp() }
+        el(app, "server-add").tap()
+        XCTAssertTrue(app.staticTexts["Add a server"].waitForExistence(timeout: 5))
+        audit(app, "add a server")
+    }
+
     /// A user bubble with two attachments (sent from the composer of `-attachDemo 1`).
     @MainActor func testABubbleWithAnAttachment() {
         let app = launch(["-scene", "chat", "-attachDemo", "1"])

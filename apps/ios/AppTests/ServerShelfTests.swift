@@ -1,5 +1,6 @@
 import XCTest
 import Synchronization
+import Network
 import DispatchKit
 @testable import DispatchApp
 
@@ -234,6 +235,35 @@ final class ServerShelfTests: XCTestCase {
         noWrongCookie()
     }
 
+    /// Review A12: a draft of the composer and an attachment do not cross a switch. A media file with the same name in
+    /// two servers is two files, and the thumbnail key holds the server.
+    func testADraftAndAMediaFileStayWithTheirServer() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        let main = shelf.active
+        await connected(main)
+        main.composerCache.set(ComposerModel.draftKey, "for the Mac mini")
+        let fm = FileManager.default
+        try fm.createDirectory(at: main.environment.mediaURL, withIntermediateDirectories: true)
+        try Data("mini".utf8).write(to: main.environment.mediaURL.appendingPathComponent("photo.png"))
+        shelf.switchTo(b)
+        let studio = shelf.active
+        XCTAssertFalse(studio === main)
+        XCTAssertNil(studio.composerCache.value(ComposerModel.draftKey), "the draft of main is in Studio's composer")
+        XCTAssertFalse(fm.fileExists(atPath: studio.environment.mediaURL.appendingPathComponent("photo.png").path))
+        try fm.createDirectory(at: studio.environment.mediaURL, withIntermediateDirectories: true)
+        try Data("studio".utf8).write(to: studio.environment.mediaURL.appendingPathComponent("photo.png"))
+        studio.composerCache.set(ComposerModel.draftKey, "for the Studio")
+        shelf.switchTo(ServerID.first)
+        let again = shelf.active
+        XCTAssertEqual(again.composerCache.value(ComposerModel.draftKey), "for the Mac mini")
+        XCTAssertEqual(try Data(contentsOf: again.environment.mediaURL.appendingPathComponent("photo.png")), Data("mini".utf8))
+        // The thumbnail cache keys a picture by its server (one TranscriptController can outlive a switch).
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("App/Chat/TranscriptController.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains(#"let key = "\(model.environment.serverId)/\(name)""#))
+    }
+
     /// Review B: a switch during a whoami that then answers 401: A's storage is empty, B is unchanged, A stays in the list.
     func testARevokeThatComesAfterASwitchWipesOnlyThatServer() async throws {
         let shelf = try twoServers()
@@ -357,6 +387,31 @@ final class ServerShelfTests: XCTestCase {
         noWrongCookie()
     }
 
+    /// Review B: the DELETEs of a tailnet server that is not active take the built-in node's route (the one node of the
+    /// shelf), not the direct route.
+    func testTheDeletesOfATailnetServerThatIsNotActiveTakeTheNode() async throws {
+        let tailnetB = "http://studio.tail1a2b.ts.net:3456"
+        wires[b] = ServerWire(scene: "studio", host: "studio.tail1a2b.ts.net", cookie: Self.bCookie, deviceId: "dev-studio1",
+                              store: store("dispatch.access.\(b)"))
+        let shelf = try twoServers()
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set(tailnetB, forKey: AppModel.addressKey)
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        main.defaults.set(true, forKey: TailscaleController.wantedKey)
+        main.defaults.set(true, forKey: TailscaleController.signedInKey)
+        let route = CountingNodeRoute()
+        let node = TestTailscaleNode(runs: true)
+        shelf.makeTailscale = { env in (TailscaleController(node: node, defaults: env.defaults), route) }
+        await shelf.start()
+        await waitFor(.seconds(5)) { shelf.active.clientRouteKind == .tailscale }
+        XCTAssertEqual(shelf.active.clientRouteKind, .tailscale, "the node did not come up")
+        let before = route.reads
+        await shelf.disconnect(b)
+        XCTAssertGreaterThan(route.reads, before, "the removal did not read the node's route")
+        XCTAssertTrue(try XCTUnwrap(wires[b]).requests.contains("DELETE /api/access/devices/dev-studio1"), "\(wires[b]!.requests)")
+        XCTAssertEqual(shelf.list.ids, [ServerID.first])
+        noWrongCookie()
+    }
+
     func testDisconnectOfTheActiveServerMovesToTheOther() async throws {
         let shelf = try twoServers()
         await shelf.start()
@@ -471,3 +526,15 @@ final class ServerShelfTests: XCTestCase {
     }
 }
 
+
+/// The built-in node's route in a test: it counts each read of its configuration (each plan made on it).
+final class CountingNodeRoute: DaemonRoute, @unchecked Sendable {
+    private let count = Mutex(0)
+    var reads: Int { count.withLock { $0 } }
+    var kind: RouteKind { .tailscale }
+    func configuration() async throws -> URLSessionConfiguration {
+        count.withLock { $0 += 1 }
+        return .ephemeral
+    }
+    func proxy() async -> ProxyConfiguration? { nil }
+}

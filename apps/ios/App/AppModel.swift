@@ -552,7 +552,12 @@ import DispatchKit
 
     /// One plan from one read of `route` (a scene's transport and connector replace the real ones).
     func makePlan(_ route: DaemonRoute) async throws -> RoutePlan {
-        try await RoutePlan.make(route, transport: environment.transport, connector: environment.connector)
+        #if DEBUG
+        if route.kind == .tailscale, let node = environment.nodeTransport {
+            return try await RoutePlan.make(route, transport: node, connector: environment.connector)
+        }
+        #endif
+        return try await RoutePlan.make(route, transport: environment.transport, connector: environment.connector)
     }
 
     /// The client is still the one of now (no route change, revoke or disconnect retired it).
