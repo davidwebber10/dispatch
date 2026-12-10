@@ -149,7 +149,7 @@ struct ServerRow: View {
     let status: ConnectionStatus?
     /// False for the active server when its pairing is gone (its menu offers Remove, not Disconnect).
     let paired: Bool
-    /// Review 5, R5-2: no destructive action (`ServerShelf.protectsMain`).
+    /// Review 6, R6-1: no "more" menu at all (`ServerShelf.protectsMain`): no Rename, no Disconnect, no Remove.
     var protected = false
     let open: () -> Void
     let rename: () -> Void
@@ -222,11 +222,11 @@ struct ServerRow: View {
             .accessibilityHint(row.isActive ? "" : "Switches to this server.")
             .accessibilityAddTraits(row.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("server-row-\(row.id)")
+            // A protected row has no menu: nothing there may write or remove what the app could not read.
+            if !protected {
             Menu {
                 Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
-                if protected {
-                    // Nothing that removes data which the app could not read.
-                } else if paired {
+                if paired {
                     Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(uiImage: IconName.x.menuImage) } }
                 } else {
                     Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(uiImage: IconName.trash.menuImage) } }
@@ -240,6 +240,13 @@ struct ServerRow: View {
             .accessibilityLabel("More for \(row.name)")
             .accessibilityIdentifier("server-more-\(row.id)")
             .padding(.trailing, Theme.Metric.serverMoreTrailing)
+            } else {
+                // The same trailing room, so the check mark stays where it is in every other row.
+                Color.clear
+                    .frame(width: Theme.Metric.serverMoreButton, height: Theme.Metric.serverMoreButton)
+                    .padding(.trailing, Theme.Metric.serverMoreTrailing)
+                    .accessibilityHidden(true)
+            }
         }
     }
 

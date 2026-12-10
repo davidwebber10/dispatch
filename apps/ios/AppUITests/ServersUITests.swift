@@ -328,10 +328,9 @@ final class ServersUITests: XCTestCase {
         XCTAssertEqual(alert.buttons.count, 1)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
-        el(app, "server-more-main").tap()
-        XCTAssertTrue(app.buttons["Rename"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["Disconnect"].exists, "main offers Disconnect")
-        XCTAssertFalse(app.buttons["Remove this server"].exists, "main offers Remove")
+        // The row of main has no "more" menu in this state: no Rename, no Disconnect, no Remove.
+        XCTAssertTrue(el(app, "server-row-main").exists)
+        XCTAssertFalse(el(app, "server-more-main").exists, "main offers its menu")
     }
 
     /// Review 3: the pictures 19 and 20 at the largest text size.

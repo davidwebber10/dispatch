@@ -256,7 +256,8 @@ import DispatchKit
     /// "Add a server" in the `needsRelaunch` state: the alert of `relaunchTitle` and `relaunchMessage` shows.
     var showsRelaunchAlert = false
 
-    /// Review 6, R6-1: `main` offers no Disconnect, no Remove and no "Pair again" in the `needsRelaunch` state.
+    /// Review 6, R6-1: `main` offers no Rename, no Disconnect, no Remove and no "Pair again" in the `needsRelaunch`
+    /// state (its row has no "more" button then).
     func protectsMain(_ id: String) -> Bool {
         id == ServerID.first && needsRelaunch
     }
@@ -556,6 +557,8 @@ import DispatchKit
     /// of a refusal, or nil when the name was saved.
     @discardableResult func rename(_ id: String, to name: String) -> String? {
         guard list.ids.contains(id) || adding?.environment.serverId == id else { return nil }
+        // A rename writes a setting. A process that cannot read its settings (`needsRelaunch`) writes none of them.
+        if needsRelaunch { return Self.relaunchMessage }
         // One server: an empty name gives the server's own name again, as before (no other server to pass as).
         if list.ids.count == 1, id == active.environment.serverId, ServerName.clean(name) == nil {
             active.setMacNameOverride("")

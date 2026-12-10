@@ -1601,6 +1601,11 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertFalse(shelf.protectsMain(b))
         shelf.remove(ServerID.first)
         await shelf.disconnect(ServerID.first)
+        // A rename writes a setting, so it is refused too: this process must write nothing that it could not read.
+        let nameBefore = shelf.name(of: ServerID.first)
+        XCTAssertEqual(shelf.rename(ServerID.first, to: "Written while locked"), ServerShelf.relaunchMessage)
+        XCTAssertEqual(shelf.name(of: ServerID.first), nameBefore, "a rename was saved")
+        XCTAssertNil(roots.appDefaults.string(forKey: AppModel.macNameOverrideKey), "a rename wrote the settings")
         XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie, "main's credential changed")
         XCTAssertTrue(FileManager.default.fileExists(atPath: main.cacheURL.path), "main's cache was wiped")
         XCTAssertEqual(stores[s.credentialService]?.read(), "v2.dev-onDisk1.sig")
