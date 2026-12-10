@@ -283,24 +283,54 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(line.waitForNonExistence(timeout: 5))
     }
 
-    /// Review 5, R5-2: `main` keeps its credential and its address reads as absent (the app's settings cannot be read in
-    /// this process). "Restore the servers" writes nothing and shows the alert; the line stays (picture 24).
-    @MainActor func testRestoreAsksForANewLaunchWhenTheSettingsCannotBeRead() {
-        let app = launch(["-listUnreadable", "-settingsUnreadable"])
-        let line = el(app, "server-list-problem")
-        XCTAssertTrue(line.waitForExistence(timeout: 5), app.debugDescription)
-        el(app, "server-restore").tap()
-        let alert = app.alerts["Close Dispatch and open it again"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(alert.staticTexts["Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed."].exists)
-        XCTAssertEqual(alert.buttons.count, 1)
+    static let relaunchMessage = "Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed."
+
+    /// Review 6, R6-1: a process that started locked and still cannot read its list (`-madeLocked`), with `main`'s
+    /// address read as absent: the pairing screen gives the instruction and nothing that can pair (picture 24).
+    @MainActor func testThePairingScreenOfAProcessThatStartedLockedCannotPair() {
+        let app = launch(["-listUnreadable", "-madeLocked", "-mainAddressGone"])
+        let lines = el(app, "server-relaunch")
+        XCTAssertTrue(lines.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(lines.label, Self.relaunchMessage)
+        XCTAssertTrue(app.staticTexts["Close Dispatch and open it again"].exists)
+        XCTAssertFalse(app.staticTexts["Connect to your Mac"].exists)
+        XCTAssertFalse(app.buttons["Type the address"].exists, "the form can pair")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Camera.' OR label BEGINSWITH 'The camera is off'")).firstMatch.exists,
+                       "the scan box shows")
+        XCTAssertFalse(el(app, "server-restore").exists)
         sleep(1)
         shot("24-close-and-open")
+    }
+
+    @MainActor func testThePairingScreenOfAProcessThatStartedLockedAtTheLargestTextSize() {
+        let app = launch(Self.largest + ["-listUnreadable", "-madeLocked", "-mainAddressGone"])
+        XCTAssertTrue(el(app, "server-relaunch").waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["Type the address"].exists)
+        sleep(1)
+        shot("24-close-and-open-largest")
+    }
+
+    /// Review 6, R6-1: the Servers row of that state: the two lines and no "Restore the servers"; the menu of `main`
+    /// has only Rename; "Add a server" gives the alert (picture 24b).
+    @MainActor func testTheServersRowOfAProcessThatStartedLocked() {
+        let app = launch(["-listUnreadable", "-madeLocked"])
+        openServers(app)
+        let lines = el(app, "server-relaunch")
+        XCTAssertTrue(lines.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(lines.label, Self.relaunchMessage)
+        XCTAssertFalse(el(app, "server-restore").exists)
+        sleep(1)
+        shot("24b-servers-row")
+        el(app, "server-add").tap()
+        let alert = app.alerts["Close Dispatch and open it again"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(alert.staticTexts[Self.relaunchMessage].exists)
+        XCTAssertEqual(alert.buttons.count, 1)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(line.exists, "the line went")
-        XCTAssertFalse(el(app, "server-remove").exists)
-        XCTAssertFalse(el(app, "server-pair-again").exists)
+        // The row of main has no "more" menu in this state: no Rename, no Disconnect, no Remove.
+        XCTAssertTrue(el(app, "server-row-main").exists)
+        XCTAssertFalse(el(app, "server-more-main").exists, "main offers its menu")
     }
 
     /// Review 3: the pictures 19 and 20 at the largest text size.

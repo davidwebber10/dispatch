@@ -25,7 +25,9 @@ struct ServersSection: View {
                 // Review 3, B1: a list that cannot be read is never silent; "Add a server" says why it cannot add.
                 if shelf.showsListProblem { ListProblemRow(shelf: shelf) }
                 AddServerRow {
-                    if shelf.listTrusted { close(); shelf.beginAdding() } else { shelf.notice = ServerShelf.addWhileListProblemText }
+                    if shelf.listTrusted { close(); shelf.beginAdding() }
+                    else if shelf.needsRelaunch { shelf.showsRelaunchAlert = true }       // review 6, R6-1
+                    else { shelf.notice = ServerShelf.addWhileListProblemText }
                 }
             }
         }
@@ -63,41 +65,78 @@ struct ListProblemRow: View {
                     .foregroundStyle(Theme.Color.amber.swiftUI)
                     .frame(width: Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo)
                     .accessibilityHidden(true)
-                Text(ServerShelf.listProblemText)
+                Text(relaunch ? ServerShelf.relaunchLine : ServerShelf.listProblemText)
                     .themeText(Theme.Text.serverNote)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)
                     .alignmentGuide(.serverNameLine) { d in d[.firstTextBaseline] - lineLift }
                     .accessibilityIdentifier("server-list-problem")
             }
-            Button {
-                guard !restoring else { return }
-                restoring = true
-                Task { await shelf.restoreTheServers(); restoring = false }
-            } label: {
-                Text(ServerShelf.restoreText)
-                    .themeText(Theme.Text.kvLabel)
-                    .foregroundStyle(Theme.Color.accent.swiftUI)
+            if relaunch {
+                // Review 6, R6-1: the instruction itself (not a button): an action could only say "close the app".
+                Text(ServerShelf.relaunchHow)
+                    .themeText(Theme.Text.serverNote)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo + Theme.Metric.serverRowGap)
-                    .padding(.top, Theme.Metric.serverAddressTop)
-                    .contentShape(Rectangle())
+                    .padding(.leading, textLeading)
+            } else {
+                Button {
+                    guard !restoring else { return }
+                    restoring = true
+                    Task { await shelf.restoreTheServers(); restoring = false }
+                } label: {
+                    Text(ServerShelf.restoreText)
+                        .themeText(Theme.Text.kvLabel)
+                        .foregroundStyle(Theme.Color.accent.swiftUI)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, textLeading)
+                        .padding(.top, Theme.Metric.serverAddressTop)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(restoring)
+                .accessibilityLabel(ServerShelf.restoreText)
+                .accessibilityHint(Self.restoreHint)
+                .accessibilityIdentifier("server-restore")
             }
-            .buttonStyle(.plain)
-            .disabled(restoring)
-            .accessibilityLabel(ServerShelf.restoreText)
-            .accessibilityHint(Self.restoreHint)
-            .accessibilityIdentifier("server-restore")
         }
         .padding(.vertical, inList ? Theme.Metric.serverRowV : 0)
         .padding(.horizontal, inList ? Theme.Metric.listRowH : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Review 5, R5-2: the settings cannot be read in this process; nothing was written.
-        .alert(ServerShelf.relaunchTitle, isPresented: Binding(get: { shelf.restoreNeedsRelaunch }, set: { if !$0 { shelf.restoreNeedsRelaunch = false } })) {
-            Button("OK", role: .cancel) { shelf.restoreNeedsRelaunch = false }
-        } message: {
-            Text(ServerShelf.relaunchMessage)
+        .relaunchElement(relaunch)
+    }
+
+    private var relaunch: Bool { shelf.needsRelaunch }
+    /// The text column: after the icon's column and its gap.
+    private var textLeading: CGFloat { Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo + Theme.Metric.serverRowGap }
+}
+
+/// Review 6, R6-1: the two lines of `needsRelaunch`, centred in the column of the pairing screen.
+struct RelaunchLines: View {
+    var body: some View {
+        VStack(spacing: Theme.Metric.serverAddressTop) {
+            Text(ServerShelf.relaunchLine)
+            Text(ServerShelf.relaunchHow)
+        }
+        .themeText(Theme.Text.serverNote)
+        .foregroundStyle(Theme.Color.sec.swiftUI)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .relaunchElement(true)
+    }
+}
+
+extension View {
+    /// VoiceOver reads the two lines of `needsRelaunch` as one element.
+    @ViewBuilder func relaunchElement(_ on: Bool) -> some View {
+        if on {
+            accessibilityElement(children: .ignore)
+                .accessibilityLabel(ServerShelf.relaunchMessage)
+                .accessibilityIdentifier("server-relaunch")
+        } else {
+            self
         }
     }
 }
@@ -110,7 +149,7 @@ struct ServerRow: View {
     let status: ConnectionStatus?
     /// False for the active server when its pairing is gone (its menu offers Remove, not Disconnect).
     let paired: Bool
-    /// Review 5, R5-2: no destructive action (`ServerShelf.protectsMain`).
+    /// Review 6, R6-1: no "more" menu at all (`ServerShelf.protectsMain`): no Rename, no Disconnect, no Remove.
     var protected = false
     let open: () -> Void
     let rename: () -> Void
@@ -183,11 +222,11 @@ struct ServerRow: View {
             .accessibilityHint(row.isActive ? "" : "Switches to this server.")
             .accessibilityAddTraits(row.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("server-row-\(row.id)")
+            // A protected row has no menu: nothing there may write or remove what the app could not read.
+            if !protected {
             Menu {
                 Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
-                if protected {
-                    // Nothing that removes data which the app could not read.
-                } else if paired {
+                if paired {
                     Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(uiImage: IconName.x.menuImage) } }
                 } else {
                     Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(uiImage: IconName.trash.menuImage) } }
@@ -201,6 +240,13 @@ struct ServerRow: View {
             .accessibilityLabel("More for \(row.name)")
             .accessibilityIdentifier("server-more-\(row.id)")
             .padding(.trailing, Theme.Metric.serverMoreTrailing)
+            } else {
+                // The same trailing room, so the check mark stays where it is in every other row.
+                Color.clear
+                    .frame(width: Theme.Metric.serverMoreButton, height: Theme.Metric.serverMoreButton)
+                    .padding(.trailing, Theme.Metric.serverMoreTrailing)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -315,6 +361,12 @@ struct ServerPrompts: ViewModifier {
             }
             .alert(shelf.notice ?? "", isPresented: Binding(get: { shelf.notice != nil }, set: { if !$0 { shelf.notice = nil } })) {
                 Button("OK", role: .cancel) { shelf.notice = nil }
+            }
+            // Review 6, R6-1: "Add a server" while the settings may not be readable in this process.
+            .alert(ServerShelf.relaunchTitle, isPresented: Binding(get: { shelf.showsRelaunchAlert }, set: { if !$0 { shelf.showsRelaunchAlert = false } })) {
+                Button("OK", role: .cancel) { shelf.showsRelaunchAlert = false }
+            } message: {
+                Text(ServerShelf.relaunchMessage)
             }
     }
 }
