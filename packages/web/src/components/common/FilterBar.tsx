@@ -111,13 +111,23 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   useEffect(() => {
     if (!open || sheet) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current(); };
+    // Focus that lands outside the panel and its button closes it: a dialog opened from the row
+    // (the + opens New thread) takes focus, and the panel, on the dropdown layer, would cover it.
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as Node | null;
+      if (!t || panelRef.current?.contains(t) || buttonRef.current?.contains(t)) return;
+      setOpen(false);
+    };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('focusin', onFocusIn);
+    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocusIn); };
   }, [open, sheet]);
 
   const h = compact ? 44 : lg ? 36 : 32;
   // Where the popover goes, in window coordinates: h + 6 px under the row's top, flush with its
   // right edge, 300 px wide or the row's width if less. Measured before paint, again on a resize or a scroll.
+  // Known limit: a row that moves for another reason while the panel is open (a banner appears above
+  // it) leaves the panel where it was until the next resize or scroll.
   const rowRef = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<{ top: number; left: number; width: number } | null>(null);
   useLayoutEffect(() => {
@@ -194,11 +204,12 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
             desktop callers blur the bar's backdrop, and backdrop-filter makes a stacking context and
             a containing block for fixed boxes. Inside it, the list's positioned row icons painted
             over the panel, and the backdrop covered only the bar, so a press on the list did not
-            close it. 90 / 91 sit under --z-overlay (100), so a dialog opened from the row (the +)
-            still covers the panel. */}
+            close it. On the dropdown layer, as a dropdown opens above the dialog that holds it (a
+            plugin page with a FilterBar in a Modal); a dialog opened from the row takes focus, and
+            focus outside the panel closes it. */}
         {open && !sheet && at && createPortal(<>
-          <div data-testid="filters-backdrop" onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 90 }} />
-          <div ref={panelRef} role="dialog" aria-label="Filters" data-variant="popover" tabIndex={-1} style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 91, outline: 'none', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
+          <div data-testid="filters-backdrop" onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
+          <div ref={panelRef} role="dialog" aria-label="Filters" data-variant="popover" tabIndex={-1} style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 'var(--z-dropdown)', outline: 'none', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
             {body}
           </div>
         </>, document.body)}

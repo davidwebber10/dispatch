@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { FilterBar, type FilterFacet } from './FilterBar';
+import { Modal } from './Modal';
 
 const PROJECTS = [{ value: 'a', label: 'Alpha', count: 3 }, { value: 'b', label: 'Beta', count: 1 }];
 const MANY = Array.from({ length: 12 }, (_, i) => ({ value: `t${i}`, label: `Thread ${i}` }));
@@ -124,11 +125,22 @@ describe('FilterBar', () => {
     expect(panel.style.left).toBe('0px');
   });
 
-  it('the popover sits under the dialog layer (--z-overlay is 100), so a dialog opened from the row covers it', () => {
-    render(<Harness />);
+  it('the popover is on the dropdown layer, above a Modal that holds the bar (a plugin page in a sheet)', () => {
+    render(<Modal open onClose={() => {}} title="Inbox"><Harness /></Modal>);
+    const backdrop = screen.getByRole('dialog', { name: 'Inbox' }).parentElement!;
+    expect(backdrop.style.zIndex).toBe('var(--z-overlay)'); // 100
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-    expect(Number(screen.getByRole('dialog', { name: 'Filters' }).style.zIndex)).toBeLessThan(100);
-    expect(Number(screen.getByTestId('filters-backdrop').style.zIndex)).toBeLessThan(100);
+    expect(screen.getByRole('dialog', { name: 'Filters' }).style.zIndex).toBe('var(--z-dropdown)'); // 300
+    expect(screen.getByTestId('filters-backdrop').style.zIndex).toBe('var(--z-dropdown)');
+  });
+
+  it('focus that lands outside the popover closes it, so a dialog opened from the row is never under it', () => {
+    render(<><Harness /><button type="button">New thread</button></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    screen.getByRole('button', { name: 'Alpha' }).focus(); // inside: stays open
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'New thread' }).focus());
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
   });
 
   it('focus moves into the popover when it opens and back to Filters when Escape or Done closes it', () => {
