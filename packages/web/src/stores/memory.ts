@@ -122,7 +122,8 @@ export const useMemory = create<MemoryState>((set, get) => ({
 }));
 
 /**
- * A `memory:retrieval` event: the new lookup goes on top (once), and the week's totals count it.
+ * A `memory:retrieval` event: the new lookup goes on top (once), and the week's totals count it. A known id
+ * replaces its row in place (the joined row of one memory_search).
  * The payload is the Retrieval itself or `{ retrieval }`; anything else is ignored (an older or newer daemon).
  */
 function addRetrieval(e: Record<string, unknown>): void {
@@ -130,8 +131,18 @@ function addRetrieval(e: Record<string, unknown>): void {
   if (!cur) return;
   const r = (e.retrieval && typeof e.retrieval === 'object' ? e.retrieval : e) as Partial<MemoryRetrieval>;
   if (typeof r.id !== 'number' || typeof r.at !== 'string' || typeof r.tool !== 'string' || !r.thread || !Array.isArray(r.refs)) return;
-  if (cur.items.some((x) => x.id === r.id)) return;
   const item = r as MemoryRetrieval;
+  const at = cur.items.findIndex((x) => x.id === item.id);
+  if (at >= 0) {
+    // The second call of one memory_search: the server sends the joined row again with the same id. It replaces
+    // the row where it is; the week's lookups stay, and an empty row that now has results is no longer empty.
+    const was = cur.items[at].resultCount === 0 ? 1 : 0;
+    const now = item.resultCount === 0 ? 1 : 0;
+    const items = cur.items.slice();
+    items[at] = item;
+    useMemory.setState({ retrievals: { items, week: { ...cur.week, empty: Math.max(0, cur.week.empty - was + now) } } });
+    return;
+  }
   useMemory.setState({ retrievals: {
     items: [item, ...cur.items].slice(0, 50),
     week: { ...cur.week, lookups: cur.week.lookups + 1, empty: cur.week.empty + (item.resultCount === 0 ? 1 : 0) },
