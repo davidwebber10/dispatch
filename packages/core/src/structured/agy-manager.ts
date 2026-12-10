@@ -21,11 +21,16 @@
 // policy that this harness cannot enforce never gets the skip flag.
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as readline from 'node:readline';
 import { authRequiredFrame } from '../auth/auth-failure.js';
 import { SENT_MARK } from '../conversation/task-notification.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { killWithGrace } from '../platform/kill-grace.js';
+import { publishTreeToAgent } from '../privsep/paths.js';
 import type { JournalRecorder, ThreadRecorder } from '../journal/recorder.js';
 import type { Approvals } from '../os/approvals.js';
 import type { ContentBlock, IStructuredManager, MessageSource, PendingPermission, PermissionDecision, StatusDeclaration, StructuredSpawnOpts } from './manager.js';
@@ -74,10 +79,63 @@ interface AgySession {
   lastTurnTexts: string[] | null;
 }
 
-/** Claude turn content as the one thing the headless input takes: text. */
-export function toAgyText(content: string | ContentBlock[]): string {
+const IMAGE_EXTS: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/svg+xml': '.svg',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+};
+
+function extForMediaType(mediaType: string): string {
+  const mime = mediaType.toLowerCase().split(';')[0].trim();
+  return IMAGE_EXTS[mime] ?? '.png';
+}
+
+function addDirOf(args: string[]): string | undefined {
+  const i = args.indexOf('--add-dir');
+  return i >= 0 && typeof args[i + 1] === 'string' && args[i + 1] ? args[i + 1] : undefined;
+}
+
+function saveAgyImage(dir: string, source: { media_type: string; data: string }): string | null {
+  try {
+    const buf = Buffer.from(source.data, 'base64');
+    if (buf.length === 0) return null;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, `img-${Date.now()}-${randomUUID().slice(0, 8)}${extForMediaType(source.media_type)}`);
+    fs.writeFileSync(file, buf, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }
+    publishTreeToAgent(dir);
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turn content as the one thing `agy --input-format stream-json` takes on stdin: text.
+ * Because `agy` stream-json rejects non-text content blocks, base64 images are saved to a file
+ * inside the thread's `--add-dir` workspace folder (where `read_file` can inspect images even
+ * without `--dangerously-skip-permissions`) and referenced by path.
+ */
+export function toAgyText(
+  content: string | ContentBlock[],
+  saveImage?: (source: { media_type: string; data: string }) => string | null,
+): string {
   if (typeof content === 'string') return content;
-  return content.map((b) => (b.type === 'text' ? b.text : '[an image was attached. Antigravity cannot receive images in this view]')).join('\n');
+  return content.map((b) => {
+    if (b.type === 'text') return b.text;
+    if (b.source.type === 'base64' && b.source.data && saveImage) {
+      const saved = saveImage(b.source);
+      if (saved) return `[Attached image saved at ${saved} — use read_file to inspect it before answering]`;
+      return '[an image was attached but could not be saved for Antigravity to read]';
+    }
+    if (b.source.type === 'url' && b.source.url) return `[Attached image URL: ${b.source.url}]`;
+    return '[an image was attached but could not be saved for Antigravity to read]';
+  }).join('\n');
 }
 
 export class AgyStructuredSessionManager extends StructuredEmitter implements IStructuredManager {
@@ -254,7 +312,16 @@ export class AgyStructuredSessionManager extends StructuredEmitter implements IS
     }
     session.turnActive = true;
     this.fire('busy', session.terminalId);
-    proc.child.stdin.write(`${JSON.stringify({ event: 'user', message: { content: toAgyText(content) } })}\n`);
+    const attachDir = this.attachmentDir(session);
+    const text = toAgyText(content, (src) => saveAgyImage(attachDir, src));
+    proc.child.stdin.write(`${JSON.stringify({ event: 'user', message: { content: text } })}\n`);
+  }
+
+  private attachmentDir(session: AgySession): string {
+    const addDir = addDirOf(session.opts.args);
+    if (addDir) return path.join(addDir, 'attachments');
+    const safeId = session.terminalId.replace(/[^A-Za-z0-9_-]/g, '_') || 'thread';
+    return path.join(os.tmpdir(), 'dispatch-agy-attachments', safeId);
   }
 
   private pushEvent(session: AgySession, event: unknown): void {

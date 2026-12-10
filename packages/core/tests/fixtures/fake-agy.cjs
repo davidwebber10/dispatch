@@ -44,6 +44,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   if (msg.event !== 'user') return;
   const text = String(msg.message && msg.message.content || '');
+  if (process.env.FAKE_AGY_INPUTS) fs.appendFileSync(process.env.FAKE_AGY_INPUTS, JSON.stringify(text) + '\n');
   update({ state: 'DONE', step_type: 'user_input' }); step += 1;
   if (/\bdie\b/.test(text)) { process.stderr.write('agy: lost the connection\n'); process.exit(3); }
   if (/\bhang\b/.test(text)) { update({ state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Working on it' }); return; }

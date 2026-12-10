@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgyStructuredSessionManager, NO_APPROVAL_NOTICE, SKIP_PERMISSIONS_FLAG } from './agy-manager.js';
+import { AgyStructuredSessionManager, NO_APPROVAL_NOTICE, SKIP_PERMISSIONS_FLAG, toAgyText } from './agy-manager.js';
 import type { StructuredSpawnOpts } from './manager.js';
 
 const FAKE = fileURLToPath(new URL('../../tests/fixtures/fake-agy.cjs', import.meta.url));
@@ -173,5 +173,60 @@ describe('AgyStructuredSessionManager', () => {
     t.m.kill('t1');
     expect(t.count('exit')).toBe(1);
     expect(t.m.isAlive('t1')).toBe(false);
+  });
+
+  it('saves attached base64 images inside --add-dir/attachments and sends read_file paths to agy while keeping image blocks in the UI echo', async () => {
+    const addDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-adddir-'));
+    const inputsLog = path.join(addDir, 'inputs.jsonl');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const b64 = pngBytes.toString('base64');
+    try {
+      const t = setup(
+        { args: [FAKE, '--input-format', 'stream-json', '--output-format', 'stream-json', '--add-dir', addDir] },
+        { FAKE_AGY_INPUTS: inputsLog },
+      );
+      t.m.sendMessage('t1', [
+        { type: 'text', text: 'What is in this screenshot?' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } },
+      ]);
+      await t.until(() => t.count('idle') === 1);
+
+      // The UI user bubble still carries the original base64 image block for inline rendering.
+      expect(t.events[0]).toMatchObject({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'What is in this screenshot?' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } },
+          ],
+        },
+      });
+
+      // The stdin line sent to agy points to the saved file inside --add-dir/attachments.
+      const sent = JSON.parse(fs.readFileSync(inputsLog, 'utf8').trim()) as string;
+      expect(sent).toContain('What is in this screenshot?');
+      const match = /\[Attached image saved at (.+?\.png) — use read_file to inspect it before answering\]/.exec(sent);
+      expect(match).not.toBeNull();
+      const savedPath = match![1];
+      expect(savedPath.startsWith(path.join(addDir, 'attachments') + path.sep)).toBe(true);
+      expect(fs.readFileSync(savedPath)).toEqual(pngBytes);
+    } finally {
+      fs.rmSync(addDir, { recursive: true, force: true });
+    }
+  });
+
+  it('toAgyText handles image-only messages, URL images, and save failures cleanly', () => {
+    expect(toAgyText(
+      [{ type: 'image', source: { type: 'base64', media_type: 'image/webp', data: 'QUJD' } }],
+      () => '/tmp/img-1.webp',
+    )).toBe('[Attached image saved at /tmp/img-1.webp — use read_file to inspect it before answering]');
+    expect(toAgyText(
+      [{ type: 'image', source: { type: 'url', url: 'https://example.com/a.png' } }],
+    )).toBe('[Attached image URL: https://example.com/a.png]');
+    expect(toAgyText(
+      [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }],
+      () => null,
+    )).toBe('[an image was attached but could not be saved for Antigravity to read]');
   });
 });
