@@ -119,6 +119,8 @@ describe('M1: stop stops', () => {
     c.spawn('f', 'thread-F');
     c.m.sendMessage('f', `replay-file ${caseFile('f1')}`);
     await until(() => c.m.listSubagents('f')?.[0]?.state === 'starting');
+    // The main turn must be over first: a message sent while it runs goes into that turn (turn/steer), and starts no turn.
+    await until(() => (c.edges.f ?? []).some((x) => x.e === 'event' && x.arg?.type === 'result' && x.arg.parent_tool_use_id == null));
     expect(await c.m.stopSubagent('f', 'sub-W')).toBe('stopped');
     c.m.sendMessage('f', `replay-file ${caseFile('f2')}`);
     await until(() => readLog(c.log).some((x) => x.method === 'turn/interrupt' && x.params.threadId === 'sub-W'));

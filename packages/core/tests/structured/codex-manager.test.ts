@@ -2,7 +2,7 @@
 // Reuses the Claude structured-manager test patterns (a fake process, wait-for-event helpers)
 // against a fake `codex app-server` speaking real JSON-RPC 2.0 frames — proving the manager
 // spawns, streams Claude-shaped events, captures the ThreadId, and drives the approval membrane.
-import { it, expect, beforeEach, afterEach } from 'vitest';
+import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexStructuredSessionManager } from '../../src/structured/codex-manager.js';
@@ -198,12 +198,11 @@ it('interrupt asks the server to end the turn (settles idle)', async () => {
   await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
   // Kick a turn so a currentTurnId exists to interrupt.
   const busy = waitForManagerEvent(m, 'busy', 't1');
-  m.sendMessage('t1', 'stream');
+  m.sendMessage('t1', 'hang'); // a turn that never ends by itself: only the interrupt can settle it
   await busy;
-  // Give the turn/started notification a tick to land so currentTurnId is set.
-  await new Promise((r) => setTimeout(r, 50));
   const idle = waitForManagerEvent(m, 'idle', 't1');
-  expect(m.interrupt('t1')).toBe(true);
+  // There is nothing to interrupt until the turn/started notification lands.
+  await vi.waitFor(() => expect(m.interrupt('t1')).toBe(true), { timeout: 5000, interval: 5 });
   await idle;
 });
 

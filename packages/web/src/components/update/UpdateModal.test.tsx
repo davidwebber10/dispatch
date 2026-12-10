@@ -154,7 +154,7 @@ test('expanding the notes does not dismiss the modal', () => {
   expect(screen.getByText('Update available')).toBeInTheDocument();
 });
 
-test('draws the rain only while an update is actually running', () => {
+test('draws the rain only while an update is actually running', async () => {
   useUpdate.setState({ available: { version: 'v1.2.0', url: null, publishedAt: null } });
   const { container, rerender } = render(<UpdateModal />);
   // Update available, not started: no canvas burning frames in the background.
@@ -162,13 +162,14 @@ test('draws the rain only while an update is actually running', () => {
 
   useUpdate.setState({ inProgress: true });
   rerender(<UpdateModal />);
-  expect(container.querySelector('canvas')).not.toBeNull();
+  // The game's code loads lazily, so its canvas comes a moment after the card.
+  await waitFor(() => expect(container.querySelector('canvas')).not.toBeNull());
 });
 
-test('the game canvas is never announced', () => {
+test('the game canvas is never announced', async () => {
   useUpdate.setState({ available: { version: 'v1.2.0', url: null, publishedAt: null }, inProgress: true });
   const { container } = render(<UpdateModal />);
-  expect(container.querySelector('canvas')).toHaveAttribute('aria-hidden', 'true');
+  await waitFor(() => expect(container.querySelector('canvas')).toHaveAttribute('aria-hidden', 'true'));
 });
 
 test('the progress copy still reads over the game', () => {

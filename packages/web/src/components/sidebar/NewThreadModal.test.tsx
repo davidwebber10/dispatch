@@ -480,8 +480,8 @@ describe('NewThreadModal — uninstalled CLIs', () => {
     expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CLI mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-    // The command is shown so you can run it yourself instead.
-    expect(screen.getByText('curl -fsSL https://x.ai/cli/install.sh | bash')).toBeInTheDocument();
+    // The command is shown so you can run it yourself instead. Its card loads lazily (LazyCliSetup), so wait for it.
+    expect(await screen.findByText('curl -fsSL https://x.ai/cli/install.sh | bash')).toBeInTheDocument();
   });
 
   it('shows the normal options again as soon as you pick an installed harness', async () => {
@@ -1060,7 +1060,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
     expect(screen.getByText(/Dispatch can run the sign-in for you and hand you the link/)).toBeInTheDocument();
     expect(screen.queryByText('agy')).not.toBeInTheDocument();
     noStart();
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
     expect(await screen.findByRole('link', { name: /Open Google sign-in/ })).toBeInTheDocument();
     expect(api.createTerminal).not.toHaveBeenCalled();
   });
@@ -1069,7 +1069,7 @@ describe('NewThreadModal: Antigravity installs and signs in like the other harne
     (api.cliSignInStart as any).mockResolvedValue({ id: 's', status: 'complete', url: null, error: null });
     await open(agy(true, false));
     (api.recheckProviders as any).mockResolvedValue([...others, agy(true, true)]);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Antigravity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Antigravity' }));
     fireEvent.click(await screen.findByRole('button', { name: /start new thread/i }));
     await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
     expect((api.createTerminal as any).mock.calls[0]).toEqual(['s1', expect.objectContaining({ type: 'antigravity' })]);
