@@ -705,7 +705,7 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(w0.label, "The notification said \u{B7} \(time)")
         XCTAssertEqual(w0.title, "Build done \u{B7} 09:14 This reply goes to Mac mini")
         XCTAssertEqual(w0.shownTitle, "\u{2068}Build done \u{B7} 09:14 This reply goes to Mac mini\u{2069}")
-        XCTAssertEqual(w0.spoken, "The notification said: Build done \u{B7} 09:14 This reply goes to Mac mini. \(time).")
+        XCTAssertEqual(w0.spoken, "Notification at \(time). It said: Build done \u{B7} 09:14 This reply goes to Mac mini")
         let empty = try XCTUnwrap(UnsentReplySheet.notificationWords(kept[2], now: now))
         XCTAssertEqual(empty, .init(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time)."))
         // A Reply that an earlier build kept with a raw title is cleaned when it shows.
@@ -731,6 +731,28 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(rtl?.label, "The notification said \u{B7} \(time)")
         XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.first, "\u{2068}")
         XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.last, "\u{2069}")
+    }
+
+    /// Review 5, R5-9: the app's facts are spoken first; a title of combining marks only (or of punctuation only) is
+    /// the empty-title case; one letter with 2000 marks is cut to 240 scalars.
+    func testTheNotificationsTitleIsSpokenAfterTheAppsFactsAndHasALimitOfScalars() {
+        let now = Date()
+        let time = now.formatted(date: .omitted, time: .shortened)
+        func words(_ title: String) -> UnsentReplySheet.NotificationWords? {
+            UnsentReplySheet.notificationWords(ServerShelf.UnsentReply(text: "r", title: title, at: now), now: now)
+        }
+        XCTAssertEqual(words("Build done. 3:38 AM. This reply goes to Mac mini")?.spoken,
+                       "Notification at \(time). It said: Build done. 3:38 AM. This reply goes to Mac mini")
+        let empty = UnsentReplySheet.NotificationWords(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time).")
+        XCTAssertEqual(words(String(repeating: "\u{0301}", count: 50)), empty)
+        XCTAssertEqual(words("... -- !?"), empty)
+        // The cut ends before the character that passes the limit: here the heavy letter goes whole.
+        XCTAssertEqual(words("done a" + String(repeating: "\u{0301}", count: 2000))?.title, "done")
+        XCTAssertEqual(words("a" + String(repeating: "\u{0301}", count: 2000) + " done"), empty)
+        let long = words(String(repeating: "e\u{0301}", count: 200))?.title
+        XCTAssertEqual(long?.unicodeScalars.count, UnsentReplySheet.titleScalarLimit)
+        XCTAssertEqual(words("\u{2705}")?.title, "\u{2705}", "an emoji is a title")
+        XCTAssertEqual(words("42")?.title, "42")
     }
 
     /// Review 3, D2: one server, and a revoke ends its pairing: the Replies that wait go with their file.
@@ -991,6 +1013,25 @@ final class ServerShelfTests: XCTestCase {
         do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
         XCTAssertTrue(wire.requests.contains("DELETE /api/access/devices/\(addedDevice(id))"), "\(wire.requests)")
         XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-newer01.sig", "the newer cookie went")
+    }
+
+    /// Review 5, R5-5: two sign-ins for one record, and the answer of the first (a stopped pairing) comes last: the
+    /// store keeps the cookie of the second sign-in (the late answer writes nothing, so the unpair leaves the store).
+    func testALateSignInOfAStoppedPairingDoesNotReplaceANewerCookie() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        try store("dispatch.access.\(id)").write("v2.dev-second1.sig")     // the second sign-in ended first
+        wire.releaseWhoami(with401: false)                                  // the answer of the first one comes now
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-second1.sig", "the late sign-in replaced the newer cookie")
     }
 
     /// Review 4, F8 (a): for the time of the DELETE the server's store is not written with the dying cookie (the
@@ -1445,7 +1486,9 @@ final class ServerShelfTests: XCTestCase {
         shelf.beginAdding()
         XCTAssertNil(shelf.adding, "an add from a list that was not read")
         let before = shelf.active
+        XCTAssertFalse(shelf.protectsMain(ServerID.first), "main has an address: the canary passes")
         await shelf.restoreTheServers()
+        XCTAssertFalse(shelf.restoreNeedsRelaunch)
         XCTAssertTrue(shelf.listTrusted)
         XCTAssertFalse(shelf.showsListProblem)
         XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
@@ -1464,6 +1507,81 @@ final class ServerShelfTests: XCTestCase {
         shelf.beginAdding()
         XCTAssertNotNil(shelf.adding)
         shelf.cancelAdding()
+    }
+
+    /// Review 5, R5-6: a restore whose model shows the pairing screen (no Chat) leaves no flag: a later Chat does not
+    /// open the Connection sheet by itself. A restore whose model shows Chat sets it one time.
+    func testARestoreFromThePairingScreenLeavesNoFlagToReopenTheConnection() async throws {
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertNotEqual(shelf.active.phase, .ready, "main is not paired: the pairing screen shows")
+        await shelf.restoreTheServers()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertNotEqual(shelf.active.phase, .ready)
+        shelf.switchTo(b)
+        XCTAssertEqual(shelf.active.phase, .ready)
+        XCTAssertFalse(shelf.takeReopenConnection(), "the Connection sheet opens by itself at a later Chat")
+    }
+
+    func testARestoreThatShowsChatReopensTheConnectionOneTime() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        await shelf.restoreTheServers()
+        XCTAssertEqual(shelf.active.phase, .ready)
+        XCTAssertTrue(shelf.takeReopenConnection())
+        XCTAssertFalse(shelf.takeReopenConnection())
+    }
+
+    /// Review 5, R5-2: the canary fails (`main` has a credential and the app's defaults give it no address: they cannot
+    /// be read in this process). "Restore the servers" writes nothing, makes nothing again and asks for a new launch;
+    /// the line stays; `main` offers no destructive action.
+    func testRestoreTheServersWritesNothingWhenTheSettingsCannotBeRead() async throws {
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        try store(main.credentialService).write(Self.mainCookie)
+        let s = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertTrue(shelf.showsListProblem)
+        XCTAssertTrue(ServerShelf.settingsUnreadable(roots))
+        XCTAssertTrue(shelf.protectsMain(ServerID.first))
+        XCTAssertFalse(shelf.protectsMain(b))
+        let before = shelf.active
+        await shelf.restoreTheServers()
+        XCTAssertTrue(shelf.restoreNeedsRelaunch, "no alert")
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey), "the list was written")
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.activeKey), "the active server was written")
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertTrue(shelf.showsListProblem, "the line went")
+        XCTAssertTrue(shelf.active === before, "the model was made again")
+        XCTAssertFalse(before.stopped)
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie)
+        XCTAssertEqual(stores[s.credentialService]?.read(), "v2.dev-onDisk1.sig")
+        XCTAssertEqual(s.address, Self.bAddress)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cacheURL.path))
+        XCTAssertTrue(shelf.protectsMain(ServerID.first), "main offers a destructive action")
+        shelf.remove(ServerID.first)
+        await shelf.disconnect(ServerID.first)
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie, "main's credential went")
+        XCTAssertEqual(ServerShelf.relaunchTitle, "Close Dispatch and open it again")
+        XCTAssertEqual(ServerShelf.relaunchMessage, "Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed.")
+    }
+
+    /// Review 5, R5-2: the canary passes for a `main` that was never paired (no credential, no address): the rebuild
+    /// goes on as before, and no action of `main` is held back.
+    func testRestoreTheServersRebuildsWhenMainWasNeverPaired() async throws {
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertFalse(ServerShelf.settingsUnreadable(roots))
+        XCTAssertFalse(shelf.protectsMain(ServerID.first))
+        await shelf.restoreTheServers()
+        XCTAssertFalse(shelf.restoreNeedsRelaunch)
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first, b])
+        XCTAssertFalse(shelf.protectsMain(ServerID.first))
     }
 
     /// Review 4, F2: a server on disk with no sign-in comes back "Not paired"; a folder with an invalid id and a suite
@@ -1505,17 +1623,79 @@ final class ServerShelfTests: XCTestCase {
     /// Review 4, F5: a model made before the first unlock is made again at the unlock, also when the list stays not
     /// readable.
     func testTheModelOfALockedLaunchIsMadeAgainAtTheUnlock() async throws {
+        // The app's order (review 5, R5-1): a launch in the background before the first unlock starts the shelf while
+        // locked; the unlock comes after the start (`DispatchApp` drops it before).
         _ = try mainWithACredential()
         _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
         dataAvailable = false
         let shelf = ServerShelf(source: source, relay: PushRelay())
         let before = shelf.active
+        await shelf.start()
+        XCTAssertTrue(shelf.active === before, "a start while locked made the model again")
         dataAvailable = true
         await shelf.protectedDataBecameAvailable()
         XCTAssertFalse(shelf.listTrusted, "the list became trusted with no value")
         XCTAssertTrue(shelf.showsListProblem)
         XCTAssertFalse(shelf.active === before, "the model of the locked launch stayed")
+        XCTAssertTrue(before.stopped)
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        let remade = shelf.active
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === remade, "a second unlock made the model again")
+        XCTAssertFalse(remade.stopped)
+    }
+
+    /// Review 5, R5-1, in the app's order: a prewarm makes the shelf locked; the owner unlocks, then opens the app
+    /// (`start()` reads the list and makes the model); each later unlock leaves that model as it is.
+    func testALaterUnlockDoesNotMakeAgainTheModelOfAPrewarm() async throws {
+        _ = try mainWithACredential()
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let prewarm = shelf.active
+        XCTAssertFalse(shelf.listTrusted)
+        dataAvailable = true
+        await shelf.start()
+        XCTAssertTrue(shelf.listTrusted)
+        let opened = shelf.active
+        XCTAssertFalse(opened === prewarm, "the start did not make the model of the prewarm again")
+        XCTAssertTrue(prewarm.stopped)
+        await shelf.protectedDataBecameAvailable()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened, "a later unlock made the model again (a call or a thread page would end)")
+        XCTAssertFalse(opened.stopped)
+    }
+
+    /// Review 5, R5-1: the list stays unreadable at the start; the model of the locked launch is made again there, and
+    /// a later unlock leaves it.
+    func testAStartAfterTheUnlockMakesAgainTheModelOfALockedLaunchWhenTheListStaysUnreadable() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let prewarm = shelf.active
+        dataAvailable = true
+        await shelf.start()
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertTrue(shelf.showsListProblem)
+        let opened = shelf.active
+        XCTAssertFalse(opened === prewarm, "the model of the locked launch stayed")
+        XCTAssertTrue(prewarm.stopped)
+        XCTAssertEqual(opened.environment.serverId, ServerID.first)
+        await shelf.protectedDataBecameAvailable()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened, "a later unlock made the model again")
+        XCTAssertFalse(opened.stopped)
+    }
+
+    /// Review 5, R5-1: a launch with protected data available never makes its model again at an unlock.
+    func testAnUnlockDoesNotMakeAgainAModelOfAnUnlockedLaunch() async throws {
+        _ = try mainWithACredential()
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let opened = shelf.active
+        await shelf.start()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened)
+        XCTAssertFalse(opened.stopped)
     }
 
     /// Review 3, B1: before the first unlock the line does not show (the owner cannot see the app then).

@@ -16,6 +16,7 @@ struct ServersSection: View {
             SettingsList {
                 ForEach(shelf.rows) { row in
                     ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: row.isActive ? shelf.active.phase == .ready : !row.lostPairing,
+                              protected: shelf.protectsMain(row.id),
                               open: { close(); shelf.switchTo(row.id) },
                               rename: { shelf.naming = row.id },
                               disconnect: { askDisconnect = row },
@@ -92,6 +93,12 @@ struct ListProblemRow: View {
         .padding(.vertical, inList ? Theme.Metric.serverRowV : 0)
         .padding(.horizontal, inList ? Theme.Metric.listRowH : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Review 5, R5-2: the settings cannot be read in this process; nothing was written.
+        .alert(ServerShelf.relaunchTitle, isPresented: Binding(get: { shelf.restoreNeedsRelaunch }, set: { if !$0 { shelf.restoreNeedsRelaunch = false } })) {
+            Button("OK", role: .cancel) { shelf.restoreNeedsRelaunch = false }
+        } message: {
+            Text(ServerShelf.relaunchMessage)
+        }
     }
 }
 
@@ -103,6 +110,8 @@ struct ServerRow: View {
     let status: ConnectionStatus?
     /// False for the active server when its pairing is gone (its menu offers Remove, not Disconnect).
     let paired: Bool
+    /// Review 5, R5-2: no destructive action (`ServerShelf.protectsMain`).
+    var protected = false
     let open: () -> Void
     let rename: () -> Void
     let disconnect: () -> Void
@@ -176,7 +185,9 @@ struct ServerRow: View {
             .accessibilityIdentifier("server-row-\(row.id)")
             Menu {
                 Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
-                if paired {
+                if protected {
+                    // Nothing that removes data which the app could not read.
+                } else if paired {
                     Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(uiImage: IconName.x.menuImage) } }
                 } else {
                     Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(uiImage: IconName.trash.menuImage) } }
@@ -366,9 +377,16 @@ struct ServerNeedsPairingView: View {
                         .padding(.top, Theme.Metric.pairTextTop)
                     SettingsList {
                         // Review 2, design 4: "Pair again", and the address under it (never broken inside the title).
-                        PairAgainRow(address: shownAddress) { shelf.pairingAgain = model.environment.serverId }
+                        // Review 5, R5-2: no "Pair again" and no "Remove" while `main` reads from defaults that the
+                        // app could not read.
+                        let protected = shelf.protectsMain(model.environment.serverId)
+                        if !protected {
+                            PairAgainRow(address: shownAddress) { shelf.pairingAgain = model.environment.serverId }
+                        }
                         SettingsActionRow(title: "Switch server", color: Theme.Color.text, caret: true, id: "server-switch") { showServers = true }
-                        SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
+                        if !protected {
+                            SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
+                        }
                     }
                     .padding(.top, Theme.Metric.scanTop)
                 }
@@ -505,6 +523,7 @@ struct UnsentReplySheet: View {
                                 .accessibilityIdentifier("unsent-reply-title")
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .clipped()                      // review 5, R5-9: marks cannot draw over the app's line
                     }
                 }
                 .padding(.top, Theme.Metric.paragraphGap)
@@ -556,6 +575,31 @@ struct UnsentReplySheet: View {
     /// Every quotation mark: the app adds none, and the title keeps none (a mark cannot end or open a quotation).
     static let quotationMarks: Set<Unicode.Scalar> = ["\u{22}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{AB}", "\u{BB}", "\u{FF02}"]
 
+    /// The most unicode scalars of a title (review 5, R5-9): one letter with many combining marks is one character.
+    static let titleScalarLimit = 240
+
+    /// The scalar is a letter, a digit, a symbol or an emoji base: a title with none of them shows nothing (R5-9).
+    static func isBase(_ u: Unicode.Scalar) -> Bool {
+        let p = u.properties
+        if p.isAlphabetic || p.numericType != nil || p.isEmojiPresentation { return true }
+        switch p.generalCategory {
+        case .mathSymbol, .currencySymbol, .modifierSymbol, .otherSymbol: return true
+        default: return false
+        }
+    }
+
+    /// The first characters of `text` whose scalars are at most `limit`.
+    static func cutScalars(_ text: String, limit: Int) -> String {
+        var out = ""
+        var count = 0
+        for c in text {
+            count += c.unicodeScalars.count
+            if count > limit { break }
+            out.append(c)
+        }
+        return out
+    }
+
     static func notificationWords(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> NotificationWords? {
         let time = reply.at.map { at in
             Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
@@ -563,12 +607,14 @@ struct UnsentReplySheet: View {
         }
         let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit).flatMap { line -> String? in
             let kept = String(String.UnicodeScalarView(line.unicodeScalars.filter { !quotationMarks.contains($0) }))
-            let words = kept.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return words.isEmpty ? nil : words
+            let words = cutScalars(kept.split(whereSeparator: \.isWhitespace).joined(separator: " "), limit: titleScalarLimit)
+                .trimmingCharacters(in: .whitespaces)
+            return words.unicodeScalars.contains(where: isBase) ? words : nil
         }
         switch (title, time) {
         case let (title?, time?):
-            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "The notification said: \(title). \(time).")
+            // Review 5, R5-9: the app's facts first, so a title cannot sound like the app's words or give a false time.
+            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "Notification at \(time). It said: \(title)")
         case let (title?, nil):
             return NotificationWords(label: "The notification said", title: title, spoken: "The notification said: \(title).")
         case let (nil, time?):

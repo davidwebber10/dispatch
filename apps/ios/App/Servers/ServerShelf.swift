@@ -237,6 +237,26 @@ import DispatchKit
     static let listProblemText = "Dispatch could not read the list of servers."
     static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Restore the servers first."
     static let restoreText = "Restore the servers"
+    static let relaunchTitle = "Close Dispatch and open it again"
+    static let relaunchMessage = "Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed."
+
+    /// "Restore the servers" found settings that this process cannot read (review 5, R5-2): the alert shows.
+    var restoreNeedsRelaunch = false
+
+    /// THE CANARY (review 5, R5-2): the app's defaults cannot be read in this process when `main` has a credential in
+    /// the Keychain and the defaults give no `daemon.address` for it (the place of `main`'s address). A Keychain that
+    /// cannot be read counts as a credential (the safe side). `main` with no credential and no address was never
+    /// paired: the defaults can be read.
+    static func settingsUnreadable(_ roots: ServerStorage.Roots) -> Bool {
+        guard let main = ServerStorage(id: ServerID.first, roots: roots), main.address == nil else { return false }
+        do { return try main.credentials.read() != nil } catch { return true }
+    }
+
+    /// Review 5, R5-2: while the line shows and the canary fails, `main` reads as not paired from defaults that the app
+    /// could not read: it offers no Disconnect, no Remove and no "Pair again".
+    func protectsMain(_ id: String) -> Bool {
+        id == ServerID.first && showsListProblem && Self.settingsUnreadable(source.roots)
+    }
 
     /// The way out of a list that cannot be read (review 4, F2). It removes NOTHING. It reads the list again first:
     /// a list that is readable now is used as it is (nothing is written). Else the list is made again from the disk:
@@ -246,6 +266,12 @@ import DispatchKit
     func restoreTheServers() async {
         guard !listTrusted, source.roots.protectedDataAvailable() else { return }
         let read = Self.readList(source.roots)
+        // Review 5, R5-2: a rebuild would write the list into defaults that this process cannot read (the real list
+        // would go, and `main` would read as not paired). Nothing is written then; the owner opens the app again.
+        if read.read != .read, Self.settingsUnreadable(source.roots) {
+            restoreNeedsRelaunch = true
+            return
+        }
         if read.read == .read {
             list = read.list
         } else {
@@ -259,8 +285,9 @@ import DispatchKit
         madeBeforeUnlock = false
         refreshListProblem()
         revision += 1
-        reopenConnection = true                         // the owner sees the restored rows where they tapped
-        await remakeTheActiveModel(id: list.active)     // review 4, F5
+        // Review 4, F5: the model is made again. Its Connection sheet opens again only when it shows Chat (review 5,
+        // R5-6: a restore from the pairing screen shows no Chat, so no flag is left for a later one).
+        await remakeTheActiveModel(id: list.active, reopenConnection: true)
     }
 
     /// The servers (but `main`) whose suite holds an address, ordered by their names (then by id). The ids come from
@@ -286,10 +313,11 @@ import DispatchKit
     }
 
     /// The model on screen is made again from its storage (its settings are read again), and starts when the app did.
-    private func remakeTheActiveModel(id: String? = nil) async {
+    private func remakeTheActiveModel(id: String? = nil, reopenConnection reopen: Bool = false) async {
         let target = id ?? active.environment.serverId
         guard let next = model(for: target, onScreen: true) else { return }
         show(next)
+        if reopen { reopenConnection = next.phase == .ready }   // in the same turn as `show`: before Chat draws
         if started { await next.start() }
     }
 
@@ -334,7 +362,13 @@ import DispatchKit
     func start() async {
         // Review A3: the tap that launched the app picks its server before any model starts, so the server that was
         // active last gets no socket and no presence first.
-        _ = readAgainIfNeeded()                     // the unlock came before the start
+        let readAgain = readAgainIfNeeded()         // the unlock came before the start
+        // Review 5, R5-1: the model of a locked launch (a prewarm) read its settings from locked files. When no model
+        // was made above and protected data is available now, it is made again here, before any model starts.
+        if readAgain == nil, madeBeforeUnlock, source.roots.protectedDataAvailable() {
+            await remakeTheActiveModel()            // not started yet: `started` is false
+            madeBeforeUnlock = false
+        }
         // Review 1, finding 5: one turn of the main queue, so the tap of a cold start that the system delivers just after
         // the launch is here before any model starts.
         await Task.yield()
@@ -444,6 +478,9 @@ import DispatchKit
 
     /// `next` is on screen now; the old model stops before (security 7.3).
     private func show(_ next: AppModel) {
+        // Review 5, R5-1: a model made with protected data available is never made again at a later unlock.
+        if source.roots.protectedDataAvailable() { madeBeforeUnlock = false }
+        reopenConnection = false                    // review 5, R5-6: a flag never waits for a later Chat
         SecretPaste.clearIfOurs()
         active.stop()
         active = next
@@ -565,7 +602,7 @@ import DispatchKit
     /// with one server). Another server leaves the list; for the active one the first server left becomes active.
     /// A server that is not the last one and does not answer is kept until the owner says "Remove anyway".
     func disconnect(_ id: String) async {
-        guard list.ids.contains(id) else { return }
+        guard list.ids.contains(id), !protectsMain(id) else { return }
         let isActive = id == active.environment.serverId
         if list.ids.count == 1 {
             await active.disconnectThisIPhone()             // its end of the pairing removes the unsent Replies (D2)
@@ -612,7 +649,7 @@ import DispatchKit
 
     /// "Remove" of a server whose pairing is gone (a revoke), or "Remove anyway".
     func remove(_ id: String) {
-        guard list.ids.contains(id), list.ids.count > 1 else { return }
+        guard list.ids.contains(id), list.ids.count > 1, !protectsMain(id) else { return }
         let m = id == active.environment.serverId ? active : model(for: id, onScreen: false)
         remove(id, model: m)
     }
@@ -1109,6 +1146,8 @@ struct ScenePlan: Decodable {
             d.set(e.daemonName, forKey: AppModel.macNameKey)
             if let tags = e.tagsPushes { d.set(tags, forKey: AppModel.tagsPushKey) }
         }
+        // `-settingsUnreadable`: `main` keeps its credential, and its address reads as absent (review 5, R5-2, picture 24).
+        if args.contains("-settingsUnreadable") { roots.appDefaults.removeObject(forKey: AppModel.addressKey) }
     }
 }
 #endif

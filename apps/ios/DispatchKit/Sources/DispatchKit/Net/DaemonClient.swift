@@ -134,14 +134,16 @@ public actor DaemonClient {
     /// `Set-Cookie` in the credential store. This client then counts as proven: the machine that answered made the
     /// credential (until the first drop of the proof).
     /// Returns the cookie value (review 2, N7: the caller keeps it, so a close in the next await cannot lose it).
-    @discardableResult public func login(code: String) async throws -> String {
+    /// `keep: false` (review 5, R5-5): the credential store is not written; the caller writes the cookie when it is
+    /// sure that the sign-in is still wanted (a late answer of a stopped pairing must not replace a newer cookie).
+    @discardableResult public func login(code: String, keep: Bool = true) async throws -> String {
         var r = plainRequest("POST", "/api/access/login")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["code": code])
         // The address has not proven yet: the body of its answer stops at 4 KB (security review 2, B4).
         let (_, response) = try await perform(r, limit: AddressProof.answerLimit)
         guard let value = Self.accessCookie(response) else { throw DaemonError.badAnswer("the sign-in gave no dispatch_access cookie") }
-        try credentials.write(value)
+        if keep { try credentials.write(value) }
         await proof.markProven(value)
         return value
     }
