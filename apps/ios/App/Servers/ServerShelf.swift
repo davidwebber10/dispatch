@@ -593,6 +593,9 @@ import DispatchKit
     /// The node signs out at the control server (at most `AppModel.tailscaleWipeLimit`); with no answer in time the
     /// owner hears to remove it in the admin console.
     private func signOutNode() {
+        // Review 3, E1: no model of this launch made the node (the active server was not paired), but its state is on
+        // disk: it is made now to sign it out. No state: no node is made only for this.
+        if !tailscaleMade, nodeStateOnDisk() { _ = sharedTailscale(active.environment) }
         guard let node = tailscale?.0, node.signedIn || node.wanted else { return }
         let sleep = nodeSignOutSleep
         nodeSignOut = Task { [weak self] in
@@ -602,6 +605,8 @@ import DispatchKit
             if !ok { self?.notice = TailscaleController.removeInAdminText }
         }
     }
+    /// The node has a state on disk (a test gives a stand-in).
+    @ObservationIgnored var nodeStateOnDisk: @MainActor () -> Bool = { TailscaleSetup.nodeStateExists }
     /// The last sign-out of the node (tests wait for it), and its clock.
     @ObservationIgnored private(set) var nodeSignOut: Task<Void, Never>?
     @ObservationIgnored var nodeSignOutSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }

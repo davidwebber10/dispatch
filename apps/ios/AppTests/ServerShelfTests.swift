@@ -975,6 +975,47 @@ final class ServerShelfTests: XCTestCase {
         return (shelf, route, node)
     }
 
+    /// Review 3, E1: the active server is not paired at launch, so no model made the node; "Remove" of the last
+    /// tailnet server makes the node from its state on disk and signs it out. With no state, no node is made.
+    func testRemovingTheLastTailnetServerSignsOutANodeThatWasNotMade() async throws {
+        try await removeTheLastTailnetServerWithNoNodeMade(stateOnDisk: true)
+    }
+
+    func testWithNoNodeStateNoNodeIsMadeToSignOut() async throws {
+        try await removeTheLastTailnetServerWithNoNodeMade(stateOnDisk: false)
+    }
+
+    private func removeTheLastTailnetServerWithNoNodeMade(stateOnDisk: Bool) async throws {
+        let shelf = try twoServers()
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        store(main.credentialService).clear()
+        main.defaults.set(true, forKey: TailscaleController.wantedKey)
+        main.defaults.set(true, forKey: TailscaleController.signedInKey)
+        let node = TestTailscaleNode(runs: true)
+        var made = 0
+        shelf.makeTailscale = { env in made += 1; return (TailscaleController(node: node, defaults: env.appDefaults), CountingNodeRoute()) }
+        shelf.nodeStateOnDisk = { stateOnDisk }
+        await shelf.start()
+        XCTAssertEqual(made, 0, "a model made the node")
+        shelf.remove(ServerID.first)
+        XCTAssertEqual(made, stateOnDisk ? 1 : 0, "the removal made a node")   // before the next server's start runs
+        if stateOnDisk { await shelf.nodeSignOut?.value }
+        let signOuts = await node.signOuts
+        XCTAssertEqual(signOuts, stateOnDisk ? 1 : 0)
+    }
+
+    /// The node's sign-out gives no answer in time: the owner hears to remove the node in the admin console.
+    func testANodeSignOutWithNoAnswerSaysRemoveItInTheAdminConsole() async throws {
+        let (shelf, _, node) = try await twoTailnetServersWithTheirNode()
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set(Self.bAddress, forKey: AppModel.addressKey)
+        await node.holdSignOut()
+        shelf.nodeSignOutSleep = { _ in }                    // the limit passes at once
+        await shelf.disconnect(ServerID.first)
+        await shelf.nodeSignOut?.value
+        XCTAssertEqual(shelf.notice, TailscaleController.removeInAdminText)
+        await node.releaseSignOut()
+    }
+
     /// Review A9 and review 1, finding 10: a Disconnect of a server that is not the last one on the node signs the node
     /// out nowhere and keeps the notification registration; the owner hears that the node stays.
     func testADisconnectOfANonLastServerLeavesTheNodeOn() async throws {
