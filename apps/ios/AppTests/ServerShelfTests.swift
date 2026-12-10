@@ -83,6 +83,8 @@ final class ServerShelfTests: XCTestCase {
     private lazy var relay = PushRelay()
     /// Review 2, N7: an added server's store loses the value right after the sign-in writes it (as a close in that gap).
     private var clearAfterSignIn = false
+    /// Review 6, R6-2: the store of an added server refuses each write.
+    private var failCredentialWrites = false
     /// The device id that a server that the add flow makes gets (a test can give one of another server).
     private var addedDevice: (String) -> String = { "dev-" + $0.prefix(8) }
 
@@ -136,7 +138,9 @@ final class ServerShelfTests: XCTestCase {
                 (scene, host, cookie, device) = ("pairing", "new.example.com", "v2.\(d).sig", d)
             }
             let inner = store(storage.credentialService)
-            let credential: CredentialStore = storage.id == ServerID.first || storage.id == b ? inner : GapStore(inner: inner, clearAfterWrite: clearAfterSignIn)
+            let gap = GapStore(inner: inner, clearAfterWrite: clearAfterSignIn)
+            gap.failWrites = failCredentialWrites
+            let credential: CredentialStore = storage.id == ServerID.first || storage.id == b ? inner : gap
             let wire = wires[storage.id] ?? ServerWire(scene: scene, host: host, cookie: cookie, deviceId: device, store: inner)
             wires[storage.id] = wire
             storage.makeFolders()
@@ -1032,6 +1036,28 @@ final class ServerShelfTests: XCTestCase {
         wire.releaseWhoami(with401: false)                                  // the answer of the first one comes now
         do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
         XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-second1.sig", "the late sign-in replaced the newer cookie")
+    }
+
+    /// Review 6, R6-2: the Keychain refuses the write of the new cookie: the server forgets this iPhone (one DELETE of
+    /// that device, to that server, with that cookie) and the error reaches the caller.
+    func testASignInWhoseCookieCannotBeKeptForgetsTheDevice() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        failCredentialWrites = true
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        do {
+            try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345")
+            XCTFail("the pairing went on with no credential")
+        } catch {
+            XCTAssertEqual(error as? KeychainError, KeychainError(status: -25308))
+        }
+        XCTAssertEqual(wire.requests.filter { $0.hasPrefix("DELETE ") }, ["DELETE /api/access/devices/\(addedDevice(id))"], "\(wire.requests)")
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read())
+        noWrongCookie()
+        shelf.cancelAdding()
     }
 
     /// Review 4, F8 (a): for the time of the DELETE the server's store is not written with the dying cookie (the
@@ -2208,9 +2234,12 @@ final class ServerShelfTests: XCTestCase {
 final class GapStore: CredentialStore, @unchecked Sendable {
     let inner: MemoryCredentialStore
     private var clearNext: Bool
+    /// Each write throws (review 6, R6-2: a Keychain that refuses the write).
+    var failWrites = false
     init(inner: MemoryCredentialStore, clearAfterWrite: Bool) { self.inner = inner; clearNext = clearAfterWrite }
     func read() throws -> String? { inner.read() }
     func write(_ value: String) throws {
+        if failWrites { throw KeychainError(status: -25308) }
         try inner.write(value)
         if clearNext { clearNext = false; inner.clear() }
     }

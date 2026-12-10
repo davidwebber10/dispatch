@@ -211,7 +211,13 @@ import DispatchKit
         // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
         // iPhone if it answers; review 1, finding 6)
         guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
-        if let signInCookie { try environment.credentials.write(signInCookie) }
+        if let signInCookie {
+            // Review 6, R6-2: a write that fails leaves no device on the Mac with no credential on the phone.
+            do { try environment.credentials.write(signInCookie) } catch {
+                await abandon(candidate, plan: plan, cookie: signInCookie)
+                throw error
+            }
+        }
         // Review A1: two records never share a device id (a server that hands out another server's id is refused).
         if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
             environment.credentials.clear()
