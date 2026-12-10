@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventLog } from './event-log.js';
-import { runLogSql, firstKeyword, SQL_MAX_ROWS, SQL_MAX_RUNNING, runningLogSqlPids, killLogSql } from './log-sql.js';
+import { runLogSql, firstKeyword, SQL_MAX_ROWS, SQL_MAX_RUNNING, runningLogSqlPids, killLogSql, sqlLimits } from './log-sql.js';
 import { setPrivsepForTest } from '../privsep/config.js';
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -93,6 +94,18 @@ describe('memory_sql', () => {
     expect(alive(pid)).toBe(false);
   }, 30_000);
 
+  it('the CPU limit has a soft part and, one second later, a hard part; no core file is written', () => {
+    const r = spawnSync('/bin/sh', ['-c', `${sqlLimits(1, 4096)} ulimit -St; ulimit -Ht; ulimit -c`], { encoding: 'utf8' });
+    expect(r.stderr).toBe('');
+    expect(r.stdout.trim().split('\n')).toEqual(['1', '2', '0']);
+  });
+
+  // Only Linux sends SIGKILL at the hard limit; macOS sends SIGXCPU at the soft one and no more.
+  it.runIf(process.platform === 'linux')('Linux kills a process that ignores SIGXCPU at the hard limit', () => {
+    const r = spawnSync('/bin/sh', ['-c', `${sqlLimits(1, 4096)} trap '' XCPU; while :; do :; done`], { timeout: 15_000, killSignal: 'SIGTERM' });
+    expect(r.signal).toBe('SIGKILL'); // SIGTERM here means that the test's own time limit ended it
+  });
+
   it('a sort that spills to disk is bounded by the file-size limit, and its temp files are gone', async () => {
     const tmpDir = fs.mkdtempSync(path.join(tmp, 'sqltmp-'));
     const t0 = Date.now();
@@ -130,7 +143,6 @@ describe('memory_sql', () => {
   });
 
   it('a process that ran an endless query can exit at once', async () => {
-    const { spawnSync } = await import('node:child_process');
     const src = fileURLToPath(new URL('./log-sql.ts', import.meta.url));
     const tsx = fileURLToPath(new URL('../../node_modules/.bin/tsx', import.meta.url));
     const script = `const { runLogSql } = await import(${JSON.stringify(src)});

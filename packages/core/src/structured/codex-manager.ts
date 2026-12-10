@@ -966,7 +966,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
           // (SessionService.lastAssistantTextPublic) finds nothing, or stale backfilled text.
           // No turn id is given, so every turn/completed settles, as before: an interrupt that
           // arrives after the turn ended gets a second turn/completed for the same turn, and the
-          // thread must still settle on it (codex-manager.test.ts, "interrupt asks the server...").
+          // thread must still settle on it (codex-manager.test.ts, "an interrupt that arrives after the turn ended...").
           // A subagent still runs (subagents-v1): the thread stays working; the idle is let go when the
           // last subagent ends, unless a delivered result starts the next main turn first.
           if (action.kind === 'idle' && session.declared?.state !== 'needs_you' && session.subagents.running().length) {
