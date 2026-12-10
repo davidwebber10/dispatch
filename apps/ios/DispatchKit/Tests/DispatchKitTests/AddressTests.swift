@@ -57,6 +57,20 @@ import Testing
         if case .success = DaemonAddress.parseFallback("http://[fd7a:115c:a1e0::1]:3456") {} else { Issue.record("a Tailscale IPv6 fallback was refused") }
     }
 
+    /// Review 5, R5-4: an IPv4 part has ASCII digits only. `+10.0.0.1` is a name to the system (it asks DNS): not
+    /// private, so plain http asks first; `+100.64.0.1` is not a Tailscale address.
+    @Test func anIPv4PartHasDigitsOnly() {
+        for t in ["http://+10.0.0.1", "http://10.0.0.+1", "http://-0.0.0.1", "http://+100.64.0.1", "http://+192.168.1.2"] {
+            guard let a = DaemonAddress(t) else { continue }        // refused is also safe
+            #expect(a.isPrivateOrTailnet == false, "\(t)")
+            #expect(a.isTailnet == false, "\(t)")
+            #expect(a.needsPlainHTTPWarning, "\(t)")
+        }
+        #expect(DaemonAddress("http://10.0.0.1")?.isPrivateOrTailnet == true)
+        #expect(DaemonAddress("http://100.64.0.1")?.isTailnet == true)
+        #expect(DaemonAddress("http://192.168.1.2:3456")?.needsPlainHTTPWarning == false)
+    }
+
     @Test func anAddressThatCanHideItsHostIsRefused() {
         let refused: [(String, AddressProblem)] = [
             (#"http://good.example.com\@evil.example.com"#, .noAddress),        // the backslash form

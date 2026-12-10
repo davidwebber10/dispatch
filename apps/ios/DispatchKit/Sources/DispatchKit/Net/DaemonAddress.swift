@@ -192,7 +192,9 @@ private struct IPv4 {
         var v: UInt32 = 0
         for p in parts {
             // A leading zero is octal to the system ("010" is 8): such a text is not read as this address.
-            guard !p.isEmpty, p.count <= 3, p.allSatisfy(\.isASCII), !(p.count > 1 && p.hasPrefix("0")), let n = UInt32(p), n <= 255 else { return nil }
+            // Review 5, R5-4: ASCII digits only (`UInt32("+10")` is 10, but the system reads `+10.0.0.1` as a name).
+            guard !p.isEmpty, p.count <= 3, p.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }), !(p.count > 1 && p.hasPrefix("0")),
+                  let n = UInt32(p), n <= 255 else { return nil }
             v = v << 8 | n
         }
         value = v
