@@ -54,10 +54,10 @@ describe('Chat memory read tools', () => {
       return json(200, { results: [] });
     });
     vi.stubGlobal('fetch', fetchMock);
-    const r = JSON.parse((await callTool('memory_read_log', { project: 'Dispatch', thread: 't1', from: 12, to: 13 })).content[0].text as string);
+    const r = JSON.parse(((await callTool('memory_read_log', { project: 'Dispatch', thread: 't1', from: 12, to: 13 })).content[0] as { text: string }).text);
     expect(r.cite).toBe('[Dispatch · Fix login · #12–#13](/memory/p1/t1/12-13)');
     expect(r.events.map((e: any) => e.event)).toEqual([12, 13]);
-    const s = JSON.parse((await callTool('memory_search', { query: 'x', in: 'log' })).content[0].text as string);
+    const s = JSON.parse(((await callTool('memory_search', { query: 'x', in: 'log' })).content[0] as { text: string }).text);
     expect(s.log[0]).toMatchObject({ project: 'Dispatch', event: 7, snippet: '**x**', cite: '[Dispatch · Fix login · #7](/memory/p1/t1/7-7)' });
     expect((await callTool('memory_read_log', { thread: 't1' })).isError).toBe(true);
     expect((await callTool('memory_sql', { query: 'SELECT 1' })).isError).toBe(true);
