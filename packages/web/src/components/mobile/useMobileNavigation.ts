@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BASE } from '../../lib/basePath';
 import { parseRoute, routePath, type Route } from '../../lib/routes';
-import { pushHistory, setMobileDriver } from '../../stores/navigation';
+import { pushHistory, setMobileDriver, showAddressCite } from '../../stores/navigation';
 import { useMobileNav, openSettingsSubPage, subPageOfState, type SettingsSubPage } from '../../stores/mobileNav';
 import { useProjects } from '../../stores/projects';
 import { useProjectsView } from '../../stores/projectsView';
@@ -41,7 +41,8 @@ function initOf(route: Route): NavInit {
   if (route.view === 'memory') return { level: 0, bottomTab: 'settings', settingsSection: 'memory' };
   return { level: 0, bottomTab: route.view };
 }
-const readInit = (): NavInit => initOf(parseRoute(location.pathname, BASE));
+const readRoute = (): Route => parseRoute(location.pathname, BASE);
+const readInit = (): NavInit => initOf(readRoute());
 
 // Where a bottom tab was left (2026-11-07): the screen it reopens on.
 type TabSpot =
@@ -276,7 +277,8 @@ export function useMobileNavigation() {
   // On a deep-linked reload: restore the stores from the URL and rebuild the
   // history stack (base → project → leaf) so back/edge-swipe still walks up.
   useEffect(() => {
-    const init = readInit();
+    const opened = readRoute();
+    const init = initOf(opened);
     if (init.projectId) {
       useProjects.getState().setActive(init.projectId);
       const { projectId: pid, tabId } = init;
@@ -304,6 +306,8 @@ export function useMobileNavigation() {
       pushNav({ nav: 2, projectId: init.projectId, leaf: init.leaf, tabId: init.tabId, agentId: init.agentId }, path);
     }
     if (init.settingsSection) openSettingsSection(init.settingsSection);
+    // A memory cite address: Settings → Memory, with the browser at the cited range.
+    showAddressCite(opened);
     setMobileDriver({ navigate: (route) => live.current.navigate(route), onPop: (state) => live.current.onPop(state) });
     return () => setMobileDriver(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps

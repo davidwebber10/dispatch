@@ -27,6 +27,9 @@ describe('static serving + SPA fallback', () => {
   it('falls back to index.html for client routes', () =>
     request(app).get('/projects/s1').expect(200).then((r) => expect(r.text).toContain('app')));
 
+  it('falls back to index.html for a deep memory cite address', () =>
+    request(app).get('/memory/p1/t1/12-18').expect(200).then((r) => expect(r.text).toContain('<title>app</title>')));
+
   it('does NOT shadow /api routes', () =>
     request(app).get('/api/sessions').expect(200).then((r) => expect(Array.isArray(r.body)).toBe(true)));
 });

@@ -12,6 +12,7 @@ import { useSectionCollapse } from '../../stores/sectionCollapse';
 import { openNextAttention, __resetAttentionForTest } from '../../lib/attention';
 import { api } from '../../api/client';
 import { usePluginRegistry } from '../../plugins/registry';
+import { useMemoryBrowser } from '../../stores/memoryBrowser';
 
 // W2-F (2026-11-09): the phone shell's navigation lives in useMobileNavigation, on the navigation
 // store. These tests drive it through MobileApp: thread links, back and forward, a reload on a link,
@@ -145,6 +146,15 @@ describe('a thread link on the phone (/p/:project/t/:thread)', () => {
     render(<MobileApp />);
     expect(await screen.findByTestId('chat-mode')).toBeInTheDocument();
     expect(level()).toBe(0);
+  });
+
+  it('a memory cite address opens Settings → Memory with the browser at that thread and range', async () => {
+    const show = vi.spyOn(useMemoryBrowser.getState(), 'showCite').mockResolvedValue();
+    window.history.pushState({}, '', '/memory/p1/t1/12-18');
+    render(<MobileApp />);
+    await waitFor(() => expect(history.state).toMatchObject({ nav: 1, settingsSection: 'memory' }));
+    expect(level()).toBe(1);
+    expect(show).toHaveBeenCalledWith({ project: 'p1', thread: 't1', from: 12, to: 18 });
   });
 });
 

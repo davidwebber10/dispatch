@@ -11,6 +11,7 @@
  *   /settings/:section        one section; /settings/:section/:subPage one item's page in it
  *   /chat   /analytics        those views
  *   /memory                   Memory (spec 2026-11-17-memory-design.md)
+ *   /memory/:project/:thread/:from-:to   the Memory browser at a cited range (a cite in a Chat answer, 5.5)
  *   /automations              every automation across the projects
  *   /x/:pluginView            a plugin's screen: the view key without its `plugin:` prefix
  *
@@ -20,12 +21,16 @@ export type Route =
   | { view: 'workspace'; projectId?: string; threadId?: string; agentId?: string }
   | { view: 'settings'; section?: string; subPage?: string }
   | { view: 'chat' }
-  | { view: 'memory' }
+  | { view: 'memory'; cite?: MemoryCite }
   | { view: 'analytics' }
   | { view: 'automations' }
   | { view: `plugin:${string}` };
 
+/** A range of one thread's events in the memory log: `from` and `to` are event numbers, 1 or more. */
+export interface MemoryCite { project: string; thread: string; from: number; to: number }
+
 const ROOT: Route = { view: 'workspace' };
+const RANGE = /^(\d{1,9})(?:-(\d{1,9}))?$/;
 const PLUGIN = 'plugin:';
 
 /** One path segment. A colon is legal inside a segment and keeps a plugin key readable. */
@@ -62,6 +67,13 @@ export function parseRoute(pathname: string, basePath: string): Route {
   }
   if (head === 'chat' && n === 1) return { view: 'chat' };
   if (head === 'memory' && n === 1) return { view: 'memory' };
+  if (head === 'memory' && n === 4) {
+    const m = RANGE.exec(c);
+    const from = m ? Number(m[1]) : 0;
+    const to = m?.[2] ? Number(m[2]) : from;
+    if (from < 1 || to < from) return ROOT;
+    return { view: 'memory', cite: { project: a, thread: b, from, to } };
+  }
   if (head === 'analytics' && n === 1) return { view: 'analytics' };
   if (head === 'automations' && n === 1) return { view: 'automations' };
   if (head === 'x' && n === 2) return { view: `${PLUGIN}${a}` };
@@ -82,7 +94,10 @@ export function routePath(route: Route): string {
     return route.subPage ? `/settings/${seg(route.section)}/${seg(route.subPage)}` : `/settings/${seg(route.section)}`;
   }
   if (route.view === 'chat') return '/chat';
-  if (route.view === 'memory') return '/memory';
+  if (route.view === 'memory') {
+    const c = route.cite;
+    return c ? `/memory/${seg(c.project)}/${seg(c.thread)}/${c.from}-${c.to}` : '/memory';
+  }
   if (route.view === 'analytics') return '/analytics';
   if (route.view === 'automations') return '/automations';
   return `/x/${seg(route.view.slice(PLUGIN.length))}`;

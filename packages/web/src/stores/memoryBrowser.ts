@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import type { MemoryLogProject, MemoryLogThread, MemoryLogEvent, MemoryLogHit, MemoryLogKind } from '../api/types';
 import { useMemory } from './memory';
 import { useNavigation } from './navigation';
+import type { MemoryCite } from '../lib/routes';
 
 /**
  * The memory browser (spec 2026-11-17-memory-design.md, section 5.2): the projects that have a log,
@@ -10,8 +11,9 @@ import { useNavigation } from './navigation';
  * the You and project scopes of pages and notes (the `useMemory` store shows those).
  *
  * A cite link in a Chat answer (`/memory/<project>/<thread>/<from>-<to>`, web lib/docLinks.ts) opens
- * the browser here: `openCite` selects the project and the thread, loads the events around the range,
- * and highlights it.
+ * the browser here: `openCite` goes to the cite's address, and `showCite` selects the project and the
+ * thread, loads the events around the range, and highlights it. The same address pasted into the
+ * address bar calls `showCite` (stores/navigation.ts `showAddressCite`).
  *
  * Events load in pages of PAGE events by event number (ord) through GET /api/memory/log/read; Older and
  * Newer add a page before or after. A response older than the newest request of its kind is dropped.
@@ -22,7 +24,7 @@ const LEAD = 5;
 
 export type KindFilter = 'all' | MemoryLogKind;
 export type BrowserSelection = { kind: 'log'; project: string } | { kind: 'scope' };
-export interface Cite { project: string; thread: string; from: number; to: number }
+export type Cite = MemoryCite;
 
 export interface MemoryBrowserState {
   projects: MemoryLogProject[] | null;
@@ -48,8 +50,10 @@ export interface MemoryBrowserState {
   loadNewer: () => Promise<void>;
   setKinds: (k: KindFilter) => void;
   search: (q: string) => Promise<void>;
-  /** A cite link: select its project and thread, load the range, highlight it. */
+  /** A cite link: go to its address (the Memory view), then `showCite`. */
   openCite: (c: Cite) => Promise<void>;
+  /** Select the cite's project and thread, load the range, highlight it. A pasted cite address calls this alone. */
+  showCite: (c: Cite) => Promise<void>;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -164,7 +168,11 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
   },
 
   openCite: async (c) => {
-    useNavigation.getState().navigate({ view: 'memory' });
+    useNavigation.getState().navigate({ view: 'memory', cite: c });
+    await get().showCite(c);
+  },
+
+  showCite: async (c) => {
     // A cite is a fresh look: an earlier search in the browser no longer applies.
     searchReq++;
     set({ query: '', hits: null });
