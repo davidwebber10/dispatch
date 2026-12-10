@@ -9,6 +9,7 @@ struct ServersSection: View {
     /// A switch or an add closes the sheet that holds the section.
     let close: () -> Void
     @State private var askDisconnect: ServerShelf.Row?
+    @State private var askStartOver = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -21,7 +22,11 @@ struct ServersSection: View {
                               disconnect: { askDisconnect = row },
                               remove: { close(); shelf.remove(row.id) })
                 }
-                AddServerRow { close(); shelf.beginAdding() }
+                // Review 3, B1: a list that cannot be read is never silent; "Add a server" says why it cannot add.
+                if shelf.showsListProblem { ListProblemRow { askStartOver = true } }
+                AddServerRow {
+                    if shelf.listTrusted { close(); shelf.beginAdding() } else { shelf.notice = ServerShelf.addWhileListProblemText }
+                }
             }
         }
         .confirmationDialog("Disconnect this iPhone from \(askDisconnect?.name ?? "")?",
@@ -33,6 +38,62 @@ struct ServersSection: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+        .confirmationDialog("Start with \(shelf.active.macName) only?", isPresented: $askStartOver, titleVisibility: .visible) {
+            Button("Start with this server only", role: .destructive) { shelf.startWithThisServerOnly() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.startOverText(shelf.active.macName))
+        }
+    }
+
+    static func startOverText(_ name: String) -> String {
+        "Dispatch keeps \(name) and removes the sign-ins of your other servers from this iPhone. To use one of them again, pair it again with a new code."
+    }
+}
+
+/// The line of a list of servers that cannot be read (review 3, B1), and its one way out. The icon sits on the
+/// line's first line; the action is a row of its own in the accent colour.
+struct ListProblemRow: View {
+    let startOver: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
+
+    private var lineLift: CGFloat {
+        Theme.Text.serverNote.font(compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))).capHeight / 2
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
+            HStack(alignment: .serverNameLine, spacing: Theme.Metric.serverRowGap) {
+                IconView(.warningCircle, size: Theme.Metric.serverCheck * min(iconScale, 2))
+                    .foregroundStyle(Theme.Color.amber.swiftUI)
+                    .frame(width: Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo)
+                    .accessibilityHidden(true)
+                Text(ServerShelf.listProblemText)
+                    .themeText(Theme.Text.serverNote)
+                    .foregroundStyle(Theme.Color.sec.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .alignmentGuide(.serverNameLine) { d in d[.firstTextBaseline] - lineLift }
+                    .accessibilityIdentifier("server-list-problem")
+            }
+            Button(action: startOver) {
+                Text("Start with this server only")
+                    .themeText(Theme.Text.kvLabel)
+                    .foregroundStyle(Theme.Color.accent.swiftUI)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo + Theme.Metric.serverRowGap)
+                    .padding(.top, Theme.Metric.serverAddressTop)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start with this server only")
+            .accessibilityHint("Removes the sign-ins of your other servers from this iPhone.")
+            .accessibilityIdentifier("server-start-over")
+        }
+        .padding(.vertical, Theme.Metric.serverRowV)
+        .padding(.horizontal, Theme.Metric.listRowH)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

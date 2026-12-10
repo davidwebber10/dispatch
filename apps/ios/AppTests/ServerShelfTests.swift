@@ -89,6 +89,10 @@ final class ServerShelfTests: XCTestCase {
             for id in d.stringArray(forKey: ServerShelf.idsKey) ?? [] { d.removePersistentDomain(forName: "\(suite!).\(id)") }
         }
         UserDefaults().removePersistentDomain(forName: suite)
+        for name in ServerStorage.suitesOnDisk(prefix: "\(suite!).") + [suite!] {
+            UserDefaults().removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: ServerStorage.preferencesFolder.appendingPathComponent(name + ".plist"))
+        }
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -110,6 +114,7 @@ final class ServerShelfTests: XCTestCase {
                                    temporary: root.appendingPathComponent("tmp", isDirectory: true), appDefaults: appDefaults,
                                    suitePrefix: "\(suite!).", credentials: { [unowned self] in self.store($0) },
                                    credentialServices: { [unowned self] in self.stores.filter { $0.value.read() != nil }.map(\.key).filter { $0.hasPrefix(ServerStorage.addedServicePrefix) } },
+                                   suiteNames: { [suite] in ServerStorage.suitesOnDisk(prefix: "\(suite!).") },
                                    protectedDataAvailable: { [unowned self] in self.dataAvailable })
     }
 
@@ -1054,16 +1059,76 @@ final class ServerShelfTests: XCTestCase {
 
     /// No value, but a credential of an added server: the list is "not readable", never "never written" (review 2,
     /// N2 part 2). Nothing is saved and nothing is swept.
-    func testNoListWithACredentialOfAnAddedServerIsNotTrusted() async throws {
+    /// Review 3, B1: a credential alone (the Keychain keeps it after an uninstall) is no trace: the list is "never
+    /// written", it is written, and the sweep of the second launch removes the credential.
+    func testACredentialAloneIsNoTraceAndGoesAtTheSecondLaunch() async throws {
         let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
         try store("dispatch.access.\(orphan)").write("v2.dev-orphan1.sig")
+        let first = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertTrue(first.listTrusted)
+        XCTAssertFalse(first.showsListProblem)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first])
+        await first.start()
+        XCTAssertNotNil(stores["dispatch.access.\(orphan)"]?.read(), "the first launch sweeps from a list that it did not read")
+        first.beginAdding()
+        XCTAssertNotNil(first.adding, "no add")
+        first.cancelAdding()
+        let second = ServerShelf(source: source, relay: PushRelay())
+        await second.start()
+        XCTAssertNil(stores["dispatch.access.\(orphan)"]?.read(), "the orphan credential stayed")
+    }
+
+    /// Review 3, B1: a suite that holds an address is a trace (the suite file is read from disk, as the live roots
+    /// do). The Servers section shows the line; "Start with this server only" writes `[main]` and removes the rest.
+    func testNoListWithASuiteOfAnAddedServerShowsTheLineAndItsWayOut() async throws {
+        let orphan = "c0c0c0c0-0000-4000-8000-000000000003"
+        let s = try XCTUnwrap(ServerStorage(id: orphan, roots: roots))
+        s.defaults.set(Self.bAddress, forKey: AppModel.addressKey)
+        try store(s.credentialService).write("v2.dev-orphan1.sig")
+        let file = ServerStorage.preferencesFolder.appendingPathComponent("\(try XCTUnwrap(s.suiteName)).plist")
+        await waitFor(.seconds(3)) { FileManager.default.fileExists(atPath: file.path) }
+        XCTAssertTrue(roots.suiteNames().contains(try XCTUnwrap(s.suiteName)), "the directory read did not find the suite")
         let shelf = ServerShelf(source: source, relay: PushRelay())
         XCTAssertFalse(shelf.listTrusted)
-        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey), "the short list was saved")
+        XCTAssertTrue(shelf.showsListProblem)
         await shelf.start()
-        XCTAssertNotNil(stores["dispatch.access.\(orphan)"]?.read(), "a sweep from a list that was not read")
         shelf.beginAdding()
         XCTAssertNil(shelf.adding)
+        shelf.startWithThisServerOnly()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertFalse(shelf.showsListProblem)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first])
+        XCTAssertNil(stores[s.credentialService]?.read(), "the other server's sign-in stayed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the suite file stayed")
+        shelf.beginAdding()
+        XCTAssertNotNil(shelf.adding)
+        shelf.cancelAdding()
+    }
+
+    /// Review 3, B1: before the first unlock the line does not show (the owner cannot see the app then).
+    func testTheLineDoesNotShowBeforeTheFirstUnlock() async throws {
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertFalse(shelf.showsListProblem)
+        shelf.startWithThisServerOnly()
+        XCTAssertFalse(shelf.listTrusted, "the way out ran before the unlock")
+    }
+
+    /// Review 3, B1: `remove()` leaves no suite file and no folder on disk (a removed server is no trace later).
+    func testARemovedServerLeavesNoSuiteFileAndNoFolder() async throws {
+        let id = "d0d0d0d0-0000-4000-8000-000000000005"
+        let s = try XCTUnwrap(ServerStorage(id: id, roots: roots))
+        s.makeFolders()
+        try Data("x".utf8).write(to: s.cacheURL)
+        s.defaults.set(Self.bAddress, forKey: AppModel.addressKey)
+        let file = ServerStorage.preferencesFolder.appendingPathComponent("\(try XCTUnwrap(s.suiteName)).plist")
+        await waitFor(.seconds(3)) { FileManager.default.fileExists(atPath: file.path) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        s.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the suite file stayed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(s.folder).path), "the folder stayed")
+        XCTAssertFalse(ServerShelf.hasTraceOfAddedServers(roots))
     }
 
     /// The same with a folder of an added server only.

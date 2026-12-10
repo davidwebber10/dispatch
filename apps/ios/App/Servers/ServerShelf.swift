@@ -115,6 +115,7 @@ import DispatchKit
         attach(active)
         // Review 1, finding 2 (a): the first launch of this version writes the list, so "never written" does not last.
         if read.read == .neverWritten { save() }
+        refreshListProblem()
         loadUnsent()
     }
 
@@ -126,14 +127,17 @@ import DispatchKit
     /// | `servers.ids` has a value | `.read` | yes, by itself (a value cannot come from a locked file) | when it changes | yes, with protected data |
     /// | no value, protected data available, no trace of an added server | `.neverWritten` (an install from before the list) | yes | the list `[main]` at once | no |
     /// | no value, and protected data not available (a prewarm before the first unlock; a locked iPhone) | `.unreadable` | no | never | never |
-    /// | no value, and a trace of an added server (a `dispatch.server.*` suite, a `dispatch.access.*` credential, a `Dispatch/servers/*` folder) | `.unreadable` | no | never | never |
+    /// | no value, and a trace of an added server (a `dispatch.server.*` suite that holds an address, or a `Dispatch/servers/*` folder) | `.unreadable` | no | never | never |
     ///
     /// A trace with no list cannot be "never written": an added server always comes after its list (`beginAdding`
-    /// saves first). While the list is not trusted the shelf reads it again at the start, at the unlock and before
+    /// saves first). A credential alone is not a trace (review 3, B1): the Keychain keeps it after an uninstall, and
+    /// it has no address. A new install then reads `.neverWritten`, and the sweep of its second launch removes the
+    /// credential. While the list is not trusted the shelf reads it again at the start, at the unlock and before
     /// each notification route; until then a notification routes to no server (a Reply waits in the unsent list), no
     /// server is added, no list is saved and nothing is swept. When it becomes trusted the active model is made again
     /// (its settings were read from the empty defaults). A list that never becomes readable keeps the app on `main`
-    /// with no add: the safe side (no data goes).
+    /// with no add: the safe side (no data goes). It is never silent (review 3, B1): while protected data is available
+    /// the Servers section says so, with one way out that the owner confirms (`startWithThisServerOnly`).
     enum ListRead: Equatable {
         case read, neverWritten, unreadable
         var trusted: Bool { self != .unreadable }
@@ -148,10 +152,15 @@ import DispatchKit
         return (list, .neverWritten)
     }
 
-    /// A suite, a credential or a folder of an added server exists.
-    private static func hasTraceOfAddedServers(_ roots: ServerStorage.Roots) -> Bool {
-        if !roots.suiteNames().filter({ $0.hasPrefix(roots.suitePrefix) }).isEmpty { return true }
-        if !roots.credentialServices().filter({ $0.hasPrefix(ServerStorage.addedServicePrefix) }).isEmpty { return true }
+    /// A record of an added server exists: a suite that holds an address, or a folder (review 3, B1). Both are in the
+    /// app's container, so a new install has none. A credential alone is NOT a trace: the Keychain keeps an item after
+    /// an uninstall, and a credential with no suite has no address and cannot be used. The sweep of the next launch
+    /// removes it.
+    static func hasTraceOfAddedServers(_ roots: ServerStorage.Roots) -> Bool {
+        for suite in roots.suiteNames() where suite.hasPrefix(roots.suitePrefix) {
+            let id = String(suite.dropFirst(roots.suitePrefix.count))
+            if ServerStorage(id: id, roots: roots)?.address != nil { return true }
+        }
         let folders = (try? FileManager.default.contentsOfDirectory(atPath: roots.support.appendingPathComponent("servers", isDirectory: true).path)) ?? []
         return folders.contains { ServerID.isValid($0) && $0 != ServerID.first }
     }
@@ -168,6 +177,7 @@ import DispatchKit
     /// is read again now. The server that was active comes on screen if it is not the one there; then the sweep runs.
     func protectedDataBecameAvailable() async {
         if let next = readAgainIfNeeded(), started { await next.start() }
+        refreshListProblem()
         sweepIfTrusted()
         await active.protectedDataBecameAvailable()
     }
@@ -194,7 +204,35 @@ import DispatchKit
     /// is trusted now. A model that came on screen starts when the app started already.
     private func listIsTrustedNow() -> Bool {
         if let next = readAgainIfNeeded(), started { Task { await next.start() } }
+        refreshListProblem()
         return listTrusted
+    }
+
+    /// The list is not trusted while the owner can see the app (protected data is available): the Servers section
+    /// shows a line and "Start with this server only" (review 3, B1). Before the first unlock nothing shows.
+    private(set) var showsListProblem = false
+
+    private func refreshListProblem() {
+        let shows = !listTrusted && source.roots.protectedDataAvailable()
+        if shows != showsListProblem { showsListProblem = shows }
+    }
+
+    static let listProblemText = "Dispatch could not read the list of servers."
+    static let addWhileListProblemText = "Dispatch could not read the list of servers. To add a server, choose Start with this server only first."
+
+    /// The way out of a list that cannot be read (review 3, B1), after the owner confirmed it: the list is `main`
+    /// alone, it is written, and the storage of every other server goes (its sign-in on this iPhone too).
+    func startWithThisServerOnly() {
+        guard !listTrusted, source.roots.protectedDataAvailable(), active.environment.serverId == ServerID.first else { return }
+        list = ServerList(ids: [ServerID.first], active: ServerID.first)
+        listTrusted = true
+        onFallback = false
+        listKeyExisted = true
+        save()
+        swept = false
+        sweepIfTrusted()
+        refreshListProblem()
+        revision += 1
     }
 
     // MARK: - The list
@@ -959,6 +997,12 @@ struct ScenePlan: Decodable {
         if !keepDefaults || roots.appDefaults.stringArray(forKey: ServerShelf.idsKey) == nil {
             roots.appDefaults.set(servers.map(\.id), forKey: ServerShelf.idsKey)
             roots.appDefaults.set(active, forKey: ServerShelf.activeKey)
+        }
+        // `-listUnreadable`: the list is gone and the added servers are folders only (review 3, B1, picture 20).
+        if args.contains("-listUnreadable") {
+            roots.appDefaults.removeObject(forKey: ServerShelf.idsKey)
+            roots.appDefaults.removeObject(forKey: ServerShelf.activeKey)
+            for e in servers where e.id != ServerID.first { ServerStorage(id: e.id, roots: roots)?.makeFolders() }
         }
         for e in servers {
             guard let s = ServerStorage(id: e.id, roots: roots) else { continue }
