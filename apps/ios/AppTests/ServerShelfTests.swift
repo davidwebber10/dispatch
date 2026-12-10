@@ -626,9 +626,10 @@ final class ServerShelfTests: XCTestCase {
         await shelf.reply("first", payload: payload(from: nil), tasks: FakeBackgroundTasks())
         await shelf.reply("second", payload: payload(from: nil), tasks: FakeBackgroundTasks())
         let shown = try XCTUnwrap(shelf.unsentReply)
-        async let one = shelf.sendUnsent(shown, to: b)
-        async let two = shelf.sendUnsent(shown, to: b)
-        let results = await [one, two]
+        let b = b
+        let one = Task { await shelf.sendUnsent(shown, to: b) }
+        let two = Task { await shelf.sendUnsent(shown, to: b) }
+        let results = [await one.value, await two.value]
         XCTAssertEqual(results.filter { $0 }.count, 1, "\(results)")
         XCTAssertEqual(try XCTUnwrap(wires[b]).requests.filter { $0 == "POST /api/endless/send" }.count, 1)
         XCTAssertEqual(shelf.unsentReplies.map(\.text), ["second"])

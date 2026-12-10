@@ -51,7 +51,7 @@ struct ServerStorage {
                              let names = (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
                              return names.filter { $0.hasPrefix("dispatch.server.") && $0.hasSuffix(".plist") }.map { String($0.dropLast(".plist".count)) }
                          },
-                         protectedDataAvailable: { ProtectedDataProbe.firstUnlockDone(in: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) })
+                         protectedDataAvailable: { ProtectedDataProbe.firstUnlockDone(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) })
         }
     }
 

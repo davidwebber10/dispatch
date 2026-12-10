@@ -837,7 +837,7 @@ extension ServerShelf.Source {
         plan?.apply(to: roots, keepDefaults: keep)
         // `-unsentReply <text>`: a Reply that found no server waits (the picture of its sheet).
         if let i = arguments.firstIndex(of: "-unsentReply"), i + 1 < arguments.count,
-           let data = try? JSONEncoder().encode([UnsentReply(text: arguments[i + 1], title: "Release 4.22.3 is ready for a check",
+           let data = try? JSONEncoder().encode([ServerShelf.UnsentReply(text: arguments[i + 1], title: "Release 4.22.3 is ready for a check",
                                                              at: Date().addingTimeInterval(-12 * 60))]) {
             try? FileManager.default.createDirectory(at: roots.support, withIntermediateDirectories: true)
             try? data.write(to: roots.support.appendingPathComponent("unsent-replies.json"))
