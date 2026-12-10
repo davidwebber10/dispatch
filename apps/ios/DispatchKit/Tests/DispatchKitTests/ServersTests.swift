@@ -124,6 +124,23 @@ import Testing
     }
 
     /// Review 3, G1: emoji sequences stay whole; the same marks next to letters still go.
+    /// Review 4, F7: two names that look the same have one key, so the second one is refused as a duplicate.
+    @Test func namesThatLookTheSameHaveOneKey() {
+        let pairs: [(String, String)] = [
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{FE0F}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{200D}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{E0061}\u{E007F}"),
+            ("Studio \u{2764}", "Studio \u{2764}\u{FE0F}"),
+            ("Mac \u{1F600}", "Mac \u{1F600}\u{FE0F}\u{200D}"),
+        ]
+        for (a, b) in pairs {
+            #expect(ServerName.key(a) == ServerName.key(b), "\(b.unicodeScalars.map { String($0.value, radix: 16) })")
+            #expect(ServerName.isTaken(b, by: [KnownServer(id: "main", name: a, address: nil)], except: "b"))
+        }
+        // The display keeps the joiners inside an emoji.
+        #expect(ServerName.clean("Studio \u{2764}\u{FE0F}") == "Studio \u{2764}\u{FE0F}")
+    }
+
     @Test func emojiSequencesStayWhole() {
         let heart = "\u{2764}\u{FE0F}", keycap = "1\u{FE0F}\u{20E3}"
         let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"

@@ -128,8 +128,10 @@ public enum ServerName {
 
     /// The form of a name that two names are compared in: clean, NFKC, case and width folded (review 1, finding 3:
     /// "Mac mini", "MAC  MINI" and "Ｍａｃ ｍｉｎｉ" are one name).
+    /// Review 4, F7: the key drops U+FE0F, U+200D, U+20E3 and the tag characters ALWAYS (only the display keeps them
+    /// inside an emoji): "Mac 😀" and "Mac 😀" + U+FE0F look the same and are one name.
     public static func key(_ name: String) -> String {
-        let c = clean(name, limit: Int.max) ?? ""
+        let c = String(String.UnicodeScalarView((clean(name, limit: Int.max) ?? "").unicodeScalars.filter { !emojiJoiners($0) }))
         return c.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
     }
 
