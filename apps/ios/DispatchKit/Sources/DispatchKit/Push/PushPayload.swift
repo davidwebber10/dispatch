@@ -12,6 +12,9 @@ public struct PushPayload: Sendable, Equatable {
     public var sessionId: String?
     public var dropId: String?
     public var url: String?
+    /// The device id of this iPhone at the daemon that sent it (capability `apns-device-v1`): which server of the
+    /// app it is from. Untrusted: it only picks one of the app's own servers by equality (`pushServer`).
+    public var device: String?
 
     /// A path on the Mac: one leading "/" (not "//", which names a host), no "\\" (a browser reads it as "/"),
     /// 512 characters at most.
@@ -19,8 +22,10 @@ public struct PushPayload: Sendable, Equatable {
         s.hasPrefix("/") && !s.hasPrefix("//") && !s.contains("\\") && s.count <= 512
     }
 
-    public init(kind: PushKind, i: Int? = nil, terminalId: String? = nil, sessionId: String? = nil, dropId: String? = nil, url: String? = nil) {
+    public init(kind: PushKind, i: Int? = nil, terminalId: String? = nil, sessionId: String? = nil, dropId: String? = nil, url: String? = nil,
+                device: String? = nil) {
         self.kind = kind; self.i = i; self.terminalId = terminalId; self.sessionId = sessionId; self.dropId = dropId; self.url = url
+        self.device = device
     }
 
     /// Reads the "dispatch" object; anything else is `.unknown`. A field of the wrong type or form is left out.
@@ -32,7 +37,8 @@ public struct PushPayload: Sendable, Equatable {
                   terminalId: Self.id(d["terminalId"]),
                   sessionId: Self.id(d["sessionId"]),
                   dropId: Self.id(d["dropId"]),
-                  url: (d["url"] as? String).flatMap { Self.isMacPath($0) ? $0 : nil })
+                  url: (d["url"] as? String).flatMap { Self.isMacPath($0) ? $0 : nil },
+                  device: Self.id(d["device"]))
     }
 
     /// A row number: a whole number of 0 or more (JSON gives an NSNumber; a Bool or a string is refused).

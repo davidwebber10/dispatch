@@ -12,6 +12,7 @@ chart-line regular
 caret-right regular
 caret-down regular
 caret-left regular
+caret-up-down regular
 plus regular
 copy regular
 image regular

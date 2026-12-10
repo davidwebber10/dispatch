@@ -17,6 +17,7 @@ public enum IconName: String, Sendable, CaseIterable {
     case caretRight = "caret-right"
     case caretDown = "caret-down"
     case caretLeft = "caret-left"
+    case caretUpDown = "caret-up-down"
     case plus = "plus"
     case copy = "copy"
     case image = "image"
