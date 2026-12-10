@@ -174,6 +174,23 @@ describe('the left column', () => {
     // About 5 events before the passage and 10 after it.
     await waitFor(() => expect(read).toHaveBeenCalledWith('p2', 't9', 25, 40));
   });
+
+  it('Enter before the pause ends with new text searches the new text now; it does not open a hit of the old query', async () => {
+    const search = vi.spyOn(api, 'memorySearchLog').mockImplementation(async (q: string) => ({ results: [hit('t9', q === 'old' ? 30 : 60, 'user', q)] }));
+    render(<MemoryView />);
+    const box = await screen.findByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'old' } });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    await screen.findAllByTestId('memory-passage');
+    fireEvent.change(box, { target: { value: 'new' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('new', null, 60));
+    expect(read).not.toHaveBeenCalled();
+    await waitFor(() => expect(useMemoryExplore.getState().searched).toBe('new'));
+    // The pause ends: no second search of the same text.
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(search.mock.calls.filter((c) => c[0] === 'new')).toHaveLength(1);
+  });
 });
 
 describe('the reader', () => {

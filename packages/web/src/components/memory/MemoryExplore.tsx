@@ -123,12 +123,14 @@ function ListColumn() {
   const searching = x.mode === 'search' && q !== '';
 
   // Typing searches after a pause; an empty field goes back to the stored threads at once.
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (x.mode !== 'search') return;
     if (!q) { if (useMemoryExplore.getState().searched !== null) void useMemoryExplore.getState().search(''); return; }
     if (q === useMemoryExplore.getState().searched) return;
-    const t = setTimeout(() => void useMemoryExplore.getState().search(q), SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(t);
+    const t = setTimeout(() => { pending.current = null; void useMemoryExplore.getState().search(q); }, SEARCH_DEBOUNCE_MS);
+    pending.current = t;
+    return () => { clearTimeout(t); if (pending.current === t) pending.current = null; };
   }, [q, x.mode]);
 
   const shownHits = useMemo(() => (x.hits ?? []).filter((h) => saidByMatches(h.kind, x.saidBy) && withinWhen(h.at, x.when)), [x.hits, x.saidBy, x.when]);
@@ -144,7 +146,12 @@ function ListColumn() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (s.mode === 'ask') { void s.askNow(s.query); return; }
-      if (!showHits) { void s.search(s.query); return; }
+      // New text typed before the pause ended: search it now (the shown hits are of the old query).
+      if (!showHits || s.query.trim() !== s.searched) {
+        if (pending.current) { clearTimeout(pending.current); pending.current = null; }
+        void s.search(s.query);
+        return;
+      }
       const h = flat[s.cursor >= 0 ? s.cursor : 0];
       if (h) { s.setCursor(flat.indexOf(h)); openHit(h); }
       return;
