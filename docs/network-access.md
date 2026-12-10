@@ -31,11 +31,12 @@ On, choose the addresses:
 | Choice | Value in `~/.dispatch/access.json` (`tailscaleMode`) | Who gets in with no sign-in |
 |---|---|---|
 | Off | `off` (also when the value is missing) | Nobody, for being on the tailnet |
-| **https only** (recommended) | `serve` | A request that `tailscale serve` relays over https, with the login of your own Tailscale account, from one of your own untagged devices. Funnel traffic never. Dispatch checks the shape that `serve` sends: `X-Forwarded-Proto: https`, one `X-Forwarded-For` with your device's tailnet address, and a `Host` that is one of the https `serve` addresses for Dispatch's port (`<mac>.<tailnet>.ts.net` for 443, `<mac>.<tailnet>.ts.net:8443` for 8443). It reads the `serve` setup from `tailscale serve status` (kept for 60 seconds), so a new `serve` address counts within a minute. If Dispatch cannot read the `serve` setup, nobody gets in this way. |
+| **https only** (recommended) | `serve` | A request that `tailscale serve` relays over https, with the login of your own Tailscale account, from one of your own untagged devices. Funnel traffic never. Dispatch checks the shape that `serve` sends: `X-Forwarded-Proto: https`, one `X-Forwarded-For` with your device's tailnet address, and a `Host` that is one of the https `serve` addresses for Dispatch's port (`<mac>.<tailnet>.ts.net` for 443, `<mac>.<tailnet>.ts.net:8443` for 8443). It reads the `serve` setup from `tailscale serve status` (kept for 60 seconds), so a new `serve` address counts within a minute. If Dispatch cannot read the `serve` setup, nobody gets in this way. A `serve` address with Funnel on never counts, also for a device on your tailnet. A `serve` port that a browser can also reach as Dispatch's own port never counts either: the same port as Dispatch, or 443 when Dispatch listens on 80 or 443. Dispatch cannot tell such a `serve` request from a direct one, so use another https port for `tailscale serve`. |
 | **All Tailscale addresses** | `direct` | `serve`, plus a request to this computer's tailnet address or name (`http://100.x.y.z:3456`, `http://<mac>.<tailnet>.ts.net:3456`), from an untagged device of your own Tailscale account, on a connection that came in on this computer's tailnet address |
 
 Turning it on picks **https only** when Dispatch finds a `tailscale serve` https address for its
-port, and otherwise **All Tailscale addresses**. The change counts at the next request; no restart.
+port, and otherwise **All Tailscale addresses**. A `serve` address that does not count (Funnel on, or the
+port clash above) still gives **https only**: Settings then offers no https address and says why. The change counts at the next request; no restart.
 When you narrow it, each open WebSocket that only the switch let in is closed at once. (A change made
 by editing `access.json` by hand counts at the next request, and that request also closes the open
 sockets that the new value does not let in.) Each change writes one line to the daemon log: the old
@@ -51,7 +52,7 @@ code, sign in with it, and then widen the switch. A thread key can neither read 
 What "on" means, plainly:
 
 - **Each untagged device of your Tailscale account gets full access:** threads, shells, settings,
-  sign-in codes. It is not in the device list, and **a revoke does not stop it**: the device has no
+  sign-in codes. This is true for each program on the device, not only for its browser. It is not in the device list, and **a revoke does not stop it**: the device has no
   credential to revoke. Remove the device from your tailnet to stop it.
 - **A device that forwards other traffic counts as you.** A subnet router, a container behind NAT on
   one of your nodes, a proxy or a jump host on your tailnet: whatever it forwards arrives from your
@@ -60,6 +61,10 @@ What "on" means, plainly:
   do not trust can serve a page for `http://<mac>.<tailnet>.ts.net:3456` before the VPN connects. When
   Tailscale then connects, that page's requests reach your computer from your own device and get in.
   No check on the computer can tell them apart. Use **https only** when you can.
+- **Another app on the same `serve` address shares Dispatch's origin.** A handler that `tailscale serve`
+  mounts on another path of the same address (`https://<mac>.<tailnet>.ts.net/other`) serves pages
+  from the same origin as Dispatch. With the switch on, such a page has your full power in Dispatch. Give
+  other apps their own https port.
 Three setups let a Tailscale device in whatever the switch says. Settings shows a warning line for each:
 
 - A raw `tailscale serve --tcp` forward to Dispatch's port: a caller there reaches Dispatch from
@@ -200,7 +205,8 @@ ignores a `localhost` Host and still asks for sign-in. A proxy that adds none (a
 Dispatch without its own sign-in. That name is not known, so people get the sign-in page. Either
 sign in once per browser, or run `dispatch access allow-host YOUR.HOSTNAME`. Only add a name
 whose proxy has its own sign-in: Dispatch then trusts it like `localhost`. `tailscale funnel`
-(public internet) always gets the sign-in page.
+(public internet) gets the sign-in page, unless this computer's Tailscale name is in the allowed hosts
+(see the warnings above): then Funnel traffic to that name gets in too.
 
 Make your proxy send X-Forwarded-Proto. Dispatch uses it to know the scheme of the browser's page: with it,
 a page on plain http cannot use a session that was made on https, and the sign-in cookie gets `Secure`.

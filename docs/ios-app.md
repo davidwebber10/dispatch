@@ -89,8 +89,8 @@ in [apps/ios/README.md](../apps/ios/README.md)). The script makes a Release buil
 
 The app does not need the Tailscale switch in **Settings › Devices & access › Tailscale**. The
 switch starts off. The app signs in with the pairing code, and it sends its own sign-in on each
-request. So it works over Tailscale with the switch off. The switch lets a browser on your
-Tailscale devices in with no sign-in. See [network-access.md](network-access.md).
+request. So it works over Tailscale with the switch off. The switch lets each program on your
+Tailscale devices in with no sign-in, not only a browser. See [network-access.md](network-access.md).
 
 The first pairing cannot use built-in Tailscale: the node starts only after a pairing. Do the first
 pairing at home, or with an `https` address. Away from home, turn on the Tailscale app's VPN for the
