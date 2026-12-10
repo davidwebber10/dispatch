@@ -249,6 +249,9 @@ enum Theme {
         static let statusDotHalo: CGFloat = 4
         static let roundButton: CGFloat = 42
         static let roundButtonIcon: CGFloat = 21
+        /// An icon in a system menu (the Chat menu, a context menu, a bar button): the system draws a menu image at the
+        /// image's own size, and the icon assets are 256 pt vectors.
+        static let menuIcon: CGFloat = 20
         static let badgeMin: CGFloat = 19
 
         // Transcript

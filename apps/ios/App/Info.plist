@@ -41,6 +41,10 @@
 	<string>Talk to Chat and dictate a message.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save a picture from the Inbox.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>NSUserActivityTypeLockedCameraCapture</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

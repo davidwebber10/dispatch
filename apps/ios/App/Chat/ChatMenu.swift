@@ -17,15 +17,15 @@ struct ChatMenu: View {
 
     var body: some View {
         Menu {
-            Button(action: onSearch) { Label { Text("Search") } icon: { Image(uiImage: IconName.magnifyingGlass.image) } }
+            Button(action: onSearch) { Label { Text("Search") } icon: { Image(uiImage: IconName.magnifyingGlass.menuImage) } }
             Picker(selection: toolCalls) {
                 Text("Hidden").tag(ToolCallsMode.hidden)
                 Text("Shown").tag(ToolCallsMode.shown)
             } label: {
-                Label { Text("Tool calls") } icon: { Image(uiImage: IconName.terminalWindow.image) }
+                Label { Text("Tool calls") } icon: { Image(uiImage: IconName.terminalWindow.menuImage) }
             }
             .pickerStyle(.menu)
-            Button(action: openSettings) { Label { Text("Settings") } icon: { Image(uiImage: IconName.gear.image) } }
+            Button(action: openSettings) { Label { Text("Settings") } icon: { Image(uiImage: IconName.gear.menuImage) } }
                 .accessibilityIdentifier("chat-menu-settings")
         } label: {
             RoundIcon(icon: .dotsThree)

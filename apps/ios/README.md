@@ -372,6 +372,25 @@ Built-in Tailscale (the state line in the Connection sheet):
 | `The sign-in address was not Tailscale's.` | The app refused a sign-in page that is not on `login.tailscale.com` or `controlplane.tailscale.com`. Try again. |
 | `The Tailscale node stopped. Turn the switch off and on to start it again.` | Do that. |
 
+## The targets
+
+`project.yml` has these targets:
+
+| Target | Folder | What it is | Bundle id |
+|---|---|---|---|
+| `Dispatch` | `App/`, `Shared/` | The app. | Yours, from `Config/Local.xcconfig` |
+| `CaptureExtension` | `CaptureExtension/`, `Shared/` | The capture extension of the Camera Control (an ExtensionKit extension at `com.apple.securecapture`, in `Dispatch.app/Extensions/`). On a locked iPhone it shows "Unlock to open Dispatch" and asks iOS to open the app after Face ID. No camera, no network, no credential, no package. | The app's id plus `.capture` |
+| `ControlsExtension` | `ControlsExtension/`, `Shared/` | The "Open Dispatch" control (a WidgetKit extension, in `Dispatch.app/PlugIns/`). The Camera Control runs it, and it can go in Control Center, on the Lock Screen and on the Action button. | The app's id plus `.controls` |
+| `DispatchTests` | `AppTests/` | The unit tests. | |
+| `DispatchUITests` | `AppUITests/` | The UI tests. | |
+
+`Shared/OpenDispatchIntent.swift` is the `CameraCaptureIntent` of the Camera Control. Apple requires
+it in the app and in both extensions, so all three targets compile it. The two extensions sign with
+the app's automatic signing and have no entitlements: they get no notification and no Tailscale
+entitlement, also with `DISPATCH_PUSH = NO`. Automatic signing makes three App IDs (the app and the two
+extensions). A free Apple account can make only a small number of App IDs each week. How to use the Camera Control: [docs/ios-app.md](../../docs/ios-app.md),
+"Open Dispatch with the Camera Control".
+
 ## Tests
 
 From this folder (`apps/ios`):
