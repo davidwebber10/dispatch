@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretDown, Check, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Modal } from './Modal';
@@ -104,6 +104,24 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
   }, [open, sheet]);
 
   const h = compact ? 44 : lg ? 36 : 32;
+  // Where the popover goes, in window coordinates: h + 6 px under the row's top, flush with its
+  // right edge, 300 px wide or the row's width if less. Measured before paint, again on a resize or a scroll.
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState<{ top: number; left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || sheet) { setAt(null); return; }
+    const place = () => {
+      const r = rowRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.min(300, r.width);
+      const next = { top: r.top + h + 6, left: r.right - width, width };
+      setAt((p) => (p && p.top === next.top && p.left === next.left && p.width === next.width ? p : next));
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+  }, [open, sheet, h]);
   const bh = buttonHeight ?? h;
   // Icon alone: the dense row (`compact`) or the caller's choice (`iconOnly`).
   const bare = compact || iconOnly;
@@ -144,7 +162,7 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexShrink: 0, ...style }}>
-      <div data-filterbar-row="" data-testid={rowTestId} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, ...rowStyle }}>
+      <div ref={rowRef} data-filterbar-row="" data-testid={rowTestId} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, ...rowStyle }}>
         {onQueryChange && (
           <span style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
             <MagnifyingGlass aria-hidden size={lg ? 16 : 14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)', pointerEvents: 'none' }} />
@@ -155,13 +173,17 @@ export function FilterBar({ facets, query = '', onQueryChange, placeholder = 'Se
         {!onQueryChange && leading}
         {buttonHost === undefined ? actions : buttonHost ? createPortal(actions, buttonHost) : null}
         {/* Anchored to the row, not the button, so a narrow row (the desktop's left panel) keeps the
-            whole panel inside it: right-aligned, never wider than the row. */}
-        {open && !sheet && <>
-          <div onClick={() => setOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 90 }} />
-          <div role="dialog" aria-label="Filters" data-variant="popover" style={{ position: 'absolute', top: h + 6, right: 0, zIndex: 91, width: 300, maxWidth: '100%', boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
+            whole panel inside it: right-aligned, never wider than the row. Drawn in document.body on
+            the dropdown layer: the desktop callers blur the bar's backdrop, and backdrop-filter makes
+            a stacking context and a containing block for fixed boxes. Inside it, the list's
+            positioned row markers (unread dots, status rings) painted over the panel, and the
+            backdrop covered only the bar, so a press on the list did not close it. */}
+        {open && !sheet && at && createPortal(<>
+          <div data-testid="filters-backdrop" onClick={() => setOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 'var(--z-dropdown)' }} />
+          <div role="dialog" aria-label="Filters" data-variant="popover" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 'var(--z-dropdown)', width: at.width, boxSizing: 'border-box', maxHeight: '65vh', overflowY: 'auto', background: 'var(--color-elevated)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 50px -20px var(--color-shadow-strong)' }}>
             {body}
           </div>
-        </>}
+        </>, document.body)}
       </div>
       {n > 0 && !open && (
         <div data-testid="applied-filters" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', ...pillsStyle }}>

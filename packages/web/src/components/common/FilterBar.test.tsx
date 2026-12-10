@@ -91,6 +91,39 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
   });
 
+  it('the popover leaves the bar for document.body, so a blurred wrapper cannot trap it under the list', () => {
+    // The desktop wrappers (Threads, Automations) blur their backdrop. backdrop-filter makes a stacking
+    // context and a containing block for fixed boxes, so a popover inside it lost to the list's
+    // positioned row markers (the unread dots painted on top of it) and its backdrop covered only the bar.
+    const { container } = render(<div style={{ backdropFilter: 'blur(10px)' }}><Harness /></div>);
+    const row = container.querySelector<HTMLElement>('[data-filterbar-row]')!;
+    row.getBoundingClientRect = () => ({ left: 40, right: 340, top: 20, bottom: 52, width: 300, height: 32, x: 40, y: 20, toJSON: () => ({}) });
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    expect(container.contains(panel)).toBe(false);
+    expect(panel.parentElement).toBe(document.body);
+    // Fixed, under the row and flush with its right edge, as before: 6 px below the 32 px row.
+    expect(panel.style.position).toBe('fixed');
+    expect(panel.style.top).toBe('58px');
+    expect(panel.style.left).toBe('40px'); // 340 - 300
+    expect(panel.style.width).toBe('300px');
+    // The backdrop covers the whole window, so a press on the list closes the popover.
+    const backdrop = screen.getByTestId('filters-backdrop');
+    expect(backdrop.parentElement).toBe(document.body);
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+  });
+
+  it('the popover is never wider than a narrow row', () => {
+    const { container } = render(<Harness />);
+    const row = container.querySelector<HTMLElement>('[data-filterbar-row]')!;
+    row.getBoundingClientRect = () => ({ left: 0, right: 220, top: 0, bottom: 32, width: 220, height: 32, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const panel = screen.getByRole('dialog', { name: 'Filters' });
+    expect(panel.style.width).toBe('220px');
+    expect(panel.style.left).toBe('0px');
+  });
+
   it('the sheet variant holds the same sections', () => {
     render(<Harness variant="sheet" />);
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
