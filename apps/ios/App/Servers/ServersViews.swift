@@ -49,12 +49,18 @@ struct ServerRow: View {
     let disconnect: () -> Void
     let remove: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The icons grow with the text, to twice their size at most (the largest sizes wrap the name and the address).
+    @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
+
+    private var grow: CGFloat { min(iconScale, 2) }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 0) {
             Button(action: { if !row.isActive { open() } }) {
-                HStack(alignment: .center, spacing: Theme.Metric.serverRowGap) {
+                // At the largest sizes the dot and the check stay on the name's line (the row grows downward).
+                HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: Theme.Metric.serverRowGap) {
                     dot
+                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] + Theme.Metric.serverDotLift * grow }
                     VStack(alignment: .leading, spacing: Theme.Metric.serverAddressTop) {
                         Text(row.name)
                             .themeText(Theme.Text.kvLabel)
@@ -72,7 +78,7 @@ struct ServerRow: View {
                     }
                     Spacer(minLength: Theme.Metric.serverRowGap)
                     if row.isActive {
-                        IconView(.check, size: Theme.Metric.serverCheck)
+                        IconView(.check, size: Theme.Metric.serverCheck * grow)
                             .foregroundStyle(Theme.Color.accent.swiftUI)
                             .accessibilityHidden(true)
                     }
@@ -96,7 +102,7 @@ struct ServerRow: View {
                     Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(IconName.trash.assetName) } }
                 }
             } label: {
-                IconView(.dotsThree, size: Theme.Metric.serverMoreIcon)
+                IconView(.dotsThree, size: Theme.Metric.serverMoreIcon * grow)
                     .foregroundStyle(Theme.Color.sec.swiftUI)
                     .frame(width: Theme.Metric.serverMoreButton, height: Theme.Metric.serverMoreButton)
                     .contentShape(Rectangle())
@@ -124,11 +130,12 @@ struct ServerRow: View {
 /// The last row of the list: "Add a server", in the accent colour.
 struct AddServerRow: View {
     let add: () -> Void
+    @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
 
     var body: some View {
         Button(action: add) {
             HStack(spacing: Theme.Metric.serverRowGap) {
-                IconView(.plus, size: Theme.Metric.serverCheck)
+                IconView(.plus, size: Theme.Metric.serverCheck * min(iconScale, 2))
                     .foregroundStyle(Theme.Color.accent.swiftUI)
                     .frame(width: Theme.Metric.statusDot + 2 * Theme.Metric.statusDotHalo)
                 Text("Add a server").themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.accent.swiftUI)
@@ -224,6 +231,8 @@ extension Theme.Metric {
     static let serverAddressTop: CGFloat = 3
     static let serverRowV: CGFloat = 11
     static let serverCheck: CGFloat = 16
+    /// The dot's bottom above the name's baseline at the largest text sizes (times the icon growth).
+    static let serverDotLift: CGFloat = 4
     /// The "more" button: 44 pt square (the touch target), its icon, and its gap to the list's edge.
     static let serverMoreButton: CGFloat = 44
     static let serverMoreIcon: CGFloat = 20
