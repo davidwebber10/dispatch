@@ -121,3 +121,24 @@ test('isHostGatewayPeer: only the default gateway (plain or v4-mapped), never ot
   expect(p.isHostGatewayPeer('192.168.32.7')).toBe(false);
   expect(p.isHostGatewayPeer(undefined)).toBe(false);
 });
+
+test('tailscaleStatus runs each Tailscale binary with the CLI env and no peer list', async () => {
+  const seen: Array<{ cmd: string; args: string[]; env?: Record<string, string> }> = [];
+  const p = createWslPlatform({
+    execFile: async (cmd, args, opts) => {
+      seen.push({ cmd, args, env: opts?.env });
+      if (cmd === 'tailscale') throw new Error('ENOENT');
+      return { stdout: JSON.stringify({ Self: { TailscaleIPs: ['100.64.0.9'], HostName: 'pc', Online: true } }) };
+    },
+    readFileSync: () => { throw new Error('ENOENT'); },
+    env: { WSL_DISTRO_NAME: 'Ubuntu', DISPATCH_AUTH: 'secret' } as NodeJS.ProcessEnv,
+  });
+  expect(await p.tailscaleStatus()).toEqual({ ip: '100.64.0.9', hostname: 'pc', online: true });
+  expect(seen.map((c) => c.cmd)).toEqual(['tailscale', 'tailscale.exe']);
+  for (const c of seen) {
+    expect(c.args).toEqual(['status', '--json', '--peers=false']);
+    expect(c.env?.TAILSCALE_BE_CLI).toBe('1');
+    expect(c.env?.WSL_DISTRO_NAME).toBe('Ubuntu');
+    expect(c.env?.DISPATCH_AUTH).toBeUndefined();
+  }
+});

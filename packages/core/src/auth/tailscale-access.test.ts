@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { createTailscaleAccess, isTailscaleAddress } from './tailscale-access.js';
+import { createTailscaleAccess, execWith, isTailscaleAddress } from './tailscale-access.js';
 
 const STATUS = JSON.stringify({
   User: { '7': { LoginName: 'Me@Example.com' } },
@@ -85,5 +85,31 @@ describe('isOwnerPeer', () => {
     expect(no.calls.filter((c) => c[0] === 'whois').length).toBe(1);
     no.advance(2_000); await no.ts.isOwnerPeer('100.64.0.2');
     expect(no.calls.filter((c) => c[0] === 'whois').length).toBe(2);
+  });
+});
+
+describe('the CLI runner', () => {
+  test('every run carries TAILSCALE_BE_CLI=1 and a buffer bound above 1 MB, and keeps the peer list for the login', async () => {
+    const seen: Array<{ bin: string; args: string[]; env: Record<string, string>; maxBuffer: number }> = [];
+    const exec = execWith((bin, args, opts, cb) => { seen.push({ bin, args, env: opts.env, maxBuffer: opts.maxBuffer }); cb(null, args[0] === 'status' ? STATUS : whois(7)); });
+    const ts = createTailscaleAccess({ exec });
+    expect((await ts.self())?.login).toBe('me@example.com');
+    expect(await ts.isOwnerPeer('100.64.0.20')).toBe(true);
+    expect(seen.map((c) => c.args)).toEqual([['status', '--json'], ['whois', '--json', '100.64.0.20']]);
+    for (const c of seen) {
+      expect(c.env.TAILSCALE_BE_CLI).toBe('1');
+      expect(c.maxBuffer).toBeGreaterThan(1024 * 1024);
+    }
+  });
+  test('the macOS app binary is tried after a missing `tailscale`, with the same env', async () => {
+    const seen: Array<{ bin: string; env: Record<string, string> }> = [];
+    const exec = execWith((bin, args, opts, cb) => {
+      seen.push({ bin, env: opts.env });
+      if (bin === 'tailscale') return cb(new Error('ENOENT'), '');
+      cb(null, STATUS);
+    });
+    expect(await createTailscaleAccess({ exec }).self()).not.toBeNull();
+    expect(seen.map((c) => c.bin)).toEqual(['tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']);
+    expect(seen.every((c) => c.env.TAILSCALE_BE_CLI === '1')).toBe(true);
   });
 });
