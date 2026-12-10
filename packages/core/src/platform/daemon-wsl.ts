@@ -48,14 +48,15 @@ export const defaultWslDaemonDeps: WslDaemonDeps = {
 };
 
 /**
- * Variables a restart does not take from the shell that ran it. The logon task starts the daemon
- * with `wsl.exe --exec`, which reads no rc file, so these are unset after a reboot. A restart from
- * an interactive shell used to carry them in, and every self-update restart since kept them: the
- * daemon then ran Codex against a different folder than the one its threads were made in, and
- * their resumes failed with "no rollout found". Dropping them makes a restart start the daemon as
- * the logon task does. A value recorded in daemon.json still applies.
+ * Variables a restart does not take from the shell that ran it. Each one moves the folder where a
+ * harness keeps its login or its sessions. The logon task starts the daemon with `wsl.exe --exec`,
+ * which reads no rc file, so these are unset after a reboot. A restart from an interactive shell used
+ * to carry them in, and every self-update restart since kept them: the daemon then ran the harness
+ * against a different folder than the one its threads were made in (Codex resumes failed with "no
+ * rollout found"). Dropping them makes a restart start the daemon as the logon task does. A value
+ * recorded in daemon.json still applies.
  */
-export const SHELL_ONLY_ENV = ['CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
+export const SHELL_ONLY_ENV = ['CODEX_HOME', 'CODEX_SQLITE_HOME', 'CLAUDE_CONFIG_DIR', 'GROK_HOME', 'GROK_AUTH_PATH'] as const;
 
 function restartEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };

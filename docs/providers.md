@@ -90,6 +90,12 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
 - **"command not found" inside a Dispatch terminal** — the binary isn't on your **login
   shell** `PATH`. Confirm `command -v claude` / `command -v codex` works in a fresh terminal,
   then `dispatch restart` so the daemon re-resolves your `PATH`.
+- **A custom login folder on Windows (WSL2)**: the daemon does not read `CODEX_HOME`,
+  `CODEX_SQLITE_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME` or `GROK_AUTH_PATH` from your shell. The logon
+  task starts it with no rc file, and `dispatch restart` drops these variables so that both starts give
+  the same daemon. To give the daemon one of them, add it to the `env` object of
+  `~/.dispatch/daemon.json` and run `dispatch restart`. `dispatch install` writes that file again, so
+  add the value again after a reinstall.
 - **Authenticated in your terminal but not in Dispatch** — make sure the daemon runs as the
   **same user** you authenticated as (the launchd agent installed by `dispatch install` runs
   as you). Re-run the login if needed, then `dispatch restart`.

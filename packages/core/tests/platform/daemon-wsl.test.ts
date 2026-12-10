@@ -134,6 +134,22 @@ test('restart does not carry CODEX_HOME or CODEX_SQLITE_HOME from the shell, as 
   expect(spawnedEnvs[0]?.FOO).toBe('kept');
 });
 
+test('restart does not carry the login folder of Claude Code or Grok from the shell either', () => {
+  const { daemon, spawnedEnvs } = harness(
+    {
+      '/fake/.dispatch/daemon.pid': '4242',
+      '/fake/.dispatch/daemon.json': JSON.stringify(OPTS),
+      '/proc/4242/cmdline': OWN_CMDLINE,
+    },
+    { CLAUDE_CONFIG_DIR: '/mnt/c/Users/me/.claude', GROK_HOME: '/mnt/c/Users/me/.grok', GROK_AUTH_PATH: '/mnt/c/Users/me/.grok/auth.json', FOO: 'kept' },
+  );
+  daemon.restart();
+  expect(spawnedEnvs[0]).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+  expect(spawnedEnvs[0]).not.toHaveProperty('GROK_HOME');
+  expect(spawnedEnvs[0]).not.toHaveProperty('GROK_AUTH_PATH');
+  expect(spawnedEnvs[0]?.FOO).toBe('kept');
+});
+
 test('restart keeps a CODEX_HOME recorded in daemon.json', () => {
   const { daemon, spawnedEnvs } = harness(
     {
