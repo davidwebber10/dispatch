@@ -33,6 +33,8 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # The Camera Control: OpenDispatchIntent, also compiled by CaptureExtension and ControlsExtension.
+      - path: Shared
       # The scenes of a DEBUG build (`-scene <name>`): fixture answers, no secret.
       - path: Fixtures/Scenes
         type: folder
@@ -45,6 +47,11 @@ targets:
       - package: DispatchKit
       - package: WebRTC
       - package: Markdown
+      # The Camera Control (docs/ios-app.md): the capture extension (Extensions/) and the control (PlugIns/).
+      - target: CaptureExtension
+        embed: true
+      - target: ControlsExtension
+        embed: true
     settings:
       base:
         # "Dispatch" is also the name of the system module (libdispatch), and a module of that
@@ -90,6 +97,50 @@ targets:
         DispatchAPSEnvironment: $(APS_ENVIRONMENT)
         # Notifications: NO in a build for a free Apple team; the app then never registers for notifications.
         DispatchPushEnabled: $(DISPATCH_PUSH)
+        # The Camera Control: the capture extension opens the app with this activity type (the value of
+        # NSUserActivityTypeLockedCameraCapture; CameraControlTests checks it).
+        NSUserActivityTypes: [NSUserActivityTypeLockedCameraCapture]
+  # The Camera Control, on a locked iPhone (docs/ios-app.md). An ExtensionKit extension at the extension point
+  # com.apple.securecapture, as Xcode's "Capture Extension" template makes it. It only asks the system to open the
+  # app after Face ID: no camera, no network, no credential, no package, no entitlement.
+  CaptureExtension:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - path: CaptureExtension
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).capture
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+    info:
+      path: CaptureExtension/Info.plist
+      properties:
+        CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.securecapture
+        # The extension does not use the camera: it only opens the app. iOS may ask for the key of a capture extension.
+        NSCameraUsageDescription: The Camera Control opens Dispatch. Dispatch takes no photo on the Lock Screen.
+  # The "Open Dispatch" control: the Camera Control, Control Center, the Lock Screen, the Action button.
+  ControlsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ControlsExtension
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).controls
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+    info:
+      path: ControlsExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Dispatch
+        CFBundleShortVersionString: "1.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   DispatchTests:
     type: bundle.unit-test
     platform: iOS
