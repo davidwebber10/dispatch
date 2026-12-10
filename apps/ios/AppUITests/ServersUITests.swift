@@ -164,11 +164,11 @@ final class ServersUITests: XCTestCase {
     @MainActor func testAnOldDaemonHasTheUpdateHint() {
         let app = launch(["-serverOld", Self.studio])
         openServers(app)
-        let hint = el(app, "server-update-\(Self.studio)")
-        XCTAssertTrue(hint.waitForExistence(timeout: 3))
-        XCTAssertEqual(hint.label, "Update Dispatch on this Mac to open its notifications here.")
-        XCTAssertFalse(el(app, "server-update-main").exists)
-        XCTAssertTrue(el(app, "server-row-\(Self.studio)").label.contains("Update Dispatch"), el(app, "server-row-\(Self.studio)").label)
+        // The row is one element (its children are joined): the hint is in its label.
+        let studio = el(app, "server-row-\(Self.studio)")
+        XCTAssertTrue(studio.waitForExistence(timeout: 3))
+        XCTAssertTrue(studio.label.hasSuffix(", Update Dispatch on this Mac to open its notifications here."), studio.label)
+        XCTAssertFalse(el(app, "server-row-main").label.contains("Update Dispatch"), el(app, "server-row-main").label)
         shot("15-update-hint")
     }
 
@@ -176,9 +176,10 @@ final class ServersUITests: XCTestCase {
     @MainActor func testAServerThatLostItsPairingHasAMark() {
         let app = launch(["-serverUnpaired", Self.studio])
         openServers(app)
-        let mark = el(app, "server-unpaired-\(Self.studio)")
-        XCTAssertTrue(mark.waitForExistence(timeout: 3))
-        XCTAssertEqual(mark.label, "Not paired")
+        let studio = el(app, "server-row-\(Self.studio)")
+        XCTAssertTrue(studio.waitForExistence(timeout: 3))
+        XCTAssertTrue(studio.label.hasSuffix(", Not paired"), studio.label)
+        XCTAssertFalse(el(app, "server-row-main").label.contains("Not paired"))
         shot("16-not-paired-mark")
         el(app, "server-more-\(Self.studio)").tap()
         XCTAssertTrue(app.buttons["Remove this server"].waitForExistence(timeout: 3))
