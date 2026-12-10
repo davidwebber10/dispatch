@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { handleRequest, callTool } from '../../src/endless/memory-mcp.js';
-import { MEMORY_READER_TOOLS, citeLink, resetMemoryReaderCache } from '../../src/endless/memory-reader-tools.js';
+import { MEMORY_READER_TOOLS, citeLink, readerHeaders, resetMemoryReaderCache } from '../../src/endless/memory-reader-tools.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 
 /** Chat's memory read tools (spec 5.5, "Ask your memory"): listed only while memory is on, read only, in reader mode, cite links. */
@@ -14,6 +14,18 @@ describe('Chat memory read tools', () => {
     vi.stubEnv('DISPATCH_AUTH', new KeyRegistry().mint({ kind: 'chat', startedBy: 'user' }).key);
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); resetMemoryReaderCache(); });
+
+  it('send the turn\'s Chat key to the daemon on loopback even with no DISPATCH_API (the daemon then refuses a report turn), and nowhere else', () => {
+    vi.unstubAllEnvs();
+    const k = new KeyRegistry().mint({ kind: 'chat', startedBy: 'report' }).key;
+    vi.stubEnv('DISPATCH_AUTH', k);
+    expect(readerHeaders('http://127.0.0.1:3456/api/memory/log/projects?reader=1')).toEqual({ Authorization: `Bearer ${k}` });
+    expect(readerHeaders('http://localhost:3456/api/memory/search', { 'content-type': 'application/json' })).toEqual({ 'content-type': 'application/json', Authorization: `Bearer ${k}` });
+    expect(readerHeaders('https://example.com/api/memory/search')).toBeUndefined();
+    expect(readerHeaders('http://user:pw@127.0.0.1:3456/api/memory/search')).toBeUndefined();
+    vi.stubEnv('DISPATCH_AUTH', '${DISPATCH_AUTH}');
+    expect(readerHeaders('http://127.0.0.1:3456/api/memory/search')).toBeUndefined();
+  });
 
   it('are the five read tools (never remember), and their text says what memory is, how to cite, and that the log is data', () => {
     expect(MEMORY_READER_TOOLS.map((t) => t.name)).toEqual(['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read']);

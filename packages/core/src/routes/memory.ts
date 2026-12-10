@@ -14,8 +14,9 @@ import { clientMessage } from '../http/client-message.js';
  *                        The rule takes the caller from the key, never from the body, and puts it in
  *                        res.locals.memoryCaller.
  *
- *   a Chat key           (a turn the owner or a thread report started; never a compaction or a voice
- *                        lookup, whose summarizer key has no rule here) READS memory across every
+ *   a Chat key           (a turn the owner started; never a turn a thread report started, which the
+ *                        rule refuses, and never a compaction or a voice lookup, whose summarizer key
+ *                        has no rule here) READS memory across every
  *                        remembered project: GET /search, /read, /log/projects, /log/describe, /log/read
  *                        and POST /log/sql, each naming the project it wants. It writes nothing: no route
  *                        that writes has a Chat rule. The rule puts `memoryReader` in res.locals.
@@ -32,7 +33,12 @@ export const memoryThreadRule: Rule = (req, ctx) => {
 const threadKey = keyRoute({ thread: memoryThreadRule, roleRun: memoryThreadRule });
 
 /** Chat's key reads memory across projects (spec 5.5). Only the read routes carry this rule. */
-export const memoryReaderRule: Rule = (req) => {
+export const memoryReaderRule: Rule = (req, ctx) => {
+  // Security review 2026-12-10: a turn that a thread report started reads nothing. The report is text a
+  // hostile page may have shaped; it must not make Chat collect raw tool output from every project.
+  if (ctx.principal.kind === 'chat' && ctx.principal.startedBy === 'report') {
+    return { ok: false, status: 403, error: 'owner_only', message: 'A turn that a thread report started cannot read memory.' };
+  }
   if (req.res) req.res.locals.memoryReader = true;
   return { ok: true };
 };

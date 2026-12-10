@@ -188,7 +188,7 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/log/describe').set(chatKey())).body.projects).toHaveLength(2);
     const dB = await request(app).get('/api/memory/log/describe').query({ project: 'proj-B' }).set(chatKey());
     expect(dB.body).toMatchObject({ project: { id: 'B', name: 'proj-B' }, counts: { events: 1 } });
-    const r = await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(chatKey('report'));
+    const r = await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(chatKey());
     expect(r.body).toMatchObject({ project: { id: 'B', name: 'proj-B' }, thread: { id: 'cB' } });
     expect(r.body.events.map((e: any) => e.text)).toEqual(['the rollout plan for B']);
     const hits = await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(chatKey());
@@ -227,6 +227,20 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/log/projects').set(sum)).status).toBe(403);
     expect((await request(app).get('/api/memory/search').query({ q: 'rollout' }).set(sum)).status).toBe(403);
     expect((await request(app).get('/api/memory/log/describe').set(sum)).status).toBe(403);
+  });
+
+  it('a turn that a thread report started reads no log (security review 2026-12-10: a hostile report must not collect other projects\' tool output)', async () => {
+    seed();
+    const rep = chatKey('report');
+    expect((await request(app).get('/api/memory/log/projects').set(rep)).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/projects').query({ reader: '1' }).set(rep)).status).toBe(403);
+    expect((await request(app).get('/api/memory/search').query({ q: 'rollout', in: 'log' }).set(rep)).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/read').query({ project: 'B', thread: 'cB' }).set(rep)).status).toBe(403);
+    expect((await request(app).get('/api/memory/log/describe').set(rep)).status).toBe(403);
+    expect((await request(app).post('/api/memory/log/sql').set(rep).send({ project: 'B', query: 'SELECT text FROM events' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/read').query({ slug: 'b-plan' }).set(rep)).status).toBe(403);
+    // A turn the person started still reads.
+    expect((await request(app).get('/api/memory/log/projects').set(chatKey())).status).toBe(200);
   });
 
   it('reader mode (reader=1): Chat\'s memory server sends no key and gets the reader rules; a thread key cannot use it to widen', async () => {

@@ -9,9 +9,11 @@
  * The tools are listed only when memory is on: the server asks the daemon once (GET
  * /api/memory/log/projects?reader=1). Memory off: Chat has no memory tools.
  *
- * Every call asks for reader mode (`reader=1`): Chat's memory server runs with no DISPATCH_API, so it
- * sends no key, and the daemon would otherwise answer it as the person (every log, deleted projects,
- * memory off too). Reader mode holds it to what Chat's key may read: memory on, remembered projects.
+ * Every call asks for reader mode (`reader=1`) and sends the turn's own Chat key (DISPATCH_AUTH) to the
+ * daemon on loopback, even though Chat's memory server has no DISPATCH_API for its other tools. With the
+ * key the daemon knows who started the turn: a turn that a thread report started reads nothing (security
+ * review 2026-12-10). With no key (no key system) reader mode still holds the call to what Chat's key may
+ * read: memory on, remembered projects.
  *
  * Every log result carries `cite`: a ready Markdown link to the events in the Memory browser,
  * `[project · thread · #from–#to](/memory/<project id>/<thread id>/<from>-<to>)`. The web page opens
@@ -94,12 +96,29 @@ export const MEMORY_READER_TOOLS = [
 
 export const MEMORY_READER_TOOL_NAMES: readonly string[] = MEMORY_READER_TOOLS.map((t) => t.name);
 
+const CHAT_KEY_RE = /^dck_[A-Za-z0-9_-]{16,128}$/;
+
+/**
+ * The headers of a reader call: the usual ones, plus the turn's Chat key when this process holds one
+ * and the URL is the daemon on loopback. Only these reader calls send it; Chat's other tools are unchanged.
+ */
+export function readerHeaders(url: string, base?: Record<string, string>): Record<string, string> | undefined {
+  const h = authHeaders(url, base);
+  if (h?.Authorization) return h;
+  const k = process.env.DISPATCH_AUTH;
+  if (!k || !CHAT_KEY_RE.test(k)) return h;
+  let u: URL;
+  try { u = new URL(url); } catch { return h; }
+  if (u.protocol !== 'http:' || (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') || u.username || u.password) return h;
+  return { ...(h ?? base ?? {}), Authorization: `Bearer ${k}` };
+}
+
 /** A GET or POST with Chat's key; a refusal becomes the daemon's own sentence. */
 async function call(api: string, method: 'GET' | 'POST', pathAndQuery: string, body?: unknown): Promise<any> {
   const url = `${api}${pathAndQuery}`;
   const res = await fetch(url, {
     method,
-    headers: authHeaders(url, body !== undefined ? { 'content-type': 'application/json' } : undefined),
+    headers: readerHeaders(url, body !== undefined ? { 'content-type': 'application/json' } : undefined),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text().catch(() => '');
@@ -235,7 +254,7 @@ export function memoryReaderOn(api: string): Promise<boolean> {
   if (listed) return listed;
   const url = `${api}/api/memory/log/projects?reader=1`;
   let headers: Record<string, string> | undefined;
-  try { headers = authHeaders(url); } catch { return (listed = Promise.resolve(false)); }
+  try { headers = readerHeaders(url); } catch { return (listed = Promise.resolve(false)); }
   listed = fetch(url, { headers }).then((r) => r.ok, () => false);
   return listed;
 }
