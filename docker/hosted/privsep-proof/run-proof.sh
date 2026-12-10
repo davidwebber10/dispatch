@@ -316,7 +316,8 @@ STRAY="$(inbox ps -eo user=,pid=,args= | awk '$1!="dispatch"' | grep -v -E 'dock
 LDR="$(inbox readlink -f /lib/ld-linux-aarch64.so.1 2>/dev/null)"
 [ "$(inbox stat -c '%a %U' "$LDR" 2>/dev/null)" = "711 root" ] && fok "the dynamic loader is 0711, owned by root" "$LDR" || fbad "the dynamic loader is 0711, owned by root" "$LDR $(inbox stat -c '%a %U' "$LDR" 2>&1)"
 # The control, in a container of the same image with the loader made readable again: the attacker must
-# catch the window, or this test could not tell a closed window from a weak attacker.
+# catch the window, or this test could not tell a closed window from a weak attacker. (Of the victim's
+# programs python3 is the one that opens here: sh, bash and node are 0711 themselves, exec-window.sh.)
 mkdir -p "$WORK/race" && cp "$WORK/race-attacker" "$HERE/race-victim.sh" "$WORK/race/"
 cat > "$WORK/race/control.sh" <<'CTL'
 #!/bin/bash
@@ -327,10 +328,13 @@ $U DISPATCH_AUTH="dtk_$(printf 'A%.0s' $(seq 1 43))" bash /r/race-victim.sh 10 /
 echo "$(cat /tmp/vic.out) $(head -1 /tmp/att.out)"
 CTL
 RC="$(docker run --rm --platform linux/arm64 --user 0 --entrypoint bash -v "$WORK/race:/r:ro" "$IMAGE" /r/control.sh 2>&1 | tail -1)"
-RCO="$(echo "$RC" | sed -n 's/.*victim_opens=\([0-9]*\).*/\1/p')"; RCK="$(echo "$RC" | sed -n 's/.*victim_keys=\([0-9]*\).*/\1/p')"
+rcn() { echo "$RC" | sed -n "s/.*$1=\([0-9]*\).*/\1/p"; }
+RCN="$(rcn spawned)"; RCP="$(rcn victim_pids)"; RCE="$(rcn victim_envs)"; RCK="$(rcn victim_keys)"
 # With a readable loader the library treats every program as one whose interpreter is readable and
-# leaves the key out of it (workload-keys.h): the window opens, but holds no key.
-[ "${RCO:-0}" -gt 0 ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
+# leaves the key out of it (workload-keys.h): the window opens, but holds no key. One program in four is
+# python3. The attacker catches nearly all of them; a tenth is asked for, so that one lucky catch is not
+# enough. "No key" counts only when it read the environment of nearly every program it caught (nine in ten).
+[ "${RCN:-0}" -ge 100 ] && [ "${RCP:-0}" -ge "$((RCN / 40))" ] && [ "$((${RCE:-0} * 10))" -ge "$((RCP * 9))" ] && [ "${RCK:-1}" = 0 ] && fok "control: with a readable loader the attacker opens new programs in the window; the library left the key out of each" "$RC" || fbad "control: the attacker catches the exec window when the loader is readable, and finds no key" "${RC:-no output}"
 copy_in "$WORK/race-attacker" race-attacker
 copy_in "$HERE/race-victim.sh" race-victim.sh
 hook race 1 'bash "$HOME/proof/race-victim.sh" 30 "$HOME/proof/race-victim.out"'
@@ -346,7 +350,7 @@ RV="$(inbox cat /home/dispatch/proof/race-victim.out 2>/dev/null)"; RA="$(inbox 
 RVN="$(echo "$RV" | sed -n 's/^spawned=\([0-9]*\).*/\1/p')"; RAP="$(echo "$RA" | sed -n 's/.*[^_]pids=\([0-9]*\).*/\1/p')"
 [ "${RVN:-0}" -ge 400 ] && echo "$RV" | grep -q 'key=yes' && [ "${RAP:-0}" -ge "$((RVN / 2))" ] \
   && fok "a thread started hundreds of short programs with its key while another thread's attacker watched every new process" "$RV; attacker saw $RAP processes" || fbad "the exec-window race ran" "victim: ${RV:-none} attacker: ${RA:-none}"
-echo "$RA" | grep -q 'victim_opens=0 victim_pids=0 victim_keys=0 ' \
+echo "$RA" | grep -q 'victim_opens=0 victim_pids=0 victim_envs=0 victim_keys=0 unknown_opens=0 ' \
   && fok "another thread opened /proc/<pid>/environ or mem of none of them, at any moment after exec" "$RA" || fbad "another thread opened none of a thread's new programs" "$RA $(inbox sed -n 2,4p /home/dispatch/proof/race-attacker.out 2>/dev/null | tr '\n' ' ')"
 # A program whose interpreter the agent CAN read (a copied or patched loader) starts dumpable: the
 # library leaves the key out of it. The same program with the system loader (0711) keeps the key.
