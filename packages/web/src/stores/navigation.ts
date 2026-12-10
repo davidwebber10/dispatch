@@ -91,9 +91,10 @@ export function pushHistory(state: Record<string, unknown>, path: string | null,
 /** What the stores show now, as a route (desktop). */
 export function storeRoute(): Route {
   const view = useUI.getState().view;
-  if (view === 'settings') {
+  if (view === 'settings' || view === 'memory') {
+    // A settings section, or a memory cite, stays in the address while its view shows.
     const cur = useNavigation.getState().route;
-    return cur.view === 'settings' ? cur : { view: 'settings' };
+    return cur.view === view ? cur : { view };
   }
   if (view !== 'workspace') return { view } as Route;
   const activeId = useProjects.getState().activeId;
@@ -198,6 +199,17 @@ async function applyAndSettle(route: Route): Promise<void> {
   if (lastStoreKey === null) syncFromStores();
 }
 
+/**
+ * A memory cite address (`/memory/<project>/<thread>/<from>-<to>`), opened from the address bar or by
+ * back and forward: the Memory browser shows that range, as a clicked cite does (stores/memoryBrowser.ts).
+ * Loaded only then: the browser's store stays out of the entry chunk.
+ */
+export function showAddressCite(route: Route): void {
+  if (route.view !== 'memory' || !route.cite) return;
+  const cite = route.cite;
+  void import('./memoryBrowser').then((m) => m.useMemoryBrowser.getState().showCite(cite)).catch(() => {});
+}
+
 /** The stores changed: write the address of what they show now. A no-op during a navigate and on the phone. */
 function syncFromStores(): void {
   if (!unsubscribers.length || driver || applying) return;
@@ -241,6 +253,7 @@ export async function bootDesktopNavigation(): Promise<void> {
   const route = readAddress();
   useNavigation.setState({ route });
   if (!isRoot(route)) await applyAndSettle(route);
+  showAddressCite(route);
   if (driver) return; // the window became a phone while a project loaded
   startDesktopSync();
   if (isRoot(route) || lastStoreKey === null) { lastStoreKey = null; syncFromStores(); }
@@ -257,6 +270,7 @@ function onPopState(e: PopStateEvent): void {
   useNavigation.setState({ route });
   if (driver) { driver.onPop(e.state, route); return; }
   void applyAndSettle(route);
+  showAddressCite(route);
 }
 
 // The one popstate listener. A module that loads twice (a hot reload, a test that resets modules)

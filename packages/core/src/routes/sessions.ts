@@ -20,7 +20,7 @@ import { pathPolicyFor } from '../files/path-policy-default.js';
 import { expandHome } from '../sessions/project-dir.js';
 import { harnessFeatures } from '../providers/catalog.js';
 
-export function createSessionsRouter(sessionService: SessionService, broadcaster: EventBroadcaster | undefined, db: Database.Database, opts: { policy?: PathPolicy } = {}): Router {
+export function createSessionsRouter(sessionService: SessionService, broadcaster: EventBroadcaster | undefined, db: Database.Database, opts: { policy?: PathPolicy; onDeleted?: (sessionId: string) => void } = {}): Router {
   const router = policyRouter();
   const policy = opts.policy ?? pathPolicyFor(db);
 
@@ -217,6 +217,8 @@ export function createSessionsRouter(sessionService: SessionService, broadcaster
   // DELETE /api/sessions/:id — archive a session
   router.delete('/:id', (req, res) => {
     sessionService.archive(req.params.id);
+    // Its threads are deleted with it; what else belongs only to the project goes too (the memory event log).
+    try { opts.onDeleted?.(req.params.id); } catch (err) { console.warn(`[sessions] clean-up after deleting ${req.params.id} failed:`, err); }
     broadcaster?.broadcast({ type: 'session:archived', sessionId: req.params.id });
     res.status(204).end();
   });

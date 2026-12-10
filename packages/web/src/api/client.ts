@@ -7,7 +7,8 @@ import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, Se
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
+import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryLogProject, MemoryLogThread, MemoryLogRead, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessSendOptions, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
 import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
 /**
@@ -242,8 +243,8 @@ export const api = {
     const s = q.toString();
     return req<EndlessPage>(`/api/endless/messages${s ? `?${s}` : ''}`);
   },
-  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = []) =>
-    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files }) }),
+  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = [], opts: EndlessSendOptions = {}) =>
+    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files, ...(opts.purpose ? { purpose: opts.purpose } : {}) }) }),
   endlessRetry: () => req<{ ok: true }>('/api/endless/retry', { method: 'POST' }),
   endlessStop: () => req<{ ok: true }>('/api/endless/stop', { method: 'POST' }),
   claudeAuthStatus: () => req<{ authenticated: boolean; session: ClaudeLoginSession | null; method?: 'claude-auth-login'; account?: { email: string | null; plan: string | null; orgName: string | null } | null }>('/api/claude-auth'),
@@ -697,6 +698,39 @@ export const api = {
   rollbackPlugin: (id: string) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/rollback`, { method: 'POST' }),
   pinPlugin: (id: string, version: string | null) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/pin`, { method: 'POST', body: JSON.stringify({ version }) }),
   setPluginAutoUpdate: (id: string, on: boolean) => req<PluginRow>(`/api/plugins/${encodeURIComponent(id)}/auto-update`, { method: 'POST', body: JSON.stringify({ on }) }),
+  // Memory (docs/superpowers/specs/2026-11-17-memory-design.md, part 6).
+  memoryScopes: () => req<{ scopes: MemoryScopeInfo[] }>('/api/memory/scopes'),
+  memoryPages: (scope: string) => req<{ pages: MemoryPageSummary[] }>(`/api/memory/pages?scope=${encodeURIComponent(scope)}`),
+  memoryPage: (id: number) => req<{ page: MemoryPage; notes: MemoryNote[] }>(`/api/memory/pages/${id}`),
+  memoryCreatePage: (p: { scope: string; slug: string; description?: string; body?: string }) => req<MemoryPage>('/api/memory/pages', { method: 'POST', body: body(p) }),
+  memoryUpdatePage: (id: number, p: { description?: string; body?: string; expectedSha?: string; pinned?: boolean }) => req<MemoryPage>(`/api/memory/pages/${id}`, { method: 'PUT', body: body(p) }),
+  memoryDeletePage: (id: number) => req<MemoryPage>(`/api/memory/pages/${id}`, { method: 'DELETE' }),
+  memoryVersions: (id: number) => req<{ versions: MemoryVersion[] }>(`/api/memory/pages/${id}/versions`),
+  memoryRestore: (id: number, versionId: number) => req<MemoryPage>(`/api/memory/pages/${id}/restore`, { method: 'POST', body: body({ versionId }) }),
+  memoryNotes: (scope: string, status: 'new' | 'live' = 'live') => req<{ notes: MemoryNote[] }>(`/api/memory/notes?scope=${encodeURIComponent(scope)}&status=${status}`),
+  memoryAddNote: (p: { scope: string; text: string; about?: string }) => req<MemoryNote>('/api/memory/notes', { method: 'POST', body: body(p) }),
+  memoryDeleteNote: (id: number) => req<{ ok: true }>(`/api/memory/notes/${id}`, { method: 'DELETE' }),
+  memorySearch: (q: string, scope?: string) => req<{ results: MemorySearchHit[] }>(`/api/memory/search?q=${encodeURIComponent(q)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}`),
+  memorySearchLog: (q: string, project?: string | null) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+  /** Forget a project's event log (the file is deleted). */
+  memoryLogProjects: () => req<{ projects: MemoryLogProject[] }>('/api/memory/log/projects'),
+  memoryLogThreads: (project: string) => req<{ project: { id: string; name: string }; threads: MemoryLogThread[]; more: number; subagentThreads?: number }>(`/api/memory/log/threads?project=${encodeURIComponent(project)}`),
+  memoryLogRead: (project: string, thread: string, from: number, to: number) =>
+    req<MemoryLogRead>(`/api/memory/log/read?project=${encodeURIComponent(project)}&thread=${encodeURIComponent(thread)}&from=${from}&to=${to}`),
+  memoryForgetLog: (project: string) => req<{ erased: string[] }>(`/api/memory/log?project=${encodeURIComponent(project)}`, { method: 'DELETE' }),
+  memoryBlock: (project: string | null) => req<{ text: string; chars: number; cap: number }>(`/api/memory/block${project ? `?project=${encodeURIComponent(project)}` : ''}`),
+  memoryProviders: (project: string | null) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers${project ? `?project=${encodeURIComponent(project)}` : ''}`),
+  memorySetProviderRead: (id: string, reading: boolean) => req<{ providers: MemoryProviderInfo[] }>(`/api/memory/providers/${encodeURIComponent(id)}`, { method: 'PUT', body: body({ reading }) }),
+  memoryEntries: (scope: string) => req<{ entries: MemoryEntry[] }>(`/api/memory/entries?scope=${encodeURIComponent(scope)}`),
+  /** Write-through. A 409 means the file changed: the error carries no text; call memoryEntryConflict to read it. */
+  memoryAddEntry: (provider: string, p: { scope: string; title?: string; description?: string; text: string }) =>
+    req<{ ok: true; entry: MemoryEntry | null }>(`/api/memory/providers/${encodeURIComponent(provider)}/entries`, { method: 'POST', body: body(p) }),
+  memoryUpdateEntry: (id: number, text: string, expectedSha: string) => req<{ ok: true; entry: MemoryEntry | null }>(`/api/memory/entries/${id}`, { method: 'PUT', body: body({ text, expectedSha }) }),
+  memoryDeleteEntry: (id: number, expectedSha: string) => req<{ ok: true }>(`/api/memory/entries/${id}?expectedSha=${encodeURIComponent(expectedSha)}`, { method: 'DELETE' }),
+  memorySettings: () => req<MemorySettings>('/api/memory/settings'),
+  memoryUpdateSettings: (p: Partial<Omit<MemorySettings, 'available'>>) => req<MemorySettings>('/api/memory/settings', { method: 'PUT', body: body(p) }),
+  memoryThread: (terminalId: string) => req<{ offRecord: boolean; logEvents?: number }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`),
+  memorySetOffRecord: (terminalId: string, offRecord: boolean) => req<{ offRecord: boolean }>(`/api/memory/threads/${encodeURIComponent(terminalId)}`, { method: 'PUT', body: body({ offRecord }) }),
   listSkills: (project?: string) => req<{ skills: SkillRow[] }>(`/api/skills${project ? `?project=${encodeURIComponent(project)}` : ''}`),
   installSkill: (marketplace: string, id: string) => req<SkillRow>('/api/skills/install', { method: 'POST', body: JSON.stringify({ marketplace, id }) }),
   /** A new skill from a draft (coach spec section 4.8): written and enabled; 409 for an id that exists. */

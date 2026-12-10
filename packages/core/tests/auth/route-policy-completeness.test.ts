@@ -124,6 +124,18 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/endless/ledger/:action',
   'GET /api/endless/zoom',
   'GET /api/endless/date',
+  // Memory (spec 2026-11-17-memory-design.md): a thread reads and searches in its own scopes (read-only).
+  'GET /api/memory/pages',
+  'GET /api/memory/pages/:id',
+  'GET /api/memory/read',
+  'GET /api/memory/search',
+  'GET /api/memory/entries',
+  'GET /api/memory/entries/:id',
+  // Chat's key reads memory across projects (Memory view "Ask your memory", spec 5.5); the browser's thread list is owner only.
+  'GET /api/memory/log/projects',
+  'GET /api/memory/log/describe',
+  'GET /api/memory/log/read',
+  'POST /api/memory/log/sql',
 ];
 
 /** Routes under `/api` that any principal may call (`publicRoute`). */

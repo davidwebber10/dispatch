@@ -458,7 +458,7 @@ export interface IntegrationsExport { version: 1; integrations: Omit<Integration
  * What made a turn. `thread`: a turn of a thread. `scheduled`: a run of a schedule. `chat`: Chat's own
  * turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
  */
-export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
+export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'memory' | 'voice' | 'assist';
 /**
  * `surface`: which turns summary, series and top read. Absent: the turns of threads only (`thread`
  * and `scheduled`). `'all'`: every surface. A surface name: that surface only. The daemon refuses
@@ -621,6 +621,8 @@ export interface EndlessProjectsResponse { projects: EndlessProject[]; threads: 
 export interface EndlessImage { media_type: string; data: string }
 /** A document attached to a Chat message (PDF, TXT, MD, CSV, JSON): saved by the daemon, named by path for the model. */
 export interface EndlessFile { name: string; media_type: string; data: string }
+/** What a Chat send says about itself. `purpose: 'memory'`: a question from "Ask your memory"; its usage has its own label. */
+export interface EndlessSendOptions { purpose?: 'memory' }
 /** GET /api/endless/doc: one copy of a spec or plan doc (core docs/resolve.ts DocCopy). `worktree` is the base name the chip shows; `worktreeRel` names the worktree. */
 export interface EndlessDocCopy { project: string; path: string; absPath: string | null; source: 'main' | 'worktree' | 'branch'; worktree: string | null; worktreeRel: string | null; branch: string | null; remote: boolean; vsMain: 'same' | 'changed' | 'not_on_main' | 'unknown'; modifiedAt: string; status: string | null; note: string | null; markdown: string }
 /** GET /api/endless/docs: one in-progress doc of a project (core docs/list.ts DocRow). */
@@ -961,3 +963,54 @@ export type {
 export type {
   ThreadAnalytics, ThreadMark, ThreadMarkOutcome, ThreadRow, ThreadsAnalytics, ThreadsSort, ThreadsTiles,
 } from '../../../core/src/analytics/threads-types';
+// ── Memory (docs/superpowers/specs/2026-11-17-memory-design.md) ─────────────────────────────────────
+/** 'you' or 'project:<session id>'. */
+export type MemoryScopeKey = string;
+export interface MemoryScopeInfo { scope: MemoryScopeKey; label: string; projectId: string | null; pages: number; newNotes: number; remembered: boolean; archived: boolean }
+export interface MemoryPageSummary {
+  id: number; scope: MemoryScopeKey; slug: string; description: string; pinned: boolean; status: 'active' | 'retired' | 'deleted';
+  createdAt: string; updatedAt: string; updatedBy: 'user' | 'import'; verifiedAt: string | null; readCount: number; lastReadAt: string | null; sha: string; bytes: number;
+}
+export type MemoryPage = Omit<MemoryPageSummary, 'bytes'> & { body: string };
+export interface MemoryNote {
+  id: number; scope: MemoryScopeKey; text: string; aboutSlug: string | null; origin: 'thread' | 'user' | 'analyzer' | 'import';
+  terminalId: string | null; harness: string | null; askedByUser: boolean; externalContext: boolean; sourceRef: string | null;
+  createdAt: string; status: 'new' | 'used' | 'deleted';
+  /** The log events the note rests on. */
+  cites?: { thread: string; from: number; to: number }[];
+}
+export interface MemoryVersion { id: number; pageId: number; body: string; description: string; status: string; op: string; actor: string; at: string }
+export interface MemorySearchHit { kind: 'page' | 'note' | 'entry'; id: number; scope: MemoryScopeKey; slug: string | null; snippet: string; source: string }
+/** One event of a project's event log (memory decision 9): words, a tool call, or a tool result. `ord` is its number in the thread. */
+export type MemoryLogKind = 'user' | 'assistant' | 'tool_call' | 'tool_result';
+export interface MemoryLogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: MemoryLogKind; tool: string | null; at: string | null; snippet: string }
+/** GET /api/memory/log/projects: one project that has a log (the Memory browser). */
+export interface MemoryLogProject {
+  id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean;
+  /** The size readout: bytes on disk (Chat: the bytes of its text, kept once in Chat's own table), the oldest event, the share of the text that is tool results (0..1). */
+  bytes: number; oldest: string | null; toolResultShare: number;
+  /** Chat's own conversation, which memory reads in place (the Chat scope). It has no log file of its own to forget. */
+  chat?: true;
+}
+/** One thread of a log: a snapshot, so the name stays when the thread is deleted. */
+export interface MemoryLogThread {
+  id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number;
+  /** A subagent's thread: the thread that ran it and the id of the tool call that started it. */
+  parent?: { thread: string; call: string | null };
+}
+/** One event of the log, verbatim (core memory/event-log.ts LogEvent). */
+export interface MemoryLogEvent {
+  seq: number; thread: string; ord: number; kind: MemoryLogKind; tool: string | null; callId: string | null; error: boolean; cut: number; text: string; ref: string | null; at: string | null;
+  /** A tool call that started a subagent: the log thread (same project) that holds the subagent's turns. */
+  subagent?: string;
+}
+export interface MemoryLogRead { project: { id: string; name: string }; thread: MemoryLogThread; events: MemoryLogEvent[]; truncated: boolean; next: number | null; last: number }
+export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers?: Record<string, boolean>; available: boolean }
+export type MemoryProviderId = 'dispatch' | 'claude' | 'codex' | 'grok' | 'opencode';
+export interface MemoryProviderInfo {
+  id: MemoryProviderId; label: string; reading: boolean; entries: number;
+  status: { native: boolean; state: 'on' | 'off' | 'not-supported' | 'not-installed'; location: string | null };
+  capabilities: { scopes: ('you' | 'project')[]; write: 'none' | 'memory' | 'instructions'; delete: boolean; loadedByHarness: boolean };
+}
+/** A harness memory entry, mirrored by Dispatch (the harness file is the truth). */
+export interface MemoryEntry { id: number; provider: string; scope: MemoryScopeKey; rel: string; sha: string; mtimeMs: number; title: string; description: string; text: string; writable: boolean; syncedAt: string }

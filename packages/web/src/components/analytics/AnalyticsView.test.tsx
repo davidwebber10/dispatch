@@ -825,10 +825,10 @@ describe('AnalyticsView · the links between the views', () => {
     stubAll();
     render(<AnalyticsView />);
     const overviewTitle = (await screen.findByText('COST')).parentElement!.getAttribute('title')!;
-    expect(overviewTitle).toContain('It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.');
+    expect(overviewTitle).toContain('It holds every surface: threads, scheduled runs, Chat, memory questions, voice and plugin assist.');
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
     await screen.findByText('OUTPUT TOKENS');
     const usageTitle = screen.getByText('COST').parentElement!.getAttribute('title')!;
-    expect(usageTitle).toContain('It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.');
+    expect(usageTitle).toContain('It holds every surface: threads, scheduled runs, Chat, memory questions, voice and plugin assist.');
   });
 });

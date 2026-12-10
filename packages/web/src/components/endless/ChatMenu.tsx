@@ -45,7 +45,7 @@ export function ChatMenu({ at, onClose, onAccount, onMemory, onProjects }: { at:
   const tiles: MenuTile[] = [
     { key: 'model', Glyph: Cpu, label: 'Model', name: 'Model and effort', value: [chatHarnessTag(settings), chatModelName(settings)].filter(Boolean).join(' · ') || undefined, disabled: !settings, onClick: run(() => usePickerRequest.getState().request('chat')) },
     { key: 'account', Glyph: UserSwitch, label: 'Account', name: 'Switch the Chat account', value: [account.label, ring.used === null ? null : `${ring.used}%`].filter(Boolean).join(' · '), onClick: run(onAccount) },
-    { key: 'memory', Glyph: Brain, label: 'Memory', name: 'Memory', onClick: run(onMemory) },
+    { key: 'memory', Glyph: Brain, label: 'Context', name: 'Chat context', onClick: run(onMemory) },
   ];
   const row = (key: string, Glyph: Icon, label: string, onClick: () => void, hint?: string, trailing?: React.ReactNode) => (
     <MenuRow key={key} z={z} id={`chat-menu-hint-${key}`} Glyph={Glyph} label={label} onClick={onClick} hint={hint} trailing={trailing} />

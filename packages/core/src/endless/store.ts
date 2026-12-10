@@ -289,6 +289,44 @@ export class EndlessStore {
     return rows.map((r) => ({ i: r.i, kind: r.kind, project: r.project, createdAt: r.created_at, snippet: r.snippet }));
   }
 
+  // ---- memory's read of Chat (memory/chat-log.ts; spec 2026-11-17-memory-design.md, the Chat scope) ----
+  // Read-only. Chat's summary tree and views are not touched. A tool call whose name holds "secret" (a secret
+  // tool) and its result are never given to memory, nor is a result with no tool id (its tool is not known:
+  // security review 2026-12-10). The filter is by tool name only: a secret a shell command printed is not caught.
+
+  /** SQL: the rows memory may see. */
+  private static readonly MEMORY_ROWS = `NOT (m.kind IN ('tool', 'echo') AND m.ref IS NOT NULL AND m.ref IN (
+      SELECT s.ref FROM endless_messages s WHERE s.kind = 'tool' AND s.ref IS NOT NULL
+        AND lower(substr(s.text, 1, CASE WHEN instr(s.text, ' ') > 0 THEN instr(s.text, ' ') - 1 ELSE length(s.text) END)) LIKE '%secret%'))
+    AND NOT (m.kind = 'tool' AND lower(substr(m.text, 1, CASE WHEN instr(m.text, ' ') > 0 THEN instr(m.text, ' ') - 1 ELSE length(m.text) END)) LIKE '%secret%')
+    AND NOT (m.kind = 'echo' AND m.ref IS NULL)`;
+
+  /** Messages `from`..`to` (by `i`, both included) that memory may see, oldest first, at most `limit`. */
+  memoryRange(from: number, to: number, limit: number): EndlessMessage[] {
+    return (this.db.prepare(`SELECT * FROM endless_messages m WHERE m.i BETWEEN ? AND ? AND ${EndlessStore.MEMORY_ROWS} ORDER BY m.i LIMIT ?`)
+      .all(from, to, limit) as Row[]).map(toMessage);
+  }
+
+  /** Full-text hits for memory (an FTS5 query), best bm25 first, with the score. */
+  memorySearch(match: string, limit: number): { i: number; kind: EndlessKind; text: string; project: string | null; createdAt: number; snippet: string; score: number }[] {
+    return (this.db.prepare(`
+      SELECT m.i AS i, m.kind AS kind, m.text AS text, m.project AS project, m.created_at AS created_at,
+             snippet(endless_messages_fts, 0, ?, ?, '…', 16) AS snippet, bm25(endless_messages_fts) AS score
+      FROM endless_messages_fts JOIN endless_messages m ON m.i = endless_messages_fts.rowid
+      WHERE endless_messages_fts MATCH ? AND ${EndlessStore.MEMORY_ROWS}
+      ORDER BY score LIMIT ?`)
+      .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, limit) as { i: number; kind: EndlessKind; text: string; project: string | null; created_at: number; snippet: string; score: number }[])
+      .map((r) => ({ i: r.i, kind: r.kind, text: r.text, project: r.project, createdAt: r.created_at, snippet: r.snippet, score: r.score }));
+  }
+
+  /** Counts for memory: messages, the first and the newest time (ms), and the characters of text and of tool results. */
+  memoryStats(): { messages: number; first: number | null; last: number | null; chars: number; echoChars: number; maxI: number } {
+    const r = this.db.prepare(`SELECT COUNT(*) AS n, MIN(created_at) AS first, MAX(created_at) AS last, COALESCE(SUM(size), 0) AS chars,
+        COALESCE(SUM(CASE WHEN kind = 'echo' THEN size END), 0) AS echo, COALESCE(MAX(i), -1) AS maxi FROM endless_messages`)
+      .get() as { n: number; first: number | null; last: number | null; chars: number; echo: number; maxi: number };
+    return { messages: r.n, first: r.first, last: r.last, chars: r.chars, echoChars: r.echo, maxI: r.maxi };
+  }
+
   /** Boot recovery only (one pass): messages whose level-0 node is not built. */
   unbuiltMessages(): number[] {
     return (this.db.prepare('SELECT m.i AS i FROM endless_messages m WHERE NOT EXISTS (SELECT 1 FROM endless_nodes n WHERE n.l = 0 AND n.i = m.i) ORDER BY m.i')

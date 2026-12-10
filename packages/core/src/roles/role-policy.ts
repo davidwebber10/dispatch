@@ -32,6 +32,8 @@ const ROLE_DISPATCH_TOOLS_ALLOWED = new Set([
   'report_status', 'post_image', 'watch_thread', 'unwatch_thread', 'list_watches',
   // 4.22.0 (D11): a role may tell the owner one short thing; the route keeps it to its own thread.
   'notify',
+  // Memory (spec 2026-11-17-memory-design.md): read, search and query the project's log; read-only (no tool saves anything).
+  'memory_search', 'memory_read', 'memory_describe', 'memory_read_log', 'memory_sql',
 ]);
 /** The native orchestration tools and the known Dispatch delegation/steering tools, stripped from
  *  a role run at spawn (--disallowedTools, see sessions/service.ts disallowedToolsFor) so the model

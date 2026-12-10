@@ -26,10 +26,11 @@ export interface TurnRow {
 
 /**
  * What made a turn. `thread`: a turn of a thread. `scheduled`: a run of a schedule (the runner).
- * `chat`: Chat's own turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
+ * `chat`: Chat's own turn or memory summary. `memory`: a Chat turn that a memory question started (the
+ * Memory view's "Ask your memory"). `voice`: a voice session. `assist`: a plugin model call.
  * Only `thread` and `scheduled` rows have a real thread behind `terminal_id`.
  */
-export const SURFACES = ['thread', 'scheduled', 'chat', 'voice', 'assist'] as const;
+export const SURFACES = ['thread', 'scheduled', 'chat', 'memory', 'voice', 'assist'] as const;
 export type Surface = typeof SURFACES[number];
 /** The surfaces whose `terminal_id` is a real thread. A reader that means "threads" uses this. */
 export const THREAD_SURFACES: readonly Surface[] = ['thread', 'scheduled'];

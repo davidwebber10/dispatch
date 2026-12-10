@@ -59,6 +59,7 @@ const SPAWN_SITES = [
   'limits/claude-get-usage.ts',
   'limits/claude-usage.ts',
   'limits/codex-poll.ts',
+  'memory/log-sql.ts', // memory_sql: node with one read-only statement, under CPU and file rlimits (child_process.spawn); refused under privsep
   'overseer/github-link.ts',
   'overseer/ledger-checks.ts',
   'overseer/memory-scope.ts',

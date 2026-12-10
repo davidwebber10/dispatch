@@ -4,13 +4,16 @@
  * compaction through `--mcp-config`. It answers by calling the daemon's HTTP API:
  *   DISPATCH_AUTH the Chat key (dck_), sent only to DISPATCH_API
  *   DISPATCH_API  base URL (default http://localhost:${DISPATCH_PORT || 3456})
- * The tool list and descriptions never change: they are part of the cached prefix.
+ * The tool list and descriptions never change: they are part of the cached prefix. One exception: the
+ * memory read tools (memory-reader-tools.ts) are listed only while memory is on, so turning memory on or
+ * off changes the prefix once.
  */
 import { untrustedBlock } from '../security/untrusted-text.js';
 import * as readline from 'readline';
 import {
   createWorker, sendTask, pendingQuestionOf, questionOfPermission, authHeaders, keyErrorFrom, AGENT_TYPES, HARNESSES, HARNESS_ARG_DESCRIPTION, TITLE_RULES, CARD_FIELDS_SCHEMA, type AgentType,
 } from '../overseer/agency-shared.js';
+import { MEMORY_READER_TOOLS, MEMORY_READER_TOOL_NAMES, callMemoryReaderTool, memoryReaderOn } from './memory-reader-tools.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'dispatch-memory', version: '0.1.0' } as const;
@@ -303,6 +306,10 @@ async function readThreadOut(ref: string, tail?: number): Promise<Record<string,
 export async function callTool(name: string, args: any): Promise<{ content: McpContent[]; isError?: boolean }> {
   try {
     const a = args ?? {};
+    if (MEMORY_READER_TOOL_NAMES.includes(name)) {
+      if (!(await memoryReaderOn(apiBase()))) throw new Error('Memory is not available in Chat: it is off, or this turn has no key.');
+      return asText(await callMemoryReaderTool(apiBase(), name, a));
+    }
     switch (name) {
       case 'zoom': {
         const r = await getJson(`${apiBase()}/api/endless/zoom?id=${Number(a.id)}&n=${Number(a.n)}`);
@@ -412,7 +419,8 @@ export async function handleRequest(req: JsonRpcRequest): Promise<JsonRpcRespons
     case 'initialize':
       return { jsonrpc: '2.0', id: id ?? null, result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO } };
     case 'tools/list':
-      return { jsonrpc: '2.0', id: id ?? null, result: { tools: TOOLS } };
+      // The memory read tools only while memory is on (and the turn has a key).
+      return { jsonrpc: '2.0', id: id ?? null, result: { tools: (await memoryReaderOn(apiBase())) ? [...TOOLS, ...MEMORY_READER_TOOLS] : TOOLS } };
     case 'tools/call':
       return { jsonrpc: '2.0', id: id ?? null, result: await callTool(params?.name, params?.arguments) };
     case 'ping':

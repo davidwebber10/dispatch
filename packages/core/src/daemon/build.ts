@@ -124,6 +124,12 @@ import { createThreadTarget, type ThreadDeps } from '../voice/targets/thread.js'
 import { mindSpawner } from '../voice/pipeline/mind.js';
 import { VoiceService } from '../voice/service.js';
 import { wireChatThreadSignedOut } from '../endless/signed-out.js';
+import { MemoryService, projectsFromDb } from '../memory/service.js';
+import { ChatLog } from '../memory/chat-log.js';
+import { TurnIndexer } from '../memory/turn-indexer.js';
+import { EventLog } from '../memory/event-log.js';
+import { buildProviders } from '../memory/providers/index.js';
+import { ThreadTranscripts } from '../sessions/thread-transcripts.js';
 import { normalizeBasePath, stripBasePath } from './base-path.js';
 import { NoopPTYManager, type PtyLike } from './noop-pty.js';
 import { wireAuth } from './wire-auth.js';
@@ -193,6 +199,8 @@ export interface BuildDaemonOptions {
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
   pluginsDir?: string;
+  /** The memory event log folder, one SQLite file per project (defaults to <dataDir>/memory/log). */
+  memoryLogDir?: string;
   /** The bundled plugins folder. Default: <repo>/packages/plugins. null: none. */
   bundledDir?: string | null;
   /** Model assist for plugins. Default: the signed-in CLIs with the network, else none. */
@@ -260,6 +268,9 @@ export interface DaemonServices {
   // Chat
   endless: EndlessService;
   endlessManager: IStructuredManager;
+  memory: MemoryService;
+  /** Conversation search (memory layer 1): indexes each thread's words. */
+  memoryTurns: TurnIndexer;
   // Limits and usage
   usageLimits: UsageLimitService;
   limitSnapshots: LimitSnapshots;
@@ -582,6 +593,35 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   for (const manager of harnesses.managers.values()) manager.on('exit', (terminalId: string) => sessionService.turnSources.onExit(terminalId));
   ptyManager.on('exit', (id: string) => sessionService.turnSources.onExit(id));
   const journalWiring = wireJournal(db, harnesses.managers.values()); // W3-D: the message journal
+  // Memory (spec 2026-11-17-memory-design.md): the daemon-owned store, the event log (one file per
+  // project), its routes and the block. No model call.
+  const memoryLog = new EventLog(opts.memoryLogDir ?? path.join(dataDir, 'memory', 'log'));
+  const memory = new MemoryService({
+    log: memoryLog,
+    // Chat's messages as the Chat scope (memory/chat-log.ts): read from Chat's own table, no copy. Chat is made below.
+    chat: new ChatLog({
+      memoryRange: (...a) => endless.store.memoryRange(...a),
+      memorySearch: (...a) => endless.store.memorySearch(...a),
+      memoryStats: () => endless.store.memoryStats(),
+    }),
+    db, projects: () => projectsFromDb(db), broadcast: (e) => broadcaster.broadcast(e),
+    business: () => profileRef() === 'business', lastSeq: (id) => journalWiring.journal.lastSeq(id) || null,
+    // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).
+    providers: buildProviders({ db, home: os.homedir() }),
+    // Turned on (memory is off by default): the conversation catch-up and the provider mirror, once.
+    // A switch back on (a pause ended, a thread back on the record, a project remembered again): the cursors move past what is there.
+    onBackOn: (threads) => { void memoryTurns.skipAhead(threads).catch((err) => console.warn('[memory] could not move the log cursors on:', err)); },
+    onActive: () => {
+      void memoryTurns.catchUp().catch((err) => console.warn('[memory] conversation catch-up failed:', err));
+      setImmediate(() => { try { memory.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
+    },
+  });
+  // The event log (L2): every thread's events, appended when a thread settles and once at start.
+  const transcriptFiles = new ThreadTranscripts(db);
+  const memoryTurns = new TurnIndexer({
+    db, journal: journalWiring.journal, log: memoryLog, locate: (id) => transcriptFiles.transcriptLocation(id),
+    active: () => memory.active(), paused: () => memory.available() && memory.settings().paused, skip: (id) => memory.keepsOut(id),
+  });
   // Idle thread processes (os/process-reaper.ts): only when the host sets DISPATCH_IDLE_PROCESS_MINUTES or
   // DISPATCH_MAX_LIVE_PROCESSES. A local install sets neither: no reaper, no hook, nothing changes.
   const processReaper = createProcessReaper({
@@ -633,6 +673,12 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Stage 2: a thread Chat started reports when it settles (finished or asking) or fails.
   endless.setKeyRegistry(keys);
   statusService.addThreadSettledListener(({ terminalId, threadStatus }) => endless.onThreadSettled({ terminalId, threadStatus }));
+  statusService.addThreadSettledListener(({ terminalId }) => {
+    memoryTurns.schedule(terminalId);
+    // A settled thread may have written its harness's memory: sync its project's mirror (nothing while memory is off).
+    const sessionId = terminalsDb.getById(db, terminalId)?.session_id;
+    if (sessionId) setImmediate(() => { try { memory.syncProviders({ sessionId }); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
+  });
   onEndlessStatus = (terminalId, status) => endless.onThreadStatus(terminalId, status);
   // Chat voice mode (2026-11-28): a voice model in front of Chat. It holds the voice key and the open session.
   // Through the plugin registry: a voice send's plugin:data then reaches the registry's taps too (a shared
@@ -919,7 +965,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     onUserPrompt: (id, text, source) => { if (source === 'user') { threadAutoNamer.notifyPrompt(id, text); notePersonMessage(db, new Date()); } threadEvents.onPrompt(id, text, source); },
     onSpawned: (id, tools) => threadEvents.onSpawned(id, tools),
     onStatusDeclared: (id, decl) => threadEvents.onStatus(id, decl),
-    pluginInjection: (harness, sessionId) => { const inj = plugins.modelInjection(harness); return { ...inj, prompts: [...inj.prompts, ...skills.injection(sessionId, harness)] }; },
+    // Plugins, then skills, then the memory block (spec 2026-11-17-memory-design.md, section 4.3): every harness.
+    pluginInjection: (harness, sessionId) => {
+      const inj = plugins.modelInjection(harness);
+      return { ...inj, prompts: [...inj.prompts, ...skills.injection(sessionId, harness), ...memory.injection(sessionId, harness)], memoryTools: memory.available() };
+    },
     terminalStatusWriter: (id, status) => statusService.setTerminalState(id, status),
     onTerminalChanged: (sessionId) => broadcaster.broadcast({ type: 'session:tabs-changed', sessionId }),
     usageLimits,
@@ -1126,7 +1176,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
     reachableAddresses: auth.reachableAddresses, tailscaleMode: auth.tailscaleMode, refreshPtyEnv: spawnEnv.refresh,
-    endless: opts.endless ?? endless, voice, usageLimits: opts.usageLimits ?? limits.routeDeps,
+    endless: opts.endless ?? endless, voice, memory, usageLimits: opts.usageLimits ?? limits.routeDeps,
     watchCatchUp: (id) => watchDispatcher.catchUp(id), outbox, journal: journalWiring.journal, osRouters,
     hostContext, share,
   });
@@ -1146,7 +1196,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices,
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
     harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
-    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager,
+    agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager, memory, memoryTurns,
     usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osBootSettled, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner, share,
   };

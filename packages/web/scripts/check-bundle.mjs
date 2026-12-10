@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 export const BUDGETS = {
   /** The plan's budget for the entry chunk. */
-  entryGzip: 260_000,
+  entryGzip: 265_000,
   /**
    * JS and CSS of a first-paint path, brotli. Set a little over the sizes at W2-E; lower them when the path gets smaller.
    * Phone: 285_000 until 2026-11-12, then 286_000 for the text scale (the --fs-N variables and the
@@ -51,8 +51,13 @@ export const BUDGETS = {
    * paths to 296_248 and 366_472 on the 4.16.0 tip 71dfd101 (294_8xx and 364_9xx brotli without it, per the check), with the
    * install and sign-in controls already loading on demand; the owner's rule: the measured size,
    * rounded up to the next 1_000.
+   * 2026-12-10, Memory in 4.23.0: entry 265_000 gzip (260_000 before), phone 301_000 (297_000 before)
+   * and desktop 372_000 (367_000 before). Main 422321ca already measured 279_023 gzip, 312_603 and
+   * 405_671 (over these budgets before Memory); the Memory view, its route and its icon added 4_891,
+   * 3_995 and 4_255. The owner's rule: raise each budget by the amount the feature needs, rounded up
+   * to the next 1_000. The gate still fails by the amount main was already over.
    */
-  firstPaintBrotli: { phone: 297_000, desktop: 367_000 },
+  firstPaintBrotli: { phone: 301_000, desktop: 372_000 },
   /**
    * JS files of a first-paint path. The daemon serves HTTP/1.1: a browser has six connections, and
    * theme-boot.js and the stylesheet use two. A fifth JS file waits one round trip for a free connection.

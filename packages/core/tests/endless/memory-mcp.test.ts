@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { callTool, handleRequest, TOOLS } from '../../src/endless/memory-mcp.js';
 import { CARD_FIELDS_SCHEMA } from '../../src/overseer/agency-shared.js';
+import { resetMemoryReaderCache } from '../../src/endless/memory-reader-tools.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -9,6 +10,9 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 describe('memory MCP server', () => {
   it('lists the stage-1 tools, then the thread and ledger tools, as fixed text', async () => {
+    // Memory off (the daemon refuses the reader route): no memory read tools (memory-reader-tools.test.ts).
+    resetMemoryReaderCache();
+    vi.stubGlobal('fetch', vi.fn(async () => json(403, { error: 'Memory is off.' })));
     const res = await handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     expect((res!.result as any).tools.map((t: any) => t.name)).toEqual([
       'zoom', 'date', 'list_threads', 'read_thread',

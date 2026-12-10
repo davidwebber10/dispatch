@@ -10,6 +10,11 @@ export type LinkAction =
   | { kind: 'web'; href: string }
   /** A thread's own app address, /p/<project>/t/<thread> (2026-11-13): a tap opens that thread. */
   | { kind: 'thread'; projectId: string; threadId: string }
+  /**
+   * A memory cite (spec 2026-11-17-memory-design.md, 5.5): `/memory/<project>/<thread>/<from>-<to>`, which
+   * Chat writes from the memory tools' `cite` field. A tap opens the Memory browser at those events.
+   */
+  | { kind: 'memory'; project: string; thread: string; from: number; to: number }
   | { kind: 'none' };
 
 export interface LinkContext {
@@ -89,8 +94,34 @@ function threadLink(h: string): LinkAction | null {
   return { kind: 'thread', projectId: route.projectId, threadId: route.threadId };
 }
 
+const MEMORY_CITE = /^\/memory\/([^/?#]+)\/([^/?#]+)\/(\d{1,9})(?:-(\d{1,9}))?$/;
+
+/** A memory cite: the path `/memory/<project>/<thread>/<from>-<to>`, or that path as a URL of this app's own host. */
+export function memoryCiteLink(href: string): Extract<LinkAction, { kind: 'memory' }> | null {
+  let pathname = href.trim();
+  if (/^https?:/i.test(pathname)) {
+    let url: URL;
+    try { url = new URL(pathname); } catch { return null; }
+    if (!isAppHost(url.hostname)) return null;
+    pathname = url.pathname;
+  } else if (!pathname.startsWith('/') || pathname.startsWith('//')) return null;
+  const base = BASE.replace(/\/+$/, '');
+  if (base && pathname.startsWith(`${base}/`)) pathname = pathname.slice(base.length);
+  const m = MEMORY_CITE.exec(pathname);
+  if (!m) return null;
+  const project = decode(m[1]);
+  const thread = decode(m[2]);
+  if (!project || !thread) return null;
+  const from = Number(m[3]);
+  const to = m[4] ? Number(m[4]) : from;
+  if (from < 1 || to < from) return null;
+  return { kind: 'memory', project, thread, from, to };
+}
+
 export function classifyLink(href: string, ctx: LinkContext): LinkAction {
   const h = href.trim();
+  const cite = memoryCiteLink(h);
+  if (cite) return cite;
   const thread = threadLink(h);
   if (thread) return thread;
   let target = h;

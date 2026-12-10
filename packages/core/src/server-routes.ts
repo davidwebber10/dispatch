@@ -85,6 +85,8 @@ import { createAnalyticsRouter } from './routes/analytics.js';
 import { createEndlessRouter } from './routes/endless.js';
 import { createVoiceRouter } from './routes/voice.js';
 import type { VoiceService } from './voice/service.js';
+import { createMemoryRouter } from './routes/memory.js';
+import type { MemoryService } from './memory/service.js';
 import { createUsageLimitsRouter } from './routes/usage-limits.js';
 import { createBootstrapRouter } from './routes/bootstrap.js';
 import { hostContextResponse, type HostContext } from './profile/host-context.js';
@@ -164,6 +166,8 @@ export interface ApiRouteDeps {
   endless?: EndlessService;
   /** Chat voice mode. Absent (a test app with no Chat): `/api/voice` answers 503. */
   voice?: VoiceService;
+  /** Memory (spec 2026-11-17-memory-design.md). Absent in a bare createApp: `/api/memory` is not mounted. */
+  memory?: MemoryService;
   /** Daemon only: the account limit figures behind `/api/usage-limits`. `createApp` leaves it unset, as main does. */
   /** Catches a watch up with a target that already settled; absent in tests that do not need it. */
   watchCatchUp?: (watchId: string) => string | null;
@@ -247,7 +251,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   for (const r of d.osRouters ?? []) mount('/api', r);
   mount('/api', createChatsRouter(d.db)); // docs/headless-api.md
   if (d.share) mount('/api', createShareRouter(d.share)); // share a thread live (spec 2026-12-01)
-  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db));
+  mount('/api/sessions', createSessionsRouter(d.sessionService, d.broadcaster, d.db, { onDeleted: d.memory ? (id) => d.memory!.projectDeleted(id) : undefined }));
   mount('/api', createTerminalsRouter(d.sessionService, d.terminalsBroadcaster, d.statusService));
   if (d.journal) mount('/api', createJournalRouter(d.journal, (id) => !!d.sessionService.getTerminal(id))); // W3-D
   if (d.notifier) mount('/api', createNotifyRouter(d.notifier)); // 4.22.0: the notify thread tool
@@ -363,6 +367,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   if (d.usageLimits) mount('/api', createUsageLimitsRouter(d.db, d.usageLimits.snapshots, { accountFor: d.usageLimits.accountFor, refreshCodex: d.usageLimits.refreshCodex, summary: d.usageLimits.summary, refresh: d.usageLimits.refresh, useResetCredit: d.usageLimits.useResetCredit }));
   if (d.endless) mount('/api/endless', createEndlessRouter(d.endless));
   else app.use('/api/endless', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Chat is unavailable' }); });
+  if (d.memory) mount('/api/memory', createMemoryRouter(d.memory));
   if (d.voice) mount('/api/voice', createVoiceRouter(d.voice));
   else app.use('/api/voice', ownerOnly, (_req, res) => { res.status(503).json({ error: 'Voice is unavailable' }); });
   mount('/api/bootstrap', createBootstrapRouter(app)); // W2-H: the launch calls in one answer, each part read through its own route

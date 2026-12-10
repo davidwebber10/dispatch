@@ -9,7 +9,7 @@ import { useHint } from '../../stores/hint';
 import { useSecrets } from '../../stores/secrets';
 import { canReceiveAlerts, ensurePushEnrolled } from '../../lib/push';
 import { copyText } from '../../lib/clipboard';
-import { THREAD_TYPES } from '../../lib/harnesses';
+import { THREAD_TYPES, AGENT_TYPES } from '../../lib/harnesses';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { RenameThreadModal } from './RenameThreadModal';
 import { AutoArchiveModal } from './AutoArchiveModal';
@@ -25,7 +25,7 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { pluginIcon } from '../../plugins/sdk';
 import {
   PencilSimple, GitBranch, ArrowsLeftRight, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
-  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork,
+  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork, EyeSlash,
 } from '@phosphor-icons/react';
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
@@ -82,6 +82,28 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   // A Grok or Antigravity thread needs the account lists to know whether "Switch account…" applies.
   const menuProvider = at ? accountProviderOf(at.tab.type) : null;
   useEffect(() => { if (menuProvider === 'grok' || menuProvider === 'agy') void useAccounts.getState().load(); }, [menuProvider]);
+  // Off the record (memory spec 2026-11-17, 5.3): the thread saves nothing to memory, and its words stay
+  // out of conversation search. Read when the menu opens for an agent thread.
+  const [offRecord, setOffRecordState] = useState<{ id: string; on: boolean; logEvents: number } | null>(null);
+  // Going off the record erases what the log kept of the thread: asked first when there is something to erase.
+  const [offRecordConfirm, setOffRecordConfirm] = useState<{ tab: Terminal; events: number } | null>(null);
+  const memoryThread = at && can('memory') && AGENT_TYPES.includes(at.tab.type) ? at.tab.id : null;
+  useEffect(() => {
+    if (!memoryThread) return;
+    let live = true;
+    Promise.resolve().then(() => api.memoryThread(memoryThread)).then((r) => { if (live) setOffRecordState({ id: memoryThread, on: r.offRecord, logEvents: r.logEvents ?? 0 }); }).catch(() => {});
+    return () => { live = false; };
+  }, [memoryThread]);
+  function toggleOffRecord(tab: Terminal) {
+    const on = !(offRecord?.id === tab.id && offRecord.on);
+    const events = offRecord?.id === tab.id ? offRecord.logEvents : 0;
+    if (on && events > 0) { setOffRecordConfirm({ tab, events }); return; }
+    void setOffRecord(tab, on);
+  }
+  async function setOffRecord(tab: Terminal, on: boolean) {
+    try { await api.memorySetOffRecord(tab.id, on); setOffRecordState({ id: tab.id, on, logEvents: on ? 0 : (offRecord?.id === tab.id ? offRecord.logEvents : 0) }); }
+    catch { useHint.getState().show('Could not change "Off the record". Try again.'); }
+  }
 
   async function archive(tab: Terminal) {
     setArchiveTarget(null);
@@ -234,6 +256,17 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
                 {row('reset', ArrowCounterClockwise, 'Reset status', pick((x) => void resetStatus(x)), 'Clear a stuck Working or Needs-you state')}
                 {row('why', Question, 'Why is this thread in this state?', pick(setWhyTarget), 'Explains the status and lists the last events')}
                 {row('auto-archive', Timer, 'Auto-archive…', pick(setAutoArchiveTarget), 'Archive the thread on its own after a set time')}
+                {offRecord?.id === t.id && (
+                  <button key="off-record" type="button" role="switch" aria-checked={offRecord.on} aria-label="Off the record"
+                    onClick={pick((x) => toggleOffRecord(x))} style={{ ...z.row, alignItems: 'flex-start' }}>
+                    <EyeSlash size={z.icon} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                      <span>Off the record</span>
+                      <span style={{ fontSize: fontVar(z.hint), color: 'var(--color-text-tertiary)' }}>This thread saves nothing to memory. Turning it on erases what memory kept of this thread.</span>
+                    </span>
+                    <span style={{ flexShrink: 0, fontSize: fontVar(z.hint), fontWeight: 600, color: offRecord.on ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}>{offRecord.on ? 'On' : 'Off'}</span>
+                  </button>
+                )}
                 {tokenOptIn && canTakeToken(t) && can('settings.secrets') && (
                   <button key="secrets-env" type="button" role="switch" aria-checked={secretsEnvOn(t)} aria-label="Doppler token in this thread's shell"
                     onClick={pick((x) => void toggleSecretsEnv(x))} style={{ ...z.row, alignItems: 'flex-start' }}>
@@ -287,6 +320,16 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
         danger
         onConfirm={() => { if (archiveTarget) void archive(archiveTarget); }}
         onCancel={() => setArchiveTarget(null)}
+      />
+
+      <ConfirmModal
+        open={!!offRecordConfirm}
+        title="Go off the record?"
+        message={offRecordConfirm ? `Memory kept ${offRecordConfirm.events} ${offRecordConfirm.events === 1 ? 'event' : 'events'} of “${offRecordConfirm.tab.label}”. Off the record erases what memory kept of this thread. You cannot undo this.` : ''}
+        confirmLabel="Erase and go off the record"
+        danger
+        onConfirm={() => { const c = offRecordConfirm; setOffRecordConfirm(null); if (c) void setOffRecord(c.tab, true); }}
+        onCancel={() => setOffRecordConfirm(null)}
       />
 
       {renameTarget && (

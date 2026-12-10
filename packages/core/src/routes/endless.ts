@@ -44,16 +44,22 @@ export function createEndlessRouter(svc: EndlessService): Router {
   });
 
   router.post('/send', ownerOnlyStrict, (req, res) => {
-    const { text, project, images, files, clientId } = req.body ?? {};
+    const { text, project, images, files, clientId, purpose } = req.body ?? {};
     // 4.22.0: an optional clientId (the iPhone app). A Retry with the same id inside 10 minutes starts no turn.
     if (clientId !== undefined && (typeof clientId !== 'string' || !CLIENT_ID_RE.test(clientId))) {
       res.status(400).json({ error: 'clientId must be 1 to 64 characters: letters, digits, _ or -' });
+      return;
+    }
+    // An optional purpose: 'memory' is a question from the Memory view. Its turn's usage has the surface `memory`.
+    if (purpose !== undefined && purpose !== 'memory') {
+      res.status(400).json({ error: "purpose must be 'memory' when it is given" });
       return;
     }
     try {
       const r = svc.send({
         text: typeof text === 'string' ? text : '', project: str(project), images: Array.isArray(images) ? images : [], files: Array.isArray(files) ? files : [],
         ...(typeof clientId === 'string' ? { clientId } : {}),
+        ...(purpose === 'memory' ? { purpose } : {}),
       });
       if (r === 'duplicate') res.status(200).json({ ok: true, duplicate: true });
       else res.status(202).json({ ok: true });   // D4: the first send stays 202
