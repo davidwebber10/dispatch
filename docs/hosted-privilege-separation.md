@@ -658,7 +658,8 @@ platform and a stand-in for the Claude CLI. It prints:
   for 40 seconds while another thread, `race-victim.sh`, starts hundreds of short shell, Node and
   Python programs with its key: it must open none of them, and every open must be matched to a
   program (an open during `exec`, before the command line is set, is not skipped); a control in a container of the same image
-  with the loader made readable must open many, and find no key, because the library then leaves the
+  with the loader made readable must open many (at least a tenth of the Python programs), read their
+  environments, and find no key, because the library then leaves the
   key out of every program; a program whose interpreter is a readable copy of the loader gets no key,
   and the same program with the system loader keeps it), the platform
   directly, persistence. `attack-routes.mjs`: the Inbox routes and the connections refresh with every
