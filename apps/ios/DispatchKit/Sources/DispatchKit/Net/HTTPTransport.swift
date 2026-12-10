@@ -78,10 +78,15 @@ public struct URLSessionTransport: HTTPTransport {
     }
 }
 
-/// The upload events of one task. The session's own delegate (`NoRedirects`) still refuses each redirect.
+/// The upload events of one task. It refuses each redirect itself, as the session's delegate (`NoRedirects`) does:
+/// the audio and the cookie never go to another address, whichever delegate the system asks.
 final class UploadEvents: NSObject, URLSessionTaskDelegate, Sendable {
     let sent: @Sendable (Double) -> Void
     init(sent: @escaping @Sendable (Double) -> Void) { self.sent = sent }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
         guard totalBytesExpectedToSend > 0 else { return }
         sent(min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend))))
