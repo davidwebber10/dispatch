@@ -158,7 +158,7 @@ function MobileStep({ tailscale: initial }: { tailscale: TailscaleStatus }) {
           {/* literal color: a QR code needs a white quiet zone to scan, in every theme */}
           {qr && <img src={qr} alt="Open on phone" style={{ borderRadius: 'var(--radius-md)', background: '#fff', padding: 8 }} />}
           <div style={{ font: `500 ${fontVar(13)} var(--font-mono)`, marginTop: 10, wordBreak: 'break-all' }}>{ts.url}</div>
-          <p style={{ fontSize: fontVar(12), color: 'var(--color-text-tertiary)' }}>Install the Tailscale app on your phone, sign into the same account, then open this URL.</p>
+          <p style={{ fontSize: fontVar(12), color: 'var(--color-text-tertiary)' }}>Install the Tailscale app on your phone, sign into the same account, then open this URL. The phone signs in one time with a code from Settings › Devices & access, unless you let your Tailscale devices in without sign-in there.</p>
         </div>
       ) : (
         <div>

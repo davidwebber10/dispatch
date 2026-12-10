@@ -13,7 +13,8 @@ who can use it, how to sign in another device, and how to use the API from a scr
 | Any other device (another laptop on the same Wi-Fi, a coworker on a shared tailnet, a public tunnel) | Yes, once per browser |
 
 A request from this computer is trusted only when the `Host` header also names this computer
-(`localhost`, a `127.x` address, `::1`, the machine's own Tailscale name, or a name you added).
+(`localhost`, a `127.x` address, `::1`, or a name you added). The machine's own Tailscale name
+counts only for a request that `tailscale serve` vouches for, and only while the Tailscale switch is on.
 A web page cannot make your browser send those names while it talks to another site, so a
 page you visit cannot drive Dispatch. Requests from a foreign `Origin`, WebSockets included,
 are refused.
@@ -36,11 +37,15 @@ On, choose the addresses:
 Turning it on picks **https only** when Dispatch finds a `tailscale serve` https address for its
 port, and otherwise **All Tailscale addresses**. The change counts at the next request; no restart.
 When you narrow it, each open WebSocket that only the switch let in is closed at once. (A change made
-by editing `access.json` by hand counts at the next request too, but does not close open sockets.)
+by editing `access.json` by hand counts at the next request too, but closes open sockets only when you
+next set the switch in Settings, also to the same value.) Each change writes one line to the daemon
+log: the old value, the new value and the kind of caller (credential, local, or the Tailscale path).
 
-Who may change it: a device that signed in (code or token) or a browser on this computer. A device
-that got in only through the switch may read it, turn it off or narrow it, but never widen it. A
-thread key can do neither.
+Who may change it: Settings offers a wider value only to a device that signed in (code or token) and
+to a browser on this computer. A device that got in only through the switch sees the wider choices
+disabled; it can turn the switch off or pick a narrower value. This is a rule of the page, **not a
+security boundary**: a device that the switch lets in has your full power, so it can make a sign-in
+code, sign in with it, and then widen the switch. A thread key can neither read nor change it.
 
 What "on" means, plainly:
 
@@ -54,9 +59,36 @@ What "on" means, plainly:
   do not trust can serve a page for `http://<mac>.<tailnet>.ts.net:3456` before the VPN connects. When
   Tailscale then connects, that page's requests reach your computer from your own device and get in.
   No check on the computer can tell them apart. Use **https only** when you can.
-- A raw `tailscale serve --tcp` forward to Dispatch's port is shown as a warning in Settings: a
-  caller there reaches Dispatch from loopback and can count as this computer, whatever the switch
-  says. Remove such a forward, or use https.
+Three setups let a Tailscale device in whatever the switch says. Settings shows a warning line for each:
+
+- A raw `tailscale serve --tcp` forward to Dispatch's port: a caller there reaches Dispatch from
+  loopback and can count as this computer. Remove such a forward, or use https.
+- This computer's Tailscale name in the allowed hosts (`dispatch access allow-host`): each request
+  that `tailscale serve` relays to that name gets in, Funnel traffic too. Remove it with
+  `dispatch access remove-host NAME`. (With the Cloudflare Access check on, an allowed host needs
+  Cloudflare's signed assertion, so the warning does not show.)
+- Tailscale in userspace-networking mode (`tailscale status --json` says `"TUN": false`): Tailscale
+  hands each tailnet connection to Dispatch from this computer's own address, so a tailnet device
+  can count as this computer. `dispatch status` warns about it too. Use the kernel interface (the
+  macOS app does), or a firewall in front of the port.
+
+## After the update to 4.23.0
+
+The switch starts **off**, so a phone or browser that used to come in over Tailscale with no
+sign-in now sees the sign-in page. Do one of these:
+
+1. On the computer that runs Dispatch, open `http://localhost:3456` in its browser. Open
+   **Settings → Devices & access** and select **Make a code**. On the phone, scan the QR code, or
+   type the code on the sign-in page. Or turn on the Tailscale switch on that page.
+2. With no screen on that computer: run
+   `./bin/dispatch access --link https://<mac>.<tailnet>.ts.net` there and open the link it prints
+   on the phone. Or set `"tailscaleMode": "serve"` in `~/.dispatch/access.json`; it counts at the
+   next request, with no restart.
+3. An app on the phone's Home Screen keeps its own cookies, apart from the browser. Open it, and
+   type the code on its sign-in page.
+
+`dispatch status` shows the value that the running daemon uses. An older daemon that still runs
+lets Tailscale devices in with no sign-in until you restart it.
 
 ## Sign in another device
 
