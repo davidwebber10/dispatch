@@ -3,6 +3,35 @@ import Testing
 @testable import DispatchKit
 
 @Suite struct AddressTests {
+    /// Review 4, F1: a percent-encoded `@`, `/`, `?` or `#` in the host; a host that is too long; a port that overflows.
+    @Test func anEncodedSignInTheHostIsRefused() {
+        let refused = [
+            "https://good.example%40evil.example",
+            "good.example%40evil.example",
+            "https://good.example%2Fevil",
+            "https://good.example%3Fq=1",
+            "https://good.example%23frag",
+            "http://mini%2Etail1a2b.ts.net:3456",              // any % outside an IPv6 zone id
+            "http://" + String(repeating: "a", count: 250) + ".com",
+            String(repeating: "abcdefghi.", count: 26) + "com",
+        ]
+        for text in refused { #expect(DaemonAddress(text) == nil, "\(text)") }
+        #expect(PairingLink(scanned: "https://good.example%40evil.example/#code=ABCD-2345") == nil)
+        #expect(DaemonAddress.parse("http://mini:99999999999999999999") == .failure(.badPort))
+        #expect(DaemonAddress.parse("https://d.example.com:99999999999999999999") == .failure(.badPort))
+        // Still accepted: an IPv6 zone id, a host of 253 characters, a name in capitals (shown in lower case by the URL).
+        #expect(DaemonAddress("http://[fe80::1%25en0]:3456") != nil)
+        let host253 = String(repeating: "a", count: 63) + "." + String(repeating: "b", count: 63) + "." + String(repeating: "c", count: 63) + "." + String(repeating: "d", count: 61)
+        #expect(host253.count == 253)
+        #expect(DaemonAddress("http://\(host253)") != nil)
+        #expect(DaemonAddress("http://\(host253)e") == nil)
+        #expect(DaemonAddress("http://MINI.Tail1a2b.ts.net:3456") != nil)
+        // A stored address (Codable) goes through the same door.
+        let bad = Data(#""https://good.example%40evil.example""#.utf8)
+        #expect((try? JSONDecoder().decode(DaemonAddress.self, from: bad)) == nil)
+        #expect(DaemonAddress.parseFallback("https://good.example%40evil.example") == .failure(.noAddress))
+    }
+
     /// Review 3, DA-1: a text that the system can read as another host than the one that the owner sees is refused.
     @Test func anAddressThatCanHideItsHostIsRefused() {
         let refused: [(String, AddressProblem)] = [

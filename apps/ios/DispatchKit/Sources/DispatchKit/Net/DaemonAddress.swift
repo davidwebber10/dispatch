@@ -26,7 +26,27 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         self = a
     }
 
-    private init(checked url: URL) { self.url = url }
+    /// The ONE door of every address (review 4, F1): `parse` makes each one, and `init(_:)`, the Codable read (a
+    /// stored address), `PairingLink(scanned:)` and `parseFallback` all go through `parse`. The final URL, as the
+    /// client will use it, must have no user, no password, no path (but `/`), no query and no fragment, and its host
+    /// must be the host that the app shows (case aside). Else nil.
+    private init?(checked url: URL, host: String, port: Int?) {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.user == nil, c.password == nil, c.path.isEmpty || c.path == "/", c.query == nil, c.fragment == nil,
+              c.port == port,
+              let finalHost = url.host(percentEncoded: false)?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              finalHost.lowercased() == host.lowercased() || Self.sameIDNAHost(finalHost, host) else { return nil }
+        self.url = url
+    }
+
+    /// A name with letters outside ASCII: the URL keeps the punycode form (`xn--`), `URLComponents` gives Unicode.
+    private static func sameIDNAHost(_ final: String, _ shown: String) -> Bool {
+        guard final.lowercased().contains("xn--") else { return false }
+        return URLComponents(string: "http://\(final)")?.host?.lowercased() == shown.lowercased()
+    }
+
+    /// The longest DNS name (RFC 1035).
+    static let maxHostLength = 253
 
     /// Adds "http://" when there is no scheme. A bare IPv6 address (no brackets, so no port) is the host. A trailing
     /// dot on a name is dropped (`mini.tail1a2b.ts.net.` is the same name). Refused: no host or a scheme that is not
@@ -43,16 +63,26 @@ public struct DaemonAddress: Sendable, Equatable, Codable {
         guard let c = URLComponents(string: t), let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let bracketed = c.host, !bracketed.isEmpty else { return .failure(.noAddress) }
         guard c.user == nil, c.password == nil else { return .failure(.noAddress) }
+        // Review 4, F1: a port that does not fit in an Int gives `port == nil` with a port range: refused, not 80/443.
+        if c.port == nil, c.rangeOfPort != nil { return .failure(.badPort) }
         if let port = c.port, !(1...65535).contains(port) { return .failure(.badPort) }
         guard c.path.isEmpty || c.path == "/", c.query == nil, c.fragment == nil else { return .failure(.hasPath) }
-        // URLComponents keeps the brackets of an IPv6 host.
+        // URLComponents keeps the brackets of an IPv6 host. Its `host` is percent-DECODED.
         var host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host.hasSuffix("."), !host.contains(":") { host.removeLast() }
-        guard !host.isEmpty, !host.hasSuffix(".") else { return .failure(.noAddress) }
-        let shownHost = host.contains(":") ? "[\(host)]" : host
+        let isIPv6 = host.contains(":")
+        // Review 4, F1: `%` is for an IPv6 zone id only (`[fe80::1%25en0]`). `good.example%40evil.example` decodes to
+        // a host with an `@`, and the URL made from it goes to evil.example.
+        if t.contains("%"), !isIPv6 { return .failure(.noAddress) }
+        guard !hasHiddenOrConfusingCharacter(host),
+              isIPv6 || !host.unicodeScalars.contains(where: { "/?#:%".unicodeScalars.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) })
+        else { return .failure(.noAddress) }
+        if host.hasSuffix("."), !isIPv6 { host.removeLast() }
+        guard !host.isEmpty, !host.hasSuffix("."), host.count <= maxHostLength else { return .failure(.noAddress) }
+        let shownHost = isIPv6 ? "[\(host)]" : host
         let port = c.port.map { ":\($0)" } ?? ""
-        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)") else { return .failure(.noAddress) }
-        return .success(DaemonAddress(checked: url))
+        guard let url = URL(string: "\(scheme)://\(shownHost)\(port)"),
+              let address = DaemonAddress(checked: url, host: host, port: c.port) else { return .failure(.noAddress) }
+        return .success(address)
     }
 
     /// `\`, `@`, or a scalar that is a control, a format character (U+200B, U+200E, U+202E, ...) or default-ignorable.
