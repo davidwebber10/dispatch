@@ -39,10 +39,10 @@ describe('checkBundle', () => {
     fs.writeFileSync(path.join(dist, 'index.html'), `<!doctype html><html><head><script src="theme-boot.js"></script><script type="module" crossorigin src="./assets/index-AAA.js"></script>${links.join('')}</head><body></body></html>`);
   }
 
-  it('holds the budgets the owner set (2026-11-28: phone 297_000 and desktop 367_000 for Antigravity in release 4.16.0)', () => {
+  it('holds the budgets the owner set (2026-12-10: entry 265_000, phone 301_000 and desktop 372_000 for Memory in release 4.23.0)', () => {
     // A budget moves only on purpose: change this line with the number and its note in check-bundle.mjs.
-    expect(BUDGETS.firstPaintBrotli).toEqual({ phone: 297_000, desktop: 367_000 });
-    expect(BUDGETS.entryGzip).toBe(260_000);
+    expect(BUDGETS.firstPaintBrotli).toEqual({ phone: 301_000, desktop: 372_000 });
+    expect(BUDGETS.entryGzip).toBe(265_000);
   });
 
   it('fails over the budget, passes under it', () => {
@@ -56,7 +56,7 @@ describe('checkBundle', () => {
     build({ sizes: { entry: BUDGETS.entryGzip + 5_000 } });
     const over = checkBundle(dist);
     expect(over.ok).toBe(false);
-    expect(over.errors.join('\n')).toMatch(/the entry chunk assets\/index-AAA\.js is \d+ bytes gzip: over the budget of 260000/);
+    expect(over.errors.join('\n')).toMatch(new RegExp(`the entry chunk assets/index-AAA\\.js is \\d+ bytes gzip: over the budget of ${BUDGETS.entryGzip}`));
   });
 
   it('reports the first-paint path of each width: its files, its sizes and the round trips', () => {
