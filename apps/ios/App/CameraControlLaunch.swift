@@ -17,4 +17,11 @@ enum CameraControlLaunch {
         guard ready else { return }
         places.present(.chat)
     }
+
+    /// More than one server (multi-server): Chat of the server on screen. It never switches the server. The add
+    /// screen, the pairing screen and the "is not paired" state of a server stay as they are.
+    @MainActor static func opened(shelf: ServerShelf) {
+        guard shelf.adding == nil else { return }
+        opened(ready: shelf.active.phase == .ready, places: shelf.active)
+    }
 }

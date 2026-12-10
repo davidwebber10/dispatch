@@ -112,11 +112,11 @@ struct ServerRow: View {
             .accessibilityAddTraits(row.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("server-row-\(row.id)")
             Menu {
-                Button { rename() } label: { Label { Text("Rename") } icon: { Image(IconName.pencilSimple.assetName) } }
+                Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
                 if paired {
-                    Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(IconName.x.assetName) } }
+                    Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(uiImage: IconName.x.menuImage) } }
                 } else {
-                    Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(IconName.trash.assetName) } }
+                    Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(uiImage: IconName.trash.menuImage) } }
                 }
             } label: {
                 IconView(.dotsThree, size: Theme.Metric.serverMoreIcon * grow)

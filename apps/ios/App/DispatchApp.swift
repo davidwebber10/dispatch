@@ -33,7 +33,7 @@ struct DispatchApp: App {
                 }
                 // The capture extension opened the app after Face ID (the Camera Control on a locked iPhone): Chat.
                 .onContinueUserActivity(CameraControlLaunch.activityType) { _ in
-                    CameraControlLaunch.opened(ready: model.phase == .ready, places: model)
+                    CameraControlLaunch.opened(shelf: shelf)     // the active server only; never a switch
                 }
         }
     }

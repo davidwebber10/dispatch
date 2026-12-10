@@ -26,7 +26,9 @@ final class MenuIconTests: XCTestCase {
         let files = try XCTUnwrap(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThan(files.count, 50)
         let bad = [#"Image\(uiImage: IconName\.\w+\.image\)"#, #"UIAction\([^)]*image: IconName\.\w+\.image\b"#,
-                   #"UIBarButtonItem\([^)]*image: IconName\.\w+\.image\b"#, #"Label\("[^"]*", image:"#]
+                   #"UIBarButtonItem\([^)]*image: IconName\.\w+\.image\b"#, #"Label\("[^"]*", image:"#,
+                   // An asset by its name draws at its 256 pt vector size too (the Servers rows' menu, multi-server).
+                   #"Image\(IconName\.\w+\.assetName\)"#]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for pattern in bad {

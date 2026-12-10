@@ -579,6 +579,39 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertNil(shelf.active.fallbackAddress)
     }
 
+    // MARK: - The Camera Control (merge of r422/ios-tools)
+
+    /// The Camera Control opens Chat of the server on screen, never another server's, and never switches.
+    func testTheCameraControlOpensChatOfTheActiveServer() async throws {
+        let shelf = try twoServers(active: b)
+        await shelf.start()
+        await connected(shelf.active)
+        CameraControlLaunch.opened(shelf: shelf)
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertEqual(shelf.active.push.open?.target, .chat)
+    }
+
+    /// The add screen (a pairing screen) and the state of a server with no pairing stay as they are.
+    func testTheCameraControlLeavesAPairingScreen() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await connected(shelf.active)
+        shelf.beginAdding()
+        CameraControlLaunch.opened(shelf: shelf)
+        XCTAssertNil(shelf.active.push.open)
+        XCTAssertNotNil(shelf.adding)
+        shelf.cancelAdding()
+
+        store(try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService).clear()
+        shelf.switchTo(b)
+        await shelf.active.start()
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        XCTAssertNotEqual(shelf.active.phase, .ready)
+        CameraControlLaunch.opened(shelf: shelf)
+        XCTAssertNil(shelf.active.push.open)
+        XCTAssertEqual(shelf.active.environment.serverId, b, "it switched the server")
+    }
+
     // MARK: - Rename
 
     func testRenameKeepsNamesUnique() throws {
