@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Warning } from '@phosphor-icons/react';
 import { api, ApiError, type TailscaleAccessState, type TailscaleMode } from '../../api/client';
 import { Segmented } from '../common/Segmented';
@@ -50,8 +50,10 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
 }) {
   const [state, setState] = useState<TailscaleAccessState | null>(null);
   const [missing, setMissing] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A change in flight, and a narrower value pressed meanwhile (security review 3, I1): it is sent next, never lost.
+  const busy = useRef(false);
+  const queued = useRef<TailscaleMode | null>(null);
 
   useEffect(() => {
     let on = true;
@@ -72,23 +74,37 @@ export function TailscaleAccessGroup({ httpsOrigin, tcpForward, lookup = 'ok', o
   const onValue: TailscaleMode = lookup === 'ok' && !httpsOrigin ? 'direct' : 'serve';
 
   async function change(next: TailscaleMode) {
-    if (!state || next === state.mode || busy) return;
-    const before = state;
+    if (!state || next === state.mode) return;
+    if (busy.current) {
+      // While a change is saved, only a narrower value is taken (off, or https only from all addresses); it goes next.
+      if (RANK[next] < RANK[state.mode]) { queued.current = next; setState({ ...state, mode: next }); }
+      return;
+    }
+    busy.current = true;
     setError(null);
-    setBusy(true);
-    setState({ ...before, mode: next }); // optimistic
-    try {
-      const r = await api.setTailscaleAccess(next);
-      setState((s) => (s ? { ...s, mode: r.mode, mayWiden: r.mayWiden } : s));
-    } catch (e) {
-      setError(e instanceof ApiError && e.status === 403 ? TS_NO_WIDEN : TS_SAVE_FAILED);
-      // The daemon may have saved it and only the answer was lost (finding 7): show what the daemon says.
-      try { setState(await api.getTailscaleAccess()); } catch { setState(before); }
-    } finally { setBusy(false); }
+    let known = state;
+    let target: TailscaleMode | null = next;
+    setState({ ...known, mode: next }); // optimistic
+    while (target) {
+      try {
+        const r = await api.setTailscaleAccess(target);
+        known = { ...known, mode: r.mode, mayWiden: r.mayWiden };
+        setState((s) => (s ? { ...s, mode: queued.current ?? r.mode, mayWiden: r.mayWiden } : s));
+      } catch (e) {
+        setError(e instanceof ApiError && e.status === 403 ? TS_NO_WIDEN : TS_SAVE_FAILED);
+        // The daemon may have saved it, or the time limit dropped the answer (findings 7 and I1): show what it says.
+        try { known = await api.getTailscaleAccess(); } catch { /* keep the last known value */ }
+        setState(queued.current ? { ...known, mode: queued.current } : known);
+      }
+      target = queued.current;
+      queued.current = null;
+    }
+    busy.current = false;
   }
 
   // Off is always offered. On needs Tailscale, the answer of the lookup, and a caller that may widen.
-  // Not disabled while a change is saved: a disabled control drops the keyboard focus. `change` ignores a second press.
+  // Not disabled while a change is saved: a disabled control drops the keyboard focus. `change` takes only a narrower
+  // value meanwhile, and sends it next.
   const toggleBlocked = !isOn && (!running || lookup === 'pending' || !mayPick(onValue));
   const reason = running && !isOn && !mayWiden ? TS_NO_WIDEN : null;
   const hint = !running && !isOn ? TS_NOT_RUNNING : isOn ? TS_HINT_ON : TS_HINT_OFF;

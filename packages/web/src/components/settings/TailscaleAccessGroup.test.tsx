@@ -36,12 +36,13 @@ describe('<TailscaleAccessGroup>', () => {
     const group = screen.getByRole('radiogroup', { name: 'Addresses' });
     expect(within(group).getByRole('radio', { name: 'https only' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('tailscale-https-origin')).toHaveTextContent(ORIGIN);
-    // The controls stay enabled while it saves (a disabled control drops the keyboard focus); a second press waits.
+    // The controls stay enabled while it saves (a disabled control drops the keyboard focus); a wider press waits.
     expect(await sw()).not.toBeDisabled();
-    fireEvent.click(await sw());
+    fireEvent.click(within(group).getByRole('radio', { name: 'All Tailscale addresses' }));
     expect(set).toHaveBeenCalledTimes(1);
     resolve({ mode: 'serve', mayWiden: true });
     await waitFor(() => expect(within(group).getByRole('radio', { name: 'https only' })).toHaveAttribute('aria-checked', 'true'));
+    expect(set).toHaveBeenCalledTimes(1);
   });
 
   it('with no https origin, turning it on picks all addresses; https only says how to get one', async () => {
@@ -166,5 +167,32 @@ describe('<TailscaleAccessGroup> review 2', () => {
     const seen: string[] = [];
     render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} onModeChange={(m) => seen.push(m)} />);
     await waitFor(() => expect(seen).toEqual(['direct']));
+  });
+});
+
+describe('<TailscaleAccessGroup> review 3, I1', () => {
+  it('a press on off while a change is saved is kept and sent when that change ends', async () => {
+    get.mockResolvedValue({ mode: 'off', mayWiden: true, running: true });
+    let resolve!: (v: unknown) => void;
+    set.mockReturnValueOnce(new Promise((r) => { resolve = r; })).mockResolvedValueOnce({ mode: 'off', mayWiden: true });
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
+    fireEvent.click(await sw()); // on (serve), in flight
+    fireEvent.click(await sw()); // off, while busy: narrower, so kept
+    expect(await sw()).toHaveAttribute('aria-checked', 'false');
+    expect(set).toHaveBeenCalledTimes(1);
+    resolve({ mode: 'serve', mayWiden: true });
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    expect(set).toHaveBeenLastCalledWith('off');
+    await waitFor(async () => expect(await sw()).toHaveAttribute('aria-checked', 'false'));
+  });
+
+  it('a change that hits the time limit re-reads the daemon value', async () => {
+    get.mockResolvedValueOnce({ mode: 'off', mayWiden: true, running: true }).mockResolvedValueOnce({ mode: 'off', mayWiden: true, running: true });
+    set.mockRejectedValue(new DOMException('The operation was aborted.', 'AbortError'));
+    render(<TailscaleAccessGroup httpsOrigin={ORIGIN} tcpForward={[]} />);
+    fireEvent.click(await sw());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not change this. Try again.');
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(await sw()).toHaveAttribute('aria-checked', 'false');
   });
 });

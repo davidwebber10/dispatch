@@ -85,6 +85,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     method: init?.method ?? 'GET',
     headers: init?.body || init?.headers ? { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(init?.headers as Record<string, string> | undefined) } : undefined,
     body: init?.body,
+    // Only a caller that passes a signal gets one (the Tailscale switch's time limit); every other call is unchanged.
+    ...(init?.signal ? { signal: init.signal } : {}),
   });
   // A hosted box restarting: the router's 503/redirect/launcher page is not data and not an error
   // to show. Quietly reconnect (lib/boxRestart.ts); the caller gets a 503 it can treat as "later".
@@ -724,8 +726,13 @@ export const api = {
   getAccessAddresses: () => req<{ tailscale: string[]; lan: string[]; tailscaleHttps?: string[]; tailscaleFunnel?: string[]; tailscaleTcpForward?: number[] }>('/api/access/addresses'),
   /** The switch for the credential-free Tailscale path (4.22.4). 404 before it, and on a hosted box. */
   getTailscaleAccess: () => req<TailscaleAccessState>('/api/access/tailscale'),
-  setTailscaleAccess: (mode: TailscaleMode) =>
-    req<{ mode: TailscaleMode; mayWiden: boolean }>('/api/access/tailscale', { method: 'PUT', body: body({ mode }) }),
+  /** With a time limit (default 10 s): after it, the request is dropped and the caller reads the daemon's value again. */
+  setTailscaleAccess: (mode: TailscaleMode, timeoutMs = 10_000) => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    return req<{ mode: TailscaleMode; mayWiden: boolean }>('/api/access/tailscale', { method: 'PUT', body: body({ mode }), signal: ctl.signal })
+      .finally(() => clearTimeout(t));
+  },
   getDevices: () => req<DeviceList>('/api/access/devices'),
   renameDevice: (id: string, name: string) =>
     req<void>(`/api/access/devices/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ name }) }),
