@@ -82,7 +82,7 @@ describe('the Ask of the Chat service', () => {
     svc = new EndlessService({
       db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(), chatDir: path.join(root, 'chat'), home: path.join(root, 'home'),
       summarizer: new FakeSummarizer(), timeZone: 'UTC', turn: { waitMs: 50, graceMs: 10 },
-      claudeLoginEnv: (id) => { logins.push(id); return id ? { ACCOUNT: id } : {}; },
+      claudeLoginEnv: (id): Record<string, string> => { logins.push(id); return id ? { ACCOUNT: id } : {}; },
       claudeAccounts: { has: (id) => id === 'cli' || id === 'acc', defaultId: () => 'cli' },
     });
     svc.start(3999);
