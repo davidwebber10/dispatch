@@ -21,8 +21,11 @@ final class AccessibilityUITests: XCTestCase {
     /// The audit of what is on screen now. An issue that is wrong by design is filtered by `AuditFilter`, which says why.
     @MainActor private func audit(_ app: XCUIApplication, _ screen: String, file: StaticString = #filePath, line: UInt = #line) {
         do {
+            // The bottom of the top bar: a row above it is in the fade of the transcript's top.
+            let bar = app.buttons["status-line"]
+            let topBar: CGFloat? = bar.exists ? bar.frame.maxY : nil
             try app.performAccessibilityAudit(for: Self.types) { issue in
-                if let why = AuditFilter.reason(issue, screen: screen) {
+                if let why = AuditFilter.reason(issue, screen: screen, topBar: topBar) {
                     print("audit \(screen): filtered \(issue.auditType.rawValue) \(issue.element?.identifier ?? "") \"\(issue.element?.label ?? "")\": \(why)")
                     return true
                 }
@@ -354,9 +357,12 @@ enum AuditFilter {
         "inbox": "the rows of the Inbox list under the screen's edge: the list scrolls (seen in 5 of 9 runs; the row colours are in ContrastTests)",
     ]
 
-    static func reason(_ issue: XCUIAccessibilityAuditIssue, screen: String) -> String? {
+    /// `topBar`: the bottom of Chat's top bar on the screen (nil: the screen has none).
+    static func reason(_ issue: XCUIAccessibilityAuditIssue, screen: String, topBar: CGFloat? = nil) -> String? {
         let label = issue.element?.label ?? "", id = issue.element?.identifier ?? ""
         switch issue.auditType {
+        case .contrast where label.hasPrefix("You: ") && topBar.map({ (issue.element?.frame.minY ?? .infinity) < $0 }) == true:
+            return "the owner's bubble with its top under the top bar, where the rows fade out (transcriptFade); its colours are in ContrastTests"
         case .contrast where onGlass.contains(label): return "text on a material: the audit samples the blur behind it"
         case .contrast where tokenChecked.contains(label): return "sec or text on the sheet: 5.6:1 or more by the tokens"
         case .contrast where wideElements[label] != nil: return wideElements[label]
