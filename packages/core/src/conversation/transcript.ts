@@ -35,7 +35,7 @@ export interface ConvItem {
    *  the durable message_source table, since the raw transcript line itself has no such
    *  field (see db/message-source.ts). Undefined for untagged/legacy turns — renders as a
    *  plain "You" bubble, same as today. */
-  source?: 'user' | 'coordinator' | 'viewer';
+  source?: 'user' | 'coordinator' | 'viewer' | 'mcp';
   /** The shared viewer who wrote a `viewer`-source item (message_source.name). */
   viewerName?: string;
   /** image (kind 'image') — a pasted picture recovered from a mid-turn `queued_command`

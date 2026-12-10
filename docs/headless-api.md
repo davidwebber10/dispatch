@@ -307,6 +307,7 @@ credential (a thread key that sends it gets `403 identity_mismatch`).
 | `thread:<id>` | another thread's key (`message_thread`, `message_agent`, a worker's message to its overseer); `<id>` is the sender's thread id. Developer profile only: under the business profile a thread key cannot message a thread |
 | `chat` | Chat's key |
 | `viewer` | a person the thread is shared with, not the owner |
+| `mcp` | the owner's credential with `"source":"mcp"`: the host relays a message that an MCP client sent in the person's name. Not the person: ask before every write of that turn |
 | `automation` | any turn of a thread created with `origin.kind = "automation"` (section 13), whoever wrote |
 | `system` | anything else: the daemon's own sends (notices, watches, recaps, a resume after a usage limit, a queued task), a turn the harness began by itself (a finished subagent, a background task), a thread the daemon has no record for (for example after a restart), an owner message without `"source":"user"` |
 

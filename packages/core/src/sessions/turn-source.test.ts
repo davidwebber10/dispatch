@@ -88,12 +88,38 @@ describe('TurnSources: who started the turn a thread runs now', () => {
   });
 });
 
+describe('mcp: a message the host relays from an MCP client', () => {
+  test('is its own turn, never the person; it lowers an open user turn and is never raised by one', () => {
+    const t = new TurnSources();
+    t.mark('a', 'mcp');
+    expect(t.get('a')).toBe('mcp');
+    t.onStatus('a', 'working');
+    expect(t.get('a')).toBe('mcp');
+    t.mark('a', 'user');
+    expect(t.get('a')).toBe('mcp');
+    t.onStatus('a', 'idle');
+    t.mark('b', 'user');
+    t.onStatus('b', 'working');
+    t.mark('b', 'mcp');
+    expect(t.get('b')).toBe('mcp');
+  });
+
+  test('an automation thread stays automation only for user and system; mcp keeps its own name', () => {
+    const t = new TurnSources({ isAutomation: () => true });
+    t.mark('a', 'mcp');
+    expect(t.get('a')).toBe('mcp');
+  });
+});
+
 describe('turnSourceOfMessage: from the principal, never from the body alone', () => {
   test.each([
     [{ kind: 'owner' }, 'user', 'user'],
     [{ kind: 'owner' }, undefined, 'system'],
     [{ kind: 'owner' }, 'coordinator', 'system'],
     [{ kind: 'owner' }, 'viewer', 'viewer'],
+    [{ kind: 'owner' }, 'mcp', 'mcp'],
+    [{ kind: 'thread', terminalId: 't1' }, 'mcp', 'thread:t1'],
+    [{ kind: 'chat' }, 'mcp', 'chat'],
     [{ kind: 'thread', terminalId: 't1' }, 'user', 'thread:t1'],
     [{ kind: 'thread', terminalId: 't1' }, undefined, 'thread:t1'],
     [{ kind: 'chat' }, 'user', 'chat'],
@@ -107,6 +133,7 @@ describe('turnSourceOfMessage: from the principal, never from the body alone', (
     expect(turnSourceOfMessage({ kind: 'none' }, 'user')).toBe('user');
     expect(turnSourceOfMessage({ kind: 'none' }, 'user', true)).toBe('system');
     expect(turnSourceOfMessage({ kind: 'none' }, 'viewer', true)).toBe('system');
+    expect(turnSourceOfMessage({ kind: 'none' }, 'mcp', true)).toBe('system');
     expect(turnSourceOfMessage({ kind: 'owner' }, 'user', true)).toBe('user');
   });
 

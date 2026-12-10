@@ -61,7 +61,7 @@ export type ContentBlock =
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } };
 
 /** Who actually sent a turn: the human directly, the coordinator via its agency tools, or a shared viewer (share/pipeline.ts). */
-export type MessageSource = 'user' | 'coordinator' | 'viewer';
+export type MessageSource = 'user' | 'coordinator' | 'viewer' | 'mcp';
 
 /** What the agent journal route knows of a thread and one subagent, for a harness that reads its history from disk. */
 export interface SubagentHistoryContext { externalId: string | null; workingDir: string | null; nativeId?: string }

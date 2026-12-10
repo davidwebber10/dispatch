@@ -323,7 +323,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   // message to a stream-json session. Back-compat: a plain `text` string still works;
   // `content` additionally accepts a string OR an array of content blocks (e.g. a real
   // base64 image block, so an attached image reaches the model as a picture it can SEE).
-  // Optional `source: 'user' | 'coordinator'` tags WHO sent the turn (for the UI-facing echo
+  // Optional `source: 'user' | 'coordinator' | 'viewer' | 'mcp'` tags WHO sent the turn (for the UI-facing echo
   // only — never forwarded to the CLI); a bare 'user' send to a typed agent also notifies its
   // coordinator, since that's the one path where a human message could silently override
   // what the coordinator thinks it told the agent to do.
