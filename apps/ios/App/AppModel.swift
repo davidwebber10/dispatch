@@ -207,7 +207,7 @@ import DispatchKit
         let signInCookie: String? = try await candidate.login(code: normalized)
         // MARK: Servers (the add screen closed during the sign-in: nothing of it is kept, and the server forgets this
         // iPhone if it answers; review 1, finding 6)
-        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
+        guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
         // Review A1: two records never share a device id (a server that hands out another server's id is refused).
         if let value = try? environment.credentials.read(), let id = AddressProof.deviceId(cookieValue: value), otherDeviceIds().contains(id) {
             environment.credentials.clear()
@@ -216,7 +216,7 @@ import DispatchKit
         try await refuseADaemonWithNoDeviceId(candidate)
         // Review 1, finding 6: the add screen can close during that wait too; nothing after this line may run then (it
         // would write the address of a storage that is gone and set the badge to 0).
-        guard !stopped else { await abandon(candidate, cookie: signInCookie); throw CancellationError() }
+        guard !stopped else { await abandon(candidate, plan: plan, cookie: signInCookie); throw CancellationError() }
         // A new pairing (maybe with another Mac): the old rows go.
         if environment.defaults.string(forKey: Self.addressKey) != address.url.absoluteString { wipeLocal() }
         clearFallback()                             // MARK: Settings (a fallback of an older pairing is not kept)
@@ -248,17 +248,17 @@ import DispatchKit
     /// A pairing that signed in on the server, then stopped (the add screen closed): the server forgets this iPhone
     /// if it answers (best effort), and the credential goes. The close removed the credential already: the cookie of the
     /// sign-in is put back for the one DELETE (a stop in between leaves it to the launch sweep: the id is not in the list).
-    private func abandon(_ candidate: DaemonClient, cookie: String?) async {
-        guard let cookie, let id = AddressProof.deviceId(cookieValue: cookie) else { return }
-        // Review 3, A2: the store goes only if it still holds the cookie of THIS pairing. A newer cookie of a later
-        // sign-in of the same server (before or during the DELETE) stays.
-        let held = (try? environment.credentials.read()).flatMap { $0 }
-        try? environment.credentials.write(cookie)
-        _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
-        let now = (try? environment.credentials.read()).flatMap { $0 }
-        if now == cookie {
-            if let held, held != cookie { try? environment.credentials.write(held) } else { environment.credentials.clear() }
-        }
+    private func abandon(_ candidate: DaemonClient, plan: RoutePlan, cookie: String?) async {
+        guard let cookie else { return }
+        // Review 4, F8: the server's store is never written for this. It goes at the end only if it still holds the
+        // cookie of THIS pairing (a newer sign-in stays); also for a cookie with no device id (a daemon older than 4.22.0).
+        defer { if (try? environment.credentials.read()).flatMap({ $0 }) == cookie { environment.credentials.clear() } }
+        guard let id = AddressProof.deviceId(cookieValue: cookie) else { return }
+        // A client of the candidate's own address and route plan, through `DaemonClient` (its proof gate), with a store
+        // of its own that holds only this cookie.
+        guard let own = environment.makeClient(.pairing(candidate.address), plan: plan, proofActive: appActive,
+                                               credentials: MemoryCredentialStore(cookie)) else { return }
+        _ = try? await own.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
     }
 
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {

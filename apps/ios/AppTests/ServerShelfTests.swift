@@ -984,6 +984,51 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-newer01.sig", "the newer cookie went")
     }
 
+    /// Review 4, F8 (a): for the time of the DELETE the server's store is not written with the dying cookie (the
+    /// DELETE carries it from a store of its own, to the candidate's address only).
+    func testTheUnpairOfAClosedAddDoesNotWriteTheServersStore() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        clearAfterSignIn = true                     // the close cleared the store right after the sign-in wrote it
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        wire.holdDeletes()
+        wire.releaseWhoami(with401: false)
+        await waitFor(.seconds(5)) { wire.requests.contains { $0.hasPrefix("DELETE ") } }
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read(), "the dying cookie was written into the server's store")
+        wire.releaseWhoami(with401: false)
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertTrue(wire.requests.contains("DELETE /api/access/devices/\(addedDevice(id))"), "\(wire.requests)")
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read())
+        noWrongCookie()                             // the DELETE carried that cookie, to that host only
+    }
+
+    /// Review 4, F8 (c): a cookie with no device id (a daemon older than 4.22.0): no DELETE, and the store that holds
+    /// the cookie is cleared.
+    func testTheUnpairOfACookieWithNoDeviceIdClearsTheStore() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        addedDevice = { _ in "old" }                // `v2.old.sig`: too short to be a device id
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        wire.releaseWhoami(with401: false)
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertFalse(wire.requests.contains { $0.hasPrefix("DELETE ") }, "\(wire.requests)")
+        XCTAssertNil(stores["dispatch.access.\(id)"]?.read(), "the cookie stayed in the store")
+    }
+
     /// Review 3, openCache: before the first unlock a cache file that cannot be opened is not deleted (the draft is in
     /// it); the model uses a cache of this launch. After the unlock the same file is started again.
     func testACacheThatCannotBeOpenedBeforeTheUnlockIsKept() throws {
