@@ -29,6 +29,7 @@ import { COOKIE_NAME } from './auth/access-token.js';
 import { principalOf } from './auth/request-principal.js';
 import { parseTailscaleMode, WidenRefused, type TailscaleModeService, type TailscaleModeCaller } from './auth/tailscale-mode.js';
 import { GATE_TAILSCALE_PATH } from './auth/access-gate.js';
+import { isLoopbackName, normalizeHostHeader } from './auth/known-hosts.js';
 import { directLoopback } from './routes/integrations.js';
 import { platform } from './platform/index.js';
 import { noCredentialStatsHandler, whoamiHandler } from './auth/request-principal.js';
@@ -405,7 +406,9 @@ export function tailscaleModeCaller(req: Request): TailscaleModeCaller {
   const path = (req as unknown as Record<symbol, unknown>)[GATE_TAILSCALE_PATH];
   if (path === 'serve') return 'tailscale serve path';
   if (path === 'direct') return 'tailscale direct path';
-  return mayWidenTailscale(req) ? 'local' : 'allowed host';
+  if (mayWidenTailscale(req)) return 'local';
+  // A loopback Host with a relay header (X-Forwarded-Proto, Via, …): a proxy on this machine, not a vouched name.
+  return isLoopbackName(normalizeHostHeader(req.headers.host)) ? 'local proxy' : 'allowed host';
 }
 
 export function mountTailscaleModeRoutes(app: Router, d: Pick<ApiRouteDeps, 'tailscaleMode'>): void {

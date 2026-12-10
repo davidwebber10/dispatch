@@ -513,3 +513,13 @@ describe('security review 3, B1: the serve rule admits only what tailscale serve
     expect(await status({ ...real, localPort: undefined, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net' })).toBe('401:auth_required');
   });
 });
+
+describe('security review 3, A2: the residual of a proxy with no X-Forwarded-Proto', () => {
+  test('RESIDUAL: a relayed request with no X-Forwarded-Proto keeps the port rule, so an http Origin of the same host passes', async () => {
+    // Documented in docs/network-access.md ("Make your proxy send X-Forwarded-Proto."). With the header, the attack is refused.
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    const relayed = { remoteAddress: '192.168.1.9', host: 'dispatch.example.com', proxied: true, cookie: paired };
+    expect(await status({ ...relayed, origin: 'http://dispatch.example.com' })).toBe(200);
+    expect(await status({ ...relayed, origin: 'http://dispatch.example.com', forwardedProto: 'https' })).toBe('403:origin_refused');
+  });
+});

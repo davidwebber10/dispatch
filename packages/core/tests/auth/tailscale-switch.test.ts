@@ -429,3 +429,18 @@ describe('security review 3, B1 through the real wiring', () => {
     expect((await real('mac.tail1.ts.net')).status).toBe(401);
   });
 });
+
+describe('security review 3, H: the caller kind in the log line', () => {
+  test('a loopback caller with Host localhost and X-Forwarded-Proto is a local proxy, not an allowed host', async () => {
+    setMode('serve');
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+    try {
+      const r = await request(app).put('/api/access/tailscale').set('Content-Type', 'application/json')
+        .set('Host', 'localhost:3456').set('Origin', 'http://localhost:3456').set('X-Forwarded-Proto', 'http').send(JSON.stringify({ mode: 'off' }));
+      expect(r.status).toBe(200);
+    } finally { console.log = orig; }
+    expect(lines.filter((l) => l.startsWith('[access] Tailscale switch'))).toEqual(['[access] Tailscale switch: serve -> off (by local proxy)']);
+  });
+});

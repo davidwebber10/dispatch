@@ -184,15 +184,21 @@ describe('login', () => {
     const ok = await request(app).get('/api/x').set('Host', '192.168.1.5:3456').set('Cookie', `${COOKIE_NAME}=${cookieValue(getToken())}`);
     expect(ok.status).toBe(200);
   });
-  test('Secure only when a loopback proxy says https', async () => {
+  test('Secure when a proxy says https, from every peer (security review 3, A1)', async () => {
     peer = '127.0.0.1';
     const { app, getToken } = build();
     const r = await request(app).post('/api/access/login').set('Host', 'localhost:3456')
       .set('X-Forwarded-Proto', 'https').send({ token: getToken() });
     expect(String(r.headers['set-cookie'])).toMatch(/Secure/);
+    // A TLS proxy on another machine or on the WSL2 gateway: the browser is on https, so the cookie is Secure too.
     peer = '192.168.1.9';
     const r2 = await login(app, getToken(), { 'X-Forwarded-Proto': 'https' });
-    expect(String(r2.headers['set-cookie'])).not.toMatch(/Secure/);
+    expect(String(r2.headers['set-cookie'])).toMatch(/Secure/);
+    // http, a list, or no header: not Secure (a plain-http page could not send it back).
+    for (const xfp of ['http', 'https, http']) {
+      const r3 = await login(app, getToken(), { 'X-Forwarded-Proto': xfp });
+      expect(String(r3.headers['set-cookie'])).not.toMatch(/Secure/);
+    }
   });
   test('cookie path follows the base path', async () => {
     const { app, getToken } = build('/dispatch');

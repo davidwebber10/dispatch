@@ -297,6 +297,14 @@ function soleForwarded(h: Headers): string | undefined {
   return parts.length === 1 && parts[0] ? parts[0] : undefined;
 }
 
+/**
+ * `Secure` on the sign-in cookie (security review 3, A1): the socket is TLS, or the single X-Forwarded-Proto is
+ * `https`, from every peer, as the Origin scheme rule believes it (a TLS proxy on the WSL2 gateway or another host).
+ */
+export function browserUsedHttps(req: { socket: unknown; headers: Headers }): boolean {
+  return (req.socket as { encrypted?: boolean }).encrypted === true || soleForwardedProto(req.headers)?.toLowerCase() === 'https';
+}
+
 function factsFrom(
   req: { socket: { remoteAddress?: string; localAddress?: string; localPort?: number; encrypted?: boolean }; headers: Headers },
   isApi: boolean,
@@ -438,10 +446,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
 
   /** The Set-Cookie line for a device cookie: same attributes the old cookie had. */
   const deviceCookieHeader = (req: { socket: unknown; headers: Headers }, id: string): string => {
-    const peer = (req.socket as { remoteAddress?: string }).remoteAddress;
-    const viaProxy = isLoopbackAddress(peer) || opts.isGatewayPeer(peer);
-    const https = (req.socket as { encrypted?: boolean }).encrypted === true ||
-      (viaProxy && one(req.headers['x-forwarded-proto']) === 'https');
+    const https = browserUsedHttps(req);
     return `${COOKIE_NAME}=${deviceCookieValue(opts.getToken(), id)}; Path=${cookiePath}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`;
   };
 
@@ -515,9 +520,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
       const id = held?.id ?? opts.devices.create({ userAgent: facts.userAgent, via: codeOk ? 'code' : 'token', peer: peerOf(facts) }).id;
       res.setHeader('Set-Cookie', deviceCookieHeader(req, id));
     } else {
-      const viaProxy = isLoopbackAddress(peer) || opts.isGatewayPeer(peer);
-      const https = (req.socket as { encrypted?: boolean }).encrypted === true ||
-        (viaProxy && one(req.headers['x-forwarded-proto']) === 'https');
+      const https = browserUsedHttps(req);
       res.setHeader('Set-Cookie',
         `${COOKIE_NAME}=${cookieValue(token)}; Path=${cookiePath}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
     }

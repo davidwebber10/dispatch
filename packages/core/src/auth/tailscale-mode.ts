@@ -43,7 +43,7 @@ export function gatedTailscale(real: TailscaleAccess, mode: () => TailscaleMode)
 }
 
 /** Who changed the switch, for the log line (security review 2, finding 8). No address, no secret. */
-export type TailscaleModeCaller = 'credential' | 'local' | 'tailscale serve path' | 'tailscale direct path' | 'allowed host';
+export type TailscaleModeCaller = 'credential' | 'local' | 'local proxy' | 'tailscale serve path' | 'tailscale direct path' | 'allowed host';
 
 export interface TailscaleFacts {
   /** This machine's Tailscale as the REAL reader sees it, whatever the switch says. */
