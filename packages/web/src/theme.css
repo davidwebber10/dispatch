@@ -176,6 +176,14 @@ body { background: var(--color-canvas); color: var(--color-text-primary); font-f
 .doc-chip:hover { background: var(--color-hover); }
 .doc-chip:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
+/* A FilterBar search field with a control inside it (FilterBar inputLeading: the Memory tab's Search | Ask). */
+.filterbar-field:focus-within { outline: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: 0; }
+/* The Memory tab's Ask answer: each [n] is a link to its source, drawn as a small numbered chip. */
+.memory-answer a[data-md-href^="/memory/"] { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; margin: 0 1px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--color-accent) 14%, transparent); color: var(--color-accent); font: 500 var(--fs-11)/1 var(--font-mono); text-decoration: none; vertical-align: 1px; cursor: pointer; }
+.memory-answer a[data-md-href^="/memory/"]:hover { background: color-mix(in srgb, var(--color-accent) 24%, transparent); }
+.memory-answer a[data-md-href^="/memory/"]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.memory-answer a[data-cite-on] { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+
 /* Release notes reuse the shared markdown surface inside a small scrolling panel
    (update modal + Settings → UPDATES). Tighten the scale so a full note fits. */
 .release-notes .md-view { font-size: var(--fs-12-5); line-height: 1.55; color: var(--color-text-secondary); }
