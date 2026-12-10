@@ -28,7 +28,7 @@ export interface GateRequest {
    * can be forged by a LAN route injection.
    */
   localAddress?: string;
-  /** The single X-Forwarded-Proto value (`http` or `https`), when present. Trusted only from a loopback or gateway peer. */
+  /** The single X-Forwarded-Proto value (`http` or `https`), when present. Believed from every peer for the Origin scheme (review 2, finding 1). */
   forwardedProto?: string;
   /** The connection itself is TLS (the daemon serves https). */
   encrypted?: boolean;
@@ -157,16 +157,22 @@ async function knownLocalHost(req: GateRequest, host: string, deps: GateDeps): P
 }
 
 /**
- * The scheme the browser used. A direct connection: TLS or not. A loopback or gateway peer (a proxy on this
- * machine): its X-Forwarded-Proto, and null (unknown, the scheme is not checked) when the proxy sends none.
+ * The scheme the browser used (security review 2, finding 1).
+ * - A TLS connection to the daemon itself: https.
+ * - A single X-Forwarded-Proto of `http` or `https`, from ANY peer: that value. A TLS proxy may run on the
+ *   Windows host of WSL2, in a container or on another machine. Believing it protects as much as before: the
+ *   Origin rule guards against a browser page, and a page cannot add X-Forwarded-Proto to a WebSocket or to a
+ *   request with no preflight (the daemon answers no preflight). `tailscale serve` always sets `https` and drops a
+ *   client's own value.
+ * - No such header: a loopback or gateway peer, or a request with a relay header, is a proxy that names no scheme:
+ *   null (unknown; the old port rule decides). A direct peer with no relay header: http.
  */
-function requestScheme(req: GateRequest): 'http' | 'https' | null {
-  // Only a proxy on this machine may name the scheme: a header from any other peer is its own claim.
-  const viaProxy = isLoopbackAddress(req.remoteAddress);
+function requestScheme(req: GateRequest, isGatewayPeer?: (a: string | undefined) => boolean): 'http' | 'https' | null {
   if (req.encrypted) return 'https';
-  if (!viaProxy) return 'http';
   const p = req.forwardedProto?.trim().toLowerCase();
-  return p === 'https' || p === 'http' ? p : null;
+  if (p === 'https' || p === 'http') return p;
+  const viaProxy = isLoopbackAddress(req.remoteAddress) || !!isGatewayPeer?.(req.remoteAddress) || req.proxied;
+  return viaProxy ? null : 'http';
 }
 
 function originScheme(origin: string): 'http' | 'https' | null {
@@ -180,7 +186,7 @@ function hostPort(host: string): string | null {
   return m ? m[1] : null;
 }
 
-export function originAllowed(req: GateRequest, config: AccessConfig): boolean {
+export function originAllowed(req: GateRequest, config: AccessConfig, isGatewayPeer?: (a: string | undefined) => boolean): boolean {
   const site = req.secFetchSite;
   if (!req.origin) {
     // No Origin: scripts, hooks and plain navigations. A browser still labels cross-site and
@@ -196,7 +202,7 @@ export function originAllowed(req: GateRequest, config: AccessConfig): boolean {
   const port = hostPort(req.host ?? '');
   // The scheme must match too (security review 1, finding 3): through `tailscale serve` on 443 the Host has no
   // port, and before this an `http://<name>` page (port 80) passed for the https site.
-  const scheme = requestScheme(req);
+  const scheme = requestScheme(req, isGatewayPeer);
   const oScheme = originScheme(req.origin);
   const schemeOk = scheme === null || oScheme === scheme;
   const portOk = port ? port === o.port : (oScheme === 'https' ? o.port === '443' : o.port === '80');
@@ -230,7 +236,7 @@ export async function decide(req: GateRequest, deps: GateDeps): Promise<Decision
     if (me && onTailnet && (me.names.includes(host) || me.ips.includes(host))) { via = 'tailscale'; tailscalePath = 'direct'; }
   }
   if (!via) return DENY_AUTH;
-  if (!originAllowed(req, deps.config)) return DENY_ORIGIN;
+  if (!originAllowed(req, deps.config, deps.isGatewayPeer)) return DENY_ORIGIN;
   return { ok: true, via, ...(via === 'credential' ? { credential: credential! } : {}), ...(tailscalePath ? { tailscalePath } : {}) };
 }
 
@@ -456,7 +462,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
     const proxied = isLoopbackAddress(peer) || opts.isGatewayPeer(peer);
     const bucket = proxied ? `${peer}|${lastForwarded(req.headers)}` : peer;
     // Login needs no credential, but the Origin rule still applies: a web page cannot post to it.
-    if (!originAllowed(factsFrom(req, true, false), opts.config)) {
+    if (!originAllowed(factsFrom(req, true, false), opts.config, opts.isGatewayPeer)) {
       return void res.status(403).json({ error: 'origin_refused' });
     }
     if (failures.blocked(bucket)) return void res.status(429).json({ error: 'too_many_tries' });
@@ -501,7 +507,7 @@ export function createAccessGate(opts: AccessGateOptions): AccessGate {
     const peer = req.socket.remoteAddress ?? '?';
     const proxied = isLoopbackAddress(peer) || opts.isGatewayPeer(peer);
     const bucket = proxied ? `${peer}|${lastForwarded(req.headers)}` : peer;
-    if (!originAllowed(factsFrom(req, true, false), opts.config)) {
+    if (!originAllowed(factsFrom(req, true, false), opts.config, opts.isGatewayPeer)) {
       return void res.status(403).json({ error: 'origin_refused' });
     }
     if (proveTries.blocked(bucket)) return void res.status(429).json({ error: 'too_many_tries' });

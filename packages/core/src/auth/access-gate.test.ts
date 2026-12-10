@@ -434,8 +434,29 @@ describe('security review 1: the Origin scheme (finding 3)', () => {
     allowedHosts = ['proxy.example.com'];
     expect(await status({ host: 'proxy.example.com', proxied: true, origin: 'https://proxy.example.com' })).toBe(200);
   });
-  test('X-Forwarded-Proto from a peer that is not this machine is not believed', async () => {
-    expect(await status({ remoteAddress: '192.168.1.9', host: '192.168.1.5:3456', origin: 'https://192.168.1.5:3456', proxied: true, forwardedProto: 'https', cookie: `${COOKIE_NAME}=${cookieValue(TOKEN)}` })).toBe('403:origin_refused');
+  test('a TLS proxy on another machine (X-Forwarded-Proto https from a remote peer) passes (review 2, finding 1)', async () => {
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    expect(await status({ remoteAddress: '192.168.1.9', host: 'dispatch.example.com', origin: 'https://dispatch.example.com', proxied: true, forwardedProto: 'https', cookie: paired })).toBe(200);
+    // ...and the http-Origin attack against that https request is still refused.
+    expect(await status({ remoteAddress: '192.168.1.9', host: 'dispatch.example.com', origin: 'http://dispatch.example.com', proxied: true, forwardedProto: 'https', cookie: paired })).toBe('403:origin_refused');
+  });
+  test('the WSL2 gateway (tailscale.exe serve or cloudflared.exe on Windows) with X-Forwarded-Proto https passes (review 2, finding 1)', async () => {
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    expect(await status({ remoteAddress: GATEWAY, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net', proxied: true, forwardedProto: 'https', cookie: paired })).toBe(200);
+    expect(await status({ remoteAddress: GATEWAY, host: 'mac.tail1.ts.net', origin: 'http://mac.tail1.ts.net', proxied: true, forwardedProto: 'https', cookie: paired })).toBe('403:origin_refused');
+  });
+  test('a gateway or a relayed request with no X-Forwarded-Proto keeps the port rule (scheme unknown)', async () => {
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    expect(await status({ remoteAddress: GATEWAY, host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net', cookie: paired })).toBe(200);
+    expect(await status({ remoteAddress: '192.168.1.9', host: 'dispatch.example.com', origin: 'https://dispatch.example.com', proxied: true, cookie: paired })).toBe(200);
+  });
+  test('a direct remote peer with no relay header and no X-Forwarded-Proto is plain http', async () => {
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    expect(await status({ remoteAddress: '192.168.1.9', host: '192.168.1.5:3456', origin: 'https://192.168.1.5:3456', cookie: paired })).toBe('403:origin_refused');
+  });
+  test('the loopback serve case: X-Forwarded-Proto https, Origin https://name, Host name', async () => {
+    const paired = `${COOKIE_NAME}=${cookieValue(TOKEN)}`;
+    expect(await status({ host: 'mac.tail1.ts.net', origin: 'https://mac.tail1.ts.net', proxied: true, forwardedFor: '100.64.0.2', forwardedProto: 'https', cookie: paired })).toBe(200);
   });
   test('the Vite dev server origin still passes', async () => {
     expect(await status({ host: 'localhost:3456', origin: 'http://localhost:5173', secFetchSite: 'same-origin' })).toBe(200);
