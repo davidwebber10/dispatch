@@ -16,6 +16,7 @@ struct ServersSection: View {
             SettingsList {
                 ForEach(shelf.rows) { row in
                     ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: row.isActive ? shelf.active.phase == .ready : !row.lostPairing,
+                              protected: shelf.protectsMain(row.id),
                               open: { close(); shelf.switchTo(row.id) },
                               rename: { shelf.naming = row.id },
                               disconnect: { askDisconnect = row },
@@ -92,6 +93,12 @@ struct ListProblemRow: View {
         .padding(.vertical, inList ? Theme.Metric.serverRowV : 0)
         .padding(.horizontal, inList ? Theme.Metric.listRowH : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Review 5, R5-2: the settings cannot be read in this process; nothing was written.
+        .alert(ServerShelf.relaunchTitle, isPresented: Binding(get: { shelf.restoreNeedsRelaunch }, set: { if !$0 { shelf.restoreNeedsRelaunch = false } })) {
+            Button("OK", role: .cancel) { shelf.restoreNeedsRelaunch = false }
+        } message: {
+            Text(ServerShelf.relaunchMessage)
+        }
     }
 }
 
@@ -103,6 +110,8 @@ struct ServerRow: View {
     let status: ConnectionStatus?
     /// False for the active server when its pairing is gone (its menu offers Remove, not Disconnect).
     let paired: Bool
+    /// Review 5, R5-2: no destructive action (`ServerShelf.protectsMain`).
+    var protected = false
     let open: () -> Void
     let rename: () -> Void
     let disconnect: () -> Void
@@ -176,7 +185,9 @@ struct ServerRow: View {
             .accessibilityIdentifier("server-row-\(row.id)")
             Menu {
                 Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
-                if paired {
+                if protected {
+                    // Nothing that removes data which the app could not read.
+                } else if paired {
                     Button(role: .destructive) { disconnect() } label: { Label { Text("Disconnect") } icon: { Image(uiImage: IconName.x.menuImage) } }
                 } else {
                     Button(role: .destructive) { remove() } label: { Label { Text("Remove this server") } icon: { Image(uiImage: IconName.trash.menuImage) } }
@@ -366,9 +377,16 @@ struct ServerNeedsPairingView: View {
                         .padding(.top, Theme.Metric.pairTextTop)
                     SettingsList {
                         // Review 2, design 4: "Pair again", and the address under it (never broken inside the title).
-                        PairAgainRow(address: shownAddress) { shelf.pairingAgain = model.environment.serverId }
+                        // Review 5, R5-2: no "Pair again" and no "Remove" while `main` reads from defaults that the
+                        // app could not read.
+                        let protected = shelf.protectsMain(model.environment.serverId)
+                        if !protected {
+                            PairAgainRow(address: shownAddress) { shelf.pairingAgain = model.environment.serverId }
+                        }
                         SettingsActionRow(title: "Switch server", color: Theme.Color.text, caret: true, id: "server-switch") { showServers = true }
-                        SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
+                        if !protected {
+                            SettingsActionRow(title: "Remove", color: Theme.Color.red, id: "server-remove") { askRemove = true }
+                        }
                     }
                     .padding(.top, Theme.Metric.scanTop)
                 }

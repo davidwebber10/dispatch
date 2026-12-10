@@ -281,6 +281,26 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(line.waitForNonExistence(timeout: 5))
     }
 
+    /// Review 5, R5-2: `main` keeps its credential and its address reads as absent (the app's settings cannot be read in
+    /// this process). "Restore the servers" writes nothing and shows the alert; the line stays (picture 24).
+    @MainActor func testRestoreAsksForANewLaunchWhenTheSettingsCannotBeRead() {
+        let app = launch(["-listUnreadable", "-settingsUnreadable"])
+        let line = el(app, "server-list-problem")
+        XCTAssertTrue(line.waitForExistence(timeout: 5), app.debugDescription)
+        el(app, "server-restore").tap()
+        let alert = app.alerts["Close Dispatch and open it again"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(alert.staticTexts["Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed."].exists)
+        XCTAssertEqual(alert.buttons.count, 1)
+        sleep(1)
+        shot("24-close-and-open")
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(line.exists, "the line went")
+        XCTAssertFalse(el(app, "server-remove").exists)
+        XCTAssertFalse(el(app, "server-pair-again").exists)
+    }
+
     /// Review 3: the pictures 19 and 20 at the largest text size.
     @MainActor func testTheNewLinesAtTheLargestTextSize() {
         var app = launch(Self.largest + ["-unsentReply", "Ship the build after the tests pass."])

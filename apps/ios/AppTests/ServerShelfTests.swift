@@ -1445,7 +1445,9 @@ final class ServerShelfTests: XCTestCase {
         shelf.beginAdding()
         XCTAssertNil(shelf.adding, "an add from a list that was not read")
         let before = shelf.active
+        XCTAssertFalse(shelf.protectsMain(ServerID.first), "main has an address: the canary passes")
         await shelf.restoreTheServers()
+        XCTAssertFalse(shelf.restoreNeedsRelaunch)
         XCTAssertTrue(shelf.listTrusted)
         XCTAssertFalse(shelf.showsListProblem)
         XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
@@ -1464,6 +1466,55 @@ final class ServerShelfTests: XCTestCase {
         shelf.beginAdding()
         XCTAssertNotNil(shelf.adding)
         shelf.cancelAdding()
+    }
+
+    /// Review 5, R5-2: the canary fails (`main` has a credential and the app's defaults give it no address: they cannot
+    /// be read in this process). "Restore the servers" writes nothing, makes nothing again and asks for a new launch;
+    /// the line stays; `main` offers no destructive action.
+    func testRestoreTheServersWritesNothingWhenTheSettingsCannotBeRead() async throws {
+        let main = try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots))
+        try store(main.credentialService).write(Self.mainCookie)
+        let s = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertTrue(shelf.showsListProblem)
+        XCTAssertTrue(ServerShelf.settingsUnreadable(roots))
+        XCTAssertTrue(shelf.protectsMain(ServerID.first))
+        XCTAssertFalse(shelf.protectsMain(b))
+        let before = shelf.active
+        await shelf.restoreTheServers()
+        XCTAssertTrue(shelf.restoreNeedsRelaunch, "no alert")
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.idsKey), "the list was written")
+        XCTAssertNil(roots.appDefaults.object(forKey: ServerShelf.activeKey), "the active server was written")
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertTrue(shelf.showsListProblem, "the line went")
+        XCTAssertTrue(shelf.active === before, "the model was made again")
+        XCTAssertFalse(before.stopped)
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie)
+        XCTAssertEqual(stores[s.credentialService]?.read(), "v2.dev-onDisk1.sig")
+        XCTAssertEqual(s.address, Self.bAddress)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cacheURL.path))
+        XCTAssertTrue(shelf.protectsMain(ServerID.first), "main offers a destructive action")
+        shelf.remove(ServerID.first)
+        await shelf.disconnect(ServerID.first)
+        XCTAssertEqual(stores[main.credentialService]?.read(), Self.mainCookie, "main's credential went")
+        XCTAssertEqual(ServerShelf.relaunchTitle, "Close Dispatch and open it again")
+        XCTAssertEqual(ServerShelf.relaunchMessage, "Dispatch cannot read its settings in this session. Close the app in the app switcher, then open it again. Nothing is removed.")
+    }
+
+    /// Review 5, R5-2: the canary passes for a `main` that was never paired (no credential, no address): the rebuild
+    /// goes on as before, and no action of `main` is held back.
+    func testRestoreTheServersRebuildsWhenMainWasNeverPaired() async throws {
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertFalse(ServerShelf.settingsUnreadable(roots))
+        XCTAssertFalse(shelf.protectsMain(ServerID.first))
+        await shelf.restoreTheServers()
+        XCTAssertFalse(shelf.restoreNeedsRelaunch)
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertEqual(roots.appDefaults.stringArray(forKey: ServerShelf.idsKey), [ServerID.first, b])
+        XCTAssertFalse(shelf.protectsMain(ServerID.first))
     }
 
     /// Review 4, F2: a server on disk with no sign-in comes back "Not paired"; a folder with an invalid id and a suite
