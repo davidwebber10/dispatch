@@ -58,6 +58,8 @@ export interface GateRequest {
 
 export interface GateDeps {
   getToken(): string;
+  /** Called at the start of each decision (wire-auth: reads the switch, so a hand edit of access.json takes effect). */
+  beforeDecide?(): void;
   isGatewayPeer(addr: string | undefined): boolean;
   config: AccessConfig;
   /** The reader of the serve rule (`isKnownLocalHost`). Production gives the one that the owner's switch gates (auth/tailscale-mode.ts). */
@@ -241,6 +243,7 @@ export function originAllowed(req: GateRequest, config: AccessConfig, isGatewayP
 }
 
 export async function decide(req: GateRequest, deps: GateDeps): Promise<Decision> {
+  deps.beforeDecide?.();
   const host = normalizeHostHeader(req.host);
   const peer = req.remoteAddress;
 

@@ -129,19 +129,33 @@ export function wireAuth(i: AuthInputs): AuthServices {
   const tailscaleAccess = i.tailscale ?? (i.network ? createTailscaleAccess() : NO_TAILSCALE);
   const accessConfig = createAccessConfig(i.dataDir);
   // The gate gets only the readers that the owner's switch gates (auth/tailscale-mode.ts): the one place it is enforced.
-  const gated = gatedTailscale(tailscaleAccess, () => accessConfig.tailscaleMode());
   const modeListeners = new Set<(m: TailscaleMode) => void>();
+  const notify = (m: TailscaleMode) => { for (const cb of modeListeners) { try { cb(m); } catch { /* a listener never stops the change */ } } };
+  // The mode reader remembers the value it last saw (security review 3, C1). A hand edit of access.json is noticed
+  // at the next request, which tells the sockets: the open path sockets close then, with no timer.
+  let lastMode = accessConfig.tailscaleMode();
+  const readMode = (): TailscaleMode => {
+    const m = accessConfig.tailscaleMode();
+    if (m !== lastMode) {
+      console.log(`[access] Tailscale switch: ${lastMode} -> ${m} (by an edit of access.json)`);
+      lastMode = m;
+      notify(m);
+    }
+    return m;
+  };
+  const gated = gatedTailscale(tailscaleAccess, readMode);
   const tailscaleMode: TailscaleModeService = {
-    get: () => accessConfig.tailscaleMode(),
+    get: readMode,
     set(mode, opts) {
-      const cur = accessConfig.tailscaleMode();
+      const cur = readMode();
       if (!opts.mayWiden && TAILSCALE_MODE_RANK[mode] > TAILSCALE_MODE_RANK[cur]) throw new WidenRefused('widen_refused');
       if (mode !== cur) {
         accessConfig.setTailscaleMode(mode);
         // One line per change (security review 2, finding 8): the values and the kind of caller, nothing else.
         console.log(`[access] Tailscale switch: ${cur} -> ${mode} (by ${opts.by ?? 'unknown'})`);
+        lastMode = mode;
       }
-      for (const cb of modeListeners) { try { cb(mode); } catch { /* a listener never stops the change */ } }
+      notify(mode);
       return mode;
     },
     onChange(cb) { modeListeners.add(cb); return () => { modeListeners.delete(cb); }; },
@@ -161,6 +175,7 @@ export function wireAuth(i: AuthInputs): AuthServices {
     : createAccessGate({
         getToken: getAccessToken as () => string,
         isGatewayPeer: (a) => platform.isHostGatewayPeer(a),
+        beforeDecide: () => { readMode(); },
         config: accessConfig,
         tailscale: gated.serve,
         tailscaleDirect: gated.direct,

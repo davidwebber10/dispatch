@@ -444,3 +444,24 @@ describe('security review 3, H: the caller kind in the log line', () => {
     expect(lines.filter((l) => l.startsWith('[access] Tailscale switch'))).toEqual(['[access] Tailscale switch: serve -> off (by local proxy)']);
   });
 });
+
+describe('security review 3, C1: a hand edit of access.json', () => {
+  test('a hand edit to off closes the open path socket at the next gated request', async () => {
+    const { WebSocket } = await import('ws');
+    setMode('direct');
+    const srv = await upgradeServer(auth);
+    try {
+      const ws = await new Promise<import('ws').WebSocket>((resolve, reject) => {
+        const w = new WebSocket(`ws://127.0.0.1:${srv.port}/api/events`, { headers: { Host: 'mac.tail1.ts.net:3456', Origin: 'http://mac.tail1.ts.net:3456' } });
+        w.once('open', () => resolve(w));
+        w.once('error', reject);
+      });
+      const closed = new Promise<boolean>((r) => ws.once('close', () => r(true)));
+      createAccessConfig(dir).setTailscaleMode('off'); // by hand: not through the service
+      await new Promise((r) => setTimeout(r, 300));
+      expect(ws.readyState).toBe(WebSocket.OPEN); // no timer: nothing has read the file yet
+      await request(app).get('/api/x').set('Host', 'localhost:3456'); // any request through the gate
+      expect(await Promise.race([closed, new Promise((r) => setTimeout(() => r(false), 2000))])).toBe(true);
+    } finally { await srv.close(); }
+  });
+});
