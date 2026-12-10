@@ -14,12 +14,12 @@ import DispatchKit
     /// A tap (the default action) or a Reply (the text input `REPLY`). The dismiss action does nothing. `done`
     /// runs one time, after the work.
     static func respond(action: String, text: String?, payload: PushPayload, note: PushNoteInfo? = nil, requestId: String? = nil,
-                        relay: PushRelay = .shared, done: @escaping () -> Void) {
+                        date: Date? = nil, relay: PushRelay = .shared, done: @escaping () -> Void) {
         Task { @MainActor in
             if action == PushCategories.replyAction {
                 if let text { await relay.reply(text, payload: payload, note: note) }
             } else if action == UNNotificationDefaultActionIdentifier {
-                await relay.tapped(payload, requestId: requestId)
+                await relay.tapped(payload, requestId: requestId, date: date)
             }
             done()
         }
@@ -38,7 +38,7 @@ extension NotificationCenterDelegate: @preconcurrency UNUserNotificationCenterDe
         Self.respond(action: response.actionIdentifier, text: (response as? UNTextInputNotificationResponse)?.userText,
                      payload: PushPayload(userInfo: content.userInfo),
                      note: PushNoteInfo(title: content.title.isEmpty ? nil : content.title, date: response.notification.date),
-                     requestId: response.notification.request.identifier,
+                     requestId: response.notification.request.identifier, date: response.notification.date,
                      done: completionHandler)
     }
 }

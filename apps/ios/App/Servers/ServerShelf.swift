@@ -708,10 +708,18 @@ import DispatchKit
     static let unsentTitleLimit = 120
     private var unsentURL: URL { source.roots.support.appendingPathComponent("unsent-replies.json") }
 
+    /// The Replies that the owner sent or discarded while the file could not be written (review 3, D1): a read of the
+    /// file does not bring them back until a write succeeds.
+    @ObservationIgnored private var removedUnsent: Set<UUID> = []
+    /// Tests: runs in the wait of `sendUnsent` (a revoke there).
+    @ObservationIgnored var afterUnsentTargetWait: (() async -> Void)?
+
     private func keepUnsent(_ text: String, title: String?, at: Date?) {
         loadUnsent()
-        let reply = UnsentReply(text: Self.cut(text, bytes: Self.unsentTextLimit),
-                                title: ServerName.cleanLine(title, limit: Self.unsentTitleLimit), at: at)
+        // Review 3, D3: one character over the limit gives an empty cut: no entry with no text.
+        let cut = Self.cut(text, bytes: Self.unsentTextLimit)
+        guard !cut.isEmpty else { return }
+        let reply = UnsentReply(text: cut, title: ServerName.cleanLine(title, limit: Self.unsentTitleLimit), at: at)
         unsentReplies.append(reply)
         // At the limit the oldest goes: a Reply from a flood of notifications is worth less than the newest.
         if unsentReplies.count > Self.unsentLimit { unsentReplies.removeFirst(unsentReplies.count - Self.unsentLimit) }
@@ -735,12 +743,15 @@ import DispatchKit
         let fm = FileManager.default
         guard !unsentReplies.isEmpty else {
             try? fm.removeItem(at: unsentURL)
-            return !fm.fileExists(atPath: unsentURL.path)
+            let gone = !fm.fileExists(atPath: unsentURL.path)
+            if gone { removedUnsent = [] }
+            return gone
         }
         do {
             try fm.createDirectory(at: source.roots.support, withIntermediateDirectories: true)
             try JSONEncoder().encode(unsentReplies).write(to: unsentURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { return false }
+        removedUnsent = []
         var url = unsentURL
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -751,7 +762,8 @@ import DispatchKit
     /// At the launch and at each foreground: the kept Replies show again. A Reply in memory that the file does not
     /// have (a write that failed) stays (review 2, N8).
     func loadUnsent() {
-        let onDisk = (try? Data(contentsOf: unsentURL)).flatMap { try? JSONDecoder().decode([UnsentReply].self, from: $0) } ?? []
+        let onDisk = ((try? Data(contentsOf: unsentURL)).flatMap { try? JSONDecoder().decode([UnsentReply].self, from: $0) } ?? [])
+            .filter { !removedUnsent.contains($0.id) }
         let onlyInMemory = unsentReplies.filter { r in !onDisk.contains { $0.id == r.id } }
         unsentReplies = Array((onDisk + onlyInMemory).filter { !$0.text.isEmpty }.suffix(Self.unsentLimit))
         if !onlyInMemory.isEmpty { writeUnsent() }
@@ -760,8 +772,14 @@ import DispatchKit
 
     /// "Discard" of the Reply on the sheet; the next one shows.
     func discardUnsent() {
-        guard !unsentReplies.isEmpty, sendingUnsent == nil else { return }
-        unsentReplies.removeFirst()
+        guard let first = unsentReplies.first, sendingUnsent == nil else { return }
+        removeUnsent(first)
+    }
+
+    /// One Reply leaves the list, and stays out of it even when the write fails (review 3, D1).
+    private func removeUnsent(_ reply: UnsentReply) {
+        unsentReplies.removeAll { $0.id == reply.id }
+        removedUnsent.insert(reply.id)
         writeUnsent()
         showsUnsent = !unsentReplies.isEmpty
     }
@@ -781,11 +799,10 @@ import DispatchKit
         let m = id == active.environment.serverId ? active : model(for: id, onScreen: false)
         defer { if let m, m !== active { m.stop() } }
         guard let handler = await m?.replyHandler() else { return false }
-        if unsentReplies.first == reply {
-            unsentReplies.removeFirst()
-            writeUnsent()
-            showsUnsent = !unsentReplies.isEmpty
-        }
+        await afterUnsentTargetWait?()
+        // Review 3, D3: the target is checked again after the wait (a revoke in it). The Reply stays first in the list.
+        guard unsentTargets.contains(where: { $0.id == id }), list.ids.contains(id) else { return false }
+        if unsentReplies.first == reply { removeUnsent(reply) }
         return await handler.reply(reply.text)
     }
 

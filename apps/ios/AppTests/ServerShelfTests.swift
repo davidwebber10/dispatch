@@ -10,7 +10,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     let host: String
     let cookie: String
     private let inner: HTTPTransport
-    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false; var holdLogin = false }
+    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false; var holdLogin = false; var failSends = false }
     private let state = Mutex(State())
 
     init(scene: String, host: String, cookie: String, deviceId: String, store: CredentialStore) {
@@ -28,6 +28,8 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     func holdLogin() { state.withLock { $0.holdLogin = true } }
     /// Each DELETE gets no answer (a server that is off).
     func silenceDeletes() { state.withLock { $0.silentDeletes = true } }
+    /// Each send of a message gets no answer (review 3, D3: the failure path of "Send to").
+    func failSends() { state.withLock { $0.failSends = true } }
     func releaseWhoami(with401: Bool) {
         let w = state.withLock { s in s.holdWhoami = false; s.holdLogin = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
         w.forEach { $0.resume() }
@@ -47,6 +49,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     private func answer(_ r: URLRequest, _ go: () async throws -> (Data, HTTPURLResponse)) async throws -> (Data, HTTPURLResponse) {
         if check(r) { await withCheckedContinuation { c in state.withLock { $0.waiting.append(c) } } }
         if r.httpMethod == "DELETE", state.withLock({ $0.silentDeletes }) { throw URLError(.timedOut) }
+        if r.url?.path == "/api/endless/send", state.withLock({ $0.failSends }) { throw URLError(.timedOut) }
         if r.url?.path == "/api/whoami", state.withLock({ $0.whoami401 }) {
             return (Data(#"{"error":"unauthorized"}"#.utf8), HTTPURLResponse(url: r.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: [:])!)
         }
@@ -700,6 +703,64 @@ final class ServerShelfTests: XCTestCase {
         let raw = ServerShelf.UnsentReply(text: "r", title: "a\nb\u{202E}", at: nil)
         XCTAssertEqual(UnsentReplySheet.replyToLine(raw, now: now), "The notification said: \u{201C}a b\u{201D}")
         XCTAssertNil(UnsentReplySheet.replyToLine(ServerShelf.UnsentReply(text: "r", title: nil, at: nil), now: now))
+    }
+
+    /// Review 3, D1: a Reply that the owner discarded while the file could not be written does not come back at the
+    /// next foreground; a later good write makes the file right.
+    func testARemovalWhoseWriteFailedStaysRemoved() async throws {
+        let shelf = try twoServers()
+        await shelf.reply("one", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        await shelf.reply("two", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let support = roots.support
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: support.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: support.path) }
+        shelf.discardUnsent()
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["two"])
+        await shelf.cameToForeground()
+        XCTAssertEqual(shelf.unsentReplies.map(\.text), ["two"], "the discarded Reply came back from the file")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: support.path)
+        await shelf.reply("three", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let again = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertEqual(again.unsentReplies.map(\.text), ["two", "three"])
+    }
+
+    /// Review 3, D3: a revoke of the target in the wait of "Send to": nothing goes, and the Reply stays first.
+    func testARevokeDuringTheSendKeepsTheReply() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await shelf.reply("keep me", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let reply = try XCTUnwrap(shelf.unsentReply)
+        let credential = store(try XCTUnwrap(ServerStorage(id: b, roots: roots)).credentialService)
+        shelf.afterUnsentTargetWait = { credential.clear() }
+        let sent = await shelf.sendUnsent(reply, to: b)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(shelf.unsentReplies.first, reply)
+        XCTAssertFalse(try XCTUnwrap(wires[b]).requests.contains("POST /api/endless/send"))
+    }
+
+    /// Review 3, D3: the failure path of "Send to": the server does not answer; the Reply leaves the list (it is in
+    /// that server's draft, and its note says so), and the result is false.
+    func testASendThatFailsGoesToTheDraft() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        await shelf.reply("to the draft", payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        let studio = try XCTUnwrap(ServerStorage(id: b, roots: roots))
+        let wire = ServerWire(scene: "studio", host: "studio.example.com", cookie: Self.bCookie, deviceId: "dev-studio1", store: store(studio.credentialService))
+        wires[b] = wire
+        wire.failSends()
+        let sent = await shelf.sendUnsent(try XCTUnwrap(shelf.unsentReply), to: b)
+        XCTAssertFalse(sent)
+        XCTAssertTrue(wire.requests.contains("POST /api/endless/send"), "\(wire.requests)")
+        XCTAssertTrue(shelf.unsentReplies.isEmpty)
+    }
+
+    /// Review 3, D3: one character over the size limit gives an empty cut: no entry with no text.
+    func testAReplyThatCutsToNothingIsNotKept() async throws {
+        let shelf = try twoServers()
+        let one = "e" + String(repeating: "\u{0301}", count: 2100)          // one grapheme cluster, 4201 bytes
+        XCTAssertEqual(one.count, 1)
+        await shelf.reply(one, payload: payload(from: nil), tasks: FakeBackgroundTasks())
+        XCTAssertTrue(shelf.unsentReplies.isEmpty)
     }
 
     /// N12: the last server's Disconnect removes the Replies that wait (no server is left for them).
@@ -1375,17 +1436,38 @@ final class ServerShelfTests: XCTestCase {
     /// before any start, and the same tap from the notification center's delegate later is not taken a second time.
     func testTheTapOfTheSceneOptionsPicksItsServerOneTime() async throws {
         let shelf = try twoServers()
-        relay.launchedBy(payload(from: Self.bCookie), requestId: "req-1")
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        relay.launchedBy(payload(from: Self.bCookie), requestId: "req-1", date: at)
         await shelf.start()
         XCTAssertEqual(shelf.active.environment.serverId, b)
         await connected(shelf.active)
         XCTAssertEqual(try XCTUnwrap(wires[ServerID.first]).requests, [], "main was started first")
         // The same response through the delegate: nothing. Another tap: it goes.
         shelf.switchTo(ServerID.first)
-        await relay.tapped(payload(from: Self.bCookie), requestId: "req-1")
+        await relay.tapped(payload(from: Self.bCookie), requestId: "req-1", date: at)
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first, "the launch tap was taken twice")
         await relay.tapped(payload(from: Self.bCookie), requestId: "req-2")
         XCTAssertEqual(shelf.active.environment.serverId, b)
+    }
+
+    /// Review 3, C1: a request id is the collapse id, and some kinds repeat it. A later tap with the same id routes:
+    /// the launch's id is used one time, and its date must match.
+    func testALaterTapWithTheSameRequestIdRoutes() async throws {
+        let shelf = try twoServers()
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        relay.launchedBy(payload(from: Self.bCookie), requestId: "account", date: at)
+        await shelf.start()
+        XCTAssertEqual(shelf.active.environment.serverId, b)
+        await connected(shelf.active)
+        // The next notification of the same kind, same id, a later date: it routes.
+        shelf.switchTo(ServerID.first)
+        await relay.tapped(payload(from: Self.bCookie), requestId: "account", date: at.addingTimeInterval(60))
+        XCTAssertEqual(shelf.active.environment.serverId, b, "a later tap with the same id was dropped")
+        // The delegate's copy of the launch tap after it was used once: it routes too (one use only).
+        shelf.switchTo(ServerID.first)
+        await relay.tapped(payload(from: Self.bCookie), requestId: "account", date: at)
+        await relay.tapped(payload(from: Self.bCookie), requestId: "account", date: at)
+        XCTAssertEqual(shelf.active.environment.serverId, b, "the second same tap was dropped")
     }
 
     /// After the start a tap goes to the router at once.
