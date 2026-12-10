@@ -169,7 +169,8 @@ describe('Ask your memory', () => {
     pickOption('Projects to ask', 'web-app');
     fireEvent.change(screen.getByRole('textbox', { name: 'Ask your memory' }), { target: { value: 'When did we last deploy?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask in Chat' }));
-    await waitFor(() => expect(send).toHaveBeenCalledWith('Ask my memory (project web-app): When did we last deploy?', 'p1'));
+    // The send says it is a memory question, so its usage has its own label in Analytics.
+    await waitFor(() => expect(send).toHaveBeenCalledWith('Ask my memory (project web-app): When did we last deploy?', 'p1', [], [], { purpose: 'memory' }));
     expect(nav).toHaveBeenCalledWith({ view: 'chat' });
     expect(askText(' why? ', null)).toBe('Ask my memory (all projects): why?');
   });

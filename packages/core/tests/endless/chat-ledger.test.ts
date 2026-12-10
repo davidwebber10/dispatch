@@ -14,6 +14,7 @@ import { ClaudeSummarizer } from '../../src/endless/summarizer-claude.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
 import { FakeManager } from './fake-manager.js';
+import { summary } from '../../src/analytics/queries.js';
 
 let root: string; let db: Database.Database; let claude: FakeManager; let codex: FakeManager; let svc: EndlessService; let app: express.Express;
 
@@ -109,6 +110,45 @@ describe('Chat turns in the usage ledger', () => {
     expect(memory().turns).toEqual([{ input: 5, cacheRead: 90, cacheWrite: 3, output: 7, harness: 'claude' }]);
     expect((svc as any).state().turn.status).not.toBe('error');
     expect(warn.mock.calls.some((c) => /usage/i.test(String(c[0])))).toBe(true);
+  });
+});
+
+// Ask your memory (spec 2026-11-17-memory-design.md, 5.5): the Memory view sends with purpose 'memory'.
+// The turn runs as any Chat turn (Chat's model and account), and its usage has the surface `memory`.
+describe('a memory question in the usage ledger', () => {
+  const ask = (body: Record<string, unknown>) => request(app).post('/api/endless/send').send({ text: 'Ask my memory (all projects): when?', ...body });
+
+  it('a Claude turn that a memory question started is one closed turn of surface memory, with Chat\'s model', async () => {
+    await ask({ purpose: 'memory' }).expect(202); await settle();
+    reply('claude-opus-5-5');
+    claude.emitEvent({ type: 'result', subtype: 'success', uuid: 'r-m1', is_error: false, usage: CLAUDE_USAGE });
+    await svc.turns.whenIdle();
+    expect(ledger()).toHaveLength(1);
+    expect(ledger()[0]).toMatchObject({ surface: 'memory', terminal_id: 'chat', project_id: '', provider: 'claude-code', model: 'claude-opus-5-5', role: '', input_tokens: 5 });
+    expect(summary(db, { surface: 'all' }).bySurface.memory).toMatchObject({ turns: 1 });
+    // The next ordinary message is a Chat turn again.
+    await userTurn();
+    reply('claude-opus-5-5');
+    claude.emitEvent({ type: 'result', subtype: 'success', uuid: 'r-m2', is_error: false, usage: CLAUDE_USAGE });
+    await svc.turns.whenIdle();
+    expect(ledger().map((t) => t.surface)).toEqual(['memory', 'chat']);
+  });
+
+  it('a Codex turn that a memory question started has the surface memory and provider codex', async () => {
+    await request(app).put('/api/endless/settings').send({ harness: 'codex', model: 'gpt-6.1-sol' }).expect(200);
+    await ask({ purpose: 'memory' }).expect(202); await settle();
+    codex.emitEvent({ type: 'assistant', subtype: 'usage_delta', message: { role: 'assistant', model: 'gpt-6.1-sol', content: [], usage: { input_tokens: 10, cache_read_input_tokens: 0, output_tokens: 2 } } });
+    codex.emitEvent({ type: 'result', subtype: 'codex_turn', is_error: false, usage: { input_tokens: 10, output_tokens: 2 } });
+    await svc.turns.whenIdle();
+    expect(ledger()).toHaveLength(1);
+    expect(ledger()[0]).toMatchObject({ surface: 'memory', provider: 'codex', model: 'gpt-6.1-sol' });
+  });
+
+  it.each(['chat', 'Memory', '', 7, true])('refuses the purpose %j with 400 and starts no turn', async (purpose) => {
+    const r = await ask({ purpose });
+    expect(r.status).toBe(400);
+    expect(r.body).toEqual({ error: "purpose must be 'memory' when it is given" });
+    expect(svc.turns.status).toBe('idle');
   });
 });
 

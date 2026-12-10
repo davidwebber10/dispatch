@@ -60,7 +60,8 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
     try {
       // A deleted project is not a Chat project: its name goes in the words only.
       const live = chosen && !chosen.name.startsWith('Deleted project') ? chosen.id : null;
-      await useEndless.getState().send(askText(q, chosen?.name ?? null), live);
+      // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
+      await useEndless.getState().send(askText(q, chosen?.name ?? null), live, [], [], { purpose: 'memory' });
       setText('');
       useNavigation.getState().navigate({ view: 'chat' });
     } catch (e) {

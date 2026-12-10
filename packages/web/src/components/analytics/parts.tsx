@@ -157,7 +157,7 @@ export function toolName(raw: string): { text: string; title?: string } {
  * the tile of Usage hold the blended dollars of every surface, so the two have one explanation.
  */
 export function costTitle(estimatedUsd: number, reportedUsd?: number | null): string {
-  const surfaces = 'It holds every surface: threads, scheduled runs, Chat, voice and plugin assist.';
+  const surfaces = 'It holds every surface: threads, scheduled runs, Chat, memory questions, voice and plugin assist.';
   return estimatedUsd > 0
     ? `Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. ${surfaces} Includes ${fmtMoney(estimatedUsd)} estimated${reportedUsd == null ? '' : ` (${fmtMoney(reportedUsd)} reported)`}. Not an account invoice.`
     : `Dollars that the harnesses reported. ${surfaces} Not an account invoice.`;

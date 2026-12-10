@@ -458,7 +458,7 @@ export interface IntegrationsExport { version: 1; integrations: Omit<Integration
  * What made a turn. `thread`: a turn of a thread. `scheduled`: a run of a schedule. `chat`: Chat's own
  * turn or memory summary. `voice`: a voice session. `assist`: a plugin model call.
  */
-export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'voice' | 'assist';
+export type AnalyticsSurface = 'thread' | 'scheduled' | 'chat' | 'memory' | 'voice' | 'assist';
 /**
  * `surface`: which turns summary, series and top read. Absent: the turns of threads only (`thread`
  * and `scheduled`). `'all'`: every surface. A surface name: that surface only. The daemon refuses
@@ -621,6 +621,8 @@ export interface EndlessProjectsResponse { projects: EndlessProject[]; threads: 
 export interface EndlessImage { media_type: string; data: string }
 /** A document attached to a Chat message (PDF, TXT, MD, CSV, JSON): saved by the daemon, named by path for the model. */
 export interface EndlessFile { name: string; media_type: string; data: string }
+/** What a Chat send says about itself. `purpose: 'memory'`: a question from "Ask your memory"; its usage has its own label. */
+export interface EndlessSendOptions { purpose?: 'memory' }
 /** GET /api/endless/doc: one copy of a spec or plan doc (core docs/resolve.ts DocCopy). `worktree` is the base name the chip shows; `worktreeRel` names the worktree. */
 export interface EndlessDocCopy { project: string; path: string; absPath: string | null; source: 'main' | 'worktree' | 'branch'; worktree: string | null; worktreeRel: string | null; branch: string | null; remote: boolean; vsMain: 'same' | 'changed' | 'not_on_main' | 'unknown'; modifiedAt: string; status: string | null; note: string | null; markdown: string }
 /** GET /api/endless/docs: one in-progress doc of a project (core docs/list.ts DocRow). */

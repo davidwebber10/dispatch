@@ -493,9 +493,15 @@ built, so nothing was thrown away.
   `[project · thread name · #from–#to](/memory/<project id>/<thread id>/<from>-<to>)`. The web page
   (`lib/docLinks.ts`, kind `memory`) opens the browser at that thread, loads the range with five
   events before it, shows every kind, and highlights the range. A cite works from Chat, from any
-  Markdown in the app, and on the phone (it opens Settings → Memory).
-- **Model, account and usage**: Chat's own. A memory question is a Chat turn, so it uses Chat's model
-  and account settings, and its usage is recorded as Chat's.
+  Markdown in the app, and on the phone (it opens Settings → Memory). A cite is also an address.
+  A click goes to that address, so Back returns to it. The same address in the browser's address
+  bar opens the same range (`lib/routes.ts` parses it). On the phone it opens Settings → Memory.
+- **Model, account and usage.** A memory question is a Chat turn. It uses Chat's model and Chat's
+  account. Its usage has its own label. The Memory view sends the question with `purpose: 'memory'`
+  on `POST /api/endless/send`. The daemon accepts no other value. The turn that the question starts
+  writes its usage with the surface `memory`, not `chat`. The usage ledger needs no new column.
+  Analytics shows the surface as "Memory questions". A message that joins a running turn does not
+  change the label of that turn. A Retry of a memory question counts as Chat.
 
 ---
 
