@@ -41,7 +41,15 @@ extension PushSystem {
     func registerForRemote() { UIApplication.shared.registerForRemoteNotifications() }
     func unregisterForRemote() { UIApplication.shared.unregisterForRemoteNotifications() }
     func setBadge(_ n: Int) async { try? await center.setBadgeCount(max(0, n)) }
+    #if DEBUG
+    /// A unit test reads the notes here instead of the notification center.
+    static var shownForTests: ((LocalNote) -> Void)?
+    #endif
+
     func show(_ note: LocalNote) async {
+        #if DEBUG
+        if let sink = Self.shownForTests { sink(note); return }
+        #endif
         let content = UNMutableNotificationContent()
         content.title = note.title
         content.body = note.body

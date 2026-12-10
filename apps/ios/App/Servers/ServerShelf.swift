@@ -548,7 +548,7 @@ import DispatchKit
             return active.macNameOverride ?? ServerName.cleanDaemon(active.facts?.macName) ?? storage(id)?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
         }
         let s = storage(id)
-        return s?.ownerName ?? s?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""
+        return ServerName.clean(s?.ownerName) ?? s?.daemonName.flatMap(ServerName.cleanDaemon) ?? ""    // review 4, F9
     }
 
     // MARK: - Disconnect and remove

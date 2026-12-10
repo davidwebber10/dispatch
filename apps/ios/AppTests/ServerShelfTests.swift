@@ -821,10 +821,17 @@ final class ServerShelfTests: XCTestCase {
         let wire = ServerWire(scene: "studio", host: "studio.example.com", cookie: Self.bCookie, deviceId: "dev-studio1", store: store(studio.credentialService))
         wires[b] = wire
         wire.failSends()
+        var notes: [LocalNote] = []
+        LivePushSystem.shownForTests = { notes.append($0) }
+        defer { LivePushSystem.shownForTests = nil }
         let sent = await shelf.sendUnsent(try XCTUnwrap(shelf.unsentReply), to: b)
         XCTAssertFalse(sent)
         XCTAssertTrue(wire.requests.contains("POST /api/endless/send"), "\(wire.requests)")
         XCTAssertTrue(shelf.unsentReplies.isEmpty)
+        // Review 4, F9: the text is in Studio's draft, and the "Not sent" note names Studio.
+        let draft = try ChatCache(url: studio.cacheURL).value(ReplyHandler.draftKey)
+        XCTAssertEqual(draft, "to the draft")
+        XCTAssertEqual(notes, [LocalNote(title: "Not sent", body: "Your reply is in the draft of Studio.")])
     }
 
     /// Review 3, D3: one character over the size limit gives an empty cut: no entry with no text.
@@ -893,7 +900,9 @@ final class ServerShelfTests: XCTestCase {
     /// model that stops after it; the active server stays.
     func testKeepOfAServerThatIsNotActive() async throws {
         let shelf = try twoServers()
-        relay.token(Data([0xA1, 0xB2, 0xC3]))                // the APNs token of this launch
+        // The APNs token of this launch, before the start (review 4, F9: in review 3 the token came between the two
+        // counts below, so main's own registration raced the count; the Keep code did not need a change).
+        relay.token(Data([0xA1, 0xB2, 0xC3]))
         await shelf.start()
         await connected(shelf.active)
         let studio = try XCTUnwrap(ServerStorage(id: b, roots: roots))
@@ -1068,6 +1077,9 @@ final class ServerShelfTests: XCTestCase {
         try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots)).defaults.set("Mac\u{202E}\u{200B} mini\n", forKey: AppModel.macNameOverrideKey)
         let shelf = ServerShelf(source: source, relay: PushRelay())
         XCTAssertEqual(shelf.active.macName, "Mac mini")
+        // Review 4, F9: the name prompt of a server that is not active starts from the clean name too.
+        try XCTUnwrap(ServerStorage(id: b, roots: roots)).defaults.set("Stu\u{202E}dio\u{200B}\n", forKey: AppModel.macNameOverrideKey)
+        XCTAssertEqual(shelf.nameDraft(b), "Studio")
     }
 
     /// A tap while the add screen is open, or while a server's pairing runs: the tap switches to its server and the
