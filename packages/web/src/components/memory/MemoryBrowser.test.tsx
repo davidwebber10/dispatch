@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { MemoryView } from './MemoryView';
+import { MemorySection } from './MemoryView';
 import { askText } from './MemoryBrowser';
 import { Markdown } from '../Markdown';
 import { api } from '../../api/client';
@@ -14,7 +14,11 @@ import type { MemoryLogEvent, MemoryLogKind, MemoryLogThread } from '../../api/t
 import { MemoryScopePanel } from './MemoryScopePanel';
 import { formatBytes } from './MemoryBrowser';
 
-/** The memory browser and "Ask your memory" (spec 2026-11-17-memory-design.md, 5.2 and 5.5). */
+/**
+ * The memory browser and "Ask your memory" (spec 2026-11-17-memory-design.md, 5.2 and 5.5), as Settings ›
+ * Memory shows them (the phone, and the desktop's Settings). The desktop Memory tab has its own list and
+ * reader since 2026-12-10 (MemoryExplore.test.tsx).
+ */
 
 const LAST = 120;
 const ev = (ord: number, kind: MemoryLogKind = 'user', extra: Partial<MemoryLogEvent> = {}): MemoryLogEvent => ({
@@ -63,20 +67,23 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
+/** Settings › Memory's Show menu: a project's past threads. */
+const showLog = async (label = 'web-app: past threads') => {
+  await screen.findByRole('combobox', { name: 'Show' });
+  await waitFor(() => expect(useMemoryBrowser.getState().projects).not.toBeNull());
+  pickOption('Show', label);
+};
 const openThread = async () => {
-  render(<MemoryView />);
-  fireEvent.click(await screen.findByTestId('log-project-p1'));
+  render(<MemorySection />);
+  await showLog();
   fireEvent.click(await screen.findByTestId('memory-thread-t1'));
   await waitFor(() => expect(screen.getAllByTestId('memory-event').length).toBeGreaterThan(0));
 };
 
 describe('the memory browser', () => {
-  it('lists the projects that have a log, then a project\'s threads with harness, dates and events', async () => {
-    render(<MemoryView />);
-    const p = await screen.findByTestId('log-project-p1');
-    expect(p).toHaveTextContent('web-app');
-    expect(p).toHaveTextContent('2 threads · 130 ev');
-    fireEvent.click(p);
+  it('Show lists the projects that have a log; a project shows its threads with harness, dates and events', async () => {
+    render(<MemorySection />);
+    await showLog();
     const t1 = await screen.findByTestId('memory-thread-t1');
     expect(t1).toHaveTextContent('Deploy thread');
     expect(t1).toHaveTextContent('claude-code');
@@ -126,10 +133,10 @@ describe('the memory browser', () => {
 
   it('searches the project\'s log; a hit opens its thread at that event, highlighted', async () => {
     vi.spyOn(api, 'memorySearchLog').mockResolvedValue({ results: [
-      { project: 'p1', seq: 9, thread: 't1', threadName: 'Deploy thread', ord: 30, kind: 'user', tool: null, at: null, snippet: 'the \u0002staging\u0003 build' },
+      { project: 'p1', projectName: 'web-app', seq: 9, thread: 't1', threadName: 'Deploy thread', ord: 30, kind: 'user', tool: null, at: null, snippet: 'the \u0002staging\u0003 build' },
     ] });
-    render(<MemoryView />);
-    fireEvent.click(await screen.findByTestId('log-project-p1'));
+    render(<MemorySection />);
+    await showLog();
     await screen.findByTestId('memory-thread-t1');
     fireEvent.change(screen.getByPlaceholderText("Search this project's log"), { target: { value: 'staging' } });
     const hit = await screen.findByTestId('memory-hit');
@@ -180,17 +187,9 @@ describe('the size readout', () => {
     expect(formatBytes(3 * 1024 ** 3)).toBe('3.0 GB');
   });
 
-  it('each project of Past threads shows its size on disk, its events and its oldest event', async () => {
-    render(<MemoryView />);
-    const p = await screen.findByTestId('log-project-p1');
-    expect(p).toHaveTextContent('2 threads · 130 ev');
-    expect(p).toHaveTextContent('1.2 MB');
-    expect(p).toHaveTextContent(`since ${day('2026-11-01T12:00:00Z')}`);
-  });
-
   it('the open project\'s header gives the size, the events, the oldest event and the share of tool results', async () => {
-    render(<MemoryView />);
-    fireEvent.click(await screen.findByTestId('log-project-p1'));
+    render(<MemorySection />);
+    await showLog();
     const size = await screen.findByTestId('memory-log-size');
     expect(size).toHaveTextContent('1.2 MB');
     expect(size).toHaveTextContent('130 events');
@@ -200,15 +199,13 @@ describe('the size readout', () => {
 });
 
 describe('the Chat entry: Chat\'s own conversation, read in place', () => {
-  it('is first under Past threads, named Chat, and says it is stored in Chat instead of a disk size', async () => {
-    render(<MemoryView />);
-    await screen.findByTestId('log-project-p1');
-    const rows = screen.getAllByTestId(/^log-project-/);
-    expect(rows[0]).toBe(screen.getByTestId('log-project-chat'));
-    expect(rows[0]).toHaveTextContent('Chat');
-    expect(rows[0]).toHaveTextContent('in Chat');
-    expect(rows[0]).not.toHaveTextContent('KB');
-    fireEvent.click(rows[0]);
+  it('is first in Show, named Chat, and says it is stored in Chat instead of a disk size', async () => {
+    render(<MemorySection />);
+    await screen.findByRole('combobox', { name: 'Show' });
+    await waitFor(() => expect(useMemoryBrowser.getState().projects).not.toBeNull());
+    fireEvent.click(screen.getByRole('combobox', { name: 'Show' }));
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')[0]).toHaveTextContent('Chat: its conversation');
+    fireEvent.click(within(screen.getByRole('listbox')).getAllByRole('option')[0]);
     const size = await screen.findByTestId('memory-log-size');
     expect(size).toHaveTextContent('in Chat, no extra file');
     expect(size).not.toHaveTextContent('KB');
@@ -216,8 +213,8 @@ describe('the Chat entry: Chat\'s own conversation, read in place', () => {
 
   it('its one thread opens like any thread', async () => {
     vi.spyOn(api, 'memoryLogThreads').mockResolvedValue({ project: { id: 'chat', name: 'Chat' }, more: 0, subagentThreads: 0, threads: [THREAD_META.chat] });
-    render(<MemoryView />);
-    fireEvent.click(await screen.findByTestId('log-project-chat'));
+    render(<MemorySection />);
+    await showLog('Chat: its conversation');
     fireEvent.click(await screen.findByTestId('memory-thread-chat'));
     await waitFor(() => expect(read).toHaveBeenCalledWith('chat', 'chat', 1, 50));
     expect(screen.getAllByTestId('memory-event').length).toBe(50);
@@ -242,8 +239,8 @@ describe('the Chat entry: Chat\'s own conversation, read in place', () => {
   it('a question about Chat names Chat\'s memory and no Chat project', async () => {
     const send = vi.spyOn(useEndless.getState(), 'send').mockResolvedValue();
     vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
-    render(<MemoryView />);
-    await screen.findByTestId('log-project-p1');
+    render(<MemorySection />);
+    await waitFor(() => expect(useMemoryBrowser.getState().projects).not.toBeNull());
     pickOption('Projects to ask', 'Chat');
     fireEvent.change(screen.getByRole('textbox', { name: 'Ask your memory' }), { target: { value: 'What did I ask yesterday?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask in Chat' }));
@@ -254,7 +251,7 @@ describe('the Chat entry: Chat\'s own conversation, read in place', () => {
     expect(classifyLink('/memory/chat/chat/3-5', { project: null, projects: [] })).toEqual({ kind: 'memory', project: 'chat', thread: 'chat', from: 3, to: 5 });
     expect(classifyLink('/memory/p1/t1~a1/2', { project: null, projects: [] })).toEqual({ kind: 'memory', project: 'p1', thread: 't1~a1', from: 2, to: 2 });
     vi.spyOn(api, 'memoryLogThreads').mockResolvedValue({ project: { id: 'chat', name: 'Chat' }, more: 0, subagentThreads: 0, threads: [THREAD_META.chat] });
-    render(<MemoryView />);
+    render(<MemorySection />);
     await useMemoryBrowser.getState().showCite({ project: 'chat', thread: 'chat', from: 3, to: 5 });
     expect(read).toHaveBeenLastCalledWith('chat', 'chat', 1, 50);
     const s = useMemoryBrowser.getState();
@@ -277,11 +274,11 @@ describe('subagents: their turns are threads of their own', () => {
     await waitFor(() => expect(read).toHaveBeenLastCalledWith('p1', 't1', 1, 50));
     expect(useMemoryBrowser.getState().thread).toBe('t1');
     expect(useMemoryBrowser.getState().highlight).toEqual({ from: 3, to: 3 });
-    expect(within(screen.getByTestId('memory-events')).queryByRole('button', { name: /^Back to/ })).toBeNull();
+    expect(within(screen.getByTestId('memory-events')).queryByRole('button', { name: 'Back to Deploy thread' })).toBeNull();
   });
 
   it('a subagent thread opened from a cite still leads back to its parent', async () => {
-    render(<MemoryView />);
+    render(<MemorySection />);
     await useMemoryBrowser.getState().showCite({ project: 'p1', thread: 't1~a1', from: 2, to: 2 });
     const pane = await screen.findByTestId('memory-events');
     fireEvent.click(await within(pane).findByRole('button', { name: 'Back to Deploy thread' }));
@@ -290,8 +287,8 @@ describe('subagents: their turns are threads of their own', () => {
 
   it('the thread list says how many subagent threads it leaves out', async () => {
     vi.spyOn(api, 'memoryLogThreads').mockResolvedValue({ project: { id: 'p1', name: 'web-app' }, more: 0, subagentThreads: 3, threads: [THREAD_META.t1] });
-    render(<MemoryView />);
-    fireEvent.click(await screen.findByTestId('log-project-p1'));
+    render(<MemorySection />);
+    await showLog();
     expect(await screen.findByTestId('memory-subagent-count')).toHaveTextContent('3 subagent threads not listed');
   });
 });
@@ -300,8 +297,8 @@ describe('Ask your memory', () => {
   it('sends the question to Chat, with the project filter, and opens Chat', async () => {
     const send = vi.spyOn(useEndless.getState(), 'send').mockResolvedValue();
     const nav = vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
-    render(<MemoryView />);
-    await screen.findByTestId('log-project-p1');
+    render(<MemorySection />);
+    await waitFor(() => expect(useMemoryBrowser.getState().projects).not.toBeNull());
     pickOption('Projects to ask', 'web-app');
     fireEvent.change(screen.getByRole('textbox', { name: 'Ask your memory' }), { target: { value: 'When did we last deploy?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask in Chat' }));
@@ -314,7 +311,7 @@ describe('Ask your memory', () => {
   it('says so when Chat is not running, and stays on the Memory view', async () => {
     vi.spyOn(useEndless.getState(), 'send').mockRejectedValue(new Error('POST /api/endless/send failed: 503'));
     const nav = vi.spyOn(useNavigation.getState(), 'navigate').mockImplementation(() => {});
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.change(await screen.findByRole('textbox', { name: 'Ask your memory' }), { target: { value: 'x' } });
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Ask your memory' }), { key: 'Enter' });
     expect(await screen.findByRole('alert')).toHaveTextContent('Chat is not running');

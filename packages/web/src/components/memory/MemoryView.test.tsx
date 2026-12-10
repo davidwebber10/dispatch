@@ -6,7 +6,7 @@ import { useMemory } from '../../stores/memory';
 import { useMemoryBrowser } from '../../stores/memoryBrowser';
 import type { MemoryNote, MemoryPage, MemoryPageSummary, MemorySettings, MemoryProviderInfo, MemoryEntry } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { pickOption } from '../../test/select';
+import { pickOption, selectedText } from '../../test/select';
 
 const page: MemoryPage = {
   id: 1, scope: 'project:p1', slug: 'deploy', description: 'How to deploy', body: '# Deploy\n\nUse the workflow.', pinned: true, status: 'active',
@@ -26,6 +26,8 @@ beforeEach(() => {
   useMemory.setState({ scopes: null, settings: null, scope: 'project:p1', pages: null, notes: null, block: null, error: null });
   useMemoryBrowser.setState({ projects: null, selection: { kind: 'scope' }, threads: null, thread: null, events: [], highlight: null, hits: null, query: '', error: null });
   vi.spyOn(api, 'memoryLogProjects').mockResolvedValue({ projects: [] });
+  vi.spyOn(api, 'memoryRecent').mockResolvedValue({ threads: [], more: false });
+  vi.spyOn(api, 'memoryRetrievals').mockResolvedValue({ items: [], week: { lookups: 0, threads: 0, empty: 0 } });
   vi.spyOn(api, 'memoryScopes').mockResolvedValue({ scopes: [
     { scope: 'you', label: 'You', projectId: null, pages: 0, newNotes: 0, remembered: true, archived: false },
     { scope: 'project:p1', label: 'web-app', projectId: 'p1', pages: 1, newNotes: 1, remembered: true, archived: false },
@@ -47,20 +49,28 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-describe('the Memory view (spec 2026-11-17, part 5)', () => {
-  it('shows the scopes, what threads see, the pages and the new notes of the scope', async () => {
-    render(<MemoryView />);
-    const nav = await screen.findByRole('navigation', { name: 'Memory' });
-    expect(within(nav).getByText('You')).toBeTruthy();
-    expect(within(nav).getByRole('button', { name: /web-app/ }).getAttribute('aria-current')).toBe('page');
+// Since the redesign (2026-12-10) scopes, pages, notes, providers and switches live in Settings ›
+// Memory (MemorySection); the desktop Memory tab searches, reads and asks the stored threads.
+describe('Settings › Memory: scopes, pages, notes, providers (spec 2026-11-17, part 5)', () => {
+  it('shows the scope picker, what threads see, the pages and the new notes of the scope', async () => {
+    render(<MemorySection />);
     expect(await screen.findByText(/What threads see \(1,234 of 4,000 characters\)/)).toBeTruthy();
+    expect(selectedText('Show')).toContain('web-app: pages and notes');
     expect(screen.getByRole('button', { name: 'deploy: open' })).toBeTruthy();
     expect(screen.getByText('Tests need FOO=1.')).toBeTruthy();
     expect(api.memoryBlock).toHaveBeenCalledWith('p1');
   });
 
-  it('adds and deletes a note; pauses memory; turns the project off', async () => {
+  it('the desktop Memory tab no longer shows them', async () => {
     render(<MemoryView />);
+    expect(await screen.findByRole('complementary', { name: 'Memory' })).toBeTruthy();
+    expect(screen.queryByText(/What threads see/)).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Pause' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'deploy: open' })).toBeNull();
+  });
+
+  it('adds and deletes a note; pauses memory; turns the project off', async () => {
+    render(<MemorySection />);
     fireEvent.change(await screen.findByRole('textbox', { name: 'New note' }), { target: { value: 'by hand' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.memoryAddNote).toHaveBeenCalledWith({ scope: 'project:p1', text: 'by hand' }));
@@ -74,10 +84,10 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
 
   it('Conversations search shows the kind of each log event and opens the browser at that event', async () => {
     vi.spyOn(api, 'memorySearchLog').mockResolvedValue({ results: [
-      { project: 'p1', seq: 3, thread: 't1', threadName: 'Deploy thread', ord: 3, kind: 'tool_result', tool: 'Bash', at: '2026-12-01T10:00:00Z', snippet: 'rolled \u0002out\u0003' },
-      { project: 'p1', seq: 1, thread: 't1', threadName: 'Deploy thread', ord: 1, kind: 'user', tool: null, at: '2026-12-01T09:59:00Z', snippet: 'roll \u0002out\u0003 please' },
+      { project: 'p1', projectName: 'web-app', seq: 3, thread: 't1', threadName: 'Deploy thread', ord: 3, kind: 'tool_result', tool: 'Bash', at: '2026-12-01T10:00:00Z', snippet: 'rolled \u0002out\u0003' },
+      { project: 'p1', projectName: 'web-app', seq: 1, thread: 't1', threadName: 'Deploy thread', ord: 1, kind: 'user', tool: null, at: '2026-12-01T09:59:00Z', snippet: 'roll \u0002out\u0003 please' },
     ] });
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.click(await screen.findByRole('button', { name: 'Conversations' }));
     fireEvent.change(screen.getByPlaceholderText('Search past conversations…'), { target: { value: 'out' } });
     expect(await screen.findByText('Deploy thread · tool result Bash')).toBeTruthy();
@@ -90,7 +100,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
 
   it('forgets a project\'s log after a confirmation', async () => {
     vi.spyOn(api, 'memoryForgetLog').mockResolvedValue({ erased: ['p1'] });
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.click(await screen.findByRole('button', { name: "Forget this project's log" }));
     fireEvent.click(await screen.findByRole('button', { name: 'Forget' }));
     await waitFor(() => expect(api.memoryForgetLog).toHaveBeenCalledWith('p1'));
@@ -100,11 +110,10 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
     settings = { ...settings, enabled: false, available: false };
     render(<MemoryView />);
     expect(await screen.findByText(/When memory is on, threads keep notes between threads/)).toBeTruthy();
-    expect(screen.queryByRole('navigation', { name: 'Memory' })).toBeNull();
-    expect(screen.queryByText(/What threads see/)).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Memory' })).toBeNull();
     fireEvent.click(screen.getByRole('switch', { name: 'Memory' }));
     await waitFor(() => expect(api.memoryUpdateSettings).toHaveBeenCalledWith({ enabled: true }));
-    expect(await screen.findByRole('navigation', { name: 'Memory' })).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: 'Memory' })).toBeTruthy();
   });
 
   it('Settings > Memory (the phone) is the same: off shows only the switch', async () => {
@@ -115,7 +124,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
   });
 
   it('providers: a state chip per provider and the "Dispatch reads it" switch; entries grouped with their source', async () => {
-    render(<MemoryView />);
+    render(<MemorySection />);
     expect(await screen.findByTestId('provider-state-claude')).toHaveTextContent('On');
     expect(screen.getByTestId('provider-state-codex')).toHaveTextContent('Off in Codex');
     expect(screen.getByTestId('provider-state-grok')).toHaveTextContent('Not installed');
@@ -127,7 +136,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
   });
 
   it('Add memory saves to Claude Code (this project) through the provider', async () => {
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.change(await screen.findByRole('textbox', { name: 'New note' }), { target: { value: 'Deploy to stage first' } });
     pickOption('Save to', 'Claude Code (this project)');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -136,7 +145,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
   });
 
   it('an entry edit from a stale copy is refused: the screen says the file changed and nothing is overwritten', async () => {
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.click(await screen.findByRole('button', { name: 'testing: open' }));
     expect(await screen.findByTestId('memory-entry-text')).toHaveTextContent('Run with FOO=1.');
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -147,7 +156,7 @@ describe('the Memory view (spec 2026-11-17, part 5)', () => {
   });
 
   it('opens a page and saves an edit with the sha it started from', async () => {
-    render(<MemoryView />);
+    render(<MemorySection />);
     fireEvent.click(await screen.findByRole('button', { name: 'deploy: open' }));
     expect(await screen.findByTestId('memory-page-body')).toHaveTextContent('Use the workflow.');
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
