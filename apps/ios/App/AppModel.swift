@@ -249,10 +249,16 @@ import DispatchKit
     /// if it answers (best effort), and the credential goes. The close removed the credential already: the cookie of the
     /// sign-in is put back for the one DELETE (a stop in between leaves it to the launch sweep: the id is not in the list).
     private func abandon(_ candidate: DaemonClient, cookie: String?) async {
-        defer { environment.credentials.clear() }
         guard let cookie, let id = AddressProof.deviceId(cookieValue: cookie) else { return }
+        // Review 3, A2: the store goes only if it still holds the cookie of THIS pairing. A newer cookie of a later
+        // sign-in of the same server (before or during the DELETE) stays.
+        let held = (try? environment.credentials.read()).flatMap { $0 }
         try? environment.credentials.write(cookie)
         _ = try? await candidate.call("DELETE", "/api/access/devices/\(id)", limit: Self.deleteAnswerLimit)
+        let now = (try? environment.credentials.read()).flatMap { $0 }
+        if now == cookie {
+            if let held, held != cookie { try? environment.credentials.write(held) } else { environment.credentials.clear() }
+        }
     }
 
     private func refuseADaemonWithNoDeviceId(_ candidate: DaemonClient) async throws {
@@ -930,7 +936,7 @@ import DispatchKit
 
     private func loadSettings() {
         let d = environment.defaults
-        macNameOverride = d.string(forKey: Self.macNameOverrideKey).flatMap { $0.isEmpty ? nil : $0 }
+        macNameOverride = ServerName.clean(d.string(forKey: Self.macNameOverrideKey))   // review 3, G2: as a typed name
         // Only https or a Tailscale address (an older build kept a Wi-Fi address: it is dropped).
         if let kept = d.string(forKey: Self.fallbackKey) {
             if case .success(let a) = DaemonAddress.parseFallback(kept) { fallbackAddress = a } else { d.removeObject(forKey: Self.fallbackKey) }

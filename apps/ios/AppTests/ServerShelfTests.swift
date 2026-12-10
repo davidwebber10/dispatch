@@ -10,7 +10,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     let host: String
     let cookie: String
     private let inner: HTTPTransport
-    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false; var holdLogin = false; var failSends = false }
+    private struct State { var requests: [String] = []; var wrong: [String] = []; var holdWhoami = false; var waiting: [CheckedContinuation<Void, Never>] = []; var whoami401 = false; var silentDeletes = false; var holdLogin = false; var failSends = false; var holdDeletes = false }
     private let state = Mutex(State())
 
     init(scene: String, host: String, cookie: String, deviceId: String, store: CredentialStore) {
@@ -30,6 +30,8 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
     func silenceDeletes() { state.withLock { $0.silentDeletes = true } }
     /// Each send of a message gets no answer (review 3, D3: the failure path of "Send to").
     func failSends() { state.withLock { $0.failSends = true } }
+    /// Each DELETE waits until the next `releaseWhoami` (review 3, A2).
+    func holdDeletes() { state.withLock { $0.holdDeletes = true } }
     func releaseWhoami(with401: Bool) {
         let w = state.withLock { s in s.holdWhoami = false; s.holdLogin = false; s.whoami401 = with401; defer { s.waiting = [] }; return s.waiting }
         w.forEach { $0.resume() }
@@ -41,6 +43,7 @@ final class ServerWire: HTTPTransport, @unchecked Sendable {
         let hold = state.withLock { s in
             s.requests.append("\(r.httpMethod ?? "GET") \(path)")
             if r.url?.host != host || (sent != nil && sent != "dispatch_access=\(cookie)") { s.wrong.append("\(r.url?.absoluteString ?? "") \(sent ?? "")") }
+            if r.httpMethod == "DELETE", s.holdDeletes { s.holdDeletes = false; return true }
             return (path == "/api/whoami" && s.holdWhoami) || (path == "/api/access/login" && s.holdLogin)
         }
         return hold
@@ -924,6 +927,50 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertNil(storage.defaults.string(forKey: AppModel.addressKey))
         XCTAssertEqual(shelf.list.ids, [ServerID.first, b])
         noWrongCookie()
+    }
+
+    /// Review 3, A2: a newer cookie of a second sign-in of the same server, written during the unpair of the closed
+    /// add, stays in the store.
+    func testTheUnpairOfAClosedAddKeepsANewerCookie() async throws {
+        let shelf = try twoServers()
+        await shelf.start()
+        shelf.beginAdding()
+        let m = try XCTUnwrap(shelf.adding)
+        let id = m.environment.serverId
+        let wire = try XCTUnwrap(wires[id])
+        wire.holdLogin()
+        let pairing = Task { try await m.pair(address: DaemonAddress("https://new.example.com")!, code: "ABCD2345") }
+        await waitFor(.seconds(5)) { wire.requests.contains("POST /api/access/login") }
+        shelf.cancelAdding()
+        wire.holdDeletes()
+        wire.releaseWhoami(with401: false)
+        await waitFor(.seconds(5)) { wire.requests.contains { $0.hasPrefix("DELETE ") } }
+        try store("dispatch.access.\(id)").write("v2.dev-newer01.sig")
+        wire.releaseWhoami(with401: false)
+        do { try await pairing.value; XCTFail("the pairing went on after the close") } catch {}
+        XCTAssertTrue(wire.requests.contains("DELETE /api/access/devices/\(addedDevice(id))"), "\(wire.requests)")
+        XCTAssertEqual(stores["dispatch.access.\(id)"]?.read(), "v2.dev-newer01.sig", "the newer cookie went")
+    }
+
+    /// Review 3, B3: a short list that was not read says nothing of the other servers: no server is "the last".
+    func testAListThatWasNotReadHasNoLastServer() async throws {
+        _ = try twoServers()
+        dataAvailable = false
+        appDefaults.locked = true
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertFalse(shelf.isLast(except: ServerID.first))
+        XCTAssertFalse(shelf.isLastOnTheNode(except: ServerID.first))
+        XCTAssertFalse(shelf.active.push.isLastServer())
+    }
+
+    /// Review 3, G2: the owner's name of a server is read through the name rule (a value that an older build or
+    /// another path wrote raw).
+    func testTheOwnersNameIsCleanWhenItIsRead() throws {
+        _ = try twoServers()
+        try XCTUnwrap(ServerStorage(id: ServerID.first, roots: roots)).defaults.set("Mac\u{202E}\u{200B} mini\n", forKey: AppModel.macNameOverrideKey)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        XCTAssertEqual(shelf.active.macName, "Mac mini")
     }
 
     /// A tap while the add screen is open, or while a server's pairing runs: the tap switches to its server and the

@@ -363,7 +363,9 @@ import DispatchKit
 
     /// Security 7.7: no server but `id` keeps a pairing (a credential, or a Keychain that cannot be read now).
     func isLast(except id: String) -> Bool {
-        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+        // Review 3, B3: a short list that was not read says nothing of the other servers: keep the registration.
+        guard listTrusted else { return false }
+        return LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
     }
 
     /// The name of the server of the list (but `id`) with this address.
@@ -633,7 +635,8 @@ import DispatchKit
 
     /// Review A9 and review 1, finding 10: the node leaves only when no other server has a pairing AND a tailnet address.
     func isLastOnTheNode(except id: String) -> Bool {
-        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id && usesTheNode($0) }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+        guard listTrusted else { return false }                 // review 3, B3: keep the node
+        return LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id && usesTheNode($0) }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
     }
 
     /// `-resetState` (DEBUG): every server's storage goes, and the list (review A6: by a search, before the list goes).
