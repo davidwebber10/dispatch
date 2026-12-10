@@ -1490,6 +1490,32 @@ final class ServerShelfTests: XCTestCase {
         shelf.cancelAdding()
     }
 
+    /// Review 5, R5-6: a restore whose model shows the pairing screen (no Chat) leaves no flag: a later Chat does not
+    /// open the Connection sheet by itself. A restore whose model shows Chat sets it one time.
+    func testARestoreFromThePairingScreenLeavesNoFlagToReopenTheConnection() async throws {
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        XCTAssertNotEqual(shelf.active.phase, .ready, "main is not paired: the pairing screen shows")
+        await shelf.restoreTheServers()
+        XCTAssertTrue(shelf.listTrusted)
+        XCTAssertNotEqual(shelf.active.phase, .ready)
+        shelf.switchTo(b)
+        XCTAssertEqual(shelf.active.phase, .ready)
+        XCTAssertFalse(shelf.takeReopenConnection(), "the Connection sheet opens by itself at a later Chat")
+    }
+
+    func testARestoreThatShowsChatReopensTheConnectionOneTime() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        await shelf.start()
+        await shelf.restoreTheServers()
+        XCTAssertEqual(shelf.active.phase, .ready)
+        XCTAssertTrue(shelf.takeReopenConnection())
+        XCTAssertFalse(shelf.takeReopenConnection())
+    }
+
     /// Review 5, R5-2: the canary fails (`main` has a credential and the app's defaults give it no address: they cannot
     /// be read in this process). "Restore the servers" writes nothing, makes nothing again and asks for a new launch;
     /// the line stays; `main` offers no destructive action.

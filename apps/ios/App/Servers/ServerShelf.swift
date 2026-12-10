@@ -285,8 +285,9 @@ import DispatchKit
         madeBeforeUnlock = false
         refreshListProblem()
         revision += 1
-        reopenConnection = true                         // the owner sees the restored rows where they tapped
-        await remakeTheActiveModel(id: list.active)     // review 4, F5
+        // Review 4, F5: the model is made again. Its Connection sheet opens again only when it shows Chat (review 5,
+        // R5-6: a restore from the pairing screen shows no Chat, so no flag is left for a later one).
+        await remakeTheActiveModel(id: list.active, reopenConnection: true)
     }
 
     /// The servers (but `main`) whose suite holds an address, ordered by their names (then by id). The ids come from
@@ -312,10 +313,11 @@ import DispatchKit
     }
 
     /// The model on screen is made again from its storage (its settings are read again), and starts when the app did.
-    private func remakeTheActiveModel(id: String? = nil) async {
+    private func remakeTheActiveModel(id: String? = nil, reopenConnection reopen: Bool = false) async {
         let target = id ?? active.environment.serverId
         guard let next = model(for: target, onScreen: true) else { return }
         show(next)
+        if reopen { reopenConnection = next.phase == .ready }   // in the same turn as `show`: before Chat draws
         if started { await next.start() }
     }
 
@@ -478,6 +480,7 @@ import DispatchKit
     private func show(_ next: AppModel) {
         // Review 5, R5-1: a model made with protected data available is never made again at a later unlock.
         if source.roots.protectedDataAvailable() { madeBeforeUnlock = false }
+        reopenConnection = false                    // review 5, R5-6: a flag never waits for a later Chat
         SecretPaste.clearIfOurs()
         active.stop()
         active = next
