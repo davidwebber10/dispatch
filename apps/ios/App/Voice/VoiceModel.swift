@@ -15,7 +15,9 @@ import DispatchKit
     /// The voice of the app (the last made): the status line reads it.
     private(set) static weak var current: VoiceModel?
 
-    init(scene: Bool = AppEnvironment.isSceneLaunch) {
+    /// `current`: false for the model of a server that is not on screen (`ServerShelf`): the status line keeps the
+    /// voice of the active server.
+    init(scene: Bool = AppEnvironment.isSceneLaunch, current: Bool = true) {
         let sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
         if scene {
             route = nil
@@ -29,7 +31,7 @@ import DispatchKit
                 if began { s.audioInterruptionBegan() } else { s.audioInterruptionEnded() }
             }
         }
-        Self.current = self
+        if current { Self.current = self }
     }
 
     /// Tests: a call on stand-in media and audio.

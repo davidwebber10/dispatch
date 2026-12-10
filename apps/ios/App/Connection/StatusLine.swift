@@ -4,6 +4,8 @@ import DispatchKit
 /// The line at the top of Chat: a dot and the state in words (never a spinner alone). A tap opens the Connection sheet.
 struct StatusLine: View {
     let status: ConnectionStatus
+    /// The caret after the name: the line opens the Servers list too (Chat; not a thread page).
+    var showsServers = true
     let onTap: () -> Void
     @Environment(\.openURL) private var openURL
 
@@ -15,6 +17,7 @@ struct StatusLine: View {
     /// The width for the text of the line in Chat on a screen of `screenWidth`.
     static func room(screenWidth: CGFloat) -> CGFloat {
         screenWidth - Theme.Metric.topBarLeading - buttonsWidth - Theme.Metric.statusDot - Theme.Metric.statusDotGap
+            - Theme.Metric.serverCaretGap - Theme.Metric.serverCaret
     }
 
     var body: some View {
@@ -27,6 +30,11 @@ struct StatusLine: View {
                         .foregroundStyle(Theme.Color.body.swiftUI)
                         .lineLimit(1)
                         .truncationMode(.tail)          // one line, cut before the buttons (security check 3, T7c)
+                    if showsServers {
+                        IconView(.caretUpDown, size: Theme.Metric.serverCaret)
+                            .foregroundStyle(Theme.Color.sec.swiftUI)
+                            .padding(.leading, Theme.Metric.serverCaretGap - Theme.Metric.statusDotGap)
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -35,7 +43,7 @@ struct StatusLine: View {
             .accessibilityLabel(status.line)
             .accessibilityValue(StatusDot.words(status))          // the dot's colour in words
             .accessibilityIdentifier("status-line")
-            .accessibilityHint("Connection details")
+            .accessibilityHint(showsServers ? "Servers and connection details" : "Connection details")
             if status.showsOpenTailscale {
                 OpenTailscaleButton()
             }

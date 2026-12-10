@@ -60,14 +60,16 @@ enum PushCategories {
     }
 }
 
-/// `UserDefaults` as a `KeyValueStore`: the standard defaults, or a suite (a scene). It keeps the suite's name,
-/// not the `UserDefaults` object (which is not Sendable).
-struct DefaultsStore: KeyValueStore {
-    let suite: String?
-    private var defaults: UserDefaults { suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
-    func string(_ key: String) -> String? { defaults.string(forKey: key) }
+/// The push values of one server (`push.off`, `push.pendingOff`, `push.deviceId`) in that server's defaults; `push.asked`
+/// (whether the app showed the permission sheet) in the app's defaults. `UserDefaults` is thread-safe (Apple's
+/// documentation), but not marked Sendable: hence `@unchecked`.
+struct ServerPushStore: KeyValueStore, @unchecked Sendable {
+    let server: UserDefaults
+    let app: UserDefaults
+    private func defaults(_ key: String) -> UserDefaults { key == PushModel.askedKey ? app : server }
+    func string(_ key: String) -> String? { defaults(key).string(forKey: key) }
     func set(_ key: String, _ value: String?) {
-        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        if let value { defaults(key).set(value, forKey: key) } else { defaults(key).removeObject(forKey: key) }
     }
 }
 

@@ -28,10 +28,10 @@ struct InboxLayer: View {
         .task(id: model.client.map(ObjectIdentifier.init)) {
             if model.client != nil { await model.side.inbox.loadOnce() }   // joins the screen's first load (review G9e)
         }
-        .onAppear { InboxFileLoader.removeAll(keeping: nav.path) }
-        .onDisappear { InboxFileLoader.removeAll() }
+        .onAppear { InboxFileLoader.removeAll(in: model.environment.inboxFilesURL, keeping: nav.path) }
+        .onDisappear { InboxFileLoader.removeAll(in: model.environment.inboxFilesURL) }
         .onChange(of: nav.path) { old, new in
-            for id in Set(old).subtracting(new) { InboxFileLoader.remove(pageId: id) }
+            for id in Set(old).subtracting(new) { InboxFileLoader.remove(pageId: id, in: model.environment.inboxFilesURL) }
         }
         .task(id: nav.notice) {
             guard nav.notice != nil else { return }

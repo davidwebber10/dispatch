@@ -16,7 +16,7 @@ import DispatchKit
     static func respond(action: String, text: String?, payload: PushPayload, relay: PushRelay = .shared, done: @escaping () -> Void) {
         Task { @MainActor in
             if action == PushCategories.replyAction {
-                if let text { await relay.reply(text) }
+                if let text { await relay.reply(text, payload: payload) }
             } else if action == UNNotificationDefaultActionIdentifier {
                 await relay.tapped(payload)
             }

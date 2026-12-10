@@ -15,10 +15,10 @@ import DispatchKit
     static let deviceRequiredText = "Pair this iPhone again to get notifications."
     static let deniedText = "Off in iOS Settings"
     static let notConfirmedText = "On this iPhone; the Mac has not confirmed yet"
-    static let askedKey = "push.asked", offKey = "push.off"
+    nonisolated static let askedKey = "push.asked", offKey = "push.off"
     /// The owner turned notifications off and the Mac did not take the removal: it goes again at the next connect
     /// and the next foreground (only while paired).
-    static let pendingOffKey = "push.pendingOff"
+    nonisolated static let pendingOffKey = "push.pendingOff"
     static let offFailedText = "Not turned off: the Mac did not answer. The app tries again when it reaches the Mac."
 
     private(set) var permission: Permission = .unknown
@@ -85,11 +85,12 @@ import DispatchKit
         reporter = PresenceReporter(api: api, deviceId: { await registrar.deviceId }, sleep: sleep)
     }
 
-    /// The model of the real app, or of a scene (no remote registration; the sheet only with `-askPush`).
-    /// A scene keeps its values in the suite of `AppEnvironment.scene(named:)`.
-    static func make(isScene: Bool, arguments: [String] = ProcessInfo.processInfo.arguments, info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> PushModel {
-        let scene = arguments.firstIndex(of: "-scene").flatMap { arguments.dropFirst($0 + 1).first }
-        let store = DefaultsStore(suite: isScene ? "dispatch.scene.\(scene ?? "test")" : nil)
+    /// The model of one server of the real app, or of a scene (no remote registration; the sheet only with `-askPush`).
+    /// Its values are in the server's defaults (the off switch, the device id); `push.asked` is the app's (iOS asks
+    /// one time for the whole app).
+    static func make(isScene: Bool, serverDefaults: UserDefaults, appDefaults: UserDefaults, arguments: [String] = ProcessInfo.processInfo.arguments,
+                     info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> PushModel {
+        let store = ServerPushStore(server: serverDefaults, app: appDefaults)
         if isScene && !arguments.contains("-askPush") { store.set(askedKey, "1") }
         let m = PushModel(store: store, system: LivePushSystem(), buildHasPush: buildHasPush(info: info),
                           environment: runningEnvironment(info: info),
@@ -240,6 +241,33 @@ import DispatchKit
         registration = await registrar.state
     }
 
+    // MARK: Servers
+
+    /// The push model of the active server: it has the app icon's badge (`ServerShelf`; another server's never sets it).
+    @ObservationIgnored var ownsBadge = true
+    /// True when no other server of the app keeps a pairing (security 7.7; `ServerShelf` sets it).
+    @ObservationIgnored var isLastServer: () -> Bool = { true }
+
+    /// The app stops the pushes of its token (`unregisterForRemoteNotifications`) only with the last server: the
+    /// token is the app's, and each other server still sends to it.
+    func unregisterForRemoteIfLast() {
+        if isLastServer() { system.unregisterForRemote() }
+    }
+
+    /// A switch to another server: the server hears that Chat is not in the foreground (one report, best effort), and
+    /// then nothing of this model runs (no presence timer, no retry, no tap that waits).
+    func leave() {
+        navigator.forget()
+        uploadRetry?.cancel(); uploadRetry = nil
+        isConnected = false
+        let reporter = reporter, box = box
+        Task {
+            await reporter.set(foreground: false, chatOnScreen: false)
+            await reporter.stop()
+            box.set(nil)
+        }
+    }
+
     /// "Disconnect this iPhone", before the Mac forgets the device: the daemon deletes the token. It goes also when
     /// no whoami answered in this launch (the kept device id says that the Mac has a token). False when the Mac did
     /// not take it: the phone then stops the pushes of its token by itself (the credential goes at Disconnect, so the
@@ -250,7 +278,7 @@ import DispatchKit
         if let client { box.set(client) }
         await reporter.stop()
         guard await registrar.unregister() else {
-            system.unregisterForRemote()
+            unregisterForRemoteIfLast()
             return false
         }
         return true
@@ -270,11 +298,11 @@ import DispatchKit
         missingAPNS = false
         registration = .idle
         box.set(nil)
-        let registrar = registrar, reporter = reporter, system = system
+        let registrar = registrar, reporter = reporter, system = system, badge = ownsBadge
         resetting = Task {
             await reporter.stop()
             await registrar.reset()
-            await system.setBadge(0)
+            if badge { await system.setBadge(0) }
         }
     }
 
@@ -341,6 +369,7 @@ import DispatchKit
 
     /// The badge of the app icon is the Inbox unread count.
     func badge(_ unread: Int) async {
+        guard ownsBadge else { return }
         badgeCount = unread
         await system.setBadge(unread)
     }

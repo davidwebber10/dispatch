@@ -95,7 +95,7 @@ struct SettingsScreen: View {
         }
         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await settings.load() } }
         .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.disconnectThisIPhone() } }
+            Button("Disconnect", role: .destructive) { Task { model.showSettings = false; await model.requestDisconnect() } }
             Button("Cancel", role: .cancel) {}
         }
     }

@@ -1302,7 +1302,7 @@ import DispatchKit
     private func mediaLoader() -> MediaLoader? {
         guard let client = model.client else { return nil }
         if let l = loader, l.client == ObjectIdentifier(client) { return l.loader }
-        let l = MediaLoader(client: client)
+        let l = MediaLoader(client: client, folder: model.environment.mediaURL)
         loader = (ObjectIdentifier(client), l)
         return l
     }

@@ -78,6 +78,7 @@ import DispatchKit
         onTalk = { [weak self, weak model] in model?.voice.talk(project: self?.project?.id) }
         // MARK: Dictation
         isCallLive = { [weak model] in model?.voice.session.isLive ?? false }
+        model.cancelDictation = { [weak self] in self?.dictation.cancel() }     // a switch to another server
     }
 
     /// `outbox` nil: an Outbox of its own in a new temporary folder (tests).

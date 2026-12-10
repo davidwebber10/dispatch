@@ -5,6 +5,8 @@ import DispatchKit
 struct PairingView: View {
     let model: AppModel
     let keptAddress: String?
+    /// The add flow's close button (`ServerShelf.cancelAdding`); nil for the pairing screen of the active server.
+    var onClose: (() -> Void)?
     @State private var showForm = false
     @State private var message: String?
     @State private var busy = false
@@ -27,6 +29,16 @@ struct PairingView: View {
                     typeAddress.padding(.bottom, Theme.Metric.pairLinkBottom)
                 }
                 .ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let onClose {
+                Button(action: onClose) { RoundIcon(icon: .x) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("pairing-close")
+                    .padding(.leading, Theme.Metric.topBarLeading)
+                    .frame(height: Theme.Metric.topBarHeight)
             }
         }
         .sheet(isPresented: $showForm) {

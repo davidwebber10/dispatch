@@ -1,0 +1,433 @@
+import Foundation
+import Observation
+import UIKit
+import DispatchKit
+
+/// The servers of the app (the Dispatch daemons that this iPhone is paired with) and the model of the active one.
+/// `AppModel` is the app for ONE server; the shelf holds the list, the active server's model, the model of a server
+/// that is being added, and the one built-in Tailscale node. Only the active server has a client, a socket, presence
+/// and a voice call: a switch stops the old model as a whole (`AppModel.stop`) and makes a NEW model from the other
+/// server's own storage (`ServerStorage`).
+@MainActor @Observable final class ServerShelf {
+    nonisolated static let idsKey = "servers.ids"
+    nonisolated static let activeKey = "servers.active"
+
+    /// One row of the Servers list.
+    struct Row: Identifiable, Equatable {
+        let id: String
+        let name: String
+        /// The address as the list shows it (no scheme for plain http).
+        let address: String?
+        let isActive: Bool
+    }
+
+    private(set) var list: ServerList
+    /// The model of the active server (RootView draws it).
+    private(set) var active: AppModel
+    /// The model of a server that is being added: the pairing screen over Chat. The active server runs meanwhile.
+    private(set) var adding: AppModel?
+    /// The server whose name the app asks for ("Name this server"), after an add or a Rename.
+    var naming: String?
+    /// A line for the owner after a step of the list (a Disconnect that the server did not answer).
+    var notice: String?
+    /// The Servers list over the pairing screen (a revoked server while other servers are paired).
+    var showServers = false
+    /// Goes up when a name or an address of a server that is not active changes (the rows read the defaults again).
+    private var revision = 0
+
+    @ObservationIgnored let source: Source
+    @ObservationIgnored private let relay: PushRelay
+    /// `start` ran: a switch starts the new model at once.
+    @ObservationIgnored private var started = false
+    /// The one built-in node of the app, made at the first call (security 7.7: it outlives each model).
+    @ObservationIgnored private var tailscaleMade = false
+    @ObservationIgnored private var tailscale: (TailscaleController, DaemonRoute)?
+    /// Makes the node (a test gives a stand-in).
+    @ObservationIgnored var makeTailscale: @MainActor (AppEnvironment) -> (TailscaleController, DaemonRoute)? = { TailscaleSetup.make(environment: $0) }
+
+    /// Where the servers keep their state, and how the app reaches them: the real app's, a scene's, or a test's.
+    struct Source {
+        let roots: ServerStorage.Roots
+        /// The environment of one server, made from its storage only.
+        let environment: @MainActor (ServerStorage) -> AppEnvironment?
+    }
+
+    init(source: Source, relay: PushRelay = .shared) {
+        self.source = source
+        self.relay = relay
+        let d = source.roots.appDefaults
+        let list = ServerList(ids: d.stringArray(forKey: Self.idsKey), active: d.string(forKey: Self.activeKey))
+        self.list = list
+        // The Inbox files of every server that an earlier run left (a crash, a kill in the background) go at each launch.
+        try? FileManager.default.removeItem(at: InboxFileLoader.top)
+        let storage = ServerStorage(id: list.active, roots: source.roots)!
+        active = AppModel(environment: source.environment(storage) ?? .live)
+        wire(active)
+        attach(active)
+        relay.router = self
+    }
+
+    // MARK: - The list
+
+    var rows: [Row] {
+        _ = revision
+        return list.ids.map { id in
+            if id == active.environment.serverId {
+                return Row(id: id, name: active.macName, address: active.address.map(Self.shown), isActive: true)
+            }
+            let s = storage(id)
+            return Row(id: id, name: s?.name ?? "Server", address: s?.address.flatMap(DaemonAddress.init).map(Self.shown), isActive: false)
+        }
+    }
+
+    /// The address in the list: host and port, and the scheme only when it is https.
+    static func shown(_ a: DaemonAddress) -> String {
+        let s = a.url.absoluteString
+        return s.hasPrefix("http://") ? String(s.dropFirst("http://".count)) : s
+    }
+
+    func name(of id: String) -> String { rows.first { $0.id == id }?.name ?? "Server" }
+
+    private func storage(_ id: String) -> ServerStorage? { ServerStorage(id: id, roots: source.roots) }
+
+    private func save() {
+        source.roots.appDefaults.set(list.ids, forKey: Self.idsKey)
+        source.roots.appDefaults.set(list.active, forKey: Self.activeKey)
+    }
+
+    // MARK: - The life of the app
+
+    /// The launch: the active model draws its cache, then connects.
+    func start() async {
+        started = true
+        await active.start()
+    }
+
+    /// A model of one server, from its own storage. `onScreen`: false for a model that only removes a server or sends
+    /// a Reply: it is never attached to `PushRelay`, never started, and its voice is not the app's.
+    private func model(for id: String, onScreen: Bool) -> AppModel? {
+        guard let s = storage(id), let env = source.environment(s) else { return nil }
+        let m = AppModel(environment: env, voice: VoiceModel(current: onScreen), active: AppModel.launchedActive)
+        wire(m)
+        if !onScreen {
+            m.push.ownsBadge = false
+            m.route = route(for: m)
+        }
+        return m
+    }
+
+    /// The hooks of the shelf in a model: the shared node, the last-server rule, the same-address check, Disconnect.
+    private func wire(_ m: AppModel) {
+        let id = m.environment.serverId
+        let env = m.environment
+        m.makeTailscale = { [weak self] in self?.sharedTailscale(env) }
+        m.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
+        m.push.isLastServer = { [weak self] in self?.isLast(except: id) ?? true }
+        m.otherServerName = { [weak self] address in self?.serverName(with: address, except: id) }
+        m.onDisconnect = { [weak self] in await self?.disconnect(id) }
+    }
+
+    /// The push model of the active server gets the events of the system; it alone sets the badge.
+    private func attach(_ m: AppModel) {
+        m.push.ownsBadge = true
+        relay.attach(m.push)
+    }
+
+    private func sharedTailscale(_ environment: AppEnvironment) -> (TailscaleController, DaemonRoute)? {
+        if !tailscaleMade {
+            tailscaleMade = true
+            tailscale = makeTailscale(environment)
+        }
+        return tailscale
+    }
+
+    /// The route of a model that is not started (a removal, a Reply): the built-in node's when the node is up and the
+    /// address is on the tailnet, as `AppModel.applyRoute` picks it.
+    private func route(for m: AppModel) -> DaemonRoute {
+        guard let (node, route) = tailscale, let address = m.address,
+              chooseRoute(wanted: node.wanted, frameworkInBuild: true, signedIn: node.isConnected, address: address) == .tailscale else { return DirectRoute() }
+        return route
+    }
+
+    /// Security 7.7: no server but `id` keeps a pairing (a credential, or a Keychain that cannot be read now).
+    func isLast(except id: String) -> Bool {
+        LastServerRule.isLast(otherCredentials: list.ids.filter { $0 != id }.compactMap { storage($0)?.credentials }.map { c in { try c.read() } })
+    }
+
+    /// The name of the server of the list (but `id`) with this address.
+    private func serverName(with address: DaemonAddress, except id: String) -> String? {
+        ServerAdding.existing(address, in: rows.map { r in KnownServer(id: r.id, name: r.name, address: storage(r.id)?.address) }, except: id)
+    }
+
+    // MARK: - A switch
+
+    /// The active server becomes `id`: the old model stops as a whole (no wipe), a new model of `id` draws its cache at
+    /// once (in its init, as a launch does) and then connects. The list keeps `id` as the active one; open sheets close.
+    func switchTo(_ id: String) {
+        guard id != active.environment.serverId, list.ids.contains(id), let next = model(for: id, onScreen: true) else { return }
+        show(next)
+        if started { Task { await next.start() } }
+    }
+
+    /// `next` is on screen now; the old model stops before (security 7.3).
+    private func show(_ next: AppModel) {
+        active.stop()
+        active = next
+        list.activate(next.environment.serverId)
+        save()
+        attach(next)
+        showServers = false
+        revision += 1
+    }
+
+    // MARK: - Add
+
+    /// "Add a server": the pairing screen of a new server, over Chat. Nothing is kept until its pairing signs in.
+    func beginAdding() {
+        guard adding == nil, let m = model(for: ServerID.make(), onScreen: true) else { return }
+        m.onPaired = { [weak self, weak m] in
+            guard let self, let m, self.adding === m else { return }
+            self.added(m)
+        }
+        adding = m
+    }
+
+    /// The close button of the add screen: the new server's storage goes (a sign-in that ends later keeps nothing:
+    /// `AppModel.pair` clears its credential when the model was stopped).
+    func cancelAdding() {
+        guard let m = adding else { return }
+        adding = nil
+        m.stop()
+        storage(m.environment.serverId)?.remove()
+    }
+
+    /// The pairing signed in: the new server joins the list and becomes the active one; the app asks its name.
+    private func added(_ m: AppModel) {
+        let id = m.environment.serverId
+        list.add(id)
+        adding = nil
+        show(m)
+        naming = id
+    }
+
+    // MARK: - Rename
+
+    /// The owner's name for a server (empty: the server's own name again).
+    func rename(_ id: String, to name: String) {
+        if id == active.environment.serverId {
+            active.setMacNameOverride(name)
+        } else if let s = storage(id) {
+            s.defaults.set(ServerName.clean(name), forKey: AppModel.macNameOverrideKey)
+        }
+        revision += 1
+    }
+
+    /// The text that the name prompt starts with: the owner's name, else the server's own name.
+    func nameDraft(_ id: String) -> String {
+        if id == active.environment.serverId { return active.macNameOverride ?? active.facts?.macName ?? storage(id)?.daemonName ?? "" }
+        let s = storage(id)
+        return s?.ownerName ?? s?.daemonName ?? ""
+    }
+
+    // MARK: - Disconnect and remove
+
+    /// "Disconnect" of a server. The server forgets this device and its APNs token, then the phone forgets the pairing
+    /// and every file of that server (security 7.5). The last server stays in the list, on its pairing screen (as
+    /// with one server). Another server is removed from the list; the active one makes the first server left active.
+    func disconnect(_ id: String) async {
+        let name = name(of: id)
+        let m: AppModel
+        if id == active.environment.serverId {
+            m = active
+        } else {
+            guard let helper = model(for: id, onScreen: false) else { return }
+            m = helper
+        }
+        await m.disconnectThisIPhone()
+        guard list.ids.count > 1 else { return }
+        if m.disconnectNotice != nil { notice = Self.noAnswerText(name) }
+        if m !== active { m.stop() }
+        remove(id)
+    }
+
+    /// "Remove this server" of the pairing screen (its pairing is gone already: a revoke, "Pair again").
+    func remove(_ id: String) {
+        guard list.ids.count > 1, list.ids.contains(id) else { return }
+        let wasActive = id == active.environment.serverId
+        list.remove(id)
+        save()
+        if wasActive, let next = model(for: list.active, onScreen: true) {
+            show(next)
+            if started { Task { await next.start() } }
+        }
+        storage(id)?.remove()
+        revision += 1
+    }
+
+    static func noAnswerText(_ name: String) -> String {
+        "\(name) did not answer. Remove this iPhone on \(name): Dispatch › Settings › Devices & access."
+    }
+
+    /// `-resetState` (DEBUG): every server's storage goes, and the list.
+    nonisolated static func removeEveryServer(roots: ServerStorage.Roots) {
+        let ids = Set((roots.appDefaults.stringArray(forKey: idsKey) ?? []) + [ServerID.first])
+        for id in ids { ServerStorage(id: id, roots: roots)?.remove() }
+        try? FileManager.default.removeItem(at: roots.support.appendingPathComponent("servers", isDirectory: true))
+        roots.appDefaults.removeObject(forKey: idsKey)
+        roots.appDefaults.removeObject(forKey: activeKey)
+    }
+
+    // MARK: - Notifications (security 7.6: `dispatch.device` only picks one of the app's servers by equality)
+
+    func pushRoute(_ payload: PushPayload) -> PushServerRoute {
+        pushServer(device: payload.device, servers: list.ids.map { PushServerCandidate(id: $0, devices: storage($0)?.deviceIds ?? []) })
+    }
+}
+
+extension ServerShelf: PushRouting {
+    /// A tap: the server of the notification becomes the active one, then the tap goes on as with one server. No
+    /// server (an older daemon with several servers, an unknown device): the app opens and does not navigate.
+    func tapped(_ payload: PushPayload) async {
+        guard case .server(let id) = pushRoute(payload) else { return }
+        if id != active.environment.serverId { switchTo(id) }
+        guard id == active.environment.serverId else { return }
+        await active.push.tapped(payload)
+    }
+
+    /// A notification in the foreground: another server's always shows; the active server's by its own rule.
+    func showsBanner(_ payload: PushPayload) -> Bool {
+        guard case .server(let id) = pushRoute(payload), id == active.environment.serverId else { return true }
+        return active.push.showsBanner(payload)
+    }
+
+    /// A Reply goes to the server that sent the notification (active or not), through a client of that server's own
+    /// address and credential, with that server's draft as the fallback. No server: nothing is sent; the text goes to
+    /// the active server's draft and "Not sent" shows.
+    func reply(_ text: String, payload: PushPayload, tasks: BackgroundTasks) async {
+        switch pushRoute(payload) {
+        case .server(let id) where id == active.environment.serverId:
+            await active.push.reply(text, tasks: tasks)
+        case .server(let id):
+            guard let m = model(for: id, onScreen: false) else { return }
+            await m.push.reply(text, tasks: tasks)
+        case .none:
+            await ReplyHandler(api: nil, cache: active.composerCache, notify: active.push.system).reply(text)
+        }
+    }
+}
+
+// MARK: - Sources
+
+extension ServerShelf.Source {
+    /// The real app.
+    static var live: Self { Self(roots: .live, environment: { AppEnvironment.live($0) }) }
+
+    /// `-scene <name>` in a DEBUG build, else the real app.
+    @MainActor static func fromLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> Self {
+        #if DEBUG
+        if let i = arguments.firstIndex(of: "-scene"), i + 1 < arguments.count, let s = scene(arguments[i + 1], arguments: arguments) { return s }
+        if arguments.contains("-resetState") { AppEnvironment.resetLiveState() }
+        #endif
+        return .live
+    }
+
+    #if DEBUG
+    /// A scene. Its first server is the scene of today (`AppEnvironment.scene(named:)`); a server that the add flow makes
+    /// answers from the `pairing` scene. The scene `servers` has the servers of `servers/servers.json` (two fixture
+    /// folders). Credentials are in memory, kept here, so a switch back finds them.
+    @MainActor static func scene(_ name: String, arguments: [String]) -> Self? {
+        guard let first = AppEnvironment.scene(named: name) else { return nil }
+        let tmp = FileManager.default.temporaryDirectory
+        let keep = arguments.contains("-keepDefaults")
+        let prefix = "dispatch.scene.\(name)."
+        let credentials = SceneCredentials()
+        let roots = ServerStorage.Roots(support: tmp.appendingPathComponent("scene-\(name)-servers", isDirectory: true), caches: tmp, temporary: tmp,
+                                        appDefaults: first.appDefaults, suitePrefix: prefix, credentials: { credentials.store($0) })
+        let plan = ScenePlan.load(name)
+        if !keep { try? FileManager.default.removeItem(at: roots.support) }      // the caches of the last launch
+        plan?.apply(to: roots, keepDefaults: keep)
+        var made: [String: AppEnvironment] = [:]
+        let environment: @MainActor (ServerStorage) -> AppEnvironment? = { storage in
+            if let e = made[storage.id] { return e }
+            let e: AppEnvironment?
+            if let entry = plan?.servers.first(where: { $0.id == storage.id }) {
+                e = AppEnvironment.scene(named: entry.scene, storage: storage, credential: credentials.store(storage.credentialService, cookie: entry.paired))
+            } else if storage.id == ServerID.first {
+                e = first
+            } else {
+                e = AppEnvironment.scene(named: "pairing", storage: storage, credential: credentials.store(storage.credentialService))
+            }
+            made[storage.id] = e
+            return e
+        }
+        return Self(roots: roots, environment: environment)
+    }
+    #endif
+}
+
+#if DEBUG
+/// The credentials of a scene's servers, in memory, by Keychain service.
+final class SceneCredentials: @unchecked Sendable {
+    private var stores: [String: MemoryCredentialStore] = [:]
+    private let lock = NSLock()
+
+    func store(_ service: String) -> CredentialStore { store(service, cookie: false) }
+
+    func store(_ service: String, cookie: Bool) -> MemoryCredentialStore {
+        lock.lock(); defer { lock.unlock() }
+        if let s = stores[service] { return s }
+        let s = MemoryCredentialStore(cookie ? FixtureTransport.sceneCookie : nil)
+        stores[service] = s
+        return s
+    }
+}
+
+/// `Fixtures/Scenes/<name>/servers.json`: the servers of a scene with more than one (their ids, the fixture folder
+/// of each, the address, the owner's name and the server's own name), and the active one.
+struct ScenePlan: Decodable {
+    struct Entry: Decodable {
+        var id: String
+        var scene: String
+        var address: String
+        var name: String?
+        var daemonName: String?
+        var deviceId: String?
+        var paired = true
+        private enum CodingKeys: String, CodingKey { case id, scene, address, name, daemonName, deviceId, paired }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id); scene = try c.decode(String.self, forKey: .scene)
+            address = try c.decode(String.self, forKey: .address)
+            name = try c.decodeIfPresent(String.self, forKey: .name); daemonName = try c.decodeIfPresent(String.self, forKey: .daemonName)
+            deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId); paired = try c.decodeIfPresent(Bool.self, forKey: .paired) ?? true
+        }
+    }
+    var servers: [Entry]
+    var active: String?
+
+    static func load(_ scene: String) -> ScenePlan? {
+        guard let url = Bundle.main.url(forResource: "Scenes", withExtension: nil)?.appendingPathComponent(scene).appendingPathComponent("servers.json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(ScenePlan.self, from: data)
+    }
+
+    /// The list, and each server's address and names, in the scene's defaults (`-keepDefaults` keeps a later name).
+    func apply(to roots: ServerStorage.Roots, keepDefaults: Bool) {
+        let args = ProcessInfo.processInfo.arguments
+        let active = args.firstIndex(of: "-server").flatMap { args.dropFirst($0 + 1).first } ?? self.active
+        if !keepDefaults || roots.appDefaults.stringArray(forKey: ServerShelf.idsKey) == nil {
+            roots.appDefaults.set(servers.map(\.id), forKey: ServerShelf.idsKey)
+            roots.appDefaults.set(active, forKey: ServerShelf.activeKey)
+        }
+        for e in servers {
+            guard let s = ServerStorage(id: e.id, roots: roots) else { continue }
+            let d = s.defaults
+            if keepDefaults, d.string(forKey: AppModel.addressKey) != nil { continue }
+            d.set(e.address, forKey: AppModel.addressKey)
+            d.set(e.name, forKey: AppModel.macNameOverrideKey)
+            d.set(e.daemonName, forKey: AppModel.macNameKey)
+            d.set(e.deviceId, forKey: AppModel.deviceIdKey)
+        }
+    }
+}
+#endif

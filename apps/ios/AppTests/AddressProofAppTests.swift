@@ -24,6 +24,8 @@ final class CookieLogTransport: HTTPTransport {
     private(set) var starts = 0
     func start(_ onChange: @escaping @MainActor @Sendable (Bool, PathSignature) -> Void) { starts += 1; self.onChange = onChange }
     func fire(up: Bool, signature: PathSignature) { onChange?(up, signature) }
+    private(set) var stops = 0
+    func stop() { stops += 1 }
 }
 
 /// Security A1 in the app: the scenes run on plain http over the direct route, so each client proves the address

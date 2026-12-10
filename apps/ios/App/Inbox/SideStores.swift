@@ -11,9 +11,10 @@ import DispatchKit
     /// Where the Inbox is (Task 28): open, the item page, Send a secret.
     let nav = InboxNavigation()
 
-    init() {
+    /// `inboxRoot`: the Inbox files' root of this server (`AppEnvironment.inboxFilesURL`).
+    init(inboxRoot: URL) {
         // The files of Inbox items that an earlier run left (a crash, a kill in the background) go at each start.
-        InboxFileLoader.removeAll()
+        InboxFileLoader.removeAll(in: inboxRoot)
         inbox = InboxStore(api: api)
         threads = ThreadsStore(api: api, sleep: { try? await Task.sleep(for: $0) })
     }

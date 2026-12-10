@@ -8,9 +8,13 @@ import DispatchKit
 /// headers), downloaded to a file (never whole into memory), 200 MB at most, into a folder of the temporary directory
 /// for that page with the protection class `complete`. The page's close cancels its downloads, and a download that
 /// ends after the close writes nothing (the generation). The folders go at the page's close, at the Inbox's close and
-/// at each app start (`SideStores`). One download for each file.
+/// at each app start (`SideStores`). One download for each file. Each server has its own root
+/// (`AppEnvironment.inboxFilesURL`, tmp/inbox-files/<server id>): a loader writes only under the root it was made with,
+/// so a download of one server never lands in the folder of another (a switch closes the pages too).
 actor InboxFileLoader {
     nonisolated let folder: URL
+    /// Where this loader's downloads land before they are checked (inside its server's root).
+    nonisolated let staging: URL
     private let box: ClientBox
     private let downloader: InboxDownloader
     private var loading: [String: Task<URL, Error>] = [:]
@@ -19,18 +23,19 @@ actor InboxFileLoader {
 
     enum Problem: Error, Equatable { case http(Int), tooLarge, closed }
 
-    init(pageId: String, box: ClientBox, downloader: InboxDownloader) {
-        folder = InboxFileLoader.folder(for: pageId)
+    init(pageId: String, root: URL, box: ClientBox, downloader: InboxDownloader) {
+        folder = InboxFileLoader.folder(for: pageId, in: root)
+        staging = InboxFileLoader.staging(in: root)
         self.box = box
         self.downloader = downloader
     }
 
-    /// The root of all pages' folders.
-    nonisolated static let root = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-files", isDirectory: true)
+    /// The folder of every server's roots: each app start empties it (`ServerShelf`).
+    nonisolated static let top = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-files", isDirectory: true)
     /// Where a download lands before it is checked and moved into its page's folder.
-    nonisolated static let staging = root.appendingPathComponent(".staging", isDirectory: true)
+    nonisolated static func staging(in root: URL) -> URL { root.appendingPathComponent(".staging", isDirectory: true) }
 
-    nonisolated static func folder(for pageId: String) -> URL {
+    nonisolated static func folder(for pageId: String, in root: URL) -> URL {
         root.appendingPathComponent(InboxItem.segment(pageId), isDirectory: true)
     }
 
@@ -40,11 +45,11 @@ actor InboxFileLoader {
     }
 
     /// The folder of a page, gone (the page closed).
-    nonisolated static func remove(pageId: String) { try? FileManager.default.removeItem(at: folder(for: pageId)) }
+    nonisolated static func remove(pageId: String, in root: URL) { try? FileManager.default.removeItem(at: folder(for: pageId, in: root)) }
 
-    /// Every page's folder, but those of the pages still open.
-    nonisolated static func removeAll(keeping open: [String] = []) {
-        let keep = Set(open.map { folder(for: $0).lastPathComponent })
+    /// Every page's folder of one server, but those of the pages still open.
+    nonisolated static func removeAll(in root: URL, keeping open: [String] = []) {
+        let keep = Set(open.map { folder(for: $0, in: root).lastPathComponent })
         let all = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for u in all where !keep.contains(u.lastPathComponent) { try? FileManager.default.removeItem(at: u) }
     }
@@ -73,10 +78,10 @@ actor InboxFileLoader {
         // of that client's own plan (security check 3, T1).
         let (client, plan) = try box.current()
         let request = try await client.request("GET", InboxItem.filePath(dropId: dropId, file: f))
-        let landing = Self.staging.appendingPathComponent(UUID().uuidString)
-        let downloader = downloader, declared = f.size
+        let landing = staging.appendingPathComponent(UUID().uuidString)
+        let downloader = downloader, declared = f.size, staging = staging
         let t = Task<URL, Error> {
-            try Self.makeFolder(Self.staging)
+            try Self.makeFolder(staging)
             try await downloader.download(request, plan: plan, to: landing, declared: declared, progress: progress)
             return landing
         }
