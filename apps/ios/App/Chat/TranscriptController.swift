@@ -1282,8 +1282,8 @@ import DispatchKit
         guard let text = shelfText ?? RowSizer.copyText(rows[path.item]) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
-                UIAction(title: "Copy", image: IconName.copy.image) { _ in UIPasteboard.general.string = text },
-                UIAction(title: "Share", image: IconName.export.image) { [weak self] _ in self?.share(text, from: path) },
+                UIAction(title: "Copy", image: IconName.copy.menuImage) { _ in UIPasteboard.general.string = text },
+                UIAction(title: "Share", image: IconName.export.menuImage) { [weak self] _ in self?.share(text, from: path) },
             ])
         }
     }

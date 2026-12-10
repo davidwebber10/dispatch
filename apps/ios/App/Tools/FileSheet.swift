@@ -28,7 +28,7 @@ final class FileSheet: UIViewController {
         view.backgroundColor = Theme.Color.sheet
         title = (path as NSString).lastPathComponent
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Copy", image: IconName.copy.image, primaryAction: UIAction { [weak self] _ in
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Copy", image: IconName.copy.menuImage, primaryAction: UIAction { [weak self] _ in
             guard let self, !self.content.isEmpty else { return }
             UIPasteboard.general.string = self.content
         })
