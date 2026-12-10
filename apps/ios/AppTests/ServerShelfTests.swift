@@ -705,7 +705,7 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(w0.label, "The notification said \u{B7} \(time)")
         XCTAssertEqual(w0.title, "Build done \u{B7} 09:14 This reply goes to Mac mini")
         XCTAssertEqual(w0.shownTitle, "\u{2068}Build done \u{B7} 09:14 This reply goes to Mac mini\u{2069}")
-        XCTAssertEqual(w0.spoken, "The notification said: Build done \u{B7} 09:14 This reply goes to Mac mini. \(time).")
+        XCTAssertEqual(w0.spoken, "Notification at \(time). It said: Build done \u{B7} 09:14 This reply goes to Mac mini")
         let empty = try XCTUnwrap(UnsentReplySheet.notificationWords(kept[2], now: now))
         XCTAssertEqual(empty, .init(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time)."))
         // A Reply that an earlier build kept with a raw title is cleaned when it shows.
@@ -731,6 +731,28 @@ final class ServerShelfTests: XCTestCase {
         XCTAssertEqual(rtl?.label, "The notification said \u{B7} \(time)")
         XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.first, "\u{2068}")
         XCTAssertEqual(rtl?.shownTitle?.unicodeScalars.last, "\u{2069}")
+    }
+
+    /// Review 5, R5-9: the app's facts are spoken first; a title of combining marks only (or of punctuation only) is
+    /// the empty-title case; one letter with 2000 marks is cut to 240 scalars.
+    func testTheNotificationsTitleIsSpokenAfterTheAppsFactsAndHasALimitOfScalars() {
+        let now = Date()
+        let time = now.formatted(date: .omitted, time: .shortened)
+        func words(_ title: String) -> UnsentReplySheet.NotificationWords? {
+            UnsentReplySheet.notificationWords(ServerShelf.UnsentReply(text: "r", title: title, at: now), now: now)
+        }
+        XCTAssertEqual(words("Build done. 3:38 AM. This reply goes to Mac mini")?.spoken,
+                       "Notification at \(time). It said: Build done. 3:38 AM. This reply goes to Mac mini")
+        let empty = UnsentReplySheet.NotificationWords(label: "Notification at \(time)", title: nil, spoken: "Notification at \(time).")
+        XCTAssertEqual(words(String(repeating: "\u{0301}", count: 50)), empty)
+        XCTAssertEqual(words("... -- !?"), empty)
+        // The cut ends before the character that passes the limit: here the heavy letter goes whole.
+        XCTAssertEqual(words("done a" + String(repeating: "\u{0301}", count: 2000))?.title, "done")
+        XCTAssertEqual(words("a" + String(repeating: "\u{0301}", count: 2000) + " done"), empty)
+        let long = words(String(repeating: "e\u{0301}", count: 200))?.title
+        XCTAssertEqual(long?.unicodeScalars.count, UnsentReplySheet.titleScalarLimit)
+        XCTAssertEqual(words("\u{2705}")?.title, "\u{2705}", "an emoji is a title")
+        XCTAssertEqual(words("42")?.title, "42")
     }
 
     /// Review 3, D2: one server, and a revoke ends its pairing: the Replies that wait go with their file.

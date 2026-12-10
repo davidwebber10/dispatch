@@ -523,6 +523,7 @@ struct UnsentReplySheet: View {
                                 .accessibilityIdentifier("unsent-reply-title")
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .clipped()                      // review 5, R5-9: marks cannot draw over the app's line
                     }
                 }
                 .padding(.top, Theme.Metric.paragraphGap)
@@ -574,6 +575,31 @@ struct UnsentReplySheet: View {
     /// Every quotation mark: the app adds none, and the title keeps none (a mark cannot end or open a quotation).
     static let quotationMarks: Set<Unicode.Scalar> = ["\u{22}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{AB}", "\u{BB}", "\u{FF02}"]
 
+    /// The most unicode scalars of a title (review 5, R5-9): one letter with many combining marks is one character.
+    static let titleScalarLimit = 240
+
+    /// The scalar is a letter, a digit, a symbol or an emoji base: a title with none of them shows nothing (R5-9).
+    static func isBase(_ u: Unicode.Scalar) -> Bool {
+        let p = u.properties
+        if p.isAlphabetic || p.numericType != nil || p.isEmojiPresentation { return true }
+        switch p.generalCategory {
+        case .mathSymbol, .currencySymbol, .modifierSymbol, .otherSymbol: return true
+        default: return false
+        }
+    }
+
+    /// The first characters of `text` whose scalars are at most `limit`.
+    static func cutScalars(_ text: String, limit: Int) -> String {
+        var out = ""
+        var count = 0
+        for c in text {
+            count += c.unicodeScalars.count
+            if count > limit { break }
+            out.append(c)
+        }
+        return out
+    }
+
     static func notificationWords(_ reply: ServerShelf.UnsentReply, now: Date = Date()) -> NotificationWords? {
         let time = reply.at.map { at in
             Calendar.current.isDate(at, inSameDayAs: now) ? at.formatted(date: .omitted, time: .shortened)
@@ -581,12 +607,14 @@ struct UnsentReplySheet: View {
         }
         let title = ServerName.cleanLine(reply.title, limit: ServerShelf.unsentTitleLimit).flatMap { line -> String? in
             let kept = String(String.UnicodeScalarView(line.unicodeScalars.filter { !quotationMarks.contains($0) }))
-            let words = kept.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return words.isEmpty ? nil : words
+            let words = cutScalars(kept.split(whereSeparator: \.isWhitespace).joined(separator: " "), limit: titleScalarLimit)
+                .trimmingCharacters(in: .whitespaces)
+            return words.unicodeScalars.contains(where: isBase) ? words : nil
         }
         switch (title, time) {
         case let (title?, time?):
-            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "The notification said: \(title). \(time).")
+            // Review 5, R5-9: the app's facts first, so a title cannot sound like the app's words or give a false time.
+            return NotificationWords(label: "The notification said \u{B7} \(time)", title: title, spoken: "Notification at \(time). It said: \(title)")
         case let (title?, nil):
             return NotificationWords(label: "The notification said", title: title, spoken: "The notification said: \(title).")
         case let (nil, time?):
