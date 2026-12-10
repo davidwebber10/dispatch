@@ -1,0 +1,50 @@
+{
+  "GET /api/whoami": "whoami.json",
+  "GET /api/host-context": "host-context.json",
+  "GET /api/state/update": "update.json",
+  "GET /api/state/tailscale": "tailscale.json",
+  "GET /api/endless/messages": "messages-tail.json",
+  "GET /api/endless/state": "state.json",
+  "GET /api/endless/settings": "settings.json",
+  "GET /api/endless/projects": "projects.json",
+  "DELETE /api/access/devices/dev-scene": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/send": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/stop": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "POST /api/endless/retry": {
+    "status": 202,
+    "body": {
+      "ok": true
+    }
+  },
+  "GET /api/terminals/d282bc9e-7cd8-44c9-bfea-2bf60aa5df47": {
+    "status": 200,
+    "body": {
+      "id": "d282bc9e-7cd8-44c9-bfea-2bf60aa5df47",
+      "sessionId": "6f688d86-a381-4fcb-adef-a62e219df460",
+      "label": "Chat pill thread"
+    }
+  },
+  "GET /api/terminals/t-note": {
+    "status": 200,
+    "body": {
+      "id": "t-note",
+      "sessionId": "6f688d86-a381-4fcb-adef-a62e219df460",
+      "label": "Release note 4.22.0"
+    }
+  }
+}

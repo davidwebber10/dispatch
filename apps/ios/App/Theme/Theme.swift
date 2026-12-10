@@ -147,6 +147,9 @@ enum Theme {
         static let threadSub = TextStyle(size: 13.5, weight: .regular)
         static let cardTitle = TextStyle(size: 15.5, weight: .semibold)
         static let cardSub = TextStyle(size: 13.5, weight: .regular)
+        /// The first line of a folded report under its head (`sec`, at most 2 lines), and "Open thread" of an open one.
+        static let cardPreview = TextStyle(size: 13.5, weight: .regular)
+        static let cardButton = TextStyle(size: 13.5, weight: .medium)
         static let pairTitle = TextStyle(size: 30, weight: .bold, line: 1.12, tracking: -0.035)
         /// The line under the title of the pairing screen (`.pair>p`: 16.5, line 1.45, tracking -0.01 em).
         static let pairText = TextStyle(size: 16.5, weight: .regular, line: 1.45, tracking: -0.01)
@@ -221,6 +224,8 @@ enum Theme {
         static func threadSub() -> UIFont { Text.threadSub.font() }
         static func cardTitle() -> UIFont { Text.cardTitle.font() }
         static func cardSub() -> UIFont { Text.cardSub.font() }
+        static func cardPreview() -> UIFont { Text.cardPreview.font() }
+        static func cardButton() -> UIFont { Text.cardButton.font() }
         static func pairTitle() -> UIFont { Text.pairTitle.font() }
         static func pairHint() -> UIFont { Text.pairHint.font() }
         static func link() -> UIFont { Text.link.font() }
@@ -318,6 +323,14 @@ enum Theme {
         static let pulseGap: CGFloat = 7
         static let cardGo: CGFloat = 16
         static let cardBodyTop: CGFloat = 10
+        /// A long report (`ReportFold`): the gap over its preview, the most lines of the preview, and its "Open thread"
+        /// button (quiet, bordered, a touch of 44 pt at least).
+        static let cardPreviewTop: CGFloat = 6
+        static let cardPreviewLines = 2
+        static let cardButtonTop: CGFloat = 12
+        static let cardButtonHeight: CGFloat = 44
+        static let cardButtonPaddingH: CGFloat = 14
+        static let cardButtonRadius: CGFloat = 10
         /// The hair line of a rule and the border of a box.
         static let hairline: CGFloat = 1
 

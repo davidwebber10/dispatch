@@ -175,6 +175,17 @@ struct CardLayout {
     var bodyOrigin: CGPoint
     /// The height of a title that wraps (the accessibility text sizes); nil: one line.
     var titleHeight: CGFloat? = nil
+    /// A long report or notice (`ReportFold`): closed, it shows its head and `preview`; open, its body and the button.
+    var fold: Fold = .none
+    /// The first line of a closed long report as plain text, in card coordinates.
+    var preview: String? = nil
+    var previewFrame: CGRect = .zero
+    /// "Open thread" of an open long report that has a thread, in card coordinates.
+    var buttonFrame: CGRect? = nil
+    /// A tap above this y (card coordinates) opens or closes a long report: its head, and its preview when closed.
+    var toggleBottom: CGFloat = 0
+
+    enum Fold: Equatable { case none, closed, open }
 
     /// The title's height at the accessibility sizes when it does not fit on one line, else nil (no text is measured
     /// at the other sizes). `content`: the width of the card.

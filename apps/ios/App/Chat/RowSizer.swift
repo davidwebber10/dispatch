@@ -40,7 +40,7 @@ enum RowSizer {
         case .user(let u): return userLayout(u, content: content)
         case .reply(_, let text, let media):
             let images = media.filter { ConvItems.isImage(media: $0) }, files = media.filter { !ConvItems.isImage(media: $0) }
-            let b = blocksLayout(text, width: content, images: images, files: files)
+            let b = blocksLayout(text, width: content, images: images, files: files, threadLinks: true)
             return RowLayout(height: b.height, body: .blocks(b))
         case .started(let s): return cardLayout(.started(s), content: content)
         case .work(let w): return cardLayout(.work(w), content: content)
@@ -81,11 +81,12 @@ enum RowSizer {
 
     // MARK: - Blocks
 
-    static func blocksLayout(_ markdown: String, width: CGFloat, images: [String] = [], files: [String] = []) -> BlocksLayout {
+    /// `threadLinks`: Chat's own text (a reply, the live bubble, a report): a link to a thread opens it (`ThreadLink`).
+    static func blocksLayout(_ markdown: String, width: CGFloat, images: [String] = [], files: [String] = [], threadLinks: Bool = false) -> BlocksLayout {
         var placed: [BlocksLayout.Placed] = []
         var y: CGFloat = 0
         // A fence that is not closed yet (the live bubble) is plain mono text until it closes.
-        let blocks = MarkdownRenderer.blocks(markdown)
+        let blocks = MarkdownRenderer.blocks(markdown, threadLinks: threadLinks)
         let open = blocks.last.map { if case .code = $0 { MarkdownFence.scan(Array(markdown.utf8)).open != nil } else { false } } ?? false
         for (k, block) in blocks.enumerated() {
             if !placed.isEmpty { y += Theme.Metric.paragraphGap }
@@ -205,7 +206,9 @@ enum RowSizer {
     static func cardLayout(_ kind: CardLayout.Kind, content: CGFloat) -> RowLayout {
         let title: String, subtitle: String?, pulse: Bool, icon: IconName
         var body: BlocksLayout?
-        let inner = content - Theme.Metric.cardPaddingH * 2
+        var fold = CardLayout.Fold.none
+        let m = Theme.Metric.self
+        let inner = content - m.cardPaddingH * 2
         switch kind {
         case .started(let s):
             title = s.label
@@ -220,17 +223,64 @@ enum RowSizer {
             icon = w.notice ? .bell : .treeStructure
             subtitle = w.notice ? "Notice" : "Report"
             pulse = false
-            let b = blocksLayout(w.body, width: inner)
-            body = b.height > 0 ? b : nil
+            // A long report that is closed lays out no body: its head and one line only.
+            fold = w.short ? .none : w.open ? .open : .closed
+            if fold != .closed {
+                let b = blocksLayout(w.body, width: inner, threadLinks: true)
+                body = b.height > 0 ? b : nil
+            }
         }
-        let titleH = CardLayout.titleHeight(title, content: content, go: { if case .started = kind { true } else { false } }())  // Task 34
-        let head = max(Theme.Metric.cardGlyph, (titleH ?? ceil(Theme.Font.cardTitle().lineHeight)) + Theme.Metric.cardSubTop + ceil(Theme.Font.cardSub().lineHeight))
-        var h = Theme.Metric.cardPaddingV * 2 + head
-        let bodyOrigin = CGPoint(x: Theme.Metric.cardPaddingH, y: Theme.Metric.cardPaddingV + head + Theme.Metric.cardBodyTop)
-        if let body { h += Theme.Metric.cardBodyTop + body.height }
-        return RowLayout(height: h, body: .card(CardLayout(kind: kind, title: title, subtitle: subtitle, pulse: pulse, icon: icon,
-                                                          cardFrame: CGRect(x: 0, y: 0, width: content, height: h), body: body, bodyOrigin: bodyOrigin,
-                                                          titleHeight: titleH)))
+        let go: Bool = { if case .started = kind { true } else { fold != .none } }()
+        let titleH = CardLayout.titleHeight(title, content: content, go: go)  // Task 34
+        let head = max(m.cardGlyph, (titleH ?? ceil(Theme.Font.cardTitle().lineHeight)) + m.cardSubTop + ceil(Theme.Font.cardSub().lineHeight))
+        let headBottom = m.cardPaddingV + head
+        var h = m.cardPaddingV * 2 + head
+        let bodyOrigin = CGPoint(x: m.cardPaddingH, y: headBottom + m.cardBodyTop)
+        if let body { h += m.cardBodyTop + body.height }
+        var preview: String?, previewFrame = CGRect.zero, buttonFrame: CGRect?
+        var toggleBottom: CGFloat = 0
+        switch (kind, fold) {
+        case (.work(let w), .closed):
+            let line = ReportFold.preview(w.body)
+            toggleBottom = h
+            if !line.isEmpty {
+                let x = m.cardPaddingH + m.cardGlyph + m.cardGap
+                let ph = previewHeight(line, width: content - m.cardPaddingH - x)
+                preview = line
+                previewFrame = CGRect(x: x, y: headBottom + m.cardPreviewTop, width: content - m.cardPaddingH - x, height: ph)
+                h = previewFrame.maxY + m.cardPaddingV
+                toggleBottom = h
+            }
+        case (.work(let w), .open):
+            toggleBottom = headBottom + m.cardPaddingV / 2
+            if w.terminalId != nil {
+                let font = Theme.Font.cardButton()
+                let label = ceil(("Open thread" as NSString).size(withAttributes: [.font: font]).width)
+                let bh = max(m.cardButtonHeight, ceil(font.lineHeight) + m.cardPaddingV)
+                let y = body.map { bodyOrigin.y + $0.height + m.cardButtonTop } ?? headBottom + m.cardButtonTop
+                buttonFrame = CGRect(x: m.cardPaddingH, y: y, width: min(inner, label + m.cardButtonPaddingH * 2), height: bh)
+                h = y + bh + m.cardPaddingV
+            }
+        default:
+            break
+        }
+        var c = CardLayout(kind: kind, title: title, subtitle: subtitle, pulse: pulse, icon: icon,
+                           cardFrame: CGRect(x: 0, y: 0, width: content, height: h), body: body, bodyOrigin: bodyOrigin, titleHeight: titleH)
+        c.fold = fold
+        c.preview = preview
+        c.previewFrame = previewFrame
+        c.buttonFrame = buttonFrame
+        c.toggleBottom = toggleBottom
+        return RowLayout(height: h, body: .card(c))
+    }
+
+    /// The height of a preview line at `width`: its lines, at most `cardPreviewLines` of them.
+    static func previewHeight(_ text: String, width: CGFloat) -> CGFloat {
+        let font = Theme.Font.cardPreview()
+        let most = ceil(font.lineHeight * CGFloat(Theme.Metric.cardPreviewLines))
+        let measured = ceil((text as NSString).boundingRect(with: CGSize(width: max(1, width), height: most * 2), options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                          attributes: [.font: font], context: nil).height)
+        return min(most, max(ceil(font.lineHeight), measured))
     }
 
     // MARK: - Text for Copy and Share
@@ -325,7 +375,7 @@ struct LiveBlocksCache {
         // Each fence that closed since the last frame: the text up to it is kept as placed blocks.
         if fence.lastClosedEnd > kept {
             let part = String(decoding: u[kept..<fence.lastClosedEnd], as: UTF8.self)
-            let b = RowSizer.blocksLayout(part, width: width)
+            let b = RowSizer.blocksLayout(part, width: width, threadLinks: true)
             for p in b.blocks {
                 if !placed.isEmpty { keptHeight += Theme.Metric.paragraphGap }
                 placed.append(.init(block: p.block, frame: p.frame.offsetBy(dx: 0, dy: keptHeight - p.frame.minY)))
@@ -350,7 +400,7 @@ struct LiveBlocksCache {
         } ?? u.count
         if proseEnd > kept {
             let prose = String(decoding: u[kept..<proseEnd], as: UTF8.self)
-            for p in RowSizer.blocksLayout(prose, width: width).blocks { put(p) }
+            for p in RowSizer.blocksLayout(prose, width: width, threadLinks: true).blocks { put(p) }
         }
         if let o = fence.open {
             let c = openCode(u, o)

@@ -227,6 +227,23 @@ def fold_200():
     return r.rows
 
 
+PILL_PROJECT = "6f688d86-a381-4fcb-adef-a62e219df460"
+PILL_THREAD = "d282bc9e-7cd8-44c9-bfea-2bf60aa5df47"
+REPORT_BODY = ("Chat now lists the Dispatch threads that Chat started (`startedBy === 'chat'`), each with its bell and its state.\n\n"
+               + "\n".join("%d. Step %d of the work: the list, the bell and the tests (`pnpm test` passes)." % (k, k) for k in range(1, 13))
+               + "\n\nThe last line of the report.")
+
+
+def report_rows():
+    """A long report (it folds), a short one, and a reply that links the thread (`/p/<project>/t/<thread>`)."""
+    r = Rows(1)
+    r.user("What did the Chat pill thread do?")
+    r.add("work", "[Chat pill thread] report: " + REPORT_BODY, ref=PILL_THREAD, project=PILL_PROJECT)
+    r.add("work", "[Release note 4.22.0] report: Done. The note is in docs/releases.", ref="t-note", project=PILL_PROJECT)
+    r.reply("[Chat pill thread](/p/%s/t/%s) has the work. It is done, and the tests pass." % (PILL_PROJECT, PILL_THREAD))
+    return r.rows
+
+
 def main():
     media = {
         "GET /api/endless/media/1796794789259-0-d99807b1.png": "media-chart.png",
@@ -259,6 +276,10 @@ def main():
     rows, events = fold_grow()
     write("fold-grow", rows, turn="running", events=events)
     write("fold-200", fold_200())
+    # Report cards (the fold of a long report) and a thread link: the threads that the cards and the link name.
+    threads = {"GET /api/terminals/%s" % PILL_THREAD: {"status": 200, "body": {"id": PILL_THREAD, "sessionId": PILL_PROJECT, "label": "Chat pill thread"}},
+               "GET /api/terminals/t-note": {"status": 200, "body": {"id": "t-note", "sessionId": PILL_PROJECT, "label": "Release note 4.22.0"}}}
+    write("report", report_rows(), routes_extra=threads)
 
 
 if __name__ == "__main__":

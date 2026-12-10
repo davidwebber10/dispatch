@@ -1,5 +1,6 @@
 import UIKit
 import Markdown
+import DispatchKit
 
 /// The schemes that a link of a reply or an Inbox doc opens: http, https and mailto (any case). A relative target, a
 /// target with no scheme and each other scheme (`javascript:`, `file:`, `tel:`, `shortcuts:`, an app's own) is no link.
@@ -22,6 +23,14 @@ enum LinkPolicy {
         guard allows(url) else { return }
         UIApplication.shared.open(url)
     }
+
+    /// The URL of a Markdown target that is a thread of the Mac (`ThreadLink`: exactly `/p/<project>/t/<thread>`), kept
+    /// as a URL with no scheme and no host. It is never a web link: `allows` refuses it, and only the transcript's own
+    /// action opens it (`TranscriptTextView.linkAction`).
+    static func threadURL(_ destination: String?) -> URL? {
+        guard let d = destination, let link = ThreadLink(target: d), let url = URL(string: link.target), ThreadLink(url: url) == link else { return nil }
+        return url
+    }
 }
 
 /// One block of a reply. Paragraphs, lists, headings and quotes that follow each other are one `.text`
@@ -36,12 +45,14 @@ enum MarkdownBlock: Equatable {
 /// Markdown to blocks, with swift-markdown. Never throws: a text that is cut at any place (the live
 /// bubble) still gives blocks. Safe on any thread (the transcript measures off the main thread).
 enum MarkdownRenderer {
-    static func blocks(_ markdown: String) -> [MarkdownBlock] {
+    /// `threadLinks`: a link to a thread (`ThreadLink`) is a link that opens the thread in the app (Chat's replies and the
+    /// bodies of reports). Off: it is text with its target after it, as each other relative target.
+    static func blocks(_ markdown: String, threadLinks: Bool = false) -> [MarkdownBlock] {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         // The parser uses the stack for each level of nesting (75 quote levels end a 512 KB stack): a text that
         // nests deeper than `maxDepth` shows as one plain block.
         if nestingDepth(markdown) > maxDepth { return [.text(NSAttributedString(string: markdown, attributes: Style.base().attributes))] }
-        var builder = Builder()
+        var builder = Builder(threadLinks: threadLinks)
         for child in Document(parsing: markdown).children { builder.block(child, depth: 0) }
         builder.flush()
         if builder.out.isEmpty { return [.text(NSAttributedString(string: markdown, attributes: Style.base().attributes))] }
@@ -261,6 +272,7 @@ enum MarkdownRenderer {
     // MARK: - The walk
 
     private struct Builder {
+        var threadLinks = false
         var out: [MarkdownBlock] = []
         /// The paragraphs of the text block that is open.
         var text = NSMutableAttributedString()
@@ -431,11 +443,14 @@ enum MarkdownRenderer {
                 st.font = Theme.Font.inlineCode()
                 st.color = Theme.Color.text
                 st.code = true
-                // A thin space each side stands for the 6 pt padding of the mockup's code.
-                text.append(NSAttributedString(string: "\u{2009}" + c.code + "\u{2009}", attributes: st.attributes))
+                // A narrow space each side stands for the 6 pt padding of the mockup's code. It is the no-break kind (U+202F,
+                // the width of a thin space): a thin space (U+2009) is a place where a line may break, so a line could end
+                // with the padding alone in an empty box while the code went to the next line.
+                text.append(NSAttributedString(string: "\u{202F}" + c.code + "\u{202F}", attributes: st.attributes))
             case let l as Markdown.Link:
-                // Only a web or mail link is a link (review D6). Any other target is the link's text with the target after it.
-                if let url = LinkPolicy.url(l.destination) {
+                // Only a web or mail link is a link (review D6), and in Chat a link to a thread of the Mac. Any other target is
+                // the link's text with the target after it.
+                if let url = LinkPolicy.url(l.destination) ?? (threadLinks ? LinkPolicy.threadURL(l.destination) : nil) {
                     var st = style
                     st.link = url
                     inlines(l, st)

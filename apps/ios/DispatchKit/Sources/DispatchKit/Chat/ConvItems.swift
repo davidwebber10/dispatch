@@ -75,9 +75,18 @@ public struct WorkItem: Sendable, Equatable {
     /// The thread of the report (the row's `ref`).
     public var terminalId: String?
     public var notice: Bool
-    public init(i: Int, title: String, body: String, terminalId: String?, notice: Bool) {
+    /// The row's whole text is short (`ReportFold.isShort`): the card shows whole, with no fold.
+    public var short: Bool
+    /// A long card that the owner opened. `rowNodes` sets it from `OpenState`; the parse leaves it false.
+    public var open = false
+    /// `short`: nil measures the text that the head and the body make again (for a test).
+    public init(i: Int, title: String, body: String, terminalId: String?, notice: Bool, short: Bool? = nil) {
         self.i = i; self.title = title; self.body = body; self.terminalId = terminalId; self.notice = notice
+        self.short = short ?? ReportFold.isShort(title == WorkItem.continued && !notice ? body : "[\(title)] \(notice ? "notice" : "report"): \(body)")
     }
+
+    /// The title of a report row with no head.
+    public static let continued = "Thread report (continued)"
 }
 
 public enum ConvItem: Sendable, Equatable, Identifiable {
@@ -370,11 +379,11 @@ public enum ConvItems {
                     var b = p + report.count
                     if b < u.count, u[b] == " " { b += 1 }
                     return WorkItem(i: m.i, title: String(String.UnicodeScalarView(u[1..<p])), body: String(String.UnicodeScalarView(u[b...])),
-                                    terminalId: m.ref, notice: isNotice)
+                                    terminalId: m.ref, notice: isNotice, short: ReportFold.isShort(m.text))
                 }
                 p += 1
             }
         }
-        return WorkItem(i: m.i, title: "Thread report (continued)", body: m.text, terminalId: m.ref, notice: false)
+        return WorkItem(i: m.i, title: WorkItem.continued, body: m.text, terminalId: m.ref, notice: false, short: ReportFold.isShort(m.text))
     }
 }

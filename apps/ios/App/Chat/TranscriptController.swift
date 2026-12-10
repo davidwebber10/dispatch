@@ -19,8 +19,6 @@ import DispatchKit
 
     /// Space under the last row (the composer is over it). The safe area is added to it.
     var bottomInset: CGFloat = Theme.Metric.transcriptBottom { didSet { if isViewLoaded { updateInsets() } } }
-    /// A tap on a thread card (Task 30 opens the Threads sheet there).
-    var onOpenThread: ((StartedItem) -> Void)?
 
     private(set) var collectionView: UICollectionView!
     let layout = TranscriptLayout()
@@ -1336,7 +1334,46 @@ import DispatchKit
         }
     }
 
-    func openThread(_ item: StartedItem) { onOpenThread?(item) }
+    /// A thread card, a report card, "Open thread" or a thread link: the thread's page, as a tap on a notification opens
+    /// it (the Mac names the thread's project; `projectId` is the fallback). A thread that the Mac does not know says so.
+    func openThread(terminalId: String, projectId: String?) {
+        // An id goes in the path of a route: one that could change the route opens nothing.
+        guard DaemonID.isSafe(terminalId) else { threadIsGone(); return }
+        let model = model
+        Task { @MainActor [weak self] in
+            if let page = await self?.threadPage(terminalId, projectId) {
+                model.present(.thread(page))
+            } else {
+                self?.threadIsGone()
+            }
+        }
+    }
+
+    /// The page of a thread (`AppModel.threadPage`). A test sets its own.
+    var threadPage: (String, String?) async -> PaneThread? {
+        get { threadPageForTests ?? { [model] id, project in await model.threadPage(terminalId: id, sessionId: project) } }
+        set { threadPageForTests = newValue }
+    }
+    private var threadPageForTests: ((String, String?) async -> PaneThread?)?
+
+    /// The text of the alert when the Mac does not know the thread.
+    static let threadGoneText = "This thread is not on your Mac any more."
+
+    private func threadIsGone() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: nil, message: Self.threadGoneText, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    /// A tap on the head of a long report card: it opens or closes, and its top does not move on the screen (the web pins
+    /// the row's top too). The state is kept by the row's `i` for the time the app runs.
+    func toggleReport(_ item: WorkItem) {
+        keepingRowInPlace(ConvItem.work(item).id) {
+            open.toggleReport(item.i)
+            render()
+        }
+    }
 }
 
 /// The one file that Quick Look shows.

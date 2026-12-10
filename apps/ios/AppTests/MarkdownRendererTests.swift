@@ -37,6 +37,34 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(link[.link] as? URL, URL(string: "https://example.com"))
     }
 
+    /// Inline code that starts near the end of a line: no line has a code box with no code text in it (the box of the
+    /// padding alone at the end of a line, the code on the next line). Each width from 200 to 400 pt is laid out as the
+    /// text view lays it out (TextKit 1, no line fragment padding).
+    func testInlineCodeThatWrapsLeavesNoEmptyBox() {
+        let md = "The list shows the Dispatch threads that Chat started (`startedBy === 'chat'`). A tap on a row opens the thread page, and `bin/dispatch` runs."
+        guard case .text(let s)? = MarkdownRenderer.blocks(md).first else { return XCTFail() }
+        let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{2060}\u{FEFF}"))
+        var empty: [String] = []
+        for width in 200...400 {
+            let storage = NSTextStorage(attributedString: s)
+            let manager = NSLayoutManager()
+            let container = NSTextContainer(size: CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            storage.addLayoutManager(manager)
+            manager.ensureLayout(for: container)
+            manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, _, _, glyphs, _ in
+                let chars = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                storage.enumerateAttribute(.backgroundColor, in: chars) { value, range, _ in
+                    guard value != nil else { return }
+                    let text = (storage.string as NSString).substring(with: range)
+                    if text.trimmingCharacters(in: blank).isEmpty { empty.append("\(width) pt: \((storage.string as NSString).substring(with: chars).debugDescription)") }
+                }
+            }
+        }
+        XCTAssertEqual(empty, [], "a code box with no code text at the end of a line")
+    }
+
     func testARuleAndAnEmptyText() {
         XCTAssertEqual(MarkdownRenderer.blocks("a\n\n---\n\nb").count, 3)
         XCTAssertTrue(MarkdownRenderer.blocks("").isEmpty)

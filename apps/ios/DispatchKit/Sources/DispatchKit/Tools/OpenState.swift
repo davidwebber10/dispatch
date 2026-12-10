@@ -19,6 +19,9 @@ public struct OpenState: Sendable, Equatable {
     private var dismissed: Set<String> = []
     /// The search focus that `dismissed` belongs to: a new focus opens a dismissed fold again.
     private var focus: Int?
+    /// The long report and notice cards that the owner opened, by the `i` of their row (the web `CardOpenContext`).
+    /// A new mode does not close them: they are not tool calls.
+    private var reports: Set<Int> = []
 
     public init(mode: ToolCallsMode = .hidden) { self.mode = mode }
 
@@ -57,6 +60,13 @@ public struct OpenState: Sendable, Equatable {
     }
 
     public func isStepOpen(_ callID: String) -> Bool { steps.contains(callID) }
+
+    /// A tap on the head of a long report card.
+    public mutating func toggleReport(_ i: Int) {
+        if reports.remove(i) == nil { reports.insert(i) }
+    }
+
+    public func isReportOpen(_ i: Int) -> Bool { reports.contains(i) }
 
     /// The fold holds the search focus: `focus` is the `i` of one of its calls or of a call's result row
     /// (endless/timeline.tsx `foldOpen`).
