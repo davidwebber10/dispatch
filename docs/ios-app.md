@@ -144,6 +144,26 @@ does not send the message. Dictation uses the setup of **Settings › Dictation*
 recording stops after 30 minutes. If the transcription fails, the row keeps the recording and shows
 **Try again** and **Discard**. A voice call and a dictation cannot use the microphone at the same time.
 
+### Open Dispatch with the Camera Control
+
+On an iPhone with the Camera Control (iPhone 16 and later), a press of that button can open Dispatch.
+
+1. On the iPhone, open **Settings › Camera › Camera Control**.
+2. Under **Launch Camera**, select **Dispatch**.
+
+What a press does:
+
+- The iPhone is unlocked: Dispatch opens on Chat, as at a normal launch. No camera opens.
+- The iPhone is locked: a dark screen shows "Unlock to open Dispatch", and iOS asks for Face ID.
+  After Face ID, Dispatch opens on Chat. If you cancel Face ID, the screen stays. Tap
+  **Open Dispatch** to try again.
+
+The locked screen shows nothing of your Mac. It makes no network request and reads no sign-in. It
+takes no photo.
+
+The same "Open Dispatch" control can also go in Control Center, on the Lock Screen and on the
+Action button (**Settings › Action Button › Controls**).
+
 ## 6. Notifications (paid programme only)
 
 1. Open <https://developer.apple.com/account> › **Certificates, Identifiers & Profiles** › **Keys**.
@@ -237,6 +257,22 @@ The simulator cannot do these. Do each list one time on the iPhone.
 7. Open Chat on the Mac and send a message. The iPhone does not ring for that reply.
 
 **Dictation (1 step).** Dictate a message with the microphone button.
+
+**The Camera Control (7 steps).** An iPhone with the Camera Control only.
+
+1. Open **Settings › Camera › Camera Control**. **Dispatch** is in the list under **Launch Camera**.
+   Select it.
+2. Unlock the iPhone and go to the Home Screen. Press the Camera Control. Dispatch opens on Chat. No
+   camera shows.
+3. Open the Inbox in Dispatch. Lock the iPhone.
+4. Press the Camera Control. A dark screen shows "Dispatch" and "Unlock to open Dispatch", and iOS
+   asks for Face ID.
+5. Look at the iPhone. Dispatch opens on Chat (the Inbox is closed).
+6. Lock the iPhone again and press the Camera Control. Cancel Face ID (look away and tap
+   **Cancel**). The dark screen stays with a short red line. Tap **Open Dispatch**. iOS asks for
+   Face ID again.
+7. Lock the iPhone, press the Camera Control, and wait 10 seconds without Face ID. Write down what
+   happens (the screen stays, or it closes).
 
 **One voice call (10 steps).** The Mac needs a voice key (**Settings › Voice** on the Mac).
 
