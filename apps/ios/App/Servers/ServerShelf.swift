@@ -334,7 +334,13 @@ import DispatchKit
     func start() async {
         // Review A3: the tap that launched the app picks its server before any model starts, so the server that was
         // active last gets no socket and no presence first.
-        _ = readAgainIfNeeded()                     // the unlock came before the start
+        let readAgain = readAgainIfNeeded()         // the unlock came before the start
+        // Review 5, R5-1: the model of a locked launch (a prewarm) read its settings from locked files. When no model
+        // was made above and protected data is available now, it is made again here, before any model starts.
+        if readAgain == nil, madeBeforeUnlock, source.roots.protectedDataAvailable() {
+            await remakeTheActiveModel()            // not started yet: `started` is false
+            madeBeforeUnlock = false
+        }
         // Review 1, finding 5: one turn of the main queue, so the tap of a cold start that the system delivers just after
         // the launch is here before any model starts.
         await Task.yield()
@@ -444,6 +450,8 @@ import DispatchKit
 
     /// `next` is on screen now; the old model stops before (security 7.3).
     private func show(_ next: AppModel) {
+        // Review 5, R5-1: a model made with protected data available is never made again at a later unlock.
+        if source.roots.protectedDataAvailable() { madeBeforeUnlock = false }
         SecretPaste.clearIfOurs()
         active.stop()
         active = next

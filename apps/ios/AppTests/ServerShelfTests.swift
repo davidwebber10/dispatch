@@ -1505,17 +1505,79 @@ final class ServerShelfTests: XCTestCase {
     /// Review 4, F5: a model made before the first unlock is made again at the unlock, also when the list stays not
     /// readable.
     func testTheModelOfALockedLaunchIsMadeAgainAtTheUnlock() async throws {
+        // The app's order (review 5, R5-1): a launch in the background before the first unlock starts the shelf while
+        // locked; the unlock comes after the start (`DispatchApp` drops it before).
         _ = try mainWithACredential()
         _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
         dataAvailable = false
         let shelf = ServerShelf(source: source, relay: PushRelay())
         let before = shelf.active
+        await shelf.start()
+        XCTAssertTrue(shelf.active === before, "a start while locked made the model again")
         dataAvailable = true
         await shelf.protectedDataBecameAvailable()
         XCTAssertFalse(shelf.listTrusted, "the list became trusted with no value")
         XCTAssertTrue(shelf.showsListProblem)
         XCTAssertFalse(shelf.active === before, "the model of the locked launch stayed")
+        XCTAssertTrue(before.stopped)
         XCTAssertEqual(shelf.active.environment.serverId, ServerID.first)
+        let remade = shelf.active
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === remade, "a second unlock made the model again")
+        XCTAssertFalse(remade.stopped)
+    }
+
+    /// Review 5, R5-1, in the app's order: a prewarm makes the shelf locked; the owner unlocks, then opens the app
+    /// (`start()` reads the list and makes the model); each later unlock leaves that model as it is.
+    func testALaterUnlockDoesNotMakeAgainTheModelOfAPrewarm() async throws {
+        _ = try mainWithACredential()
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let prewarm = shelf.active
+        XCTAssertFalse(shelf.listTrusted)
+        dataAvailable = true
+        await shelf.start()
+        XCTAssertTrue(shelf.listTrusted)
+        let opened = shelf.active
+        XCTAssertFalse(opened === prewarm, "the start did not make the model of the prewarm again")
+        XCTAssertTrue(prewarm.stopped)
+        await shelf.protectedDataBecameAvailable()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened, "a later unlock made the model again (a call or a thread page would end)")
+        XCTAssertFalse(opened.stopped)
+    }
+
+    /// Review 5, R5-1: the list stays unreadable at the start; the model of the locked launch is made again there, and
+    /// a later unlock leaves it.
+    func testAStartAfterTheUnlockMakesAgainTheModelOfALockedLaunchWhenTheListStaysUnreadable() async throws {
+        _ = try mainWithACredential()
+        _ = try await serverOnDiskWithNoList(b, name: "Studio", credential: true)
+        dataAvailable = false
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let prewarm = shelf.active
+        dataAvailable = true
+        await shelf.start()
+        XCTAssertFalse(shelf.listTrusted)
+        XCTAssertTrue(shelf.showsListProblem)
+        let opened = shelf.active
+        XCTAssertFalse(opened === prewarm, "the model of the locked launch stayed")
+        XCTAssertTrue(prewarm.stopped)
+        XCTAssertEqual(opened.environment.serverId, ServerID.first)
+        await shelf.protectedDataBecameAvailable()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened, "a later unlock made the model again")
+        XCTAssertFalse(opened.stopped)
+    }
+
+    /// Review 5, R5-1: a launch with protected data available never makes its model again at an unlock.
+    func testAnUnlockDoesNotMakeAgainAModelOfAnUnlockedLaunch() async throws {
+        _ = try mainWithACredential()
+        let shelf = ServerShelf(source: source, relay: PushRelay())
+        let opened = shelf.active
+        await shelf.start()
+        await shelf.protectedDataBecameAvailable()
+        XCTAssertTrue(shelf.active === opened)
+        XCTAssertFalse(opened.stopped)
     }
 
     /// Review 3, B1: before the first unlock the line does not show (the owner cannot see the app then).
