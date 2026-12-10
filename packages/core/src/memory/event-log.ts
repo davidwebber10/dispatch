@@ -42,14 +42,30 @@ export interface LogEventInput {
 }
 
 /** The thread an event belongs to, as Dispatch knows it when the event is read. */
-export interface ThreadSnapshot { id: string; label: string; harness: string; createdAt: string | null }
+export interface ThreadSnapshot {
+  id: string; label: string; harness: string; createdAt: string | null;
+  /** A subagent's turns: the thread that ran it, and the id of the tool call that started it. Absent: a thread of its own. */
+  parent?: { thread: string; call: string | null } | null;
+}
 
 export interface LogEvent {
   seq: number; thread: string; ord: number; kind: LogKind; tool: string | null; callId: string | null;
   error: boolean; cut: number; text: string; ref: string | null; at: string | null;
+  /** A tool call that started a subagent: the log thread that holds the subagent's turns. */
+  subagent?: string;
 }
-export interface LogThread { id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number }
+export interface LogThread {
+  id: string; name: string; harness: string; createdAt: string | null; firstAt: string | null; lastAt: string | null; events: number;
+  /** A subagent's thread: the thread that ran it and the tool call that started it. */
+  parent?: { thread: string; call: string | null };
+}
 export interface LogStats { events: number; threads: number; since: string | null; last: string | null }
+/** What one project's log holds on disk (the Memory view's size readout). */
+export interface LogSize { bytes: number; events: number; toolResultChars: number; textChars: number; oldest: string | null }
+/** Search options. `subagents`: also search the turns of subagents (left out by default). */
+export interface LogSearchOptions { subagents?: boolean; now?: number }
+/** A subagent's thread id in the log: the parent thread, `~`, and the subagent's id (no `/`: it goes in a cite path). */
+export const subagentThreadId = (thread: string, agent: string): string => `${thread}~${agent.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)}`;
 export interface LogHit { project: string; seq: number; thread: string; threadName: string; ord: number; kind: LogKind; tool: string | null; at: string | null; snippet: string }
 
 /**
@@ -67,6 +83,8 @@ export const LOG_SCHEMA_DESCRIPTION = [
   '  first_at   TEXT, last_at TEXT -- the time of its first and newest event',
   '  events     INTEGER           -- how many events it has',
   '  src TEXT, src_offset INTEGER -- where the reader stopped in the harness file (or "journal" and its seq)',
+  '  parent_thread TEXT            -- set for a subagent\'s turns: the thread that ran the subagent (NULL: a thread of its own)',
+  '  parent_call   TEXT            -- the id of the parent\'s tool call that started the subagent (events.call_id of that call)',
   '',
   'TABLE events -- append-only; never changed',
   '  seq        INTEGER PRIMARY KEY -- order of arrival across the whole project',
@@ -92,6 +110,8 @@ export const LOG_SCHEMA_DESCRIPTION = [
   '           FROM events_fts JOIN events e ON e.seq = events_fts.rowid',
   '           WHERE events_fts MATCH \'deploy AND staging\' ORDER BY rank LIMIT 20;',
   '',
+  'Subagents: their turns are kept as threads of their own, with parent_thread and parent_call set. Search leaves them',
+  'out unless asked; a tool_call event that started one names its thread in memory_read_log ("subagent").',
   'Not kept: thinking, the harness\'s own context items, images, and threads that are off the record.',
 ].join('\n');
 
@@ -143,6 +163,41 @@ export const isLogProject = (v: unknown): v is string => typeof v === 'string' &
 /** A harness's own line id (a Claude uuid): not a byte offset (`@n`) or a journal seq (`#n`), which repeat across sources. */
 const isLineId = (ref: string | null | undefined): ref is string => typeof ref === 'string' && ref.length > 0 && ref[0] !== '@' && ref[0] !== '#';
 
+// ---- search ranking (recall) ----
+
+/** Words that say nothing in a question ("what did we decide about the port"): left out of the wide query. */
+const STOP_WORDS = new Set(('a an and are as at be been but by can could did do does for from had has have how i if in into is it its '
+  + 'me my of on or our so than that the their them then there these they this those to was we were what when where which who why '
+  + 'will with would you your about after before any all just like should also not no yes us one get got use used using make made').split(' '));
+
+/**
+ * The FTS5 queries of a question. `all`: every word (as before, each a prefix), the strict query. `any`: the words
+ * that carry meaning, joined by OR, so an event that holds most of them is still found when one word is missing.
+ * Null when the question has no word.
+ */
+export function logQueries(q: string): { all: string; any: string | null } | null {
+  const all = ftsQuery(q);
+  if (!all) return null;
+  const words = q.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u).map((w) => w.replace(/^[.-]+|[.-]+$/g, '')).filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+  const uniq = [...new Set(words)].slice(0, 16);
+  const any = uniq.length > 1 ? uniq.map((w) => `"${w.replace(/"/g, '""')}"*`).join(' OR ') : null;
+  return { all, any };
+}
+
+/** How much a recent event is lifted, and over how many days the lift fades. */
+const RECENCY_LIFT = 0.25;
+const RECENCY_DAYS = 30;
+
+/**
+ * The rank of one hit (lower is better, as bm25): the bm25 score, lifted a little when the event is recent.
+ * bm25 is negative, so a factor over 1 moves a hit up.
+ */
+export function rankLog(bm25: number, _kind: LogKind, at: string | null, now: number): number {
+  const t = at ? Date.parse(at) : NaN;
+  const ageDays = Number.isFinite(t) ? Math.max(0, (now - t) / 86_400_000) : Infinity;
+  return bm25 * (1 + RECENCY_LIFT * Math.exp(-ageDays / RECENCY_DAYS));
+}
+
 /** Cut the middle out of a very long text; returns the text and how many characters went. */
 export function cutMiddle(text: string, max = MAX_EVENT_CHARS): { text: string; cut: number } {
   if (text.length <= max) return { text, cut: 0 };
@@ -162,10 +217,15 @@ export interface LogPosition { src: string; offset: number }
 const ADDED_COLUMNS: Array<[table: string, column: string, type: string]> = [
   ['threads', 'src', 'TEXT'],
   ['threads', 'src_offset', 'INTEGER'],
+  ['threads', 'parent_thread', 'TEXT'],
+  ['threads', 'parent_call', 'TEXT'],
 ];
 
-interface ThreadRow { thread_id: string; label: string; harness: string; created_at: string | null; first_at: string | null; last_at: string | null; events: number }
-const toThread = (r: ThreadRow): LogThread => ({ id: r.thread_id, name: r.label, harness: r.harness, createdAt: r.created_at, firstAt: r.first_at, lastAt: r.last_at, events: r.events });
+interface ThreadRow { thread_id: string; label: string; harness: string; created_at: string | null; first_at: string | null; last_at: string | null; events: number; parent_thread?: string | null; parent_call?: string | null }
+const toThread = (r: ThreadRow): LogThread => ({
+  id: r.thread_id, name: r.label, harness: r.harness, createdAt: r.created_at, firstAt: r.first_at, lastAt: r.last_at, events: r.events,
+  ...(r.parent_thread ? { parent: { thread: r.parent_thread, call: r.parent_call ?? null } } : {}),
+});
 
 export class EventLog {
   private readonly handles = new Map<string, Database.Database>();
@@ -233,10 +293,30 @@ export class EventLog {
    * already holds the chunk (position()) and only moves its cursor: no event goes in twice.
    */
   append(project: string, thread: ThreadSnapshot, events: LogEventInput[], pos?: LogPosition): number {
+    return this.appendBatch(project, [{ thread, events, pos }]);
+  }
+
+  /**
+   * Append several threads' chunks in ONE transaction (a thread and the subagents it ran, read in one pass):
+   * a stop in the middle leaves none of them written, so the next pass does not append any twice.
+   */
+  appendBatch(project: string, chunks: { thread: ThreadSnapshot; events: LogEventInput[]; pos?: LogPosition }[]): number {
+    const hasRows = chunks.some((c) => c.events.some((e) => LOG_KINDS.includes(e.kind) && typeof e.text === 'string'));
+    // No event: no file is made (a project with no words has no log); an existing file only keeps the positions.
+    const db = this.handle(project, hasRows);
+    if (!db) return 0;
+    const live = chunks.filter((c) => c.events.length || c.pos);
+    return db.transaction(() => live.reduce((n, c) => n + this.appendIn(db, c.thread, c.events, c.pos), 0))();
+  }
+
+  /** One thread's chunk, inside the caller's transaction. */
+  private appendIn(db: Database.Database, thread: ThreadSnapshot, events: LogEventInput[], pos?: LogPosition): number {
     const rows = events.filter((e) => LOG_KINDS.includes(e.kind) && typeof e.text === 'string');
-    if (!rows.length) return 0;
-    const db = this.handle(project, true)!;
-    return db.transaction(() => {
+    {
+      if (!rows.length) {
+        if (pos) db.prepare('UPDATE threads SET src = ?, src_offset = ? WHERE thread_id = ?').run(pos.src, pos.offset, thread.id);
+        return 0;
+      }
       // Line ids the log held before this chunk (one line can give several events with the same id).
       const has = db.prepare('SELECT 1 FROM events WHERE ref = ? LIMIT 1');
       const held = new Set<string>();
@@ -262,14 +342,19 @@ export class EventLog {
         ins.run(thread.id, ord, e.kind, tool, e.callId ?? null, e.isError ? 1 : 0, text, cut, e.ref ?? null, e.at ?? null);
         if (e.at) { firstAt ??= e.at; lastAt = e.at; }
       }
-      db.prepare(`INSERT INTO threads (thread_id, label, harness, created_at, first_at, last_at, events, src, src_offset) VALUES (@id, @label, @harness, @created, @first, @last, @n, @src, @offset)
+      db.prepare(`INSERT INTO threads (thread_id, label, harness, created_at, first_at, last_at, events, src, src_offset, parent_thread, parent_call)
+        VALUES (@id, @label, @harness, @created, @first, @last, @n, @src, @offset, @parent, @call)
         ON CONFLICT(thread_id) DO UPDATE SET label = @label, harness = @harness, created_at = COALESCE(threads.created_at, @created),
           first_at = COALESCE(threads.first_at, @first), last_at = COALESCE(@last, threads.last_at), events = threads.events + @n,
-          src = COALESCE(@src, threads.src), src_offset = CASE WHEN @src IS NULL THEN threads.src_offset ELSE @offset END`)
-        .run({ id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: fresh.length, src: pos?.src ?? null, offset: pos?.offset ?? null });
+          src = COALESCE(@src, threads.src), src_offset = CASE WHEN @src IS NULL THEN threads.src_offset ELSE @offset END,
+          parent_thread = COALESCE(threads.parent_thread, @parent), parent_call = COALESCE(threads.parent_call, @call)`)
+        .run({
+          id: thread.id, label: thread.label, harness: thread.harness, created: thread.createdAt, first: firstAt, last: lastAt, n: fresh.length,
+          src: pos?.src ?? null, offset: pos?.offset ?? null, parent: thread.parent?.thread ?? null, call: thread.parent?.call ?? null,
+        });
       db.prepare('INSERT INTO thread_ords (thread_id, max_ord) VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET max_ord = MAX(thread_ords.max_ord, excluded.max_ord)').run(thread.id, ord);
       return fresh.length;
-    })();
+    }
   }
 
   /** Where the newest chunk appended for this thread ended (null: no row, or no position kept). */
@@ -284,17 +369,36 @@ export class EventLog {
   stats(project: string): LogStats | null {
     const db = this.handle(project, false);
     if (!db) return null;
-    const r = db.prepare('SELECT COALESCE(SUM(events), 0) AS events, COUNT(*) AS threads, MIN(COALESCE(first_at, created_at)) AS since, MAX(last_at) AS last FROM threads').get() as LogStats;
+    // The threads' own turns: a subagent's thread is not counted (size() counts every event on disk).
+    const r = db.prepare('SELECT COALESCE(SUM(events), 0) AS events, COUNT(*) AS threads, MIN(COALESCE(first_at, created_at)) AS since, MAX(last_at) AS last FROM threads WHERE parent_thread IS NULL').get() as LogStats;
     return r;
   }
 
-  /** The threads of a project's log, newest activity first. */
-  threads(project: string, limit = 100): { threads: LogThread[]; more: number } {
+  /**
+   * The threads of a project's log, newest activity first. Subagents' threads are left out unless asked for
+   * (`subagents`); `subagentThreads` counts them.
+   */
+  threads(project: string, limit = 100, opts: { subagents?: boolean } = {}): { threads: LogThread[]; more: number; subagentThreads: number } {
     const db = this.handle(project, false);
-    if (!db) return { threads: [], more: 0 };
-    const total = (db.prepare('SELECT COUNT(*) AS n FROM threads').get() as { n: number }).n;
-    const rows = db.prepare('SELECT * FROM threads ORDER BY COALESCE(last_at, created_at) DESC LIMIT ?').all(limit) as ThreadRow[];
-    return { threads: rows.map(toThread), more: Math.max(0, total - rows.length) };
+    if (!db) return { threads: [], more: 0, subagentThreads: 0 };
+    const where = opts.subagents ? '' : 'WHERE parent_thread IS NULL';
+    const total = (db.prepare(`SELECT COUNT(*) AS n FROM threads ${where}`).get() as { n: number }).n;
+    const subagentThreads = (db.prepare('SELECT COUNT(*) AS n FROM threads WHERE parent_thread IS NOT NULL').get() as { n: number }).n;
+    const rows = db.prepare(`SELECT * FROM threads ${where} ORDER BY COALESCE(last_at, created_at) DESC LIMIT ?`).all(limit) as ThreadRow[];
+    return { threads: rows.map(toThread), more: Math.max(0, total - rows.length), subagentThreads };
+  }
+
+  /** What the log holds on disk: the file and its side files, the events, and the oldest event's date. */
+  size(project: string): LogSize | null {
+    const db = this.handle(project, false);
+    if (!db) return null;
+    const file = this.pathOf(project);
+    let bytes = 0;
+    for (const f of [file, `${file}-wal`]) { try { bytes += fs.statSync(f).size; } catch { /* not there */ } }
+    const r = db.prepare(`SELECT COUNT(*) AS events, MIN(at) AS oldest,
+        COALESCE(SUM(CASE WHEN kind = 'tool_result' THEN length(text) END), 0) AS tool, COALESCE(SUM(length(text)), 0) AS chars FROM events`)
+      .get() as { events: number; oldest: string | null; tool: number; chars: number };
+    return { bytes, events: r.events, oldest: r.oldest, toolResultChars: r.tool, textChars: r.chars };
   }
 
   thread(project: string, threadId: string): LogThread | null {
@@ -315,38 +419,43 @@ export class EventLog {
     return out;
   }
 
-  /** Full-text search of one project's log, best match first. */
-  search(project: string, q: string, limit = 20): LogHit[] {
-    const match = ftsQuery(q);
-    const db = match ? this.handle(project, false) : null;
-    if (!db || !match) return [];
-    const rows = db.prepare(`SELECT e.seq, e.thread_id, COALESCE(t.label, e.thread_id) AS label, e.ord, e.kind, e.tool_name, e.at,
-        snippet(events_fts, 0, ?, ?, '…', 16) AS snippet, bm25(events_fts, 1.0, 2.0) AS score
-      FROM events_fts JOIN events e ON e.seq = events_fts.rowid LEFT JOIN threads t ON t.thread_id = e.thread_id
-      WHERE events_fts MATCH ? ORDER BY score LIMIT ?`)
-      .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, Math.max(1, Math.min(limit, 100))) as
-      { seq: number; thread_id: string; label: string; ord: number; kind: LogKind; tool_name: string | null; at: string | null; snippet: string; score: number }[];
-    return rows.map((r) => ({ project, seq: r.seq, thread: r.thread_id, threadName: r.label, ord: r.ord, kind: r.kind, tool: r.tool_name, at: r.at, snippet: r.snippet, score: r.score }))
-      .map(({ score: _s, ...hit }) => hit);
+  /** Full-text search of one project's log, best match first. Subagents' turns only with `subagents`. */
+  search(project: string, q: string, limit = 20, opts: LogSearchOptions = {}): LogHit[] {
+    return this.searchMany([project], q, limit, opts);
   }
 
-  /** Search several projects' logs (the person): each file's best hits, merged by score. */
-  searchMany(projects: string[], q: string, limit = 20): LogHit[] {
-    const match = ftsQuery(q);
-    if (!match) return [];
-    const scored: (LogHit & { score: number })[] = [];
+  /**
+   * Search several projects' logs: each file's best hits, merged by score (see rankLog).
+   * Subagents' turns are left out unless `opts.subagents`.
+   */
+  searchMany(projects: string[], q: string, limit = 20, opts: LogSearchOptions = {}): LogHit[] {
+    const n = Math.max(1, Math.min(limit, 100));
+    const queries = logQueries(q);
+    if (!queries) return [];
+    const now = opts.now ?? Date.now();
+    const scored: (LogHit & { score: number; all: boolean })[] = [];
     for (const p of projects) {
       const db = this.handle(p, false);
       if (!db) continue;
-      const rows = db.prepare(`SELECT e.seq, e.thread_id, COALESCE(t.label, e.thread_id) AS label, e.ord, e.kind, e.tool_name, e.at,
-          snippet(events_fts, 0, ?, ?, '…', 16) AS snippet, bm25(events_fts, 1.0, 2.0) AS score
-        FROM events_fts JOIN events e ON e.seq = events_fts.rowid LEFT JOIN threads t ON t.thread_id = e.thread_id
-        WHERE events_fts MATCH ? ORDER BY score LIMIT ?`)
-        .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, Math.max(1, Math.min(limit, 100))) as
-        { seq: number; thread_id: string; label: string; ord: number; kind: LogKind; tool_name: string | null; at: string | null; snippet: string; score: number }[];
-      for (const r of rows) scored.push({ project: p, seq: r.seq, thread: r.thread_id, threadName: r.label, ord: r.ord, kind: r.kind, tool: r.tool_name, at: r.at, snippet: r.snippet, score: r.score });
+      const seen = new Set<number>();
+      for (const [match, all] of [[queries.all, true], [queries.any, false]] as const) {
+        if (!match) continue;
+        const rows = db.prepare(`SELECT e.seq, e.thread_id, COALESCE(t.label, e.thread_id) AS label, e.ord, e.kind, e.tool_name, e.at,
+            snippet(events_fts, 0, ?, ?, '…', 16) AS snippet, bm25(events_fts, 1.0, 2.0) AS score
+          FROM events_fts JOIN events e ON e.seq = events_fts.rowid LEFT JOIN threads t ON t.thread_id = e.thread_id
+          WHERE events_fts MATCH ? ${opts.subagents ? '' : 'AND t.parent_thread IS NULL'} ORDER BY score LIMIT ?`)
+          .all(SNIPPET_OPEN, SNIPPET_CLOSE, match, n) as
+          { seq: number; thread_id: string; label: string; ord: number; kind: LogKind; tool_name: string | null; at: string | null; snippet: string; score: number }[];
+        for (const r of rows) {
+          if (seen.has(r.seq)) continue;
+          seen.add(r.seq);
+          scored.push({ project: p, seq: r.seq, thread: r.thread_id, threadName: r.label, ord: r.ord, kind: r.kind, tool: r.tool_name, at: r.at, snippet: r.snippet, all, score: rankLog(r.score, r.kind, r.at, now) });
+        }
+        if (all && rows.length >= n) break; // enough events hold every word: no need to widen
+      }
     }
-    return scored.sort((a, b) => a.score - b.score).slice(0, Math.max(1, Math.min(limit, 100))).map(({ score: _s, ...hit }) => hit);
+    // Events that hold every word first, then the rest; inside each, by the ranked score.
+    return scored.sort((a, b) => (a.all === b.all ? a.score - b.score : a.all ? -1 : 1)).slice(0, n).map(({ score: _s, all: _a, ...hit }) => hit);
   }
 
   /**
@@ -367,6 +476,14 @@ export class EventLog {
       events.push(toEvent(r));
       chars += r.text.length;
     }
+    // A tool call that started a subagent names the subagent's thread: its turns are reached from here.
+    const calls = events.filter((e) => e.kind === 'tool_call' && e.callId).map((e) => e.callId as string);
+    if (calls.length) {
+      const subs = db.prepare(`SELECT thread_id, parent_call FROM threads WHERE parent_thread = ? AND parent_call IN (${calls.map(() => '?').join(', ')})`)
+        .all(threadId, ...calls) as { thread_id: string; parent_call: string }[];
+      const byCall = new Map(subs.map((r) => [r.parent_call, r.thread_id]));
+      for (const e of events) if (e.kind === 'tool_call' && e.callId && byCall.has(e.callId)) e.subagent = byCall.get(e.callId);
+    }
     const next = truncated && events.length ? events[events.length - 1].ord + 1 : null;
     return { events, truncated, next, last };
   }
@@ -384,8 +501,13 @@ export class EventLog {
     const db = this.handle(project, false);
     if (!db) return 0;
     const n = db.transaction(() => {
-      const gone = db.prepare('DELETE FROM events WHERE thread_id = ?').run(threadId).changes;
-      db.prepare('DELETE FROM threads WHERE thread_id = ?').run(threadId);
+      // The thread and the subagents it ran (their threads name it as their parent).
+      const ids = [threadId, ...(db.prepare('SELECT thread_id FROM threads WHERE parent_thread = ?').all(threadId) as { thread_id: string }[]).map((r) => r.thread_id)];
+      let gone = 0;
+      for (const id of ids) {
+        gone += db.prepare('DELETE FROM events WHERE thread_id = ?').run(id).changes;
+        db.prepare('DELETE FROM threads WHERE thread_id = ?').run(id);
+      }
       return gone;
     })();
     // The WAL still holds the pages as they were before the erase: copy back and empty it.

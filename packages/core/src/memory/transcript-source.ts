@@ -123,11 +123,17 @@ function resultText(content: unknown): string {
   return json(content);
 }
 
-/** The log events of one journal item (a Claude-shaped frame). A subagent's own items are left out. */
+/** The id of the tool call whose subagent wrote this journal item; null for the thread's own items. */
+export function journalSubagentOf(item: JournalItem): string | null {
+  const p = item.payload as Raw | null;
+  return p && typeof p.parent_tool_use_id === 'string' && p.parent_tool_use_id ? p.parent_tool_use_id : null;
+}
+
+/** The log events of one journal item (a Claude-shaped frame), the thread's own or a subagent's. */
 export function eventsOfJournalItem(item: JournalItem): LogEventInput[] {
   if (item.kind !== 'user' && item.kind !== 'assistant' && item.kind !== 'tool') return [];
   const p = item.payload as Raw | null;
-  if (!p || (typeof p.parent_tool_use_id === 'string' && p.parent_tool_use_id)) return [];
+  if (!p) return [];
   const role: 'user' | 'assistant' = p.type === 'assistant' || p.message?.role === 'assistant' ? 'assistant' : item.kind === 'assistant' ? 'assistant' : 'user';
   const ref = `#${item.seq}`;
   const at = item.at;
@@ -147,14 +153,59 @@ export function eventsOfJournalItem(item: JournalItem): LogEventInput[] {
   return out;
 }
 
-/** The journal rows after `afterSeq` (at most `limit`), as events, with the seq to store. */
-export function readJournalIncrement(journal: MessageJournal, terminalId: string, afterSeq: number, limit = 500): { events: LogEventInput[]; lastSeq: number; more: boolean } {
+/**
+ * The journal rows after `afterSeq` (at most `limit`), as events, with the seq to store. A subagent's items
+ * (a frame with `parent_tool_use_id`) go to `subagents`, keyed by the id of the tool call that started it.
+ */
+export function readJournalIncrement(journal: MessageJournal, terminalId: string, afterSeq: number, limit = 500): { events: LogEventInput[]; subagents: Map<string, LogEventInput[]>; lastSeq: number; more: boolean } {
   const page = journal.page(terminalId, { afterSeq, limit });
   const events: LogEventInput[] = [];
+  const subagents = new Map<string, LogEventInput[]>();
   let lastSeq = afterSeq;
   for (const item of page.items) {
     lastSeq = Math.max(lastSeq, item.seq);
-    events.push(...eventsOfJournalItem(item));
+    const parent = journalSubagentOf(item);
+    const out = eventsOfJournalItem(item);
+    if (!out.length) continue;
+    if (parent) subagents.set(parent, [...(subagents.get(parent) ?? []), ...out]);
+    else events.push(...out);
   }
-  return { events, lastSeq, more: page.hasMore };
+  return { events, subagents, lastSeq, more: page.hasMore };
+}
+
+/** A Claude Code subagent transcript beside its thread's file: `<session>/subagents/agent-<id>.jsonl`. */
+export interface SubagentFile { agent: string; file: string; label: string; parentCall: string | null }
+
+/** Most bytes of a subagent's `.meta.json` that are read. */
+const META_MAX_BYTES = 64 * 1024;
+
+/**
+ * The subagent transcripts of a thread's harness file, when the harness keeps them beside it (Claude Code:
+ * `<file without .jsonl>/subagents/agent-<id>.jsonl`, with `agent-<id>.meta.json` naming the parent's tool call).
+ * Empty for any other file. A link is never followed.
+ */
+export async function subagentFiles(file: string): Promise<SubagentFile[]> {
+  if (!file.endsWith('.jsonl')) return [];
+  const dir = `${file.slice(0, -'.jsonl'.length)}/subagents`;
+  let names: string[];
+  try {
+    const st = await fs.promises.lstat(dir);
+    if (!st.isDirectory()) return [];
+    names = await fs.promises.readdir(dir);
+  } catch { return []; }
+  const out: SubagentFile[] = [];
+  for (const name of names.sort()) {
+    const m = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/.exec(name);
+    if (!m) continue;
+    let meta: Raw = {};
+    try {
+      const metaPath = `${dir}/agent-${m[1]}.meta.json`;
+      const st = await fs.promises.lstat(metaPath);
+      if (st.isFile() && st.size <= META_MAX_BYTES) meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8')) as Raw;
+    } catch { /* no meta: the subagent still goes in, with no link to its call */ }
+    const label = typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim()
+      : typeof meta.agentType === 'string' && meta.agentType ? meta.agentType : 'Subagent';
+    out.push({ agent: m[1], file: `${dir}/${name}`, label: `Subagent: ${label}`.slice(0, 200), parentCall: typeof meta.toolUseId === 'string' ? meta.toolUseId : null });
+  }
+  return out;
 }

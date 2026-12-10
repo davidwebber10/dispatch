@@ -77,4 +77,34 @@ describe('event log', () => {
     log.append('A', T, [{ kind: 'user', text: 'again' }]);
     expect(log.read('A', 't1', 1, 100).events.map((e) => e.ord)).toEqual([5]);
   });
+  it('a question in plain words finds an event that holds most of its words; events with every word come first', () => {
+    log.append('A', T, [
+      { kind: 'user', text: 'The isolated daemon listens on port 3997.', at: '2026-12-01T09:00:00Z' },
+      { kind: 'assistant', text: 'We picked port 3997 for the isolated test daemon.', at: '2026-12-01T09:01:00Z' },
+      { kind: 'assistant', text: 'Unrelated words.', at: '2026-12-01T09:02:00Z' },
+    ]);
+    // "which" and "did we" are not in any event: the strict query finds nothing, the wide one finds both.
+    const hits = log.search('A', 'which port did we pick for the isolated test daemon?');
+    expect(hits.map((h) => h.ord)).toEqual([2, 1]);
+    expect(log.search('A', 'which did')).toEqual([]); // stop words alone: no wide query, the strict one finds nothing
+  });
+
+  it('a recent event ranks a little above an older one of the same match', () => {
+    const old = { ...T, id: 'old' };
+    const now = Date.parse('2026-12-10T00:00:00Z');
+    log.append('A', old, [{ kind: 'user', text: 'the deploy key rotation plan', at: '2026-06-01T00:00:00Z' }]);
+    log.append('A', T, [{ kind: 'user', text: 'the deploy key rotation plan', at: '2026-12-09T00:00:00Z' }]);
+    expect(log.search('A', 'deploy key rotation', 20, { now }).map((h) => h.thread)).toEqual(['t1', 'old']);
+  });
+
+  it('size: the bytes on disk, the events, the oldest event and the characters of tool results', () => {
+    log.append('A', T, [
+      { kind: 'user', text: 'abcd', at: '2026-12-02T00:00:00Z' },
+      { kind: 'tool_result', text: 'x'.repeat(96), at: '2026-12-01T00:00:00Z' },
+    ]);
+    const z = log.size('A')!;
+    expect(z).toMatchObject({ events: 2, oldest: '2026-12-01T00:00:00Z', toolResultChars: 96, textChars: 100 });
+    expect(z.bytes).toBeGreaterThan(0);
+    expect(log.size('nope')).toBeNull();
+  });
 });

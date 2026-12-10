@@ -67,16 +67,19 @@ describe('memory tools in the dispatch MCP server', () => {
 
   it('are listed only with DISPATCH_MEMORY=1', async () => {
     const list = async () => ((await handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))!.result as any).tools.map((t: any) => t.name);
-    expect(await list()).toEqual(expect.arrayContaining(['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read', 'remember']));
-    delete process.env.DISPATCH_MEMORY;
+    expect(await list()).toEqual(expect.arrayContaining(['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read']));
+    // Read-only (owner, 2026-12-10): no tool saves to memory.
     expect(await list()).not.toContain('remember');
+    delete process.env.DISPATCH_MEMORY;
+    expect(await list()).not.toContain('memory_search');
     as('claudeA', 'A');
-    expect(text(await callTool('remember', { text: 'x' }))).toMatch(/not available/);
+    expect(text(await callTool('memory_search', { query: 'x' }))).toMatch(/not available/);
   });
 
-  it('a note written in a Claude Code thread is found by a Codex thread of the same project, and read under its page', async () => {
+  it('a note the person wrote is found by a thread of the project, and read under its page; remember is no tool', async () => {
     as('claudeA', 'A');
-    expect(json(await callTool('remember', { text: 'Integration tests need FOO=1.', about: 'testing' }))).toMatchObject({ saved: true, in: 'project' });
+    expect(text(await callTool('remember', { text: 'x' }))).toMatch(/Unknown tool/);
+    await fetch(`${process.env.DISPATCH_API}/api/memory/notes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'project:A', text: 'Integration tests need FOO=1.', about: 'testing' }) });
     as('codexA', 'A');
     const found = json(await callTool('memory_search', { query: 'integration foo' }));
     expect(found.results).toEqual([expect.objectContaining({ in: 'project', about: 'testing', snippet: expect.stringContaining('**Integration**') })]);
@@ -128,10 +131,6 @@ describe('memory tools in the dispatch MCP server', () => {
     const refused = await callTool('memory_sql', { query: 'DELETE FROM events' });
     expect(refused.isError).toBe(true);
     expect(text(refused)).toMatch(/read-only/);
-    // A note cites the events it rests on; memory_read shows the cites.
-    await fetch(`${process.env.DISPATCH_API}/api/memory/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'project:A', slug: 'rollout', body: 'Canary.' }) });
-    expect(json(await callTool('remember', { text: 'We roll out blue-green.', about: 'rollout', cites: [{ thread: 'claudeA', from: 1, to: 3 }] }))).toMatchObject({ saved: true, cites: [{ thread: 'claudeA', from: 1, to: 3 }] });
-    expect(json(await callTool('memory_read', { slug: 'rollout' })).newerNotes[0]).toMatchObject({ text: 'We roll out blue-green.', cites: [{ thread: 'claudeA', from: 1, to: 3 }] });
     // Project B's thread sees only B.
     as('claudeB', 'B');
     expect(json(await callTool('memory_describe', {})).threads.map((t: any) => t.id)).toEqual(['claudeB']);
@@ -141,20 +140,12 @@ describe('memory tools in the dispatch MCP server', () => {
 
   it('memory_search with no query returns the index; every result names its source', async () => {
     as('claudeA', 'A');
-    await callTool('remember', { text: 'Integration tests need FOO=1.' });
+    await fetch(`${process.env.DISPATCH_API}/api/memory/notes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'project:A', text: 'Integration tests need FOO=1.' }) });
     const ix = json(await callTool('memory_search', {}));
     expect(ix.newestNotes).toEqual([expect.objectContaining({ text: 'Integration tests need FOO=1.', source: 'dispatch' })]);
     expect(ix).toHaveProperty('pages');
     expect(ix).toHaveProperty('entries');
     const hits = json(await callTool('memory_search', { query: 'integration' })).results;
     expect(hits.every((h: any) => typeof h.source === 'string')).toBe(true);
-  });
-
-  it('an off-the-record thread cannot write a note: the tool says why', async () => {
-    await fetch(`${process.env.DISPATCH_API}/api/memory/threads/claudeA`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offRecord: true }) });
-    as('claudeA', 'A');
-    const r = await callTool('remember', { text: 'secret plan' });
-    expect(r.isError).toBe(true);
-    expect(text(r)).toBe('Error: This thread is off the record: it cannot save to memory.');
   });
 });

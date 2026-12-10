@@ -10,7 +10,7 @@ import { clientMessage } from '../http/client-message.js';
  *
  *   the person (owner)   every route. Writes from the page are ownerOnlyStrict.
  *   a thread key         GET /pages, /pages/:id, /read, /search, /log/describe, /log/read and POST
- *                        /notes, /log/sql, always inside "you" and its own project's scope and log.
+ *                        /log/sql, always inside "you" and its own project's scope and log. Read-only.
  *                        The rule takes the caller from the key, never from the body, and puts it in
  *                        res.locals.memoryCaller.
  *
@@ -155,11 +155,9 @@ export function createMemoryRouter(svc: MemoryService): Router {
     const status = req.query.status === 'new' || req.query.status === 'used' ? req.query.status : 'live';
     return { notes: svc.notes(scopeParam(req.query.scope), status) };
   }));
-  // A thread's `remember`, or a note the person writes.
-  router.post('/notes', threadKey, handle(201, (req, res) => {
+  // A note the person writes. Memory is read-only for a thread (owner, 2026-12-10): a thread key is refused.
+  router.post('/notes', ownerOnlyStrict, handle(201, (req) => {
     const b = req.body ?? {};
-    const caller = callerOf(res);
-    if (caller) return svc.remember(caller, { text: b.text, about: b.about, scope: b.scope, cites: b.cites });
     return svc.addUserNote({ scope: scopeParam(b.scope), text: String(b.text ?? ''), about: str(b.about) ?? null });
   }));
   router.delete('/notes/:id', ownerOnlyStrict, handle(200, (req) => { svc.deleteNote(idOf(req.params.id)); }));
@@ -176,7 +174,7 @@ export function createMemoryRouter(svc: MemoryService): Router {
       const project = str(req.query.project) || null;
       const scopes = svc.readerScopes(project);
       if (!q.trim() && !inLog) return { index: svc.index(scopes), logs: svc.logProjects(true) };
-      if (inLog) return { results: svc.searchLogAsReader(q, project, limit) };
+      if (inLog) return { results: svc.searchLogAsReader(q, project, limit, { subagents: req.query.subagents === '1' }) };
       return { results: svc.search(q, scopes, limit) };
     }
     // No query: the index (pages, the newest notes, the mirrored entries), each with its source.
@@ -184,7 +182,8 @@ export function createMemoryRouter(svc: MemoryService): Router {
       const scopes = caller ? svc.readableScopes(caller.sessionId) : req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
       return { index: svc.index(scopes), log: svc.logScent(caller ? caller.sessionId : str(req.query.project) || null) };
     }
-    if (inLog) return { results: svc.searchLog(q, caller, str(req.query.project) || null, limit) };
+    // Subagents' turns only when asked (subagents=1): by default search gives the threads' own turns.
+    if (inLog) return { results: svc.searchLog(q, caller, str(req.query.project) || null, limit, { subagents: req.query.subagents === '1' }) };
     if (caller) return { results: svc.search(q, svc.readableScopes(caller.sessionId), limit) };
     const scopes = req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
     return { results: svc.search(q, scopes, limit) };
@@ -253,7 +252,7 @@ export function createMemoryRouter(svc: MemoryService): Router {
   router.get('/log/threads', ownerOnlyStrict, handle(200, (req) => {
     const project = str(req.query.project) || '';
     if (!project) throw new MemoryError('project is required');
-    return svc.logThreads(project, Number(req.query.limit) || 500);
+    return svc.logThreads(project, Number(req.query.limit) || 500, { subagents: req.query.subagents === '1' });
   }));
   router.get('/log/describe', readKey, handle(200, (req, res) => {
     // Chat with no project: the list of projects that have a log, with their counts.

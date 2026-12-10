@@ -125,6 +125,7 @@ import { mindSpawner } from '../voice/pipeline/mind.js';
 import { VoiceService } from '../voice/service.js';
 import { wireChatThreadSignedOut } from '../endless/signed-out.js';
 import { MemoryService, projectsFromDb } from '../memory/service.js';
+import { ChatLog } from '../memory/chat-log.js';
 import { TurnIndexer } from '../memory/turn-indexer.js';
 import { EventLog } from '../memory/event-log.js';
 import { buildProviders } from '../memory/providers/index.js';
@@ -597,6 +598,12 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const memoryLog = new EventLog(opts.memoryLogDir ?? path.join(dataDir, 'memory', 'log'));
   const memory = new MemoryService({
     log: memoryLog,
+    // Chat's messages as the Chat scope (memory/chat-log.ts): read from Chat's own table, no copy. Chat is made below.
+    chat: new ChatLog({
+      memoryRange: (...a) => endless.store.memoryRange(...a),
+      memorySearch: (...a) => endless.store.memorySearch(...a),
+      memoryStats: () => endless.store.memoryStats(),
+    }),
     db, projects: () => projectsFromDb(db), broadcast: (e) => broadcaster.broadcast(e),
     business: () => profileRef() === 'business', lastSeq: (id) => journalWiring.journal.lastSeq(id) || null,
     // The memory providers: Dispatch's own store, and the harnesses' own memory folders (mirrored, spec 4.8).

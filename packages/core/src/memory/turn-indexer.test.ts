@@ -210,6 +210,68 @@ describe('event log writer', () => {
     expect([...new Set(memory.searchLog('deploy', null, null).map((h) => h.thread))].sort()).toEqual(['claudeA', 'claudeB', 'codexA', 'grokA']);
   });
 
+  /** Write a Claude Code subagent transcript beside claudeA's file, as Claude Code does. */
+  const writeSubagent = (agent: string, toolUseId: string, lines: string[]) => {
+    const dir = path.join(tmp, 'a', 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `agent-${agent}.jsonl`), [...lines, ''].join('\n'));
+    fs.writeFileSync(path.join(dir, `agent-${agent}.meta.json`), JSON.stringify({ agentType: 'Explore', description: 'Find the deploy script', toolUseId }));
+  };
+
+  it('a Claude Code subagent\'s turns go to a thread of their own, linked to the parent thread and its tool call', async () => {
+    writeSubagent('ab12', 'x', [claudeLine('user', 'Find where the zebra deploy script lives', 's1'), claudeLine('assistant', 'The zebra script is scripts/deploy.sh', 's2')]);
+    await indexer.indexThread('claudeA');
+    const sub = 'claudeA~ab12';
+    expect(log.thread('A', sub)).toMatchObject({ name: 'Subagent: Find the deploy script', parent: { thread: 'claudeA', call: 'x' }, events: 2 });
+    // Out of the default search and of the thread list; in with subagents.
+    expect(log.search('A', 'zebra')).toEqual([]);
+    expect(log.search('A', 'zebra', 20, { subagents: true }).map((h) => h.thread)).toEqual([sub, sub]);
+    expect(log.threads('A').threads.map((t) => t.id)).not.toContain(sub);
+    expect(log.threads('A').subagentThreads).toBe(1);
+    expect(log.threads('A', 100, { subagents: true }).threads.map((t) => t.id)).toContain(sub);
+    // Reached from the parent: the tool call that started it names the subagent's thread.
+    const call = log.read('A', 'claudeA', 1, 10).events.find((e) => e.kind === 'tool_call');
+    expect(call).toMatchObject({ callId: 'x', subagent: sub });
+    // Read again: nothing twice. More lines: only those.
+    await indexer.indexThread('claudeA');
+    expect(log.thread('A', sub)?.events).toBe(2);
+    fs.appendFileSync(path.join(tmp, 'a', 'subagents', 'agent-ab12.jsonl'), `${claudeLine('assistant', 'zebra done', 's3')}\n`);
+    await indexer.indexThread('claudeA');
+    expect(log.thread('A', sub)?.events).toBe(3);
+    // The scent counts the threads' own turns.
+    expect(log.stats('A')).toMatchObject({ threads: 1 });
+  });
+
+  it('an off-the-record thread keeps its subagents out too, and the erase takes them', async () => {
+    writeSubagent('ab12', 'x', [claudeLine('user', 'zebra words', 's1')]);
+    await indexer.indexThread('claudeA');
+    expect(log.thread('A', 'claudeA~ab12')).not.toBeNull();
+    memory.setOffRecord('claudeA', true);
+    expect(log.thread('A', 'claudeA~ab12')).toBeNull();
+    fs.appendFileSync(path.join(tmp, 'a', 'subagents', 'agent-ab12.jsonl'), `${claudeLine('assistant', 'zebra later', 's2')}\n`);
+    await indexer.indexThread('claudeA');
+    memory.setOffRecord('claudeA', false);
+    await indexer.indexThread('claudeA');
+    // The words of the off-the-record time never come in.
+    expect(log.search('A', 'zebra', 20, { subagents: true })).toEqual([]);
+  });
+
+  it('a journal subagent\'s frames go to a thread of their own, named after the tool call', async () => {
+    await indexer.indexThread('grokA');
+    expect(log.search('A', 'subagent')).toEqual([]);
+    expect(log.search('A', 'subagent', 20, { subagents: true })[0]).toMatchObject({ thread: 'grokA~sub1', kind: 'assistant' });
+    expect(log.thread('A', 'grokA~sub1')).toMatchObject({ parent: { thread: 'grokA', call: 'sub1' } });
+  });
+
+  it('an Antigravity thread is recorded from the journal, as Grok and OpenCode are', async () => {
+    terminalsDb.create(db, { id: 'agyA', sessionId: 'A', type: 'antigravity', label: 'Antigravity in A', config: { transport: 'structured' } });
+    journal.append('agyA', { kind: 'user', payload: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'whats your favorite walrus color?' }] }, dispatch_sent: true } } as any);
+    journal.append('agyA', { kind: 'assistant', payload: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Deep blue walrus.' }] } } } as any);
+    await indexer.catchUp();
+    expect(log.read('A', 'agyA', 1, 10).events.map((e) => [e.kind, e.text])).toEqual([['user', 'whats your favorite walrus color?'], ['assistant', 'Deep blue walrus.']]);
+    expect(log.thread('A', 'agyA')).toMatchObject({ harness: 'antigravity' });
+  });
+
   it('schedule runs one thread at a time and idle() waits for the queue', async () => {
     indexer.schedule('claudeA');
     indexer.schedule('codexA');

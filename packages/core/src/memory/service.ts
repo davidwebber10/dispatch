@@ -4,7 +4,8 @@ import * as store from '../db/memory.js';
 import { MemoryError, YOU, projectScope, scopeProject, type MemoryScope, type MemoryPage, type MemoryNote, type MemorySearchHit } from '../db/memory.js';
 import { readMemorySettings, updateMemorySettings, projectRemembered, providerRead, type MemorySettings } from './settings.js';
 import { buildBlock, type LogScent } from './block.js';
-import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit } from './event-log.js';
+import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit, type LogSearchOptions } from './event-log.js';
+import { ChatLog, CHAT_SCHEMA_DESCRIPTION, CHAT_SCOPE, CHAT_THREAD } from './chat-log.js';
 import { runLogSql, killLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
 import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderScope, type ProviderEntry, type ProviderStatus, type ProviderCapabilities } from './providers/index.js';
 
@@ -16,7 +17,8 @@ import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderS
  *
  * Who may do what:
  *   the person   every scope; edits pages; adds and deletes notes; settings.
- *   a thread     reads and searches "You" and its own project's scope; adds notes there (`remember`).
+ *   a thread     reads and searches "You" and its own project's scope. Read-only: it adds no note (owner,
+ *                2026-12-10; the route refuses a thread key). Never the Chat scope.
  *                Reads, searches and queries (read-only SQL) its own project's event log only.
  *                Never another project's scope or log. Never a page write. Refused when its thread is
  *                off the record, when memory is paused or off, or when its project is not remembered.
@@ -34,7 +36,13 @@ export type MemoryEvent = { type: 'memory:changed'; scope: MemoryScope };
  */
 export interface MemoryReader { reader: 'chat' }
 /** One project that has a log: the Memory browser's list, and memory_describe with no project for Chat. */
-export interface LogProjectInfo { id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean }
+export interface LogProjectInfo {
+  id: string; name: string; threads: number; events: number; since: string | null; last: string | null; remembered: boolean;
+  /** The size readout: bytes on disk (Chat: the bytes of its text, stored once in Chat's own table), the oldest event, the share of tool results. */
+  bytes: number; oldest: string | null; toolResultShare: number;
+  /** The Chat scope (memory/chat-log.ts): every project's Chat; never read by a thread. */
+  chat?: true;
+}
 
 export interface MemoryDeps {
   db: Database.Database;
@@ -54,6 +62,8 @@ export interface MemoryDeps {
   providers?: Partial<Record<ProviderId, MemoryProvider>>;
   /** The event log files, one for each project (memory/event-log.ts). Absent: no log (a bare test). */
   log?: EventLog;
+  /** Chat's messages as the Chat scope (memory/chat-log.ts). Absent: no Chat scope. */
+  chat?: ChatLog;
 }
 
 export interface ProviderInfo { id: ProviderId; label: string; status: ProviderStatus; capabilities: ProviderCapabilities; reading: boolean; entries: number }
@@ -119,6 +129,7 @@ export class MemoryService {
    */
   logProject(caller: ThreadCaller | null, project: string | null): string {
     if (caller) {
+      // A thread never reads the Chat scope: only Chat (reader mode) and the person do.
       if (!this.available()) throw new MemoryError('Memory is off.', 403);
       if (project && project !== caller.sessionId) throw new MemoryError('This thread may read only its own project\'s log.', 403);
       if (!projectRemembered(readMemorySettings(this.db), caller.sessionId)) throw new MemoryError('Memory is off for this project: it keeps no log.', 403);
@@ -129,7 +140,12 @@ export class MemoryService {
     return project;
   }
 
+  private get chat(): ChatLog | null { return this.deps.chat ?? null; }
+  /** Is this the Chat scope (and is there one)? */
+  private isChat(project: string): boolean { return project === CHAT_SCOPE && !!this.chat; }
+
   private projectName(id: string): string {
+    if (id === CHAT_SCOPE) return 'Chat';
     return this.deps.projects().find((p) => p.id === id)?.name ?? `Deleted project ${id.slice(0, 8)}`;
   }
 
@@ -152,12 +168,13 @@ export class MemoryService {
     if (!project) throw new MemoryError('project is required: memory_describe with no project lists the projects that have a log');
     const id = this.resolveProject(project);
     if (!id) throw new MemoryError(`no project "${project}" with a log (memory_describe with no project lists them)`, 404);
-    if (!projectRemembered(readMemorySettings(this.db), id)) throw new MemoryError('Memory is off for this project: it keeps no log.', 403);
+    if (id !== CHAT_SCOPE && !projectRemembered(readMemorySettings(this.db), id)) throw new MemoryError('Memory is off for this project: it keeps no log.', 403);
     return id;
   }
 
   /** A project id, or a project's name (case does not matter), to the id of a project that has a log. */
   private resolveProject(project: string): string | null {
+    if (this.chat && project.trim().toLowerCase() === CHAT_SCOPE) return CHAT_SCOPE;
     const logs = this.log?.projects() ?? [];
     if (logs.includes(project)) return project;
     const want = project.trim().toLowerCase();
@@ -170,32 +187,60 @@ export class MemoryService {
    * The person sees every log; Chat (`reader`) only the remembered ones.
    */
   logProjects(reader = false): LogProjectInfo[] {
-    if (!this.log) return [];
+    if (!this.log && !this.chat) return [];
     if (reader) this.checkReader();
     const s = readMemorySettings(this.db);
     const out: LogProjectInfo[] = [];
-    for (const id of this.log.projects()) {
+    const share = (z: { toolResultChars: number; textChars: number } | null) => (z && z.textChars ? Math.round((z.toolResultChars / z.textChars) * 1000) / 1000 : 0);
+    for (const id of this.log?.projects() ?? []) {
+      if (id === CHAT_SCOPE) continue; // never a project's file
       const remembered = projectRemembered(s, id);
       if (reader && !remembered) continue;
-      const st = this.log.stats(id);
+      const st = this.log!.stats(id);
       if (!st) continue;
-      out.push({ id, name: this.projectName(id), threads: st.threads, events: st.events, since: st.since, last: st.last, remembered });
+      const z = this.log!.size(id);
+      out.push({ id, name: this.projectName(id), threads: st.threads, events: st.events, since: st.since, last: st.last, remembered, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? st.since, toolResultShare: share(z) });
     }
-    return out.sort((a, b) => (b.last ?? '').localeCompare(a.last ?? ''));
+    const sorted = out.sort((a, b) => (b.last ?? '').localeCompare(a.last ?? ''));
+    const cs = this.chat?.stats();
+    if (cs) {
+      const z = this.chat!.size();
+      sorted.unshift({ id: CHAT_SCOPE, name: 'Chat', threads: 1, events: cs.events, since: cs.since, last: cs.last, remembered: true, bytes: z?.bytes ?? 0, oldest: z?.oldest ?? cs.since, toolResultShare: share(z), chat: true });
+    }
+    return sorted;
   }
 
   /** The threads of one project's log (the Memory browser), newest activity first. */
-  logThreads(project: string, limit = 500): { project: { id: string; name: string }; threads: ReturnType<EventLog['threads']>['threads']; more: number } {
+  logThreads(project: string, limit = 500, opts: { subagents?: boolean } = {}): { project: { id: string; name: string }; threads: ReturnType<EventLog['threads']>['threads']; more: number; subagentThreads: number } {
     if (!isLogProject(project)) throw new MemoryError('bad project id');
-    const { threads, more } = this.log?.threads(project, Math.max(1, Math.min(limit, 2000))) ?? { threads: [], more: 0 };
-    return { project: { id: project, name: this.projectName(project) }, threads, more };
+    if (this.isChat(project)) {
+      const t = this.chat!.thread();
+      return { project: { id: project, name: 'Chat' }, threads: t ? [t] : [], more: 0, subagentThreads: 0 };
+    }
+    const { threads, more, subagentThreads } = this.log?.threads(project, Math.max(1, Math.min(limit, 2000)), opts) ?? { threads: [], more: 0, subagentThreads: 0 };
+    return { project: { id: project, name: this.projectName(project) }, threads, more, subagentThreads };
   }
 
   /** Chat's log search: one project it names, or every remembered project's log. Each hit names its project. */
-  searchLogAsReader(q: string, project: string | null, limit?: number): (LogHit & { projectName: string })[] {
-    if (!this.log) return [];
-    const ids = project ? [this.readerProject(project)] : (this.checkReader(), this.readerProjects());
-    return this.log.searchMany(ids, q, limit).map((h) => ({ ...h, projectName: this.projectName(h.project) }));
+  searchLogAsReader(q: string, project: string | null, limit?: number, opts: LogSearchOptions = {}): (LogHit & { projectName: string })[] {
+    const ids = project ? [this.readerProject(project)] : (this.checkReader(), [...this.readerProjects(), ...(this.chat ? [CHAT_SCOPE] : [])]);
+    return this.searchIds(ids, q, limit, opts).map((h) => ({ ...h, projectName: this.projectName(h.project) }));
+  }
+
+  /** Search project logs and, when named, the Chat scope; merged with the best hits first. */
+  private searchIds(ids: string[], q: string, limit = 20, opts: LogSearchOptions = {}): LogHit[] {
+    const projects = ids.filter((id) => id !== CHAT_SCOPE);
+    const hits = this.log && projects.length ? this.log.searchMany(projects, q, limit, opts) : [];
+    if (!ids.includes(CHAT_SCOPE) || !this.chat) return hits;
+    const chat = this.chat.search(q, limit);
+    if (!hits.length) return chat;
+    // Interleave by rank: each list is already best first.
+    const out: LogHit[] = [];
+    for (let i = 0; out.length < limit && (i < hits.length || i < chat.length); i++) {
+      if (i < hits.length) out.push(hits[i]);
+      if (i < chat.length && out.length < limit) out.push(chat[i]);
+    }
+    return out;
   }
 
   /** The page and note scopes Chat reads: You and every remembered project, or You and the one project it names. */
@@ -227,21 +272,33 @@ export class MemoryService {
 
   /** The scent for the block and for describe: how much the project's log holds. */
   logScent(project: string | null): LogScent | null {
-    if (!project || !this.log || !projectRemembered(readMemorySettings(this.db), project)) return null;
+    if (!project || project === CHAT_SCOPE || !this.log || !projectRemembered(readMemorySettings(this.db), project)) return null;
     const st = this.log.stats(project);
     return st && st.events ? { events: st.events, threads: st.threads, since: st.since } : null;
   }
 
   /** `memory_describe`: the schema, the counts, the threads (the information scent) and a few rows. */
   describeLog(project: string) {
+    if (this.isChat(project)) {
+      const st = this.chat!.stats();
+      const t = this.chat!.thread();
+      return {
+        project: { id: CHAT_SCOPE, name: 'Chat' },
+        schema: CHAT_SCHEMA_DESCRIPTION,
+        counts: st ? { events: st.events, threads: 1, since: st.since, last: st.last } : { events: 0, threads: 0, since: null, last: null },
+        threads: t ? [t] : [],
+        samples: [],
+      };
+    }
     const st = this.log?.stats(project) ?? null;
-    const { threads, more } = this.log?.threads(project, 100) ?? { threads: [], more: 0 };
+    const { threads, more, subagentThreads } = this.log?.threads(project, 100) ?? { threads: [], more: 0, subagentThreads: 0 };
     return {
       project: { id: project, name: this.projectName(project) },
       schema: LOG_SCHEMA_DESCRIPTION,
       counts: st ? { events: st.events, threads: st.threads, since: st.since, last: st.last } : { events: 0, threads: 0, since: null, last: null },
       threads,
       ...(more ? { moreThreads: more } : {}),
+      ...(subagentThreads ? { subagentThreads, subagentHint: 'Subagents\' turns are threads of their own, left out of this list and of search; memory_search with subagents: true finds them, and memory_read_log names one on the tool call that started it.' } : {}),
       samples: this.log?.samples(project) ?? [],
     };
   }
@@ -250,19 +307,23 @@ export class MemoryService {
    * Search the log. A thread: its own project's log only (nothing when its project is not remembered).
    * The person: one project, or every project's log.
    */
-  searchLog(q: string, caller: ThreadCaller | null, project: string | null, limit?: number): LogHit[] {
-    if (!this.log) return [];
+  searchLog(q: string, caller: ThreadCaller | null, project: string | null, limit?: number, opts: LogSearchOptions = {}): LogHit[] {
     if (caller) {
       if (project && project !== caller.sessionId) throw new MemoryError('This thread may search only its own project\'s log.', 403);
-      if (!projectRemembered(readMemorySettings(this.db), caller.sessionId)) return [];
-      return this.log.search(caller.sessionId, q, limit);
+      if (!this.log || !projectRemembered(readMemorySettings(this.db), caller.sessionId)) return [];
+      return this.log.search(caller.sessionId, q, limit, opts);
     }
-    if (project) return isLogProject(project) ? this.log.search(project, q, limit) : [];
-    return this.log.searchMany(this.log.projects(), q, limit);
+    if (project) return isLogProject(project) ? this.searchIds([project], q, limit, opts) : [];
+    return this.searchIds([...(this.log?.projects() ?? []).filter((p) => p !== CHAT_SCOPE), CHAT_SCOPE], q, limit, opts);
   }
 
   /** `memory_read_log`: events `from`..`to` of one thread of the project, verbatim. */
   readLog(project: string, thread: string, from: number, to: number) {
+    if (this.isChat(project)) {
+      const t = this.chat!.thread();
+      if (!t || thread !== CHAT_THREAD) throw new MemoryError(`no thread "${thread}" in Chat (its one thread is "${CHAT_THREAD}")`, 404);
+      return { project: { id: CHAT_SCOPE, name: 'Chat' }, thread: t, ...this.chat!.read(from, to) };
+    }
     if (!this.log) throw new MemoryError('no log', 404);
     const t = this.log.thread(project, thread);
     if (!t) throw new MemoryError(`no thread "${thread}" in this project's log (memory_describe lists them)`, 404);
@@ -271,6 +332,7 @@ export class MemoryService {
 
   /** `memory_sql`: one read-only statement against this project's log file, and nothing else. */
   async sqlLog(project: string, query: unknown): Promise<SqlAnswer> {
+    if (project === CHAT_SCOPE) throw new MemoryError('memory_sql does not run on Chat: use memory_search and memory_read_log.', 400);
     if (!this.log || !this.log.ready(project)) throw new MemoryError('This project has no log yet.', 404);
     try {
       return await runLogSql(this.log.pathOf(project), query);
@@ -286,6 +348,7 @@ export class MemoryService {
    */
   forgetLog(project: string | null, opts: { all?: boolean } = {}): { erased: string[] } {
     if (!project && !opts.all) throw new MemoryError('project is required');
+    if (project === CHAT_SCOPE) throw new MemoryError('Chat\'s messages are Chat\'s own: memory keeps no copy of them to forget.', 400);
     if (!this.log) return { erased: [] };
     const ids = project ? [project] : this.log.projects();
     const erased = ids.filter((id) => {
@@ -425,45 +488,6 @@ export class MemoryService {
         if (this.log.thread(project, terminalId)) this.log.eraseThread(project, terminalId);
       }
     }
-  }
-
-  /**
-   * `remember` from a thread. `scope` 'you' or 'project' (default: the project, or You when the
-   * project is not remembered). `about` names a page; a page of the other readable scope moves the
-   * note there.
-   */
-  remember(caller: ThreadCaller, input: { text: unknown; about?: unknown; scope?: unknown; cites?: unknown }): MemoryNote {
-    if (!this.available()) throw new MemoryError('Memory is off.', 403);
-    const s = readMemorySettings(this.db);
-    if (s.paused) throw new MemoryError('Memory is paused: nothing new is saved.', 403);
-    if (this.offRecord(caller.terminalId)) throw new MemoryError('This thread is off the record: it cannot save to memory.', 403);
-    const readable = this.readableScopes(caller.sessionId);
-    const project = projectScope(caller.sessionId);
-    let scope: MemoryScope;
-    if (input.scope === 'you') scope = YOU;
-    else if (input.scope === 'project') {
-      if (!readable.includes(project)) throw new MemoryError('Memory is off for this project. Save it for "you", or not at all.', 403);
-      scope = project;
-    } else if (input.scope !== undefined && input.scope !== null) throw new MemoryError('scope is "you" or "project"');
-    else scope = readable.includes(project) ? project : YOU;
-    const about = typeof input.about === 'string' && input.about ? input.about : null;
-    if (about && input.scope == null) {
-      const other = readable.find((sc) => sc !== scope && store.getPageBySlug(this.db, sc, about)?.status === 'active');
-      if (other && !(store.getPageBySlug(this.db, scope, about)?.status === 'active')) scope = other;
-    }
-    // Cites point into this project's log; each one must name events that are there.
-    const cites = store.cleanCites(input.cites);
-    for (const c of cites) {
-      if (!this.log?.holds(caller.sessionId, c.thread, c.from, c.to)) {
-        throw new MemoryError(`cite ${c.thread} ${c.from}-${c.to}: no such events in this project's log`);
-      }
-    }
-    const note = store.addNote(this.db, {
-      scope, text: typeof input.text === 'string' ? input.text : '', aboutSlug: about, origin: 'thread',
-      terminalId: caller.terminalId, harness: caller.harness, seqTo: this.deps.lastSeq?.(caller.terminalId) ?? null, cites,
-    });
-    this.changed(note.scope);
-    return note;
   }
 
   /** `memory_read` from a thread: a page of its readable scopes by slug (its project first), counted as a read. */

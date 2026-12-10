@@ -46,6 +46,7 @@ describe('memory block', () => {
     const text = buildBlock({ pinned: pins(60), scent, cap: MIN_BLOCK_CHARS });
     expect(text.length).toBeLessThanOrEqual(MIN_BLOCK_CHARS);
     expect(text).toContain(scentLine(scent));
-    for (const tool of ['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read', 'remember']) expect(text).toContain(tool);
+    for (const tool of ['memory_describe', 'memory_search', 'memory_read_log', 'memory_sql', 'memory_read']) expect(text).toContain(tool);
+    expect(text).not.toContain('remember');
   });
 });

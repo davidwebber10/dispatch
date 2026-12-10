@@ -12,6 +12,7 @@ import { configureRefusalLog } from '../../src/auth/route-policy.js';
 import { EventLog } from '../../src/memory/event-log.js';
 import { updateMemorySettings } from '../../src/memory/settings.js';
 import { runningLogSqlPids } from '../../src/memory/log-sql.js';
+import { EndlessStore } from '../../src/endless/store.js';
 
 /** /api/memory (spec 2026-11-17-memory-design.md, part 6): the person, thread keys, scopes. */
 describe('memory routes', () => {
@@ -41,10 +42,10 @@ describe('memory routes', () => {
   });
   afterEach(() => { log.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('a note written in a Claude Code thread is found by a Codex thread of the same project, not by another project', async () => {
-    const saved = await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'Integration tests need FOO=1.' });
+  it('a note the person writes in a project is found by a thread of that project, not by another project', async () => {
+    const saved = await request(app).post('/api/memory/notes').send({ scope: 'project:A', text: 'Integration tests need FOO=1.' });
     expect(saved.status).toBe(201);
-    expect(saved.body).toMatchObject({ scope: 'project:A', origin: 'thread', terminalId: 'cA', harness: 'claude-code' });
+    expect(saved.body).toMatchObject({ scope: 'project:A', origin: 'user' });
     const found = await request(app).get('/api/memory/search').query({ q: 'integration' }).set(key('xA'));
     expect(found.status).toBe(200);
     expect(found.body.results).toEqual([expect.objectContaining({ kind: 'note', scope: 'project:A' })]);
@@ -58,14 +59,25 @@ describe('memory routes', () => {
     expect((await request(app).get(`/api/memory/pages/${page.id}`).set(key('cA'))).status).toBe(403);
     expect((await request(app).get('/api/memory/read').query({ slug: 'secret-plan' }).set(key('cA'))).status).toBe(404);
     expect((await request(app).get('/api/memory/read').query({ slug: 'secret-plan' }).set(key('cB'))).status).toBe(200);
-    // The scope in the body is not a way out: "project" is the caller's own.
-    const n = await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x', scope: 'project:B' });
-    expect(n.status).toBe(400);
+  });
+
+  it('memory is read-only for a thread (owner, 2026-12-10): a thread key cannot write a note, in any state', async () => {
+    for (const body of [{ text: 'x' }, { text: 'x', scope: 'you' }, { text: 'x', scope: 'project:B' }]) {
+      const r = await request(app).post('/api/memory/notes').set(key('cA')).send(body);
+      expect(r.status).toBe(403);
+    }
+    await request(app).put('/api/memory/threads/cA').send({ offRecord: true });
+    expect((await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' })).status).toBe(403);
+    expect((await request(app).get('/api/memory/notes').query({ scope: 'project:A' })).body.notes).toEqual([]);
+    // The person still can, paused or not.
+    await request(app).put('/api/memory/settings').send({ paused: true });
+    expect((await request(app).post('/api/memory/notes').send({ scope: 'you', text: 'by hand' })).status).toBe(201);
+    expect((await request(app).put('/api/memory/threads/nope').send({ offRecord: true })).status).toBe(404);
   });
 
   it('a thread key may not write pages, delete notes, read the block, or change settings', async () => {
     expect((await request(app).post('/api/memory/pages').set(key('cA')).send({ scope: 'project:A', slug: 'x' })).status).toBe(403);
-    const note = (await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' })).body;
+    const note = (await request(app).post('/api/memory/notes').send({ scope: 'project:A', text: 'x' })).body;
     expect((await request(app).delete(`/api/memory/notes/${note.id}`).set(key('cA'))).status).toBe(403);
     expect((await request(app).get('/api/memory/block').set(key('cA'))).status).toBe(403);
     expect((await request(app).put('/api/memory/settings').set(key('cA')).send({ paused: true })).status).toBe(403);
@@ -74,26 +86,8 @@ describe('memory routes', () => {
     expect((await request(app).post('/api/memory/notes').set(shellKey('cA')).send({ text: 'x' })).status).toBe(403);
   });
 
-  it('an off-the-record thread cannot write a note; a paused memory saves nothing; the person still can', async () => {
-    expect((await request(app).put('/api/memory/threads/cA').send({ offRecord: true })).status).toBe(200);
-    const refused = await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' });
-    expect(refused.status).toBe(403);
-    expect(refused.body.error).toMatch(/off the record/);
-    expect((await request(app).get('/api/memory/threads/cA')).body).toEqual({ offRecord: true, logEvents: 0 });
-    expect((await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'y' })).status).toBe(201);
-    await request(app).put('/api/memory/settings').send({ paused: true });
-    expect((await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'z' })).body.error).toMatch(/paused/);
-    expect((await request(app).post('/api/memory/notes').send({ scope: 'you', text: 'by hand' })).status).toBe(201);
-    expect((await request(app).put('/api/memory/threads/nope').send({ offRecord: true })).status).toBe(404);
-  });
-
-  it('remember: "you" goes to You; a project that is not remembered falls back to You; memory off refuses', async () => {
-    expect((await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'Short replies.', scope: 'you' })).body.scope).toBe('you');
-    await request(app).put('/api/memory/settings').send({ projectsOff: ['A'] });
-    expect((await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' })).body.scope).toBe('you');
-    expect((await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x', scope: 'project' })).status).toBe(403);
+  it('memory off: a thread cannot search, and the block is empty', async () => {
     await request(app).put('/api/memory/settings').send({ enabled: false });
-    expect((await request(app).post('/api/memory/notes').set(key('cA')).send({ text: 'x' })).status).toBe(403);
     expect((await request(app).get('/api/memory/search').query({ q: 'x' }).set(key('cA'))).status).toBe(403);
     expect((await request(app).get('/api/memory/block').query({ project: 'A' })).body.text).toBe('');
   });
@@ -101,7 +95,7 @@ describe('memory routes', () => {
   it('memory_read: by slug, the project first; counts the read; shows newer notes about the page', async () => {
     await request(app).post('/api/memory/pages').send({ scope: 'you', slug: 'testing', body: 'you version' });
     const p = (await request(app).post('/api/memory/pages').send({ scope: 'project:A', slug: 'testing', description: 'Tests', body: 'project version' })).body;
-    await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Also set BAR=2.', about: 'testing' });
+    await request(app).post('/api/memory/notes').send({ scope: 'project:A', text: 'Also set BAR=2.', about: 'testing' });
     const r = await request(app).get('/api/memory/read').query({ slug: 'testing' }).set(key('cA'));
     expect(r.status).toBe(200);
     expect(r.body.page).toMatchObject({ id: p.id, body: 'project version', readCount: 1 });
@@ -264,20 +258,6 @@ describe('memory routes', () => {
     expect((await request(app).get('/api/memory/log/threads').query({ project: 'A' }).set(key('cA'))).status).toBe(403);
   });
 
-  it('remember can cite log events; memory_read shows the cites under the page; a cite must exist', async () => {
-    seed();
-    await request(app).post('/api/memory/pages').send({ scope: 'project:A', slug: 'rollout', body: 'Blue-green.' });
-    const bad = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', about: 'rollout', cites: [{ thread: 'cA', from: 2, to: 9 }] });
-    expect(bad.status, JSON.stringify(bad.body)).toBe(400);
-    const other = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', cites: [{ thread: 'cB', from: 1, to: 1 }] });
-    expect(other.status).toBe(400);
-    const ok = await request(app).post('/api/memory/notes').set(key('xA')).send({ text: 'Canary first.', about: 'rollout', cites: [{ thread: 'cA', from: 2, to: 3 }] });
-    expect(ok.status).toBe(201);
-    expect(ok.body.cites).toEqual([{ thread: 'cA', from: 2, to: 3 }]);
-    const read = await request(app).get('/api/memory/read').query({ slug: 'rollout' }).set(key('cA'));
-    expect(read.body.notes).toEqual([expect.objectContaining({ text: 'Canary first.', cites: [{ thread: 'cA', from: 2, to: 3 }] })]);
-  });
-
   it('the person forgets a project\'s log; a thread key cannot', async () => {
     seed();
     expect((await request(app).delete('/api/memory/log').query({ project: 'A' }).set(key('xA'))).status).toBe(403);
@@ -350,5 +330,46 @@ describe('memory routes', () => {
   it('settings: defaults, merge, the cap is clamped', async () => {
     expect((await request(app).get('/api/memory/settings')).body).toMatchObject({ enabled: true, paused: false, blockChars: 1000, available: true });
     expect((await request(app).put('/api/memory/settings').send({ blockChars: 50000 })).body.blockChars).toBe(2000);
+  });
+  describe('the Chat scope (Chat\'s own messages, read in place)', () => {
+    const chatRows = () => {
+      const st = new EndlessStore(db);
+      st.append({ kind: 'user', text: 'Remember the walrus deploy window is Tuesday.', createdAt: Date.parse('2026-12-01T09:00:00Z') });
+      st.append({ kind: 'unii', text: 'Noted: the walrus deploy window is Tuesday.', createdAt: Date.parse('2026-12-01T09:00:05Z') });
+      st.append({ kind: 'tool', text: 'mcp__plugin-previews__inbox_secret {"id":"K7Q2M4","walrus":1}', ref: 'tu1', createdAt: Date.parse('2026-12-01T09:01:00Z') });
+      st.append({ kind: 'echo', text: 'walrus secret value sk-live-123', ref: 'tu1', createdAt: Date.parse('2026-12-01T09:01:01Z') });
+    };
+
+    it('Chat (reader mode) and the person find Chat\'s words; a thread key never reads the Chat scope', async () => {
+      chatRows();
+      const asChat = await request(app).get('/api/memory/search').query({ q: 'walrus window', in: 'log' }).set(chatKey());
+      expect(asChat.status).toBe(200);
+      expect(asChat.body.results.map((h: any) => [h.project, h.thread, h.ord, h.kind]).sort()).toEqual([['chat', 'chat', 1, 'user'], ['chat', 'chat', 2, 'assistant']]);
+      expect(asChat.body.results[0]).toMatchObject({ projectName: 'Chat' });
+      const owner = await request(app).get('/api/memory/log/read').query({ project: 'chat', thread: 'chat', from: 1, to: 10 });
+      expect(owner.status).toBe(200);
+      // A secret tool's call and its result are left out.
+      expect(owner.body.events.map((e: any) => e.ord)).toEqual([1, 2]);
+      expect(JSON.stringify(owner.body)).not.toContain('sk-live-123');
+      expect((await request(app).get('/api/memory/search').query({ q: 'sk-live', in: 'log' }).set(chatKey())).body.results).toEqual([]);
+      // A thread: its own project only. Not by search, not by read, not by describe, not by name.
+      expect((await request(app).get('/api/memory/search').query({ q: 'walrus', in: 'log' }).set(key('cA'))).body.results).toEqual([]);
+      for (const project of ['chat', 'Chat']) {
+        expect((await request(app).get('/api/memory/log/read').query({ project, thread: 'chat' }).set(key('cA'))).status).toBe(403);
+        expect((await request(app).get('/api/memory/log/describe').query({ project }).set(key('cA'))).status).toBe(403);
+        expect((await request(app).get('/api/memory/search').query({ q: 'walrus', in: 'log', project }).set(key('cA'))).status).toBe(403);
+      }
+      // The Memory view lists Chat first, with its size; SQL and forget do not run on it.
+      const projects = (await request(app).get('/api/memory/log/projects')).body.projects;
+      expect(projects[0]).toMatchObject({ id: 'chat', name: 'Chat', chat: true, events: 4 });
+      expect((await request(app).post('/api/memory/log/sql').send({ project: 'chat', query: 'SELECT 1' })).status).toBe(400);
+      expect((await request(app).delete('/api/memory/log').query({ project: 'chat' })).status).toBe(400);
+    });
+
+    it('memory off: Chat reads nothing of the Chat scope either', async () => {
+      chatRows();
+      await request(app).put('/api/memory/settings').send({ enabled: false });
+      expect((await request(app).get('/api/memory/search').query({ q: 'walrus', in: 'log' }).set(chatKey())).status).toBe(403);
+    });
   });
 });

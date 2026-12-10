@@ -124,11 +124,10 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'POST /api/endless/ledger/:action',
   'GET /api/endless/zoom',
   'GET /api/endless/date',
-  // Memory (spec 2026-11-17-memory-design.md): a thread reads, searches and remembers in its own scopes.
+  // Memory (spec 2026-11-17-memory-design.md): a thread reads and searches in its own scopes (read-only).
   'GET /api/memory/pages',
   'GET /api/memory/pages/:id',
   'GET /api/memory/read',
-  'POST /api/memory/notes',
   'GET /api/memory/search',
   'GET /api/memory/entries',
   'GET /api/memory/entries/:id',

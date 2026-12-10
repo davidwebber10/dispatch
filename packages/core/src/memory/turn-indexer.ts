@@ -2,8 +2,8 @@ import type Database from 'better-sqlite3';
 import * as store from '../db/memory.js';
 import type { TranscriptLocation } from '../conversation/reader.js';
 import type { MessageJournal } from '../journal/journal.js';
-import { readFileIncrement, readJournalIncrement } from './transcript-source.js';
-import type { EventLog, LogEventInput, LogPosition, ThreadSnapshot } from './event-log.js';
+import { readFileIncrement, readJournalIncrement, subagentFiles } from './transcript-source.js';
+import { subagentThreadId, type EventLog, type LogEventInput, type LogPosition, type ThreadSnapshot } from './event-log.js';
 
 /**
  * The writer of the event log, L2 (spec 2026-11-17-memory-design.md, decision 9). It appends the new
@@ -74,14 +74,60 @@ export class TurnIndexer {
     return this.draining;
   }
 
-  /** Append events to the thread's project log, unless the thread is kept out. Returns how many went in. */
-  private keep(terminalId: string, events: LogEventInput[], pos: LogPosition): number {
-    if (!events.length || this.deps.skip(terminalId)) return 0;
-    const row = this.deps.db.prepare('SELECT session_id, type, label, created_at FROM terminals WHERE id = ?').get(terminalId) as
-      { session_id: string; type: string; label: string; created_at: string } | undefined;
+  /**
+   * Append events to the thread's project log, unless the thread is kept out. Returns how many went in.
+   * `subagents`: the turns of subagents the thread ran in the same chunk, each to a log thread of its own
+   * that names this thread and the tool call that started it; all in one transaction.
+   */
+  private keep(terminalId: string, events: LogEventInput[], pos: LogPosition, subagents?: Map<string, LogEventInput[]>): number {
+    if ((!events.length && !subagents?.size) || this.deps.skip(terminalId)) return 0;
+    const row = this.terminal(terminalId);
     if (!row) return 0;
     const thread: ThreadSnapshot = { id: terminalId, label: row.label, harness: row.type, createdAt: row.created_at };
-    return this.deps.log.append(row.session_id, thread, events, pos);
+    const chunks: { thread: ThreadSnapshot; events: LogEventInput[]; pos?: LogPosition }[] = [];
+    for (const [call, evs] of subagents ?? []) {
+      chunks.push({ thread: { id: subagentThreadId(terminalId, call), label: 'Subagent', harness: row.type, createdAt: null, parent: { thread: terminalId, call } }, events: evs });
+    }
+    chunks.push({ thread, events, pos }); // the thread's own chunk last: its position is the cursor's check
+    return this.deps.log.appendBatch(row.session_id, chunks);
+  }
+
+  private terminal(terminalId: string): { session_id: string; type: string; label: string; created_at: string } | undefined {
+    return this.deps.db.prepare('SELECT session_id, type, label, created_at FROM terminals WHERE id = ?').get(terminalId) as
+      { session_id: string; type: string; label: string; created_at: string } | undefined;
+  }
+
+  /**
+   * The subagent transcripts beside a thread's harness file (Claude Code keeps one file per subagent). Each
+   * goes to a log thread of its own, with a cursor of its own (keyed by that log thread's id) that works as the
+   * thread's: the log first, then the cursor; and a thread kept out moves the cursor on and keeps nothing.
+   */
+  private async keepSubagentFiles(terminalId: string, loc: TranscriptLocation): Promise<number> {
+    const files = await subagentFiles(loc.file);
+    const row = files.length ? this.terminal(terminalId) : undefined;
+    if (!row) return 0;
+    const { db } = this.deps;
+    let kept = 0;
+    for (const f of files) {
+      const id = subagentThreadId(terminalId, f.agent);
+      const snap: ThreadSnapshot = { id, label: f.label, harness: row.type, createdAt: null, parent: { thread: terminalId, call: f.parentCall } };
+      for (;;) {
+        if (!db.open || !this.deps.active()) return kept;
+        const cur = store.getCursor(db, id);
+        const pos = this.deps.log.position(row.session_id, id);
+        if (pos && pos.src === cur.source && pos.offset > cur.fileOffset) { store.moveCursor(db, id, { fileOffset: pos.offset }); continue; }
+        const inc = await readFileIncrement({ file: f.file, parseLine: loc.parseLine }, cur.source, cur.fileOffset);
+        if (!inc || !db.open) break;
+        if (inc.source === cur.source && inc.offset === cur.fileOffset) break;
+        if (inc.events.length && !this.deps.skip(terminalId)) {
+          kept += this.deps.log.appendBatch(row.session_id, [{ thread: snap, events: inc.events, pos: { src: inc.source, offset: inc.offset } }]);
+        }
+        store.moveCursor(db, id, { source: inc.source, fileOffset: inc.offset });
+        if (!inc.more) break;
+        await yieldToLoop();
+      }
+    }
+    return kept;
   }
 
   /**
@@ -111,15 +157,17 @@ export class TurnIndexer {
         const ahead = this.logAhead(terminalId, cur.source, cur.fileOffset);
         if (ahead !== null) { store.moveCursor(db, terminalId, { fileOffset: ahead }); continue; }
         const inc = await readFileIncrement(loc, cur.source, cur.fileOffset);
-        if (!inc || !db.open) return kept;
-        if (inc.source === cur.source && inc.offset === cur.fileOffset) return kept;
+        if (!inc || !db.open) break;
+        if (inc.source === cur.source && inc.offset === cur.fileOffset) break;
         // The log first (with the chunk's end, in one transaction), then the cursor: a stop in between
         // finds the log ahead of the cursor next time, and the chunk is not appended again.
         kept += this.keep(terminalId, inc.events, { src: inc.source, offset: inc.offset });
         store.moveCursor(db, terminalId, { source: inc.source, fileOffset: inc.offset });
-        if (!inc.more) return kept;
+        if (!inc.more) break;
         await yieldToLoop();
       }
+      if (db.open) kept += await this.keepSubagentFiles(terminalId, loc);
+      return kept;
     }
     const journal = this.deps.journal;
     if (!journal) return 0;
@@ -129,7 +177,7 @@ export class TurnIndexer {
       if (ahead !== null) { store.moveCursor(db, terminalId, { lastSeq: ahead, source: 'journal' }); continue; }
       const inc = readJournalIncrement(journal, terminalId, cur.lastSeq);
       if (inc.lastSeq === cur.lastSeq) return kept;
-      kept += this.keep(terminalId, inc.events, { src: 'journal', offset: inc.lastSeq });
+      kept += this.keep(terminalId, inc.events, { src: 'journal', offset: inc.lastSeq }, inc.subagents);
       store.moveCursor(db, terminalId, { lastSeq: inc.lastSeq, source: 'journal' });
       if (!inc.more) return kept;
       await yieldToLoop();

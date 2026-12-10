@@ -11,8 +11,8 @@ export const MEMORY_POINTER = [
   '',
   'You have a memory that lasts between threads. Its base is this project\'s log of every earlier thread,',
   'word for word, with tool calls and results. Notes and pages that cite the log, and the harnesses\' own',
-  'memories, sit on top. Tools: memory_describe, memory_search, memory_read_log, memory_sql, memory_read,',
-  'remember.',
+  'memories, sit on top. Tools to read it: memory_describe, memory_search, memory_read_log, memory_sql,',
+  'memory_read.',
 ].join('\n');
 
 /** How much a project's log holds (the information scent). */
