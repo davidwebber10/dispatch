@@ -38,6 +38,8 @@ export interface PillComposerProps {
   stopMode?: boolean;
   onStop?: () => void;
   placeholder: string;
+  /** A shorter placeholder for when `placeholder` does not fit on one line (a phone with many keys in the row). */
+  placeholderShort?: string;
   /** The + menu's Add file. Absent (with no menuExtra): no + menu (a box that sends text only). */
   onAddFile?: () => void;
   /** Extra rows at the top of the + menu (Chat's project choice). */
@@ -89,7 +91,7 @@ const MAX_FRACTION = 0.5;
 const FLASH_RING = '0 0 0 3px color-mix(in srgb, var(--color-accent) 45%, transparent)';
 
 export function PillComposer({
-  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, onAddFile, menuExtra, afterPlus, beforeMic, pluginContext,
+  value, onChange, onSend, canSend, stopMode = false, onStop, placeholder, placeholderShort, onAddFile, menuExtra, afterPlus, beforeMic, pluginContext,
   dictation, sttConfigured, textareaRef, textareaProps, dragActive = false, mobile = false, sendLabel = 'Send',
   maxLines, maxHeight, onTallChange, handle, floating, slash, look, focusSignal = 0,
 }: PillComposerProps) {
@@ -166,6 +168,32 @@ export function PillComposer({
   const recording = dictation.state === 'recording' || dictation.state === 'uploading' || dictation.state === 'transcribing';
   const expandable = mobile && long && !recording;
   const failed = dictation.state === 'error';
+
+  // The placeholder stays on one line (owner, 2026-12-09: "Message or /command" broke to a second line that the
+  // one-line box cut). A hidden copy of it in the box's own font gives its width; when the text box is narrower,
+  // the short placeholder shows. The empty box also does not wrap, so no placeholder can break a line.
+  const placeholderRuler = useRef<HTMLSpanElement | null>(null);
+  const [placeholderFits, setPlaceholderFits] = useState(true);
+  useLayoutEffect(() => {
+    if (!placeholderShort) return;
+    const measure = () => {
+      const el = own.current, ruler = placeholderRuler.current;
+      if (!el || !ruler) return;
+      // No layout (a hidden composer): the long placeholder stays.
+      if (el.clientWidth === 0) { setPlaceholderFits(true); return; }
+      const cs = getComputedStyle(el);
+      const room = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+      setPlaceholderFits(ruler.offsetWidth <= room);
+    };
+    measure();
+    const el = own.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  // `recording`: the text box is a new element after a dictation. `textScale`: the font of the ruler changed.
+  }, [placeholder, placeholderShort, mobile, recording, textScale]);
+  const shownPlaceholder = placeholderShort && !placeholderFits ? placeholderShort : placeholder;
   // When a dictation ends, the text box comes back as a new element with no focus, so the focus was lost
   // (owner, 2026-11-23: "I have to click again into the box"). Give it back, with the caret at the end of
   // the returned text, ready to type on. Desktop only: a focus on a phone opens the keyboard. A failure
@@ -354,7 +382,7 @@ export function PillComposer({
           ref={setRef}
           rows={1}
           value={value}
-          placeholder={placeholder}
+          placeholder={shownPlaceholder}
           enterKeyHint={textareaProps?.enterKeyHint ?? 'send'}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
@@ -365,11 +393,18 @@ export function PillComposer({
           /* 16px on a phone: anything smaller makes iOS zoom the page on focus. */
           style={{
             gridArea: 'text', width: '100%', minWidth: 0, minHeight: minH, height: minH, margin: 0, resize: 'none', overflowY: 'auto',
+            // Empty: the placeholder takes the box's white-space, so it cannot wrap; it is cut at the edge.
+            ...(value ? {} : { whiteSpace: 'nowrap' as const, overflowX: 'hidden' as const }),
             border: 'none', outline: 'none', background: 'transparent', color: 'var(--color-text-primary)',
             font: `400 ${mobile ? fontVarInput(16) : fontVar(ask ? 14 : 14.5)} var(--font-sans)`, lineHeight: `${lineH}px`,
             padding: stacked ? `${(minH - lineH) / 2}px ${expandable ? 34 : 8}px 2px 8px` : `${(minH - lineH) / 2}px ${expandable ? 34 : 4}px ${(minH - lineH) / 2}px 4px`, boxSizing: 'border-box',
           }}
         />
+      )}
+      {placeholderShort && !recording && (
+        <span ref={placeholderRuler} aria-hidden data-testid="placeholder-ruler"
+          style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'nowrap', left: 0, top: 0,
+            font: `400 ${mobile ? fontVarInput(16) : fontVar(ask ? 14 : 14.5)} var(--font-sans)` }}>{placeholder}</span>
       )}
       {handle && <div style={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', zIndex: 1 }}>{handle}</div>}
       {expandable && (

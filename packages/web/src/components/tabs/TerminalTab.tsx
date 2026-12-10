@@ -1200,6 +1200,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             onSend={sendMobileInput}
             canSend={!!mobileInput}
             placeholder="Message or /command"
+            placeholderShort="Message"
             onAddFile={() => termFileInputRef.current?.click()}
             afterPlus={(
               <button type="button" data-keys-toggle aria-label="Keys" title="Keys" aria-pressed={keysOpen} aria-expanded={keysOpen}
