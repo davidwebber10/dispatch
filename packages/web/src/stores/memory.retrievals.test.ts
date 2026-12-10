@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useMemory } from './memory';
+import { api } from '../api/client';
 import type { MemoryRetrieval } from '../api/types';
 
 const row = (id: number, over: Partial<MemoryRetrieval> = {}): MemoryRetrieval => ({
@@ -33,5 +34,16 @@ describe('memory store: retrieval events', () => {
     expect(s.items[1].refs).toEqual([ref]);
     // Not counted twice, and no longer counted as empty.
     expect(s.week).toEqual({ lookups: 3, threads: 1, empty: 0 });
+  });
+
+  it('memory:changed (a forget) reloads the retrievals when they are on screen, and not before', async () => {
+    const spy = vi.spyOn(api, 'memoryRetrievals').mockResolvedValue({ items: [], week: { lookups: 0, threads: 0, empty: 0 } });
+    useMemory.getState().applyEvent({ type: 'memory:changed', scope: 'you' } as never);
+    expect(spy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(useMemory.getState().retrievals!.items).toEqual([]));
+    useMemory.setState({ retrievals: null });
+    useMemory.getState().applyEvent({ type: 'memory:changed', scope: 'you' } as never);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 });

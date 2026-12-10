@@ -55,6 +55,19 @@ export function newestRetrievalOf(db: Database.Database, terminalId: string): Re
   return r ? toRow(r) : null;
 }
 
+/**
+ * Forget: delete the rows of these projects (a call by one of their threads, or a call that got a ref into
+ * one of them). `null`: every row. Returns how many went.
+ */
+export function deleteRetrievalsOf(db: Database.Database, projects: string[] | null): number {
+  if (projects === null) return db.prepare('DELETE FROM memory_retrievals').run().changes;
+  let n = 0;
+  const del = db.prepare(`DELETE FROM memory_retrievals WHERE project_id = @p
+    OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(refs) THEN refs ELSE '[]' END) WHERE json_extract(value, '$.project') = @p)`);
+  db.transaction(() => { for (const p of projects) n += del.run({ p }).changes; })();
+  return n;
+}
+
 export function listRetrievals(db: Database.Database, limit: number): RetrievalRow[] {
   return (db.prepare('SELECT * FROM memory_retrievals ORDER BY id DESC LIMIT ?').all(limit) as Row[]).map(toRow);
 }

@@ -112,6 +112,8 @@ export const useMemory = create<MemoryState>((set, get) => ({
   applyEvent: (e) => {
     if (e.type === 'memory:retrieval') { addRetrieval(e as unknown as Record<string, unknown>); return; }
     if (e.type !== 'memory:changed' || typeof e.scope !== 'string') return;
+    // A forget deletes retrieval rows too: the list on screen is read again.
+    if (get().retrievals !== null) void get().loadRetrievals();
     if (get().scopes !== null) void get().load();
     else if (get().settings !== null) void get().loadSettings(); // the rail follows the switch
   },

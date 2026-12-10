@@ -559,7 +559,9 @@ export class MemoryService {
   forgetLog(project: string | null, opts: { all?: boolean } = {}): { erased: string[] } {
     if (!project && !opts.all) throw new MemoryError('project is required');
     if (project === CHAT_SCOPE) throw new MemoryError('Chat\'s messages are Chat\'s own: memory keeps no copy of them to forget.', 400);
-    if (!this.log) return { erased: [] };
+    // "Recently retrieved" goes with the log: the project's threads' calls, and the calls that got a ref into it.
+    this.forgetRetrievals(project ? [project] : null);
+    if (!this.log) { this.changed(YOU); return { erased: [] }; }
     const ids = project ? [project] : this.log.projects();
     const erased = ids.filter((id) => {
       if (!isLogProject(id)) return false;
@@ -570,10 +572,18 @@ export class MemoryService {
     return { erased };
   }
 
-  /** A Dispatch project was deleted (its threads went with it): its log file is erased. */
+  /** A Dispatch project was deleted (its threads went with it): its log file and its retrieval rows are erased. */
   projectDeleted(project: string): void {
-    if (!this.log || !isLogProject(project) || !this.log.exists(project)) return;
+    if (!this.log || !isLogProject(project) || !this.log.exists(project)) {
+      // No log file: its retrieval rows still go.
+      if (this.forgetRetrievals([project]) > 0) this.changed(YOU);
+      return;
+    }
     this.forgetLog(project);
+  }
+
+  private forgetRetrievals(projects: string[] | null): number {
+    try { return this.db.open ? retrievalsDb.deleteRetrievalsOf(this.db, projects) : 0; } catch (err) { console.warn('[memory] forget retrievals failed:', err); return 0; }
   }
 
   // ---- scopes ----

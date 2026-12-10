@@ -147,6 +147,26 @@ describe('memory redesign routes', () => {
       expect((await request(app).get('/api/memory/retrievals').set(chatKey())).status).toBe(403);
     });
 
+    it('forgetting a project\'s log deletes its retrieval rows (its threads\' calls and refs into it); deleting a project too; forgetting all clears them', async () => {
+      seed();
+      const { recordRetrievalRow } = await import('../../src/db/memory-retrievals.js');
+      const ref = (project: string) => ({ project, thread: 't', threadName: 'T', from: 1, to: 1 });
+      const add = (projectId: string, refs: ReturnType<typeof ref>[], query: string) =>
+        recordRetrievalRow(db, { at: new Date().toISOString(), tool: 'memory_search', query, resultCount: refs.length, terminalId: 'x', threadName: 'x', projectId, refs });
+      add('A', [], 'a-own');
+      add('B', [ref('A')], 'b-into-a');
+      add('B', [ref('B')], 'b-own');
+      add('C', [ref('C')], 'c-own');
+      const queries = async () => (await request(app).get('/api/memory/retrievals')).body.items.map((i: any) => i.query);
+      expect((await request(app).delete('/api/memory/log').query({ project: 'A' })).status).toBe(200);
+      expect(await queries()).toEqual(['c-own', 'b-own']);
+      // A project with no log file: its rows still go when it is deleted.
+      expect((await request(app).delete('/api/sessions/B')).status).toBeLessThan(300);
+      expect(await queries()).toEqual(['c-own']);
+      expect((await request(app).delete('/api/memory/log').query({ all: '1' })).status).toBe(200);
+      expect(await queries()).toEqual([]);
+    });
+
     it('keeps the newest 5,000 rows', async () => {
       const { recordRetrievalRow, RETRIEVALS_KEPT } = await import('../../src/db/memory-retrievals.js');
       expect(RETRIEVALS_KEPT).toBe(5000);
