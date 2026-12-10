@@ -31,15 +31,16 @@ On, choose the addresses:
 | Choice | Value in `~/.dispatch/access.json` (`tailscaleMode`) | Who gets in with no sign-in |
 |---|---|---|
 | Off | `off` (also when the value is missing) | Nobody, for being on the tailnet |
-| **https only** (recommended) | `serve` | A request that `tailscale serve` relays over https, with the login of your own Tailscale account, from one of your own untagged devices. Funnel traffic never. |
+| **https only** (recommended) | `serve` | A request that `tailscale serve` relays over https, with the login of your own Tailscale account, from one of your own untagged devices. Funnel traffic never. Dispatch checks the shape that `serve` sends: `X-Forwarded-Proto: https`, one `X-Forwarded-For` with your device's tailnet address, and a `Host` that is one of the https `serve` addresses for Dispatch's port (`<mac>.<tailnet>.ts.net` for 443, `<mac>.<tailnet>.ts.net:8443` for 8443). It reads the `serve` setup from `tailscale serve status` (kept for 60 seconds), so a new `serve` address counts within a minute. If Dispatch cannot read the `serve` setup, nobody gets in this way. |
 | **All Tailscale addresses** | `direct` | `serve`, plus a request to this computer's tailnet address or name (`http://100.x.y.z:3456`, `http://<mac>.<tailnet>.ts.net:3456`), from an untagged device of your own Tailscale account, on a connection that came in on this computer's tailnet address |
 
 Turning it on picks **https only** when Dispatch finds a `tailscale serve` https address for its
 port, and otherwise **All Tailscale addresses**. The change counts at the next request; no restart.
 When you narrow it, each open WebSocket that only the switch let in is closed at once. (A change made
-by editing `access.json` by hand counts at the next request too, but closes open sockets only when you
-next set the switch in Settings, also to the same value.) Each change writes one line to the daemon
-log: the old value, the new value and the kind of caller (credential, local, or the Tailscale path).
+by editing `access.json` by hand counts at the next request, and that request also closes the open
+sockets that the new value does not let in.) Each change writes one line to the daemon log: the old
+value, the new value and the kind of caller (credential, local, local proxy, the Tailscale path, or an
+edit of access.json).
 
 Who may change it: Settings offers a wider value only to a device that signed in (code or token) and
 to a browser on this computer. A device that got in only through the switch sees the wider choices
@@ -197,6 +198,10 @@ Dispatch without its own sign-in. That name is not known, so people get the sign
 sign in once per browser, or run `dispatch access allow-host YOUR.HOSTNAME`. Only add a name
 whose proxy has its own sign-in: Dispatch then trusts it like `localhost`. `tailscale funnel`
 (public internet) always gets the sign-in page.
+
+Make your proxy send X-Forwarded-Proto. Dispatch uses it to know the scheme of the browser's page: with it,
+a page on plain http cannot use a session that was made on https, and the sign-in cookie gets `Secure`.
+Without it, Dispatch accepts either scheme on the proxy's name.
 
 `dispatch access list-hosts` and `dispatch access remove-host NAME` manage the list
 (`~/.dispatch/access.json`).
