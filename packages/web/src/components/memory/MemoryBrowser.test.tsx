@@ -148,7 +148,7 @@ describe('cites: a link in a Chat answer opens the browser at its events', () =>
     useMemoryBrowser.setState({ kinds: 'tool_call', query: 'old', hits: [] });
     render(<Markdown source={'Deployed on Monday [web-app · Deploy thread · #12–#13](/memory/p1/t1/12-13).'} />);
     fireEvent.click(screen.getByRole('link', { name: 'web-app · Deploy thread · #12–#13' }));
-    await waitFor(() => expect(nav).toHaveBeenCalledWith({ view: 'memory' }));
+    await waitFor(() => expect(nav).toHaveBeenCalledWith({ view: 'memory', cite: { project: 'p1', thread: 't1', from: 12, to: 13 } }));
     await waitFor(() => expect(read).toHaveBeenCalledWith('p1', 't1', 7, 56));
     const s = useMemoryBrowser.getState();
     expect(s.selection).toEqual({ kind: 'log', project: 'p1' });
@@ -169,7 +169,8 @@ describe('Ask your memory', () => {
     pickOption('Projects to ask', 'web-app');
     fireEvent.change(screen.getByRole('textbox', { name: 'Ask your memory' }), { target: { value: 'When did we last deploy?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask in Chat' }));
-    await waitFor(() => expect(send).toHaveBeenCalledWith('Ask my memory (project web-app): When did we last deploy?', 'p1'));
+    // The send says it is a memory question, so its usage has its own label in Analytics.
+    await waitFor(() => expect(send).toHaveBeenCalledWith('Ask my memory (project web-app): When did we last deploy?', 'p1', [], [], { purpose: 'memory' }));
     expect(nav).toHaveBeenCalledWith({ view: 'chat' });
     expect(askText(' why? ', null)).toBe('Ask my memory (all projects): why?');
   });

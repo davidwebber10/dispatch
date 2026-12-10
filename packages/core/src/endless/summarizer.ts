@@ -39,6 +39,8 @@ export interface UsageMeta {
   fast?: boolean;
   /** The work ended in an error. */
   error?: boolean;
+  /** Chat only: the purpose of the message that started the turn (`memory`: a memory question). */
+  purpose?: 'memory';
 }
 
 export function usageOf(raw: unknown): Usage | null {

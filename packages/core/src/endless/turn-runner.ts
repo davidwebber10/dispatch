@@ -33,7 +33,14 @@ export interface UserInput {
   voice?: boolean;
   /** The client's id for this send (4.22.0): its first user row carries it. */
   clientId?: string;
+  /**
+   * Why the owner sent it. `memory`: a question from the Memory view's "Ask your memory" (spec
+   * 2026-11-17-memory-design.md, 5.5). The turn it starts runs as any Chat turn; only its usage is labelled.
+   */
+  purpose?: TurnPurpose;
 }
+/** The purposes of a send that the usage ledger labels. */
+export type TurnPurpose = 'memory';
 /** The `ref` of a user row that came from voice mode. A user row has no other use for `ref`. */
 export const VOICE_REF = 'voice';
 /**
@@ -188,6 +195,8 @@ export class TurnRunner {
    * A report never joins a turn that has the full set; it waits in `deferred` and starts its own turn.
    */
   private turnReduced = false;
+  /** The purpose of the message that started the running turn: its usage gets that label (UsageMeta.purpose). */
+  private turnPurpose: TurnPurpose | undefined;
   private lastReduced: boolean | null = null;
   private deferred: LoggedInput[] = [];
   /** User messages that came in during a report turn (it has no shell): logged at once, they start their own full turn after it. */
@@ -291,6 +300,7 @@ export class TurnRunner {
     this.state = 'waiting';
     this.marks = { arrived: this.now() };
     this.turnReduced = first.logged && isReduced(first.input);
+    this.turnPurpose = first.logged ? undefined : first.input.purpose;
     this.lastReduced = this.turnReduced;
     try { this.d.store.setState('last_turn_reduced', this.turnReduced ? '1' : '0'); } catch { /* the flag is a safety net; the turn goes on */ }
     this.turnProject = first.input.project;
@@ -490,7 +500,8 @@ export class TurnRunner {
     let sawSubagent = false;
     let workSince = Date.now();
     const usageMeta = (ev: any, extra: UsageMeta): UsageMeta => {
-      const meta: UsageMeta = { ...(typeof ev?.uuid === 'string' && ev.uuid ? { id: ev.uuid } : {}), durationMs: Math.max(0, Date.now() - workSince), ...(ev?.is_error ? { error: true } : {}), ...extra };
+      const purpose = this.turnPurpose;
+      const meta: UsageMeta = { ...(typeof ev?.uuid === 'string' && ev.uuid ? { id: ev.uuid } : {}), durationMs: Math.max(0, Date.now() - workSince), ...(ev?.is_error ? { error: true } : {}), ...(purpose ? { purpose } : {}), ...extra };
       workSince = Date.now(); sawSubagent = false;
       return meta;
     };

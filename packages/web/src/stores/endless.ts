@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { ServerEvent } from '../api/events-socket';
-import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, ChatSettings, EndlessSignedOutEntry } from '../api/types';
+import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, EndlessSendOptions, ChatSettings, EndlessSignedOutEntry } from '../api/types';
 
 const PAGE = 60;
 
@@ -47,7 +47,8 @@ interface EndlessStoreState {
   loadOlder: () => Promise<void>;
   openAt: (i: number) => Promise<void>;
   setFilter: (project: string | null) => Promise<void>;
-  send: (text: string, project: string | null, images?: EndlessImage[], files?: EndlessFile[]) => Promise<void>;
+  /** `opts.purpose` 'memory': a question from "Ask your memory" (its usage has its own label in Analytics). */
+  send: (text: string, project: string | null, images?: EndlessImage[], files?: EndlessFile[], opts?: EndlessSendOptions) => Promise<void>;
   retry: () => Promise<void>;
   stop: () => Promise<void>;
   refreshState: () => Promise<void>;
@@ -236,12 +237,12 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       set({ filter: project, loadingOlder: false });
       await get().loadTail();
     },
-    send: async (text, project, images = [], files = []) => {
+    send: async (text, project, images = [], files = [], opts) => {
       if (!get().atTail) await get().loadTail();
       const item: PendingSend = { id: ++pendingSeq, text, projectName: get().projects.find((p) => p.id === project)?.name ?? null, images, files };
       set({ pending: [...get().pending, item], sendCount: get().sendCount + 1 });
       try {
-        await api.endlessSend(text, project, images, files);
+        await (opts ? api.endlessSend(text, project, images, files, opts) : api.endlessSend(text, project, images, files));
       } catch (err) {
         set({ pending: get().pending.filter((p) => p.id !== item.id) });
         throw err;

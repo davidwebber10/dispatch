@@ -790,6 +790,9 @@ value answers `400`. The app sends the `deviceId` of its register answer.
   `endless:message` event and in `GET /api/endless/messages`.
 - The same `clientId` again inside 10 minutes (a daemon restart included) starts no turn and answers
   `200 {"ok":true,"duplicate":true}`.
+- `purpose`: optional, and only `"memory"` (a question from the Memory view's "Ask your memory"). The
+  turn runs as any Chat turn; its usage has the surface `memory` in Analytics. Any other value answers
+  `400 {"error":"purpose must be 'memory' when it is given"}`.
 
 ### The newer page of Chat (capability `chat-after-page`)
 

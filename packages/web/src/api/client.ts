@@ -8,7 +8,7 @@ import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from '
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
 import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryLogProject, MemoryLogThread, MemoryLogRead, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
-import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
+import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessSendOptions, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
 import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
 /**
@@ -231,8 +231,8 @@ export const api = {
     const s = q.toString();
     return req<EndlessPage>(`/api/endless/messages${s ? `?${s}` : ''}`);
   },
-  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = []) =>
-    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files }) }),
+  endlessSend: (text: string, project: string | null, images: EndlessImage[] = [], files: EndlessFile[] = [], opts: EndlessSendOptions = {}) =>
+    req<{ ok: true }>('/api/endless/send', { method: 'POST', body: body({ text, project, images, files, ...(opts.purpose ? { purpose: opts.purpose } : {}) }) }),
   endlessRetry: () => req<{ ok: true }>('/api/endless/retry', { method: 'POST' }),
   endlessStop: () => req<{ ok: true }>('/api/endless/stop', { method: 'POST' }),
   claudeAuthStatus: () => req<{ authenticated: boolean; session: ClaudeLoginSession | null; method?: 'claude-auth-login'; account?: { email: string | null; plan: string | null; orgName: string | null } | null }>('/api/claude-auth'),

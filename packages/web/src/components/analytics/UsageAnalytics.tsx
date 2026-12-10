@@ -92,8 +92,8 @@ interface Domain {
 }
 
 /** The surfaces are a fixed list: their colours need no query. */
-const SURFACES: AnalyticsSurface[] = ['thread', 'scheduled', 'chat', 'voice', 'assist'];
-const SURFACE_LABEL: Record<string, string> = { thread: 'Threads', scheduled: 'Scheduled runs', chat: 'Chat', voice: 'Voice', assist: 'Plugin assist' };
+const SURFACES: AnalyticsSurface[] = ['thread', 'scheduled', 'chat', 'memory', 'voice', 'assist'];
+const SURFACE_LABEL: Record<string, string> = { thread: 'Threads', scheduled: 'Scheduled runs', chat: 'Chat', memory: 'Memory questions', voice: 'Voice', assist: 'Plugin assist' };
 const TRANSPORT_LABEL: Record<string, string> = { structured: 'Pretty', pty: 'terminal', runner: 'scheduled run', legacy: 'old turns' };
 const LENGTH_LABELS = ['under 1 min', '1 to 10 min', '10 to 60 min', '1 to 6 h', 'over 6 h'];
 /** The key of the series that holds each series with no colour of its own, when there is more than one. */
@@ -666,7 +666,7 @@ export function UsageAnalytics({ from, days, projectId, provider, filtered, goTo
             )}
             {/* The counts are of thread turns. A count that is split by surface is the one chart that also counts the other surfaces. */}
             {drawn && drawn.rows.length > 0 && chart?.split === 'surface' && chart.metric !== 'cost' && (
-              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>This split also counts Chat turns, voice sessions and plugin calls.</div>
+              <div style={{ ...muted, fontSize: fontVar(11), marginTop: 4 }}>This split also counts Chat turns, memory questions, voice sessions and plugin calls.</div>
             )}
             {openDay && drawn && drawn.days.length > 0 && <DayLinks days={drawn.days} onPick={openDay} />}
           </div>

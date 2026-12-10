@@ -11,6 +11,7 @@ const EVERY: [Route, string][] = [
   [{ view: 'settings', section: 'plugins', subPage: 'previews' }, '/settings/plugins/previews'],
   [{ view: 'chat' }, '/chat'],
   [{ view: 'memory' }, '/memory'],
+  [{ view: 'memory', cite: { project: 'p1', thread: 't1', from: 12, to: 18 } }, '/memory/p1/t1/12-18'],
   [{ view: 'analytics' }, '/analytics'],
   [{ view: 'automations' }, '/automations'],
   [{ view: 'plugin:previews:history' }, '/x/previews:history'],
@@ -47,6 +48,15 @@ describe('routes', () => {
 
   it('an unknown path parses as the workspace root', () => {
     for (const path of ['/nope', '/p', '/p/', '/p/p1/q/zz', '/settingsx', '/x', '/api/sessions', '', '/chat/extra', '/p/%E0%A4%A/t/t1']) {
+      expect(parseRoute(path, '')).toEqual({ view: 'workspace' });
+    }
+  });
+
+  it('a memory cite address parses to the Memory view at that thread and range', () => {
+    expect(parseRoute('/memory/p1/t1/7', '')).toEqual({ view: 'memory', cite: { project: 'p1', thread: 't1', from: 7, to: 7 } });
+    expect(parseRoute('/memory/p%201/t%2F1/3-4', '')).toEqual({ view: 'memory', cite: { project: 'p 1', thread: 't/1', from: 3, to: 4 } });
+    expect(routeHref({ view: 'memory', cite: { project: 'p 1', thread: 't/1', from: 3, to: 4 } }, '')).toBe('/memory/p%201/t%2F1/3-4');
+    for (const path of ['/memory/p1', '/memory/p1/t1', '/memory/p1/t1/9-3', '/memory/p1/t1/0', '/memory/p1/t1/x', '/memory/p1/t1/1-2-3', '/memory/p1/t1/3-4/x']) {
       expect(parseRoute(path, '')).toEqual({ view: 'workspace' });
     }
   });

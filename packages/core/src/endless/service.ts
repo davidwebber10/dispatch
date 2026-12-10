@@ -14,7 +14,7 @@ import * as terminalsDb from '../db/terminals.js';
 import { EndlessStore, type EndlessMessage, type Page } from './store.js';
 import { ViewKeeper } from './view-keeper.js';
 import { Compactor } from './compactor.js';
-import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition, type TurnDone } from './turn-runner.js';
+import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition, type TurnDone, type TurnPurpose } from './turn-runner.js';
 import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -882,11 +882,11 @@ export class EndlessService {
     list.push(u);
     if (list.length > 200) list.shift();
     // Analytics tracking (2026-11-28): the same usage as one closed turn in the usage ledger
-    // (surface `chat`; a memory summary has role `summary`). It never throws, and the lists above
-    // are what they always were.
+    // (surface `chat`; a memory summary has role `summary`; a turn that a memory question started has
+    // surface `memory`). It never throws, and the lists above are what they always were.
     if (this.closed) return;
     recordSurfaceTurn(this.o.db, {
-      surface: 'chat', ...(meta.id ? { key: `${kind}:${meta.id}` } : {}), terminalId: 'chat',
+      surface: kind === 'turns' && meta.purpose === 'memory' ? 'memory' : 'chat', ...(meta.id ? { key: `${kind}:${meta.id}` } : {}), terminalId: 'chat',
       provider: u.harness === 'codex' ? 'codex' : 'claude-code', model: u.model ?? meta.model ?? '',
       role: kind === 'compactions' ? 'summary' : '', endedAt: new Date(this.now()).toISOString(), durationMs: meta.durationMs ?? 0,
       outcome: meta.error ? 'error' : 'idle', coverage: meta.partial ? 'partial' : 'reported', fast: meta.fast ?? null,
@@ -895,7 +895,8 @@ export class EndlessService {
   }
 
   /** `voice`: the owner said the text in voice mode. Its row carries the voice mark; nothing else differs. */
-  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean; clientId?: string }): SendDisposition | 'duplicate' {
+  /** `purpose`: `memory` for a question from the Memory view (spec 2026-11-17-memory-design.md, 5.5); only the usage label differs. */
+  send(body: { text: string; project: string | null; images: { media_type: string; data: string }[]; files?: SendFile[]; voice?: boolean; clientId?: string; purpose?: TurnPurpose }): SendDisposition | 'duplicate' {
     const files = body.files ?? [];
     if (!body.text.trim() && body.images.length === 0 && files.length === 0) throw new UserError('a message needs text or an attachment');
     if (body.project && !sessionsDb.getById(this.o.db, body.project)) throw new UserError(`unknown project: ${body.project}`);
@@ -933,7 +934,7 @@ export class EndlessService {
         ...files.map((f, k) => this.saveFile(f, body.images.length + k)),
       ];
       this.onOwnerAction?.();
-      return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}), ...(clientId ? { clientId } : {}) });
+      return this.turns.send({ text: body.text, project: body.project, media, ...(body.voice ? { voice: true } : {}), ...(clientId ? { clientId } : {}), ...(body.purpose === 'memory' ? { purpose: 'memory' as const } : {}) });
     } catch (err) {
       if (clientId) this.clientIds.delete(clientId);
       throw err;

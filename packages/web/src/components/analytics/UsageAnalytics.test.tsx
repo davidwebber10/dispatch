@@ -174,7 +174,7 @@ describe('UsageAnalytics', () => {
       expect(rankRows('BY SURFACE · COST').map(([, value]) => value)).toEqual(['$2,589', '$21.00', '$164', '$38.00', '$7.00']);
       expect(tile('COST').getAttribute('title')).toBe(
         'Dollars that the harnesses reported, plus an estimate at API list prices for usage with no reported dollars. '
-        + 'It holds every surface: threads, scheduled runs, Chat, voice and plugin assist. Includes $1,200 estimated ($1,619 reported). Not an account invoice. '
+        + 'It holds every surface: threads, scheduled runs, Chat, memory questions, voice and plugin assist. Includes $1,200 estimated ($1,619 reported). Not an account invoice. '
         + 'The other tiles of this view count the turns of your threads.');
       // The cost of the thread turns ($2,610) stays the figure of the ratio with their work: 175 hours.
       expect(records('EFFICIENCY')[0]).toEqual(['Cost for each hour of agent work', '$14.91']);
@@ -235,7 +235,7 @@ describe('UsageAnalytics', () => {
       show({ from: undefined, days: null });
       await ready();
       expect(tile('COST').textContent).toBe('COST$7.01');
-      expect(tile('COST').getAttribute('title')).toBe('Dollars that the harnesses reported. It holds every surface: threads, scheduled runs, Chat, voice and plugin assist. Not an account invoice. The other tiles of this view count the turns of your threads.');
+      expect(tile('COST').getAttribute('title')).toBe('Dollars that the harnesses reported. It holds every surface: threads, scheduled runs, Chat, memory questions, voice and plugin assist. Not an account invoice. The other tiles of this view count the turns of your threads.');
       expect(tile('OUTPUT TOKENS').textContent).toBe('OUTPUT TOKENS41.2M');
       expect(tile('TOOL CALLS').textContent).toBe('TOOL CALLS22,964');
     });
@@ -322,7 +322,7 @@ describe('UsageAnalytics', () => {
       const { series } = stub();
       show();
       await ready();
-      const NOTE = 'This split also counts Chat turns, voice sessions and plugin calls.';
+      const NOTE = 'This split also counts Chat turns, memory questions, voice sessions and plugin calls.';
       const chart = () => screen.getByTestId('usage-chart');
       await waitFor(() => expect(lastSeries(series)).toMatchObject({ groupBy: 'provider' }));
       expect(within(chart()).queryByText(NOTE)).toBeNull();
@@ -462,6 +462,14 @@ describe('UsageAnalytics', () => {
       await ready();
       expect(rankRows('BY SURFACE · COST')).toEqual([['Threads', '$2,589'], ['Chat', '$164']]);
       expect(screen.queryByText(/Voice is real API spend/)).toBeNull();
+    });
+
+    it('names the turns that a memory question started "Memory questions", after Chat', async () => {
+      const base = usageSummary();
+      stub({ summary: usageSummary({ bySurface: { chat: base.bySurface!.chat, memory: { turns: 3, tokens: 90_000, costUsd: 4 } } }) });
+      show();
+      await ready();
+      expect(rankRows('BY SURFACE · COST')).toEqual([['Chat', '$164'], ['Memory questions', '$4.00']]);
     });
   });
 
