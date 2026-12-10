@@ -127,8 +127,8 @@ describe('the left column', () => {
 
   it('Said by and When filter the passages; applied filters show as pills', async () => {
     vi.spyOn(api, 'memorySearchLog').mockResolvedValue({ results: [
-      hit('t9', 30, 'user', 'mine'),
-      hit('t9', 31, 'assistant', 'theirs'),
+      hit('t9', 30, 'user', 'mine', { at: '2026-12-09T10:00:00Z' }),
+      hit('t9', 31, 'assistant', 'theirs', { at: '2026-12-09T10:00:00Z' }),
       hit('t7', 4, 'user', 'old one', { at: '2026-10-01T10:00:00Z' }),
     ] });
     render(<MemoryView />);

@@ -87,6 +87,22 @@ export function askText(question: string, projectName: string | null, chat = fal
   return `Ask my memory (${chat ? 'Chat' : projectName ? `project ${projectName}` : 'all projects'}): ${question.trim()}`;
 }
 
+/**
+ * Send a memory question to Chat and open Chat (MemoryAsk, and the Memory tab's "Continue in Chat").
+ * Throws Chat's error in words: a 503 means Chat is not running.
+ */
+export async function sendToChat(question: string, project: MemoryLogProject | null): Promise<void> {
+  // A deleted project, or Chat's own conversation, is not a Chat project: its name goes in the words only.
+  const live = project && !project.chat && !project.name.startsWith('Deleted project') ? project.id : null;
+  try {
+    // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
+    await useEndless.getState().send(askText(question, project?.name ?? null, !!project?.chat), live, [], [], { purpose: 'memory' });
+  } catch (e) {
+    throw new Error(e instanceof Error && /503/.test(e.message) ? 'Chat is not running, so it cannot answer. Turn Chat on, then ask again.' : e instanceof Error ? e.message : String(e));
+  }
+  useNavigation.getState().navigate({ view: 'chat' });
+}
+
 export function MemoryAsk({ compact = false }: { compact?: boolean }) {
   const projects = useMemoryBrowser((s) => s.projects);
   const [text, setText] = useState('');
@@ -100,14 +116,10 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
     setBusy(true);
     setErr('');
     try {
-      // A deleted project, or Chat's own conversation, is not a Chat project: its name goes in the words only.
-      const live = chosen && !chosen.chat && !chosen.name.startsWith('Deleted project') ? chosen.id : null;
-      // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
-      await useEndless.getState().send(askText(q, chosen?.name ?? null, !!chosen?.chat), live, [], [], { purpose: 'memory' });
+      await sendToChat(q, chosen);
       setText('');
-      useNavigation.getState().navigate({ view: 'chat' });
     } catch (e) {
-      setErr(e instanceof Error && /503/.test(e.message) ? 'Chat is not running, so it cannot answer. Turn Chat on, then ask again.' : e instanceof Error ? e.message : String(e));
+      setErr(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   };
   return (
