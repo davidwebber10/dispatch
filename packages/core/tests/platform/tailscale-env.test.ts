@@ -51,8 +51,9 @@ describe('darwin tailscaleStatus', () => {
  * file EACH exec-like call (execFile, execFileSync, exec, execSync, spawn, spawnSync, fork, also as a member such as
  * `deps.execFile`) must pass `tailscaleCliEnv(` in its own argument list, or start with a literal program that is not
  * Tailscale (`'which'`), or be one of the reviewed calls below. A second run in a file is not excused by the first.
+ * An absolute path literal that STARTS with `/api/` is a daemon route, not a binary, and does not mark a file.
  */
-export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)|(['"`])(?![^'"`\n]*\/api\/)(?:\/|[A-Za-z]:\\)[^'"`\n]*[/\\]tailscale(?:\.exe)?(?=\2|\s)/;
+export const TS_FILE_MARK = /Tailscale\.app\/Contents\/MacOS|tailscale\.exe|TAILSCALE_MAC_APP_BIN|(['"`])tailscale(?=\1|\s|\.exe)|(['"`])(?!\/api\/)(?:\/|[A-Za-z]:\\)[^'"`\n]*[/\\]tailscale(?:\.exe)?(?=\2|\s)/;
 const EXEC_NAMES = 'execFileSync|execFile|execSync|exec|spawnSync|spawn|fork';
 
 /**
@@ -189,6 +190,10 @@ describe('the scan catches the three holes of the first one', () => {
     // An API path that ends in /tailscale is not a binary (the CLI asks the daemon for the switch).
     expect(TS_FILE_MARK.test("fetch(`http://localhost:${port}/api/access/tailscale`); spawnSync(node, ['-e', x]);")).toBe(false);
     expect(TS_FILE_MARK.test("const p = '/api/access/tailscale';")).toBe(false);
+    // Only a path that STARTS with /api/ is skipped (security review 3, I2): a binary under an api folder still marks.
+    expect(TS_FILE_MARK.test("execFile('/opt/api/bin/tailscale', ['status']);")).toBe(true);
+    expect(TS_FILE_MARK.test("const bin = `/srv/x/api/tailscale`;")).toBe(true);
+    expect(TS_FILE_MARK.test("fetch(`${base}/api/access/tailscale`);")).toBe(false);
   });
   test('a member call (deps.execFile) counts, a regex .exec does not, a literal non-Tailscale program passes', () => {
     expect(run(`const b = 'tailscale.exe'; deps.execFile(b, []); /x/.exec(s); execFile('which', ['tailscale']);`)).toEqual(['x.ts execFile(b, [])']);
