@@ -11,6 +11,7 @@
 //   over       the turn ended, and the client has not been told yet: its turn/completed comes after the refusal
 //   over-told  the turn ended, and its turn/completed is in the same write as the refusal, before it
 //   replaced   the turn ended and another one runs; the client is told after the refusal
+//   compacting like replaced, but the turn that runs is a compaction: it takes no turn/start either
 //   other      a refusal of another kind ("cannot steer a compact turn"), and the turn runs on
 //   exit       the app-server dies with no answer
 // CODEX_FAKE_END: the status of a turn that ends that way: completed (default) or usage-limit.
@@ -57,6 +58,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
   if (msg.method === 'turn/start') {
     if (process.env.CODEX_FAKE_REFUSE_MODEL && p.model === process.env.CODEX_FAKE_REFUSE_MODEL) { out([...told(), refuse(`unknown model: ${p.model}`)]); return; }
+    if (t.compacting) { out([...told(), { id: msg.id, error: { code: -32603, message: 'failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }' } }]); return; }
     const text = textOf(p.input);
     const joined = t.active;
     const id = joined ?? `turn-${++turns}`;
@@ -75,7 +77,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     let before = [];
     if (mode === 'over') { t.active = null; t.untold.push(...ended(p.threadId, old, endStatus())); }
     if (mode === 'over-told') { t.active = null; before = ended(p.threadId, old, endStatus()); }
-    if (mode === 'replaced') { t.active = `turn-${++turns}`; t.untold.push(...ended(p.threadId, old, endStatus()), started(p.threadId, t.active)); }
+    if (mode === 'compacting') t.compacting = true;
+    if (mode === 'replaced' || mode === 'compacting') { t.active = `turn-${++turns}`; t.untold.push(...ended(p.threadId, old, endStatus()), started(p.threadId, t.active)); }
     if (!t.active) { out([...before, refuse('no active turn to steer')]); return; }
     if (t.active !== p.expectedTurnId) { out([refuse(`expected active turn id \`${p.expectedTurnId}\` but found \`${t.active}\``)]); return; }
     const id = t.active;

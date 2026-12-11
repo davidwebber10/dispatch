@@ -128,6 +128,19 @@ it('a model that Codex refuses on that turn goes back, and the thread is told', 
   expect(errors()).toEqual(['Codex refused this request: unknown model: bad-model']);
 });
 
+it('a message that meets a compaction shows the error, and keeps the waiting model switch and the effort', async () => {
+  await running({ CODEX_FAKE_STEER: 'compacting' });
+  await m.setModel('t1', 'gpt-next');
+  await m.setEffort('t1', 'high');
+  const refused: any[] = [];
+  m.on('settings-refused', (_id: string, info: any) => refused.push(info));
+  m.sendMessage('t1', 'second', 'user');
+  await until(() => edges.includes('failed'), 'the error');
+  expect(errors()).toEqual(['Codex refused this request: failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }']);
+  expect(refused).toEqual([]);
+  expect(session()).toMatchObject({ nextTurnModel: 'gpt-next', pickedEffort: 'high' });
+});
+
 it('a subagent result that is handed over at the same turn end arrives too, once, after the message', async () => {
   await running({ CODEX_FAKE_STEER: 'over-told' });
   session().agentResults.push({ id: 'a1', title: 'Review', state: 'done', text: 'RESULT-A1' });
@@ -148,7 +161,7 @@ it('a refusal of another kind is not sent again: the thread shows it', async () 
   expect(errors()).toEqual(['Error: cannot steer a compact turn']);
 });
 
-it('no answer is not a refusal: an app-server that dies on the steer gets the message once', async () => {
+it('no answer is not a refusal: after an app-server that dies on the steer, the message is not sent again', async () => {
   await running({ CODEX_FAKE_STEER: 'exit' });
   m.sendMessage('t1', 'second', 'user');
   await until(() => errors().length > 0, 'the error');
@@ -158,11 +171,12 @@ it('no answer is not a refusal: an app-server that dies on the steer gets the me
   expect(errors()).toEqual(['Error: app-server exited']);
 });
 
-it('a thread that is closed at that moment starts no turn', async () => {
+it('a thread that closes before the refusal is handled starts no turn, also not for a second message that waited', async () => {
   await running({ CODEX_FAKE_STEER: 'over-told' });
   await spawn({}, 't2'); // the shared app-server stays up
   m.on('idle', (id: string) => { if (id === 't1') m.kill('t1'); }); // as a finished role run does
   m.sendMessage('t1', 'second', 'user');
+  m.sendMessage('t1', 'third', 'user');
   await until(() => !m.isAlive('t1'), 'the close');
   m.sendMessage('t2', 'other thread', 'user'); // a full round trip on the same connection, after the refusal
   await until(() => reached().includes('other thread'), 'the other thread');

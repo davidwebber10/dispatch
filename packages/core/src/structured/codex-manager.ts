@@ -1211,6 +1211,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   }
 
   private async startTurn(session: CodexSession, content: string | ContentBlock[]): Promise<void> {
+    const closed = () => this.sessions.get(session.terminalId) !== session;
+    if (closed()) return; // it waited behind another message, and the thread was closed (or replaced) meanwhile
     if (!this.conn?.alive || !session.threadId) throw new Error('Codex thread is not connected');
     const input = toUserInput(content);
     if (session.turnActive && session.currentTurnId) {
@@ -1222,7 +1224,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       }
       // The turn ended before its `turn/completed` got here: the message starts the next turn instead. (When another
       // turn runs by now, Codex adds a turn/start to it.) Not for a thread that was closed in the meantime.
-      if (this.sessions.get(session.terminalId) !== session) return;
+      if (closed()) return;
       if (!this.conn?.alive || !session.threadId) throw new Error('Codex thread is not connected');
     }
     // A pending model switch rides this turn: Codex applies `model` to "this turn and
@@ -1252,6 +1254,9 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (!(err instanceof CodexRpcError)) return;
     if (this.sessions.get(session.terminalId) !== session) return;
     const msg = err instanceof Error ? err.message : String(err);
+    // A compaction runs and takes no message (codex-cli 0.174.0: "failed to submit turn input: ActiveTurnNotSteerable
+    // { turn_kind: Compact }"): nothing about the picks.
+    if (msg.includes('ActiveTurnNotSteerable')) return;
     const effortHit = !!effort && /effort|reasoning/i.test(msg);
     const modelHit = !!model && /model/i.test(msg);
     const dropEffort = !!effort && (effortHit || !modelHit);
