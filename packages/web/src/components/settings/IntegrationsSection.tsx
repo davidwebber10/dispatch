@@ -252,7 +252,7 @@ export function IntegrationsSection() {
                   ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${st === 'needs_sign_in' ? i.status.message.split(/(?<=\.) /)[0] : i.status.message}` : ''}</span>
                   : line
                     ? <span data-testid="integration-row-status" style={{ ...oneLine, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span aria-hidden style={{ width: 6, height: 6, borderRadius: 3, background: line.color, flexShrink: 0 }} />{line.text}
+                        <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: line.color, flexShrink: 0 }} />{line.text}
                       </span>
                     : <span style={{ ...oneLine, ...mono }}>{target(i)}</span>}
                 control={<>{action}<Toggle on={i.enabled} label={`${i.name} on`} onClick={() => void toggle(i)} /></>}

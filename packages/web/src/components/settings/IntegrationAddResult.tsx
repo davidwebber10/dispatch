@@ -9,7 +9,7 @@ import { statusLine } from './IntegrationSignIn';
 
 const body: React.CSSProperties = { fontSize: fontVar(13), lineHeight: 1.45, color: 'var(--color-text-secondary)', margin: 0 };
 const quiet: React.CSSProperties = { fontSize: fontVar(12), lineHeight: 1.45, color: 'var(--color-text-tertiary)', margin: 0 };
-const panel: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 13px', borderRadius: 'var(--radius-md, 10px)', background: 'var(--color-elevated)', border: '1px solid var(--color-border)' };
+const panel: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 13px', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)', border: '1px solid var(--color-border)' };
 
 /** "3 running threads" / "1 running thread". */
 const threads = (n: number) => `${n} running thread${n === 1 ? '' : 's'}`;
@@ -77,7 +77,7 @@ export function IntegrationAddResult({ added, live, onDone, onChanged, isMobile 
   let action: React.ReactNode = null;
   if (!checking || (state && state !== 'idle')) {
     if (state === 'needs_sign_in') {
-      icon = <Key size={18} weight="duotone" color="var(--color-status-red)" />;
+      icon = <Key size={18} weight="fill" color="var(--color-status-red)" />;
       headline = 'Sign in to finish';
       detail = <p style={body}>{row.name} asks for a sign-in. Sign in once here: a browser window opens on the computer that runs Dispatch. Threads never open one.</p>;
       action = <Button variant="primary" size="sm" style={{ width: '100%', ...tall }} disabled={busy} onClick={() => void signIn()}>Sign in</Button>;
