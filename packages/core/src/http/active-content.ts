@@ -30,4 +30,10 @@ export function setFileHeaders(res: Response, mime: string, sandboxPolicy = 'san
   // opaque origin with no access to the app.
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   if (isActiveContent(mime)) res.setHeader('Content-Security-Policy', sandboxPolicy);
+  // A pdf keeps the app's own policy, and that one also says frame-ancestors 'none', which a browser obeys
+  // before X-Frame-Options: the frame said "refused to connect" (2026-12-10). Only that directive changes.
+  else if (/^application\/pdf\s*(;|$)/i.test(mime)) {
+    const policy = res.getHeader('Content-Security-Policy');
+    if (typeof policy === 'string') res.setHeader('Content-Security-Policy', policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+  }
 }

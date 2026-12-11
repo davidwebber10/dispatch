@@ -111,6 +111,34 @@ describe('Drops: kind inference (old drops have no kind)', () => {
   });
 });
 
+// 2026-12-10: the daemon used to send a pdf that no page could frame, with a cache of a year. A browser that has
+// that answer uses its old headers until the address changes, so the viewer asks for a pdf under a new one.
+describe('Drops: a pdf in the viewer', () => {
+  const files = [
+    { fileId: 'i1', name: 'a.png', mime: 'image/png', size: 4 },
+    { fileId: 'p1', name: 'r.pdf', mime: 'application/pdf', size: 4 },
+    { fileId: 'h1', name: 'x.html', mime: 'text/html', size: 4 },
+  ];
+  const frameSrc = (name: string) => document.querySelector(`iframe[title="${name}"]`)?.getAttribute('src');
+
+  it('opens at an address no browser has an old answer for; an HTML file keeps its address', async () => {
+    const { History } = setup([base('m', { title: 'Mixed', files })]);
+    render(<History />);
+    await screen.findByText('Mixed');
+    fireEvent.click(within(card('Mixed')).getByText('r.pdf'));
+    expect(frameSrc('r.pdf')).toBe('/api/plugins/previews/files/p1?frame=1');
+    expect(frameSrc('x.html')).toBe('/api/plugins/previews/files/h1');
+  });
+
+  it('has the same address when the viewer opens from the picture on the closed row', async () => {
+    const { History } = setup([base('m', { title: 'Mixed', files })]);
+    render(<History />);
+    await screen.findByText('Mixed');
+    fireEvent.click(screen.getByRole('button', { name: 'Open a.png' }));
+    expect(frameSrc('r.pdf')).toBe('/api/plugins/previews/files/p1?frame=1');
+  });
+});
+
 describe('Drops: command', () => {
   it('each command has a $ row and its own Copy that copies exactly that command; Copy all copies them all', async () => {
     const commands = ['cd ~/Sites/dispatch', "git log --oneline -5 | grep 'fix(previews)'", './bin/dispatch update'];
