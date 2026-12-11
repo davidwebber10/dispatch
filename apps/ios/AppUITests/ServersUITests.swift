@@ -71,10 +71,45 @@ final class ServersUITests: XCTestCase {
             XCTAssertEqual(main.frame.width, studio.frame.width, accuracy: 1)
             // "Settings" is the last row, under "Add a server".
             XCTAssertLessThan(el(app, "server-add").frame.maxY, el(app, "connection-settings").frame.minY)
+            // The panel hangs from the top line: no grabber, no "Servers" label.
+            XCTAssertFalse(app.staticTexts["Servers"].exists || app.staticTexts["SERVERS"].exists, "the dropdown has a label")
+            if suffix.isEmpty { dropdownHangsUnderTheTopLine(app) }
             sleep(1)
-            shot("30-switcher-two-servers\(suffix)")
+            shot(suffix.isEmpty ? "50-dropdown-two-servers" : "53-dropdown-two-servers-largest")
+            if !suffix.isEmpty {
+                // At the largest size the panel scrolls: its last row can be reached.
+                let settings = el(app, "connection-settings")
+                for _ in 0..<4 where !settings.isHittable { main.swipeUp() }
+                XCTAssertTrue(settings.isHittable, "the last row of the panel cannot be reached")
+                sleep(1)
+                shot("53b-dropdown-two-servers-largest-scrolled")
+            }
             app.terminate()
         }
+    }
+
+    /// The switcher is a dropdown under the top line, in the top part of the screen; a tap on the scrim under it closes it.
+    @MainActor private func dropdownHangsUnderTheTopLine(_ app: XCUIApplication) {
+        let main = el(app, "server-row-main"), line = app.buttons["status-line"]
+        let screen = app.windows.firstMatch.frame
+        XCTAssertLessThan(main.frame.minY, screen.height * 0.4, "the panel is not at the top: \(main.frame)")
+        XCTAssertGreaterThan(main.frame.minY, line.frame.maxY, "the panel is over the top line")
+        // A row of the panel starts at the line's left edge or near it (the panel grows out of the server's name).
+        XCTAssertEqual(main.frame.minX, line.frame.minX, accuracy: 24)
+    }
+
+    @MainActor func testATapUnderTheDropdownClosesIt() {
+        let app = launch()
+        openServers(app)
+        dropdownHangsUnderTheTopLine(app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+        XCTAssertTrue(el(app, "server-row-main").waitForNonExistence(timeout: 3), "a tap under the panel did not close it")
+        // And a drag up on the panel closes it too.
+        openServers(app)
+        let settings = el(app, "connection-settings")
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)))
+        XCTAssertTrue(el(app, "server-row-main").waitForNonExistence(timeout: 3), "a drag up did not close the panel")
     }
 
     /// A scene with one server: the switcher is its row, "Add a server" and "Settings".
@@ -87,8 +122,9 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "server-add").exists)
         XCTAssertTrue(el(app, "connection-settings").exists)
         XCTAssertFalse(app.staticTexts["Connected"].exists)
+        dropdownHangsUnderTheTopLine(app)
         sleep(1)
-        shot("31-switcher-one-server")
+        shot("51-dropdown-one-server")
     }
 
     /// A problem (a machine that is not the Mac answers): its header, its words and its actions above the list.
@@ -107,7 +143,7 @@ final class ServersUITests: XCTestCase {
             XCTAssertTrue(main.exists)
             XCTAssertLessThan(header.frame.maxY, main.frame.minY)
             sleep(1)
-            shot("32-switcher-problem\(suffix)")
+            shot("52-dropdown-problem\(suffix)")
             app.terminate()
         }
     }
@@ -170,7 +206,12 @@ final class ServersUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Signed in as"].exists)
         XCTAssertFalse(app.staticTexts["Notifications"].exists)
         sleep(1)
-        shot("34-thread-status-sheet")
+        // The status panel hangs under the page's own top line.
+        let pageLine = app.buttons.matching(identifier: "status-line").allElementsBoundByIndex.first { $0.isHittable || $0.frame.minY >= 0 }
+        let route = app.staticTexts["Route"]
+        XCTAssertLessThan(route.frame.minY, app.windows.firstMatch.frame.height * 0.5, "the panel is not at the top: \(route.frame)")
+        if let pageLine { XCTAssertGreaterThan(route.frame.minY, pageLine.frame.maxY) }
+        shot("54-thread-dropdown")
     }
 
     /// Settings shows the same "Servers" section first (the owner looked for the servers there): each server, the
@@ -246,6 +287,7 @@ final class ServersUITests: XCTestCase {
         openServers(app)
         el(app, "server-row-\(Self.studio)").tap()
         let line = app.buttons["status-line"]
+        XCTAssertTrue(el(app, "server-add").waitForNonExistence(timeout: 3), "a switch did not close the panel")
         XCTAssertTrue(app.staticTexts["Studio"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Nightly render")).firstMatch.waitForExistence(timeout: 5),
                       "Studio's conversation is not on screen")

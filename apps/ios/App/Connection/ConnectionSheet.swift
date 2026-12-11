@@ -3,33 +3,15 @@ import DispatchKit
 
 /// Screen 10. From Chat's top line (`close` set) it is a server switcher: the list of servers, "Add a server" and
 /// "Settings"; a problem of the link shows above the list, and only then. From a thread page (`close` nil, no list) it
-/// is a small status sheet: the state, and Route, Response and Tailscale app. Everything else is in Settings.
-/// `BottomSheet` draws it.
+/// is a small status panel: the state, and Route, Response and Tailscale app. Everything else is in Settings.
+/// `TopDropdown` draws it, under the top line that opened it.
 struct ConnectionSheet: View {
     let model: AppModel
     /// Closes the sheet (a switch to another server, "Add a server"). Nil: the sheet shows no Servers section (a thread page).
     var close: (() -> Void)?
     @Environment(ServerShelf.self) private var shelf: ServerShelf?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Capsule().fill(Theme.Color.grabber.swiftUI)
-                .frame(width: Theme.Metric.grabberWidth, height: Theme.Metric.grabberHeight)
-                .frame(maxWidth: .infinity)
-                .padding(.bottom, Theme.Metric.sheetGrabberBottom)
-            // At the large text sizes the rows do not fit: then they scroll (the grabber stays).
-            ViewThatFits(in: .vertical) {
-                rows
-                ScrollView { rows }.scrollIndicators(.hidden)
-            }
-        }
-        .padding(EdgeInsets(top: Theme.Metric.sheetPaddingTop, leading: Theme.Metric.sheetPaddingH,
-                            bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
-        .frame(maxHeight: UIScreen.main.bounds.height * Theme.Metric.sheetMaxFraction, alignment: .top)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder private var rows: some View {
+    @ViewBuilder var body: some View {
         let status = model.status
         if let shelf, let close {
             // MARK: The switcher
@@ -37,8 +19,10 @@ struct ConnectionSheet: View {
                 // The dot of each row carries a good link: the header shows only for a problem.
                 let header = !Self.isConnected(status) || model.proofProblem != nil
                 problem(status, header: header)
-                ServersSection(shelf: shelf, close: close, manages: false, first: !header && !Self.hasNotes(model, status))
-                Spacer().frame(height: Theme.Metric.sectionLabelTop)
+                // A panel that hangs from the server's name needs no "Servers" label: the first row is the first element.
+                if header || Self.hasNotes(model, status) { Spacer().frame(height: Theme.Metric.dropdownSectionGap) }
+                ServersSection(shelf: shelf, close: close, manages: false, label: false)
+                Spacer().frame(height: Theme.Metric.dropdownSectionGap)
                 SettingsList {
                     SettingsActionRow(title: "Settings", color: Theme.Color.text, caret: true, id: "connection-settings") { model.showSettings = true }
                 }
@@ -186,6 +170,98 @@ extension ConnectionSheet {
         }
         .padding(EdgeInsets(top: 2, leading: 2, bottom: 4, trailing: 2))
     }
+}
+
+/// A panel that hangs under a top line (Chat's, or a thread page's) and grows out of it: the server switcher and the
+/// status panel. Over a scrim; a tap outside the panel, a drag up on it or the escape gesture closes it. As high as its
+/// content; at the largest text sizes its content scrolls inside it.
+struct TopDropdown<Content: View>: View {
+    @Binding var isPresented: Bool
+    /// The height of the top line's bar under the safe area: the panel hangs under it.
+    var top: CGFloat = Theme.Metric.topBarHeight
+    @ViewBuilder let content: () -> Content
+    @State private var drag: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                if isPresented {
+                    Theme.Color.scrim.swiftUI
+                        .ignoresSafeArea()
+                        .onTapGesture { close() }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                    panel(maxHeight: max(0, geo.size.height - top - Theme.Metric.dropdownTopGap - Theme.Metric.dropdownBottomMargin))
+                        .padding(.top, top + Theme.Metric.dropdownTopGap)
+                        .padding(.horizontal, Theme.Metric.dropdownMargin)
+                        .offset(y: min(0, drag))
+                        .gesture(DragGesture()
+                            .onChanged { drag = $0.translation.height }
+                            .onEnded { v in
+                                if v.translation.height < -Theme.Metric.dropdownCloseDrag { close() }
+                                else { withAnimation(Motion.animation(.smooth(duration: Theme.Metric.dropdownDuration))) { drag = 0 } }
+                            })
+                        .accessibilityAddTraits(.isModal)
+                        .accessibilityAction(.escape) { close() }
+                        // It grows out of the top line's leading end (the server's name): a scale from the top leading
+                        // corner, a fade and a few points from above. Reduce Motion: the cross-fade alone.
+                        .transition(Motion.transition(
+                            .scale(scale: Theme.Metric.dropdownStartScale, anchor: .topLeading)
+                                .combined(with: .opacity)
+                                .combined(with: .offset(y: -Theme.Metric.dropdownStartOffset))))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+        .animation(Motion.animation(.smooth(duration: Theme.Metric.dropdownDuration)), value: isPresented)
+    }
+
+    private func panel(maxHeight: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Metric.dropdownRadius, style: .continuous)
+        return ViewThatFits(in: .vertical) {
+            inset
+            ScrollView { inset }.scrollIndicators(.hidden)
+        }
+        .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+        .clipShape(shape)                   // the content that scrolls; the shadow stays outside the clip
+        .background(
+            shape.fill(Theme.Color.sheet.swiftUI)
+                .shadow(color: Theme.Color.sheetShadow.swiftUI, radius: Theme.Metric.dropdownShadowRadius, y: Theme.Metric.dropdownShadowY)
+        )
+        .overlay(shape.strokeBorder(Theme.Color.hair2.swiftUI, lineWidth: 1).allowsHitTesting(false))
+        .contentShape(shape)
+    }
+
+    /// The content with the same room on its four sides.
+    private var inset: some View {
+        content().padding(Theme.Metric.dropdownPadding)
+    }
+
+    private func close() {
+        isPresented = false
+        drag = 0
+    }
+}
+
+extension Theme.Metric {
+    /// The dropdown under a top line: its gap to the bar, its side margins, the room inside it (the same on its four
+    /// sides) and between its lists, and its radius, which nests the lists' radius (outer = inner + the room).
+    static let dropdownTopGap: CGFloat = 4
+    static let dropdownMargin: CGFloat = 10
+    static let dropdownPadding: CGFloat = 10
+    static let dropdownSectionGap: CGFloat = 10
+    static let dropdownRadius: CGFloat = listRadius + dropdownPadding
+    /// The room it leaves at the bottom of the screen when its content is high (the largest text sizes).
+    static let dropdownBottomMargin: CGFloat = 16
+    /// Its shadow, under it.
+    static let dropdownShadowRadius: CGFloat = 24
+    static let dropdownShadowY: CGFloat = 12
+    /// Its motion: it grows from this scale and this many points above, in this time; a drag up of this many points closes it.
+    static let dropdownStartScale: CGFloat = 0.94
+    static let dropdownStartOffset: CGFloat = 6
+    static let dropdownDuration: Double = 0.25
+    static let dropdownCloseDrag: CGFloat = 60
 }
 
 /// A sheet from the bottom edge, as the mockups draw it: full width, flush with the bottom, top radius 34,

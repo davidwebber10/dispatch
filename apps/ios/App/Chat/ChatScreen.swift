@@ -31,7 +31,7 @@ struct ChatScreen: View {
                 .zIndex(1)
             // MARK: Voice
             VoiceLayer(model: model).zIndex(3)  // the voice screen over Chat, its events and the app's life (Task 29)
-            BottomSheet(isPresented: $showConnection) { ConnectionSheet(model: model, close: { showConnection = false }) }.zIndex(4)
+            TopDropdown(isPresented: $showConnection) { ConnectionSheet(model: model, close: { showConnection = false }) }.zIndex(4)
             // MARK: Notifications
             PushLayer(model: model).zIndex(5)   // the permission sheet, presence and the DEBUG -openPush (Task 31)
             // MARK: Settings
