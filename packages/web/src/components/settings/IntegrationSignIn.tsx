@@ -92,7 +92,7 @@ export function statusLine(s: IntegrationStatus | undefined): { text: string; co
     case 'needs_sign_in': return { text: 'Needs sign-in', color: 'var(--color-status-red)' };
     case 'signing_in': return { text: 'Signing in…', color: 'var(--color-status-yellow)' };
     case 'starting': return { text: 'Connecting…', color: 'var(--color-text-tertiary)' };
-    case 'error': return { text: 'Not connected', color: 'var(--color-status-red)' };
+    case 'error': return { text: "Can't connect", color: 'var(--color-status-red)' };
     default: return null;
   }
 }
@@ -131,9 +131,19 @@ export function SignInGroup({ integration, isMobile, onChanged }: { integration:
     catch (e) { setErr(e instanceof Error && e.message.includes(' — ') ? e.message.split(' — ').slice(1).join(' — ') : 'Could not start the sign-in.'); }
     setBusy(false);
   }
+  async function checkNow() {
+    setBusy(true); setErr('');
+    try { await api.checkIntegration(integration.id, true); await onChanged(); }
+    catch { setErr('Could not reach Dispatch.'); }
+    setBusy(false);
+  }
   async function save() {
     setBusy(true); setErr(''); setSaved(false);
-    try { await api.setIntegrationAuth(integration.id, authFrom(draft)); setSaved(true); await onChanged(); }
+    try {
+      await api.setIntegrationAuth(integration.id, authFrom(draft)); setSaved(true); await onChanged();
+      // New settings: check again at once, so the card says what the server says now.
+      await api.checkIntegration(integration.id, true).catch(() => null); await onChanged();
+    }
     catch (e) { setErr(e instanceof Error && e.message.includes(' — ') ? e.message.split(' — ').slice(1).join(' — ') : 'Could not save the sign-in settings.'); }
     setBusy(false);
   }
@@ -152,13 +162,17 @@ export function SignInGroup({ integration, isMobile, onChanged }: { integration:
             {status?.message && <span style={{ display: 'block' }}>{status.message}</span>}
             {status?.warning && <span style={{ display: 'block', color: 'var(--color-status-yellow)' }}>{status.warning}</span>}
             {facts && <span style={{ display: 'block' }}>{facts}</span>}
-            {!line && <span style={{ display: 'block' }}>One shared copy runs in Dispatch and starts when a thread first uses it.</span>}
+            {!line && <span style={{ display: 'block' }}>Not checked yet. Dispatch runs one shared copy for every thread.</span>}
           </>}
           control={(integration.auth?.oauth || status?.state === 'needs_sign_in' || status?.state === 'signing_in' || (status?.state === 'error' && !!status.signedInAt)) && (
             <Button size="sm" variant={status?.state === 'needs_sign_in' ? 'primary' : 'ghost'} disabled={busy || !canSignIn} onClick={() => void signIn()}>
               {status?.state === 'signing_in' ? 'Signing in…' : status?.state === 'needs_sign_in' ? 'Sign in' : 'Sign in again'}
             </Button>
           )} />
+        {integration.enabled && status?.state !== 'signing_in' && (
+          <SettingsRow label={status?.state === 'error' ? 'Retry' : 'Check now'} ariaLabel={status?.state === 'error' ? `Retry ${integration.name}` : `Check ${integration.name} now`}
+            hint="Dispatch asks the server itself. No thread is involved." onClick={busy ? undefined : () => void checkNow()} />
+        )}
       </SettingsGroup>
       <SettingsGroup title="Sign-in settings" footer="A change restarts the shared copy. Running threads keep their tools list until they restart.">
         <div style={{ padding: '11px 12px' }}>
@@ -171,5 +185,29 @@ export function SignInGroup({ integration, isMobile, onChanged }: { integration:
         </div>
       </SettingsGroup>
     </>
+  );
+}
+
+/** The status group of a local command row's page: the last check, and Check now. */
+export function LocalCheckGroup({ integration, onChanged }: { integration: Integration; onChanged: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const status = integration.status;
+  const line = statusLine(status);
+  async function checkNow() {
+    setBusy(true); setErr('');
+    try { await api.checkIntegration(integration.id, true); await onChanged(); }
+    catch { setErr('Could not reach Dispatch.'); }
+    setBusy(false);
+  }
+  return (
+    <SettingsGroup title="Status" footer="Each thread starts this command for itself. The check starts it once, asks for its tools, and stops it.">
+      <SettingsRow label={<span data-testid="integration-status" style={{ color: line?.color }}>{busy ? 'Checking…' : line?.text ?? 'Not checked yet'}</span>}
+        hint={<>
+          {status?.message && <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{status.message}</span>}
+          {err && <span style={{ display: 'block', color: 'var(--color-status-red)' }}>{err}</span>}
+        </>}
+        control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => void checkNow()}>{status?.state === 'error' ? 'Retry' : 'Check now'}</Button>} />
+    </SettingsGroup>
   );
 }
