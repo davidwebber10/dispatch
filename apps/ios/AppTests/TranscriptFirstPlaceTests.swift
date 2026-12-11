@@ -33,6 +33,9 @@ final class TranscriptFirstPlaceTests: XCTestCase {
         w.makeKeyAndVisible()
         window = w
         host.addChild(c)
+        // As in the app: the safe area and the composer make the bottom inset larger than the slack of "at the
+        // bottom" (40 pt), so a list with no height reads "not at the bottom". With a small inset this test cannot fail.
+        c.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 150, right: 0)
         c.view.autoresizingMask = []
         c.view.frame = CGRect(x: 0, y: 0, width: 402, height: firstHeight)
         host.view.addSubview(c.view)
