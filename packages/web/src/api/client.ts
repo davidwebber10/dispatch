@@ -7,7 +7,7 @@ import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, Se
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
 import type { ThreadDiff, DiscardResult, ThreadWorktree, ThreadWorktreeState } from './types';
 import { accountDisplayLabel } from '../lib/hostCopy';
-import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryLogProject, MemoryLogThread, MemoryLogRead, MemorySettings, MemoryProviderInfo, MemoryEntry } from './types';
+import type { MemoryScopeInfo, MemoryPageSummary, MemoryPage, MemoryNote, MemoryVersion, MemorySearchHit, MemoryLogHit, MemoryLogProject, MemoryLogThread, MemoryLogRead, MemorySettings, MemoryRecentThread, MemoryRetrievals, MemoryAskBody, MemoryAskResult, MemoryProviderInfo, MemoryEntry } from './types';
 import type { EndlessPage, EndlessState, EndlessSignedOutEntry, EndlessSearchHit, EndlessView, EndlessProject, EndlessProjectsResponse, EndlessImage, EndlessFile, EndlessSendOptions, EndlessDocCopy, EndlessDocRow, ClaudeLoginSession, UpdateProgress, ThreadUsageLimits, UsageSummary, UsageLimitSettings, ApnsKeyInfo, ApnsTestResult } from './types';
 import { ACCOUNT_PROVIDERS } from '../lib/accountProviders';
 
@@ -711,7 +711,20 @@ export const api = {
   memoryAddNote: (p: { scope: string; text: string; about?: string }) => req<MemoryNote>('/api/memory/notes', { method: 'POST', body: body(p) }),
   memoryDeleteNote: (id: number) => req<{ ok: true }>(`/api/memory/notes/${id}`, { method: 'DELETE' }),
   memorySearch: (q: string, scope?: string) => req<{ results: MemorySearchHit[] }>(`/api/memory/search?q=${encodeURIComponent(q)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}`),
-  memorySearchLog: (q: string, project?: string | null) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+  memorySearchLog: (q: string, project?: string | null, limit?: number) => req<{ results: MemoryLogHit[] }>(`/api/memory/search?in=log&q=${encodeURIComponent(q)}${project ? `&project=${encodeURIComponent(project)}` : ''}${limit ? `&limit=${limit}` : ''}`),
+  /** Every stored thread of every project and Chat, newest first; `before` pages older. */
+  memoryRecent: (opts: { limit?: number; before?: string | null; beforeProject?: string; beforeThread?: string; subagents?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.limit) q.set('limit', String(opts.limit));
+    if (opts.before) q.set('before', opts.before);
+    if (opts.beforeProject && opts.beforeThread) { q.set('beforeProject', opts.beforeProject); q.set('beforeThread', opts.beforeThread); }
+    if (opts.subagents) q.set('subagents', '1');
+    const s = q.toString();
+    return req<{ threads: MemoryRecentThread[]; more: boolean }>(`/api/memory/log/recent${s ? `?${s}` : ''}`);
+  },
+  memoryRetrievals: (limit = 50) => req<MemoryRetrievals>(`/api/memory/retrievals?limit=${limit}`),
+  /** One answer from the memory log, read-only, with numbered sources. */
+  memoryAsk: (b: MemoryAskBody) => req<MemoryAskResult>('/api/memory/ask', { method: 'POST', body: body(b) }),
   /** Forget a project's event log (the file is deleted). */
   memoryLogProjects: () => req<{ projects: MemoryLogProject[] }>('/api/memory/log/projects'),
   memoryLogThreads: (project: string) => req<{ project: { id: string; name: string }; threads: MemoryLogThread[]; more: number; subagentThreads?: number }>(`/api/memory/log/threads?project=${encodeURIComponent(project)}`),

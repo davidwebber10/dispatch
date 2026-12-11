@@ -221,6 +221,23 @@ export function cutMiddle(text: string, max = MAX_EVENT_CHARS): { text: string; 
   return { text: `${text.slice(0, half)}\n[... ${cut} characters cut ...]\n${text.slice(text.length - half)}`, cut };
 }
 
+/** What the log stores in place of the result of a tool that gives a secret's value (the Inbox's `inbox_secret`). */
+export const SECRET_RESULT_TEXT = '[the secret value is not kept in memory]';
+/**
+ * A tool whose result is a secret's value: `inbox_secret`, bare or in any harness's prefixed form
+ * (`mcp__plugin-previews__inbox_secret`, `plugin-previews.inbox_secret`, ...).
+ */
+export function isSecretValueTool(name: string | null | undefined): boolean {
+  return !!name && /(?:^|[^A-Za-z0-9])inbox_secret$/i.test(name);
+}
+
+/**
+ * Where a page of the recent threads ended: the last row's `lastAt ?? createdAt` (null: it has no time), its
+ * project and its thread id. The merged order is that time newest first (no time last), then project id, then
+ * thread id (plain string order), so rows with the same time are neither skipped nor listed twice.
+ */
+export interface RecentCursor { at: string | null; project: string; thread: string }
+
 interface EventRow { seq: number; thread_id: string; ord: number; kind: LogKind; tool_name: string | null; call_id: string | null; is_error: number; text: string; cut: number; ref: string | null; at: string | null }
 const toEvent = (r: EventRow): LogEvent => ({
   seq: r.seq, thread: r.thread_id, ord: r.ord, kind: r.kind, tool: r.tool_name, callId: r.call_id, error: r.is_error === 1, cut: r.cut, text: r.text, ref: r.ref, at: r.at,
@@ -298,6 +315,7 @@ export class EventLog {
    * Append events of one thread, in order, and refresh the thread's row. Returns how many were added.
    * Never changes an event that is there. A tool result with no tool name takes its call's name.
    * Dispatch keys (a thread that ran `env` prints its DISPATCH_AUTH) are redacted before anything is stored.
+   * The result of `inbox_secret` (a revealed secret's value) is never stored: SECRET_RESULT_TEXT goes in its place.
    *
    * An event whose `ref` is a harness line id (not `@offset` or `#seq`) that the project's log already
    * holds is left out: a resumed Claude Code session copies its history, with the same line ids, into a
@@ -350,9 +368,9 @@ export class EventLog {
       let firstAt: string | null = null;
       let lastAt: string | null = null;
       for (const e of fresh) {
-        const { text, cut } = cutMiddle(redactKeys(e.text));
         let tool = e.toolName ?? null;
         if (!tool && e.kind === 'tool_result' && e.callId) tool = (callName.get(thread.id, e.callId) as { tool_name: string | null } | undefined)?.tool_name ?? null;
+        const { text, cut } = cutMiddle(e.kind === 'tool_result' && isSecretValueTool(tool) ? SECRET_RESULT_TEXT : redactKeys(e.text));
         ord += 1;
         ins.run(thread.id, ord, e.kind, tool, e.callId ?? null, e.isError ? 1 : 0, text, cut, e.ref ?? null, e.at ?? null);
         if (e.at) { firstAt ??= e.at; lastAt = e.at; }
@@ -403,6 +421,34 @@ export class EventLog {
     return { threads: rows.map(toThread), more: Math.max(0, total - rows.length), subagentThreads };
   }
 
+  /**
+   * The newest threads of a project's log, by `COALESCE(last_at, created_at)`, strictly older than `before`
+   * when given; with `cursor`, strictly after that row (tie-safe paging, see RecentCursor). Subagents' threads only with `subagents`. A thread with neither time comes last.
+   */
+  recent(project: string, limit: number, opts: { before?: string | null; cursor?: RecentCursor | null; subagents?: boolean } = {}): LogThread[] {
+    const db = this.handle(project, false);
+    if (!db) return [];
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (!opts.subagents) where.push('parent_thread IS NULL');
+    const c = opts.cursor;
+    if (c) {
+      // Strictly after the cursor's row in the merged order (time desc, no time last, then project, then thread id).
+      const tie = project > c.project ? '1' : project < c.project ? '0' : 'thread_id > ?';
+      const tieArgs = project === c.project ? [c.thread] : [];
+      if (c.at !== null) {
+        where.push(`(COALESCE(last_at, created_at) < ? OR COALESCE(last_at, created_at) IS NULL OR (COALESCE(last_at, created_at) = ? AND ${tie}))`);
+        args.push(c.at, c.at, ...tieArgs);
+      } else {
+        where.push(`(COALESCE(last_at, created_at) IS NULL AND ${tie})`);
+        args.push(...tieArgs);
+      }
+    } else if (opts.before) { where.push('COALESCE(last_at, created_at) < ?'); args.push(opts.before); }
+    const rows = db.prepare(`SELECT * FROM threads ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY COALESCE(last_at, created_at) IS NULL, COALESCE(last_at, created_at) DESC, thread_id LIMIT ?`).all(...args, limit) as ThreadRow[];
+    return rows.map(toThread);
+  }
+
   /** What the log holds on disk: the file and its side files, the events, and the oldest event's date. */
   size(project: string): LogSize | null {
     const db = this.handle(project, false);
@@ -429,6 +475,13 @@ export class EventLog {
     const db = this.handle(project, false);
     const r = db?.prepare('SELECT * FROM threads WHERE thread_id = ?').get(threadId) as ThreadRow | undefined;
     return r ? toThread(r) : null;
+  }
+
+  /** The first and last event number (ord) a thread holds now; null when it holds none. */
+  ordRange(project: string, threadId: string): { first: number; last: number } | null {
+    const db = this.handle(project, false);
+    const r = db?.prepare('SELECT MIN(ord) AS first, MAX(ord) AS last FROM events WHERE thread_id = ?').get(threadId) as { first: number | null; last: number | null } | undefined;
+    return r?.first != null && r.last != null ? { first: r.first, last: r.last } : null;
   }
 
   /** A few rows to show the shape: the newest event of each kind (text cut to `chars`). */

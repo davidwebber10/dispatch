@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { CaretDown, CaretUp } from '@phosphor-icons/react';
 import { useEndless } from '../../stores/endless';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -74,6 +76,12 @@ export interface ThreadsListSource {
   /** The last section's heading (Chat: "Finished today"). */
   finishedHeading?: string;
   emptyText: string;
+  /**
+   * Open on the rows that are still active (needs you, running, queued), with one control under them
+   * that shows the finished ones and hides them again (owner, 2026-12-10: 105 finished subagents grew
+   * the list past the screen). `idleText` is the line when nothing is active. Absent: every section shows.
+   */
+  activeFirst?: { idleText: string };
 }
 
 /** The ONE list of Chat's threads: the right column on the desktop, a sheet on the phone. */
@@ -84,19 +92,35 @@ export function ChatThreadsList({ onNavigate, source }: { onNavigate?: () => voi
   const names = new Map(projects.map((p) => [p.id, p.name]));
   const chat = useChatThreads();
   const g = source?.groups ?? chat;
-  const sections: [string, ChatThread[]][] = [['Needs you', g.needs], ['Running', g.running], ['Queued', g.queued], [source?.finishedHeading ?? 'Finished today', g.finished]];
-  const shown = sections.filter(([, rows]) => rows.length > 0);
+  const [showFinished, setShowFinished] = useState(false);
+  const activeFirst = source?.activeFirst;
+  const finishedHeading = source?.finishedHeading ?? 'Finished today';
+  const active: [string, ChatThread[]][] = ([['Needs you', g.needs], ['Running', g.running], ['Queued', g.queued]] as [string, ChatThread[]][]).filter(([, rows]) => rows.length > 0);
+  const finished: [string, ChatThread[]][] = g.finished.length > 0 && (!activeFirst || showFinished) ? [[finishedHeading, g.finished]] : [];
+  const toggle = activeFirst && g.finished.length > 0;
   const open = (t: ChatThread) => { onNavigate?.(); if (source) source.open(t); else void openThreadInPlace(t.project, t.id); };
   const meta = (t: ChatThread) => (source ? source.meta(t, now) : chatRowMeta(t, names.get(t.project), now));
+  const note = (text: string) => <p style={{ margin: 0, padding: '12px 0', fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>{text}</p>;
+  const section = ([name, rows]: [string, ChatThread[]]) => (
+    <div key={name} style={{ display: 'flex', flexDirection: 'column' }}>
+      <div style={{ ...heading, color: name === 'Needs you' ? 'var(--color-status-yellow)' : heading.color }}>{name} · {rows.length}</div>
+      {rows.map((t) => <ThreadRow key={t.id} t={t} onOpen={(row) => open(row as ChatThread)} mobile={mobile} meta={meta(t)} glyph={<AgentThreadGlyph harness={t.harness} structured={t.structured} mobile={mobile} />} />)}
+    </div>
+  );
+  const Caret = showFinished ? CaretUp : CaretDown;
   return (
     <div data-testid="chat-threads" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      {shown.length === 0 && <p style={{ margin: 0, padding: '12px 0', fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>{source?.emptyText ?? 'Chat has not started a thread today.'}</p>}
-      {shown.map(([name, rows]) => (
-        <div key={name} style={{ display: 'flex', flexDirection: 'column' }}>
-          <div style={{ ...heading, color: name === 'Needs you' ? 'var(--color-status-yellow)' : heading.color }}>{name} · {rows.length}</div>
-          {rows.map((t) => <ThreadRow key={t.id} t={t} onOpen={(row) => open(row as ChatThread)} mobile={mobile} meta={meta(t)} glyph={<AgentThreadGlyph harness={t.harness} structured={t.structured} mobile={mobile} />} />)}
-        </div>
-      ))}
+      {active.length === 0 && finished.length === 0 && note(toggle ? activeFirst.idleText : source?.emptyText ?? 'Chat has not started a thread today.')}
+      {active.map(section)}
+      {/* The one quiet control: it stays where it is, between the active rows and the finished ones it shows. */}
+      {toggle && (
+        <button type="button" data-testid="threads-finished-toggle" aria-expanded={showFinished} onClick={() => setShowFinished((v) => !v)}
+          style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 6, minHeight: mobile ? 44 : 32, padding: '0 8px', margin: '0 -8px', border: 'none', borderRadius: 'var(--radius-md)', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer', font: 'inherit', fontSize: fontVar(13), fontWeight: 500 }}>
+          <Caret size={14} weight="bold" aria-hidden="true" />
+          {showFinished ? 'Show running only' : `Show ${g.finished.length} finished`}
+        </button>
+      )}
+      {finished.map(section)}
     </div>
   );
 }

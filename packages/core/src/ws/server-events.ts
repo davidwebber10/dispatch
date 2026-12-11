@@ -85,6 +85,8 @@ export type AnalyticsDirtyEvent = { type: 'analytics-dirty' };
 export type LedgerChangedEvent = { type: 'ledger:changed'; sessionId: string };
 /** Memory changed in one scope ('you' or 'project:<id>'): pages, notes or settings. */
 export type MemoryChangedEvent = { type: 'memory:changed'; scope: string };
+/** A thread called a memory tool ("Recently retrieved"): one Retrieval (memory/service.ts). An update of a row has the same id. */
+export type MemoryRetrievalEvent = { type: 'memory:retrieval'; retrieval: ServerEventPayload };
 export type UsageLimitsEvent = {
   type: 'usage-limits';
   warnPercent: number;
@@ -144,7 +146,7 @@ export type KnownServerEvent =
   | AgentRunCreatedEvent | AgentRunUpdatedEvent | AgentRunStepEvent
   | AuthRequestEvent | AuthUpdatedEvent
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
-  | AnalyticsDirtyEvent | LedgerChangedEvent | MemoryChangedEvent | UsageLimitsEvent
+  | AnalyticsDirtyEvent | LedgerChangedEvent | MemoryChangedEvent | MemoryRetrievalEvent | UsageLimitsEvent
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
   | VoiceStateEvent
   | VoiceSendEvent

@@ -43,6 +43,30 @@ describe('event log', () => {
     }
   });
 
+  it('a revealed Inbox secret (the inbox_secret tool result) is never stored: the call by id, by name, and in any MCP-prefixed form', () => {
+    const value = 'sk-live-zorblaxquuxfrobnicate9182';
+    log.append('A', T, [
+      { kind: 'tool_call', toolName: 'mcp__plugin-previews__inbox_secret', callId: 'c1', text: '{"key":"k","reveal":true}' },
+      { kind: 'tool_result', callId: 'c1', text: value },
+      { kind: 'tool_result', toolName: 'inbox_secret', callId: 'c2', text: value },
+      { kind: 'tool_result', toolName: 'plugin-previews.inbox_secret', text: value },
+      { kind: 'tool_call', toolName: 'Bash', callId: 'c3', text: '{"command":"ls"}' },
+      { kind: 'tool_result', callId: 'c3', text: 'kept as is' },
+    ]);
+    // The call lands in an earlier chunk: its result still finds the name by the id.
+    log.append('A', T, [{ kind: 'tool_call', toolName: 'mcp__plugin-previews__inbox_secret', callId: 'c4', text: '{}' }]);
+    log.append('A', T, [{ kind: 'tool_result', callId: 'c4', text: value }]);
+    const stored = log.read('A', 't1', 1, 20).events;
+    for (const i of [1, 2, 3, 7]) expect(stored[i].text).toBe('[the secret value is not kept in memory]');
+    expect(stored[5].text).toBe('kept as is');
+    expect(log.search('A', 'zorblaxquuxfrobnicate9182')).toEqual([]);
+    log.close();
+    for (const f of [log.pathOf('A'), `${log.pathOf('A')}-wal`]) {
+      if (!fs.existsSync(f)) continue;
+      expect(fs.readFileSync(f).includes(Buffer.from(value)), f).toBe(false);
+    }
+  });
+
   it('erasing a thread leaves none of its words in the file, the WAL or the full-text index', () => {
     const word = 'zanzibarquokka';
     log.append('A', T, [{ kind: 'user', text: `the ${word} plan` }, { kind: 'assistant', text: `noted: ${word} ${'pad '.repeat(500)}` }]);

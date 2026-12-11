@@ -4,9 +4,13 @@ import * as store from '../db/memory.js';
 import { MemoryError, YOU, projectScope, scopeProject, type MemoryScope, type MemoryPage, type MemoryNote, type MemorySearchHit } from '../db/memory.js';
 import { readMemorySettings, updateMemorySettings, projectRemembered, providerRead, type MemorySettings } from './settings.js';
 import { buildBlock, type LogScent } from './block.js';
-import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit, type LogSearchOptions } from './event-log.js';
+import { EventLog, LOG_SCHEMA_DESCRIPTION, isLogProject, type LogHit, type LogSearchOptions, type LogThread, type RecentCursor } from './event-log.js';
 import { ChatLog, CHAT_SCHEMA_DESCRIPTION, CHAT_SCOPE, CHAT_THREAD } from './chat-log.js';
 import { runLogSql, killLogSql, SqlRefused, type SqlAnswer } from './log-sql.js';
+import { catalogModelChoices } from '../providers/slash-commands.js';
+import { redactKeys } from '../auth/redact-keys.js';
+import * as retrievalsDb from '../db/memory-retrievals.js';
+import { ASK_DEFAULT_MODEL, ASK_MAX_QUESTION, ASK_SYSTEM_PROMPT, AskError, buildAskPrompt, parseAskAnswer, type AskSource, type MemoryAskRunner } from './ask.js';
 import { HARNESS_PROVIDERS, type MemoryProvider, type ProviderId, type ProviderScope, type ProviderEntry, type ProviderStatus, type ProviderCapabilities } from './providers/index.js';
 
 /**
@@ -28,7 +32,16 @@ export interface MemoryProject { id: string; name: string; archived: boolean }
 /** A thread, as its key names it (the daemon's records, never the request body). */
 export interface ThreadCaller { terminalId: string; sessionId: string; harness: string }
 export interface ScopeInfo { scope: MemoryScope; label: string; projectId: string | null; pages: number; newNotes: number; remembered: boolean; archived: boolean }
-export type MemoryEvent = { type: 'memory:changed'; scope: MemoryScope };
+/** One memory tool call of a thread ("Recently retrieved"; Memory tab redesign contract 2026-12-10, item 3). */
+export interface Retrieval {
+  id: number; at: string; tool: string; query: string | null; resultCount: number;
+  thread: { terminalId: string | null; name: string | null; projectId: string | null; projectName: string | null };
+  refs: Array<{ project: string; projectName: string | null; thread: string; threadName: string | null; from: number; to: number }>;
+}
+/** A thread of the recent list: a log thread with its project (contract item 1). */
+export type RecentThread = LogThread & { project: { id: string; name: string; chat?: boolean } };
+export interface AskAnswer { answer: string; sources: AskSource[]; model: string; accountId: string | null; ms: number }
+export type MemoryEvent = { type: 'memory:changed'; scope: MemoryScope } | { type: 'memory:retrieval'; retrieval: Retrieval };
 /**
  * Chat's key (a Chat turn the owner or a thread report started; never a compaction or a voice lookup):
  * it may READ the memory of every remembered project and of You (the Memory view's "Ask your memory"
@@ -70,6 +83,12 @@ export interface MemoryDeps {
   log?: EventLog;
   /** Chat's messages as the Chat scope (memory/chat-log.ts). Absent: no Chat scope. */
   chat?: ChatLog;
+  /** The Claude accounts Ask may run on (accounts.json). Absent: only the default account (askAccountId null). */
+  claudeAccounts?: { has: (id: string) => boolean; defaultId: () => string };
+  /** Runs one Ask (EndlessService.memoryAsk). Absent: POST /ask answers 503. */
+  ask?: MemoryAskRunner;
+  /** Test seam: the clock of retrievals and Ask. */
+  now?: () => number;
 }
 
 export interface ProviderInfo { id: ProviderId; label: string; status: ProviderStatus; capabilities: ProviderCapabilities; reading: boolean; entries: number }
@@ -95,6 +114,7 @@ export class MemoryService {
   settings(): MemorySettings & { available: boolean } { return { ...readMemorySettings(this.db), available: this.available() }; }
 
   updateSettings(patch: unknown): MemorySettings & { available: boolean } {
+    this.checkAskSettings(patch);
     const prev = readMemorySettings(this.db);
     const wasAvailable = this.available();
     updateMemorySettings(this.db, patch);
@@ -116,6 +136,25 @@ export class MemoryService {
       if (prev.paused && !now.paused) setImmediate(() => { try { this.syncProviders(); } catch (err) { console.warn('[memory] provider sync failed:', err); } });
     }
     return this.settings();
+  }
+
+  /**
+   * Ask's account and model (contract item 5): a string must name an existing Claude account, and a Claude
+   * model (an alias of the catalog or a `claude-` id). Null clears. Anything else is a 400; nothing is written.
+   */
+  private checkAskSettings(patch: unknown): void {
+    if (!patch || typeof patch !== 'object') return;
+    const p = patch as Record<string, unknown>;
+    if (p.askAccountId !== undefined && p.askAccountId !== null) {
+      const id = p.askAccountId;
+      const known = typeof id === 'string' && (this.deps.claudeAccounts ? this.deps.claudeAccounts.has(id) : false);
+      if (!known) throw new MemoryError('That account cannot run Ask. Pick a Claude account.');
+    }
+    if (p.askModel !== undefined && p.askModel !== null) {
+      const m = p.askModel;
+      const ok = typeof m === 'string' && (catalogModelChoices('claude-code').some((c) => c.value === m) || /^claude-[a-z0-9][a-z0-9.-]{0,60}(\[[a-z0-9]{1,8}\])?$/.test(m));
+      if (!ok) throw new MemoryError('That model does not run Ask. Pick a Claude model.');
+    }
   }
 
   private threadsOf(sessionId: string): string[] {
@@ -332,14 +371,169 @@ export class MemoryService {
    * Search the log. A thread: its own project's log only (nothing when its project is not remembered).
    * The person: one project, or every project's log.
    */
-  searchLog(q: string, caller: ThreadCaller | null, project: string | null, limit?: number, opts: LogSearchOptions = {}): LogHit[] {
+  searchLog(q: string, caller: ThreadCaller | null, project: string | null, limit?: number, opts: LogSearchOptions = {}): (LogHit & { projectName: string })[] {
+    const named = (hits: LogHit[]) => hits.map((h) => ({ ...h, projectName: this.projectName(h.project) }));
     if (caller) {
       if (project && project !== caller.sessionId) throw new MemoryError('This thread may search only its own project\'s log.', 403);
       if (!this.log || !projectRemembered(readMemorySettings(this.db), caller.sessionId)) return [];
-      return this.log.search(caller.sessionId, q, limit, opts);
+      return named(this.log.search(caller.sessionId, q, limit, opts));
     }
-    if (project) return isLogProject(project) ? this.searchIds([project], q, limit, opts) : [];
-    return this.searchIds([...(this.log?.projects() ?? []).filter((p) => p !== CHAT_SCOPE), CHAT_SCOPE], q, limit, opts);
+    if (project) return isLogProject(project) ? named(this.searchIds([project], q, limit, opts)) : [];
+    return named(this.searchIds([...(this.log?.projects() ?? []).filter((p) => p !== CHAT_SCOPE), CHAT_SCOPE], q, limit, opts));
+  }
+
+  // ---- the Memory tab redesign (contract 2026-12-10) ----
+
+  private nowMs(): number { return this.deps.now?.() ?? Date.now(); }
+
+  /**
+   * Every project log plus Chat, the newest thread first (`lastAt ?? createdAt`); `before` pages older
+   * (strictly). Subagents' threads only with `subagents`. `more`: there are older threads.
+   */
+  recentThreads(limit = 50, opts: { before?: string | null; after?: { project: string; thread: string } | null; subagents?: boolean } = {}): { threads: RecentThread[]; more: boolean } {
+    const n = Math.max(1, Math.min(Math.floor(limit) || 50, 200));
+    const before = opts.before ?? null;
+    if (before !== null && !Number.isFinite(Date.parse(before))) throw new MemoryError('before is a date (ISO 8601)');
+    // With the last row's project and thread: a tie-safe cursor (no `before`: that row had no time).
+    const cursor: RecentCursor | null = opts.after ? { at: before, project: opts.after.project, thread: opts.after.thread } : null;
+    const out: RecentThread[] = [];
+    for (const id of this.log?.projects() ?? []) {
+      if (id === CHAT_SCOPE) continue;
+      const project = { id, name: this.projectName(id) };
+      for (const t of this.log!.recent(id, n + 1, { before, cursor, subagents: opts.subagents })) out.push({ ...t, project });
+    }
+    const chat = this.chat?.thread();
+    const when = (t: LogThread) => { const v = Date.parse(t.lastAt ?? t.createdAt ?? ''); return Number.isFinite(v) ? v : -Infinity; };
+    // Plain string order for the ties, as the log's SQL orders them, so a cursor means the same row everywhere.
+    const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+    const order = (a: RecentThread, b: RecentThread) => when(b) - when(a) || cmp(a.project.id, b.project.id) || cmp(a.id, b.id);
+    if (chat) {
+      const row: RecentThread = { ...chat, project: { id: CHAT_SCOPE, name: 'Chat', chat: true } };
+      const c = cursor ? { ...row, id: cursor.thread, project: { id: cursor.project, name: '' }, lastAt: cursor.at, createdAt: cursor.at } : null;
+      if (c ? order(c, row) < 0 : before === null || when(chat) < Date.parse(before)) out.push(row);
+    }
+    out.sort(order);
+    return { threads: out.slice(0, n), more: out.length > n };
+  }
+
+  /** A thread's name and project for a retrieval row: the daemon's records. */
+  private threadInfo(terminalId: string): { name: string | null; projectId: string | null } {
+    const t = terminalsDb.getById(this.db, terminalId);
+    return { name: t?.label ?? null, projectId: t?.session_id ?? null };
+  }
+
+  private toRetrieval(r: retrievalsDb.RetrievalRow): Retrieval {
+    return {
+      id: r.id, at: r.at, tool: r.tool, query: r.query, resultCount: r.resultCount,
+      thread: { terminalId: r.terminalId, name: r.threadName, projectId: r.projectId, projectName: r.projectId ? this.projectName(r.projectId) : null },
+      refs: r.refs.map((x) => ({ project: x.project, projectName: this.projectName(x.project), thread: x.thread, threadName: x.threadName, from: x.from, to: x.to })),
+    };
+  }
+
+  /**
+   * One memory tool call of a thread, after it succeeded (routes/memory.ts). Not while memory is paused (nothing
+   * new is kept then). memory_search sends two calls with one query (pages, then the log): a second call of
+   * the same thread and query within a few seconds joins the first row. Never throws.
+   */
+  recordRetrieval(caller: ThreadCaller, call: { tool: string; query: string | null; resultCount: number; refs?: retrievalsDb.RetrievalRef[] }): Retrieval | null {
+    try {
+      if (!this.active() || !this.db.open) return null;
+      const query = call.query === null ? null : redactKeys(call.query).slice(0, 500);
+      const now = this.nowMs();
+      const refs = (call.refs ?? []).slice(0, retrievalsDb.MAX_REFS);
+      let row: retrievalsDb.RetrievalRow | null = null;
+      if (call.tool === 'memory_search') {
+        const last = retrievalsDb.newestRetrievalOf(this.db, caller.terminalId);
+        if (last && last.tool === 'memory_search' && last.query === query && now - Date.parse(last.at) < 10_000) {
+          row = retrievalsDb.extendRetrievalRow(this.db, last.id, call.resultCount, refs);
+        }
+      }
+      if (!row) {
+        const t = this.threadInfo(caller.terminalId);
+        row = retrievalsDb.recordRetrievalRow(this.db, {
+          at: new Date(now).toISOString(), tool: call.tool, query, resultCount: call.resultCount,
+          terminalId: caller.terminalId, threadName: t.name, projectId: t.projectId ?? caller.sessionId, refs,
+        });
+      }
+      const out = this.toRetrieval(row);
+      try { this.deps.broadcast?.({ type: 'memory:retrieval', retrieval: out }); } catch (err) { console.warn('[memory] broadcast failed:', err); }
+      return out;
+    } catch (err) {
+      console.warn('[memory] a retrieval could not be recorded:', err);
+      return null;
+    }
+  }
+
+  /** "Recently retrieved": the newest calls, and the last seven days in numbers. */
+  retrievals(limit = 50): { items: Retrieval[]; week: { lookups: number; threads: number; empty: number } } {
+    const n = Math.max(1, Math.min(Math.floor(limit) || 50, 500));
+    const since = new Date(this.nowMs() - 7 * 86_400_000).toISOString();
+    return { items: retrievalsDb.listRetrievals(this.db, n).map((r) => this.toRetrieval(r)), week: retrievalsDb.retrievalWeek(this.db, since) };
+  }
+
+  /** A thread of a log, by project and thread id (the Chat scope too), or null. */
+  private logThread(project: string, thread: string): LogThread | null {
+    if (this.isChat(project)) { const t = this.chat!.thread(); return t && t.id === thread ? t : null; }
+    return isLogProject(project) ? this.log?.thread(project, thread) ?? null : null;
+  }
+
+  /**
+   * In-page Ask (contract item 4): one question, answered by a read-only process from the log, with numbered
+   * sources. Each source the model gives must name a thread of a log (by project id or name) and a range that
+   * meets its events (clamped to them); the others go.
+   * With `thread` (or `project`), only sources inside it stay.
+   */
+  async ask(input: { q: unknown; project?: unknown; thread?: unknown }): Promise<AskAnswer> {
+    if (!this.available()) throw new MemoryError('Memory is off. Turn it on in Settings → Memory to ask it.', 409);
+    const q = typeof input.q === 'string' ? input.q.replace(/\s+/g, ' ').trim().slice(0, ASK_MAX_QUESTION) : '';
+    if (!q) throw new MemoryError('Ask needs a question.');
+    let thread: { project: string; thread: string } | null = null;
+    if (input.thread !== undefined && input.thread !== null) {
+      const t = input.thread as Record<string, unknown>;
+      if (!t || typeof t !== 'object' || !isLogProject(t.project) || typeof t.thread !== 'string' || !t.thread.trim() || t.thread.length > 200) {
+        throw new MemoryError('thread is { project, thread }');
+      }
+      thread = { project: t.project, thread: t.thread.trim() };
+      if (!this.logThread(thread.project, thread.thread)) throw new MemoryError('no such thread in the log', 404);
+    }
+    let project: string | null = null;
+    if (!thread && input.project !== undefined && input.project !== null && input.project !== '') {
+      if (!isLogProject(input.project)) throw new MemoryError('bad project id');
+      project = input.project;
+    }
+    if (!this.deps.ask) throw new MemoryError('Ask is unavailable: Chat is not running.', 503);
+    const s = readMemorySettings(this.db);
+    const accountId = s.askAccountId && this.deps.claudeAccounts?.has(s.askAccountId) ? s.askAccountId : null;
+    const model = s.askModel ?? ASK_DEFAULT_MODEL;
+    const started = this.nowMs();
+    let out;
+    try {
+      out = await this.deps.ask({ prompt: buildAskPrompt(q, { project, thread }), system: ASK_SYSTEM_PROMPT, model, accountId });
+    } catch (err) {
+      if (err instanceof AskError) throw new MemoryError(err.message, err.status);
+      throw err;
+    }
+    const parsed = parseAskAnswer(redactKeys(out.text));
+    const sources: AskSource[] = [];
+    for (const src of parsed.sources) {
+      const pid = this.resolveProject(src.project) ?? (this.isChat(src.project) ? CHAT_SCOPE : null);
+      if (!pid) continue;
+      if (thread && (pid !== thread.project || src.thread !== thread.thread)) continue;
+      if (project && pid !== project) continue;
+      const t = this.logThread(pid, src.thread);
+      if (!t) continue;
+      // The range must be inside the thread's real events: one entirely outside goes (as a source with no
+      // thread does: its [n] keeps no source), one partly outside is clamped. parseAskAnswer gives from <= to.
+      const range = this.isChat(pid) ? this.chat!.ordRange() : this.log?.ordRange(pid, t.id) ?? null;
+      if (!range || src.to < range.first || src.from > range.last) continue;
+      const from = Math.max(src.from, range.first);
+      const to = Math.min(src.to, range.last);
+      sources.push({ n: src.n, project: pid, projectName: this.projectName(pid), thread: t.id, threadName: t.name, from, to, quote: src.quote });
+    }
+    return {
+      answer: parsed.answer, sources, model: out.model ?? model,
+      accountId: accountId ?? this.deps.claudeAccounts?.defaultId() ?? null, ms: Math.max(0, this.nowMs() - started),
+    };
   }
 
   /** `memory_read_log`: events `from`..`to` of one thread of the project, verbatim. */
@@ -374,7 +568,9 @@ export class MemoryService {
   forgetLog(project: string | null, opts: { all?: boolean } = {}): { erased: string[] } {
     if (!project && !opts.all) throw new MemoryError('project is required');
     if (project === CHAT_SCOPE) throw new MemoryError('Chat\'s messages are Chat\'s own: memory keeps no copy of them to forget.', 400);
-    if (!this.log) return { erased: [] };
+    // "Recently retrieved" goes with the log: the project's threads' calls, and the calls that got a ref into it.
+    this.forgetRetrievals(project ? [project] : null);
+    if (!this.log) { this.changed(YOU); return { erased: [] }; }
     const ids = project ? [project] : this.log.projects();
     const erased = ids.filter((id) => {
       if (!isLogProject(id)) return false;
@@ -385,10 +581,18 @@ export class MemoryService {
     return { erased };
   }
 
-  /** A Dispatch project was deleted (its threads went with it): its log file is erased. */
+  /** A Dispatch project was deleted (its threads went with it): its log file and its retrieval rows are erased. */
   projectDeleted(project: string): void {
-    if (!this.log || !isLogProject(project) || !this.log.exists(project)) return;
+    if (!this.log || !isLogProject(project) || !this.log.exists(project)) {
+      // No log file: its retrieval rows still go.
+      if (this.forgetRetrievals([project]) > 0) this.changed(YOU);
+      return;
+    }
     this.forgetLog(project);
+  }
+
+  private forgetRetrievals(projects: string[] | null): number {
+    try { return this.db.open ? retrievalsDb.deleteRetrievalsOf(this.db, projects) : 0; } catch (err) { console.warn('[memory] forget retrievals failed:', err); return 0; }
   }
 
   // ---- scopes ----

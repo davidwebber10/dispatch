@@ -29,7 +29,8 @@ export interface RuleCtx {
   scope: KeyScope;
 }
 export type Rule = (req: Request, ctx: RuleCtx) => RuleResult;
-export interface KeyRules { thread?: Rule; roleRun?: Rule; chat?: Rule; summarizer?: Rule; shell?: Rule; plugin?: Rule }
+/** `ask`: a Chat key that the Memory tab's Ask process holds (startedBy 'ask'); it never falls back to `chat`. */
+export interface KeyRules { thread?: Rule; roleRun?: Rule; chat?: Rule; summarizer?: Rule; ask?: Rule; shell?: Rule; plugin?: Rule }
 
 /**
  * A plugin rule: the key's plugin must list the permission in its manifest. With more than one
@@ -187,7 +188,7 @@ export const publicRoute: RequestHandler = tag((_req, _res, next) => next(), 'pu
 
 /**
  * Owner and none pass untouched. A key picks its rule: a role-run thread key uses `roleRun`
- * (no fallback to `thread`), a summarizer Chat key uses `summarizer`, other Chat keys `chat`,
+ * (no fallback to `thread`), a summarizer Chat key uses `summarizer`, an Ask Chat key `ask`, other Chat keys `chat`,
  * a shell key `shell`. A missing rule gives owner_only. A thread or shell key whose row is
  * missing or archived gives 401 auth_required.
  */
@@ -200,7 +201,7 @@ export function keyRoute(rules: KeyRules): RequestHandler {
     let plugin: PluginFacts | null = null;
     let rule: Rule | undefined;
     if (principal.kind === 'chat') {
-      rule = principal.startedBy === 'summarizer' ? rules.summarizer : rules.chat;
+      rule = principal.startedBy === 'summarizer' ? rules.summarizer : principal.startedBy === 'ask' ? rules.ask : rules.chat;
     } else if (principal.kind === 'plugin') {
       plugin = pluginFactsOf(principal.pluginId);
       if (!plugin) {

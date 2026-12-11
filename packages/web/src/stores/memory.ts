@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { api } from '../api/client';
-import type { MemoryScopeInfo, MemoryPageSummary, MemoryNote, MemorySettings, MemoryProviderInfo, MemoryEntry } from '../api/types';
+import type { MemoryScopeInfo, MemoryPageSummary, MemoryNote, MemorySettings, MemoryProviderInfo, MemoryEntry, MemoryRetrieval, MemoryRetrievals } from '../api/types';
 import type { ServerEvent } from '../api/server-events';
 
 /**
@@ -24,6 +24,13 @@ export interface MemoryState {
   /** The harness entries Dispatch mirrors for the scope on screen. */
   entries: MemoryEntry[] | null;
   error: string | null;
+  /**
+   * "Recently retrieved" (the Memory tab, 2026-12-10): the memory lookups threads made, newest
+   * first, and the week's totals. Null until the tab loads it; then `memory:retrieval` adds each new one.
+   */
+  retrievals: MemoryRetrievals | null;
+  retrievalsError: string | null;
+  loadRetrievals: () => Promise<void>;
   setScope: (scope: string) => void;
   load: () => Promise<void>;
   /** The settings only (the rail asks: memory is off by default and its item shows only when on). */
@@ -56,6 +63,11 @@ export const useMemory = create<MemoryState>((set, get) => ({
   providers: null,
   entries: null,
   error: null,
+  retrievals: null,
+  retrievalsError: null,
+  loadRetrievals: async () => {
+    try { set({ retrievals: await api.memoryRetrievals(50), retrievalsError: null }); } catch (e) { set({ retrievalsError: message(e) }); }
+  },
   setScope: (scope) => {
     saveScopeKey(scope);
     set({ scope, pages: null, notes: null, block: null, providers: null, entries: null });
@@ -98,7 +110,10 @@ export const useMemory = create<MemoryState>((set, get) => ({
     } catch (e) { set({ error: message(e) }); }
   },
   applyEvent: (e) => {
+    if (e.type === 'memory:retrieval') { addRetrieval(e as unknown as Record<string, unknown>); return; }
     if (e.type !== 'memory:changed' || typeof e.scope !== 'string') return;
+    // A forget deletes retrieval rows too: the list on screen is read again.
+    if (get().retrievals !== null) void get().loadRetrievals();
     if (get().scopes !== null) void get().load();
     else if (get().settings !== null) void get().loadSettings(); // the rail follows the switch
   },
@@ -107,6 +122,34 @@ export const useMemory = create<MemoryState>((set, get) => ({
     else if (get().settings !== null) await get().loadSettings();
   },
 }));
+
+/**
+ * A `memory:retrieval` event: the new lookup goes on top (once), and the week's totals count it. A known id
+ * replaces its row in place (the joined row of one memory_search).
+ * The payload is the Retrieval itself or `{ retrieval }`; anything else is ignored (an older or newer daemon).
+ */
+function addRetrieval(e: Record<string, unknown>): void {
+  const cur = useMemory.getState().retrievals;
+  if (!cur) return;
+  const r = (e.retrieval && typeof e.retrieval === 'object' ? e.retrieval : e) as Partial<MemoryRetrieval>;
+  if (typeof r.id !== 'number' || typeof r.at !== 'string' || typeof r.tool !== 'string' || !r.thread || !Array.isArray(r.refs)) return;
+  const item = r as MemoryRetrieval;
+  const at = cur.items.findIndex((x) => x.id === item.id);
+  if (at >= 0) {
+    // The second call of one memory_search: the server sends the joined row again with the same id. It replaces
+    // the row where it is; the week's lookups stay, and an empty row that now has results is no longer empty.
+    const was = cur.items[at].resultCount === 0 ? 1 : 0;
+    const now = item.resultCount === 0 ? 1 : 0;
+    const items = cur.items.slice();
+    items[at] = item;
+    useMemory.setState({ retrievals: { items, week: { ...cur.week, empty: Math.max(0, cur.week.empty - was + now) } } });
+    return;
+  }
+  useMemory.setState({ retrievals: {
+    items: [item, ...cur.items].slice(0, 50),
+    week: { ...cur.week, lookups: cur.week.lookups + 1, empty: cur.week.empty + (item.resultCount === 0 ? 1 : 0) },
+  } });
+}
 
 let settingsAsked = false;
 /**

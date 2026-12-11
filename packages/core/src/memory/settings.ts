@@ -17,6 +17,9 @@ import { isHostedBox } from '../os/hosted-mode.js';
  *   providers   "Dispatch reads this provider" per harness provider (claude, codex, grok). A missing key
  *               means the default: on for a local install, off on a hosted box. Separate from the
  *               harness's own memory switch, which Dispatch only shows.
+ *   askAccountId The Claude account the Memory tab's Ask runs on. Null: the default Claude account. The
+ *               service checks that the account exists (MemoryService.updateSettings).
+ *   askModel    The Claude model of Ask. Null: ASK_DEFAULT_MODEL ('sonnet'). The service checks it.
  */
 export const MEMORY_SETTINGS_KEY = 'memory_settings';
 export const DEFAULT_BLOCK_CHARS = 1000;
@@ -24,9 +27,11 @@ export const MAX_BLOCK_CHARS = 2000;
 export const MIN_BLOCK_CHARS = 500;
 const READABLE = ['claude', 'codex', 'grok'] as const;
 
-export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers: Record<string, boolean> }
+export interface MemorySettings { enabled: boolean; paused: boolean; blockChars: number; projectsOff: string[]; providers: Record<string, boolean>; askAccountId: string | null; askModel: string | null }
 
-const DEFAULTS: Omit<MemorySettings, 'providers'> = { enabled: false, paused: false, blockChars: DEFAULT_BLOCK_CHARS, projectsOff: [] };
+const DEFAULTS: Omit<MemorySettings, 'providers'> = { enabled: false, paused: false, blockChars: DEFAULT_BLOCK_CHARS, projectsOff: [], askAccountId: null, askModel: null };
+/** A Claude model name or alias, as the CLI takes it (`sonnet`, `claude-sonnet-4-5`, `claude-opus-5-5[1m]`). */
+export const ASK_MODEL_RE = /^[a-z][a-z0-9.-]{0,60}(\[[a-z0-9]{1,8}\])?$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function clean(raw: unknown): Partial<MemorySettings> {
@@ -43,6 +48,8 @@ function clean(raw: unknown): Partial<MemorySettings> {
     for (const id of READABLE) { const v = (r.providers as Record<string, unknown>)[id]; if (typeof v === 'boolean') p[id] = v; }
     out.providers = p;
   }
+  if (typeof r.askAccountId === 'string' && ID_RE.test(r.askAccountId)) out.askAccountId = r.askAccountId;
+  if (typeof r.askModel === 'string' && ASK_MODEL_RE.test(r.askModel)) out.askModel = r.askModel;
   if (Array.isArray(r.projectsOff)) out.projectsOff = [...new Set(r.projectsOff.filter((v): v is string => typeof v === 'string' && ID_RE.test(v)))].slice(0, 1000);
   return out;
 }
@@ -60,7 +67,7 @@ export function readMemorySettings(db: Database.Database): MemorySettings {
   return { ...DEFAULTS, ...s, providers };
 }
 
-const FIELDS = ['enabled', 'paused', 'blockChars', 'projectsOff'] as const;
+const FIELDS = ['enabled', 'paused', 'blockChars', 'projectsOff', 'askAccountId', 'askModel'] as const;
 
 export function updateMemorySettings(db: Database.Database, patch: unknown): MemorySettings {
   const merged: Record<string, unknown> = { ...stored(db) };

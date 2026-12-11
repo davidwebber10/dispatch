@@ -51,7 +51,7 @@ function dotState(status: string): 'working' | 'idle' | 'needs_input' | 'error' 
 
 // Project-view density: scales row padding + section spacing (desktop). Mobile
 // rows stay finger-sized regardless.
-const DENSITY: Record<Density, { rowY: number; sectionMt: number; rowGap: number }> = {
+export const DENSITY: Record<Density, { rowY: number; sectionMt: number; rowGap: number }> = {
   compact: { rowY: 3, sectionMt: 4, rowGap: 1 },
   cozy: { rowY: 6, sectionMt: 7, rowGap: 3 },
   roomy: { rowY: 10, sectionMt: 12, rowGap: 5 },
