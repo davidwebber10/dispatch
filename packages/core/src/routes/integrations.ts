@@ -6,6 +6,8 @@ import { creatorOf } from '../auth/creator.js';
 import { principalOf } from '../auth/request-principal.js';
 import { maskIntegration, type IntegrationsService, type AddIntegrationInput, type IntegrationsExport } from '../integrations/service.js';
 import { MAX_BATCH, type SharedIntegrations } from '../integrations/shared-proxy.js';
+import type { IntegrationHealth } from '../integrations/health.js';
+import type { LiveIntegrations, LiveReport } from '../integrations/live-servers.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import type { Rule } from '../auth/route-policy.js';
 
@@ -26,11 +28,27 @@ const onLoopback: Rule = (req) => (directLoopback(req as Request)
   ? { ok: true }
   : { ok: false, status: 403, error: 'out_of_scope', message: 'The integration route answers only on this machine.' });
 
-export function createIntegrationsRouter(integrations: IntegrationsService, shared: SharedIntegrations | null = null): Router {
+/**
+ * `health`: every row's status and the check (integrations/health.ts). `live`: what a new or
+ * turned-on integration does for the threads that already run (integrations/live-servers.ts).
+ */
+export function createIntegrationsRouter(integrations: IntegrationsService, shared: SharedIntegrations | null = null,
+  extra: { health?: IntegrationHealth | null; live?: LiveIntegrations | null } = {}): Router {
   const router = policyRouter();
-  const withStatus = <T extends { id: string; type: string }>(rows: T[]) => (shared
-    ? rows.map((r) => { const st = shared.status(r as any); return st ? { ...r, status: st } : r; })
+  const health = extra.health ?? null;
+  const statusOf = (r: any) => (health ? health.status(r) : shared?.status(r) ?? null);
+  const withStatus = <T extends { id: string; type: string }>(rows: T[]) => ((health || shared)
+    ? rows.map((r) => { const st = statusOf(r); return st ? { ...r, status: st } : r; })
     : rows);
+  /** The row as it is now (a check may have marked it OAuth), with its status. */
+  const fresh = (id: string) => { const r = integrations.getById(id); return r ? withStatus([r])[0] : null; };
+  /** Start a check and let it run on its own: the page asks for the result with POST /:id/check. */
+  const kick = (id: string) => { const r = integrations.getById(id); if (r && health) void health.check(r).catch(() => null); };
+  /** A new or turned-on row reaches the threads that run now, or they are named for a restart. */
+  const reachLive = async (name: string): Promise<LiveReport | null> => {
+    if (!extra.live) return null;
+    try { return await extra.live.added([name]); } catch { return null; }
+  };
 
   // A thread key may list (so it can tell "I may add one" from "I may not look"), but never reads a secret value:
   // every header and env value is masked, and a `${NAME}` reference is shown as it is. The owner and a
@@ -51,19 +69,28 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
 
   // SEC-20: a thread with its own key may create this (never blocked); the route records the thread as the creator.
   // Only `thread` has a rule, so a role run, a shell and Chat stay owner only and a scheduled run cannot add the next schedule.
-  router.post('/', keyRoute({ thread: allowRule }), (req, res) => {
+  router.post('/', keyRoute({ thread: allowRule }), async (req, res) => {
     const err = integrations.validateInput(req.body);
     if (err) return res.status(400).json({ error: err });
+    let row;
     try {
-      res.json(integrations.add(req.body as AddIntegrationInput, creatorOf(req)));
+      row = integrations.add(req.body as AddIntegrationInput, creatorOf(req));
     } catch (e: any) {
       const msg = String(e?.message ?? 'add failed');
-      res.status(/exists/.test(msg) ? 409 : 502).json({ error: /exists/.test(msg) ? msg : 'Could not add the integration.' });
+      return res.status(/exists/.test(msg) ? 409 : 502).json({ error: /exists/.test(msg) ? msg : 'Could not add the integration.' });
     }
+    // Checked at once, with no thread involved: a server that needs a sign-in shows Sign in now.
+    kick(row.id);
+    // A thread that added a row gets the row as before: the status and the other threads are the owner's page.
+    let ownerPage = true;
+    try { ownerPage = !['thread', 'chat', 'shell', 'roleRun'].includes(principalOf(req).kind); } catch { /* a bare test app */ }
+    const live = row.enabled ? await reachLive(row.name) : null;
+    if (!ownerPage) return res.json(row);
+    res.json({ ...(fresh(row.id) ?? row), ...(live ? { live } : {}) });
   });
 
   // `enabled` (boolean) and/or `auth` (a remote row's sign-in settings, null to clear them).
-  router.patch('/:id', ownerOnlyStrict, (req, res) => {
+  router.patch('/:id', ownerOnlyStrict, async (req, res) => {
     const hasEnabled = typeof req.body?.enabled === 'boolean';
     const hasAuth = !!req.body && typeof req.body === 'object' && 'auth' in req.body;
     if (!hasEnabled && !hasAuth) return res.status(400).json({ error: 'enabled (boolean) or auth required' });
@@ -77,11 +104,16 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     }
     if (!updated) return res.status(404).json({ error: 'not found' });
     shared?.sync(); // a changed or turned-off row's shared copy stops; the next use starts it with the new settings
-    res.json(withStatus([updated])[0]);
+    let live: LiveReport | null = null;
+    if (updated.enabled) {
+      kick(updated.id); // turned on, or new sign-in settings: what the card says comes from a check, not from a thread
+      if (hasEnabled && req.body.enabled === true) live = await reachLive(updated.name);
+    }
+    res.json({ ...(fresh(updated.id) ?? updated), ...(live ? { live } : {}) });
   });
 
   router.delete('/:id', ownerOnlyStrict, (req, res) => {
-    try { const out = integrations.remove(req.params.id); shared?.sync(); res.json(out); }
+    try { const out = integrations.remove(req.params.id); shared?.sync(); health?.forget(req.params.id); res.json(out); }
     catch { res.status(500).json({ error: 'Could not remove the integration.' }); }
   });
 
@@ -160,6 +192,30 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     req.on('close', () => { clearInterval(ping); set.delete(res); if (set.size === 0) streams.delete(row.name); });
   });
   router.delete('/mcp/:name', keyRoute(mcpRules), noStream);
+
+  // The check of one row (Retry, Check now, and the add sheet's result step): waits for the answer.
+  // After the MCP routes, so `/mcp/check` stays the MCP route of a row named "check".
+  router.post('/:id/check', ownerOnlyStrict, async (req, res) => {
+    const row = integrations.getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not found' });
+    if (!health) return res.status(503).json({ error: 'The check needs the built Dispatch daemon.' });
+    try { await health.check(row, { retry: req.body?.retry === true }); } catch { /* the status says what went wrong */ }
+    res.json(fresh(row.id));
+  });
+
+  // The check of every row that is on, when Settings > Integrations opens. At most about 25 s: a row
+  // still starting then answers "Connecting…" and the page follows it.
+  router.post('/check', ownerOnlyStrict, async (_req, res) => {
+    if (health) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        health.checkAll(integrations.list()),
+        new Promise<void>((r) => { timer = setTimeout(r, 25_000); timer.unref?.(); }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+    res.json({ integrations: withStatus(integrations.list()) });
+  });
 
   // The export carries every header and env value unmasked. Strict: a local call with no credential must look like the web page (W1-B).
   router.get('/export', ownerOnlyStrictRead, (_req, res) => res.json(integrations.export()));

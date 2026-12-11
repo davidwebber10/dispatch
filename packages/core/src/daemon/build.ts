@@ -59,6 +59,9 @@ import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
 import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
+import { IntegrationHealth } from '../integrations/health.js';
+import { LiveIntegrations } from '../integrations/live-servers.js';
+import { claudeLiveServers } from '../structured/claude-live-servers.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
@@ -858,27 +861,31 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // One shared copy of each remote integration (integrations/shared-proxy.ts). Only with the built bridge
   // (a tsx dev run keeps the per-thread servers) and once the daemon's address is known.
   const sharedBridge = sharedSeam?.bridgePath ?? integrationBridgePath();
+  const resolveIntegrationRefs = async (names: string[]): Promise<Record<string, string>> => {
+    const st = secretsService.status();
+    const out: Record<string, string> = {};
+    for (const n of names) {
+      let v: string | null = null;
+      if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
+      // The fallback is the environment a child gets, never a credential of the daemon's own.
+      if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
+      if (typeof v === 'string') out[n] = v;
+    }
+    return out;
+  };
   const sharedIntegrations = sharedBridge ? new SharedIntegrations({
     list: () => integrationsService.list(),
     signInOf: (i) => integrationsService.signInOf(i),
     signInDirOf: (i) => integrationsService.signInDirOf(i),
-    resolve: async (names) => {
-      const st = secretsService.status();
-      const out: Record<string, string> = {};
-      for (const n of names) {
-        let v: string | null = null;
-        if (st.connected && st.enabled) { try { v = await secretsService.getSecret(n); } catch { v = null; } }
-        // The fallback is the environment a child gets, never a credential of the daemon's own.
-        if (typeof v !== 'string') v = inheritedEnv(env)[n] ?? null;
-        if (typeof v === 'string') out[n] = v;
-      }
-      return out;
-    },
+    markOAuth: (i) => integrationsService.markOAuth(i.id),
+    resolve: resolveIntegrationRefs,
     dataDir,
     env,
     ...(sharedSeam ? { command: sharedSeam.command } : {}),
     serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
   }) : null;
+  // Every row's status and the check with no thread involved (integrations/health.ts).
+  const integrationHealth = new IntegrationHealth({ shared: sharedIntegrations, resolve: resolveIntegrationRefs, env });
   // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).
   if (sharedIntegrations && sharedBridge) {
     integrationsService.setShared({ specFor: (i) => (daemonApi && env.DISPATCH_SHARED_INTEGRATIONS !== '0' ? sharedIntegrations.specFor(i, daemonApi, sharedBridge) : null) });
@@ -1177,10 +1184,29 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   });
   sessionService.setAutoResumeGuard((tid) => share.beforeAutoResume(tid));
   let sharesRestored = false;
+  // A new or turned-on integration and the threads that already run (integrations/live-servers.ts):
+  // each harness's adapter says whether a running thread can take a new server.
+  const claudeLive = claudeLiveServers({
+    control: harnesses.claude.controlRequest ? (id, r, what, ms) => harnesses.claude.controlRequest!(id, r, what, ms) : undefined,
+    isAlive: (id) => harnesses.claude.isAlive(id),
+  });
+  harnesses.claude.on?.('exit', (id: string) => claudeLive.forget(id));
+  const liveIntegrations = new LiveIntegrations({
+    adapters: [claudeLive],
+    specsFor: (names) => integrationsService.getServerSpecs().filter((sp) => names.includes(sp.integration ?? sp.name)),
+    liveThreads: () => {
+      const rows = db.prepare("SELECT * FROM terminals WHERE archived_at IS NULL AND type != 'shell'").all() as terminalsDb.TerminalRow[];
+      return rows.filter((t) => terminalsDb.isPtyType(t.type)).flatMap((t) => {
+        const structured = sessionService.isStructuredTerminal(t);
+        const alive = structured ? !!sessionService.structuredManagerForTerminal(t.id)?.isAlive(t.id) : ptyManager.isAlive(t.id);
+        return alive ? [{ id: t.id, label: t.label, type: t.type, structured, busy: t.status === 'working' }] : [];
+      });
+    },
+  });
   // The one list of /api routes.
   mountApiRoutes(app, {
     db, sessionService, statusService, agentService, rolesService, authRequestService,
-    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, agyModels, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, pushService, apnsKeys, notifier, ledgerService,
+    claudeLogin, codexLogin, agyLogin, agyEnv, agySignedIn, agyModels, accounts, assistAccounts: opts.assistAccounts, secretsService, integrationsService, sharedIntegrations, integrationHealth, liveIntegrations, pushService, apnsKeys, notifier, ledgerService,
     toolsBase, toolsAuth, dataDir, repoRoot: resolveRepoRoot(),
     broadcaster, plugins, assistRunner, terminalsBroadcaster: broadcaster,
     noCredentialStats: auth.noCredentialStats, pairCodes: auth.pairCodes, devices: auth.devices, cookiePath: basePath || '/',
