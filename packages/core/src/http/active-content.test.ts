@@ -6,7 +6,7 @@ import { setFileHeaders, HTML_SANDBOX_CSP } from './active-content.js';
 
 // Owner, 2026-11-25: an HTML page in the Inbox opened white. The app shows it in an <iframe> of its own
 // origin, and the daemon's global X-Frame-Options: DENY forbade every frame. A file the app shows in its
-// viewer may be framed by the app itself (SAMEORIGIN), and by no other site; the page keeps its sandbox.
+// viewer may be framed by its own origin (SAMEORIGIN), and by no other; the page keeps its sandbox.
 // 2026-12-10: a pdf stayed blocked, because the global policy also says frame-ancestors 'none'. So these
 // tests run behind the daemon's real global headers, and read BOTH frame headers.
 const headersOf = async (mime: string, policy?: string) => {
@@ -17,7 +17,7 @@ const headersOf = async (mime: string, policy?: string) => {
 const APP_POLICY = contentSecurityPolicy('localhost:3456');
 
 describe('setFileHeaders', () => {
-  it('lets the app frame an HTML file, and keeps the HTML sandbox', async () => {
+  it('lets the same origin frame an HTML file, and keeps the HTML sandbox', async () => {
     const h = await headersOf('text/html', HTML_SANDBOX_CSP);
     expect(h['x-frame-options']).toBe('SAMEORIGIN');
     expect(h['content-security-policy']).toBe(HTML_SANDBOX_CSP);
@@ -25,7 +25,7 @@ describe('setFileHeaders', () => {
     expect(h['x-content-type-options']).toBe('nosniff');
   });
 
-  it.each(['application/pdf', 'application/pdf; charset=utf-8'])('lets the app, and only the app, frame a pdf (%s)', async (mime) => {
+  it.each(['application/pdf', 'application/pdf; charset=utf-8'])('lets the same origin, and no other, frame a pdf (%s)', async (mime) => {
     const h = await headersOf(mime);
     expect(h['x-frame-options']).toBe('SAMEORIGIN');
     expect(APP_POLICY).toContain("frame-ancestors 'none'");

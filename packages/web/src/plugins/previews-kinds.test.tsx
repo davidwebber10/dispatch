@@ -111,9 +111,10 @@ describe('Drops: kind inference (old drops have no kind)', () => {
   });
 });
 
-// 2026-12-10: the daemon used to send a pdf that no page could frame, with a cache of a year. A browser that has
-// that answer uses its old headers until the address changes, so the viewer asks for a pdf under a new one.
-describe('Drops: a pdf in the viewer', () => {
+// 2026-12-10: the daemon used to send a pdf (and, before 2026-11-24, an HTML file) that no page could frame, with a
+// cache of a year. A browser that has that answer uses its old headers until the address changes, so the viewer
+// asks for both under a new one.
+describe('Drops: a pdf or an HTML file in the viewer', () => {
   const files = [
     { fileId: 'i1', name: 'a.png', mime: 'image/png', size: 4 },
     { fileId: 'p1', name: 'r.pdf', mime: 'application/pdf', size: 4 },
@@ -121,13 +122,13 @@ describe('Drops: a pdf in the viewer', () => {
   ];
   const frameSrc = (name: string) => document.querySelector(`iframe[title="${name}"]`)?.getAttribute('src');
 
-  it('opens at an address no browser has an old answer for; an HTML file keeps its address', async () => {
+  it('opens at an address no browser has an old answer for', async () => {
     const { History } = setup([base('m', { title: 'Mixed', files })]);
     render(<History />);
     await screen.findByText('Mixed');
     fireEvent.click(within(card('Mixed')).getByText('r.pdf'));
     expect(frameSrc('r.pdf')).toBe('/api/plugins/previews/files/p1?frame=1');
-    expect(frameSrc('x.html')).toBe('/api/plugins/previews/files/h1');
+    expect(frameSrc('x.html')).toBe('/api/plugins/previews/files/h1?frame=1');
   });
 
   it('has the same address when the viewer opens from the picture on the closed row', async () => {

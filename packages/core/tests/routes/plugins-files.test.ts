@@ -124,9 +124,9 @@ describe('plugin file routes (2026-11-07)', () => {
     expect((await register({}, 'nope', { path: 'notes.md', sessionId: 'A' })).status).toBe(404);
   });
 
-  // 2026-12-10: Chrome said "localhost refused to connect" in place of a pdf. A browser checks BOTH headers,
-  // and only X-Frame-Options had been relaxed (2026-11-24).
-  it('both frame headers let the app, and only the app, frame a pdf: the saved copy and the project file', async () => {
+  // 2026-12-10: Chrome said "localhost refused to connect" in place of a pdf. Only X-Frame-Options had been
+  // relaxed (2026-11-24), and a browser ignores that header when the policy has frame-ancestors.
+  it('both frame headers let the same origin, and no other, frame a pdf: the saved copy and the project file', async () => {
     fs.writeFileSync(path.join(proj, 'report.pdf'), '%PDF-1.4 test');
     const { body: { fileId } } = await register(asThread(), 'previews', { path: 'report.pdf' });
     const get = () => request(app).get(`/api/plugins/previews/files/${fileId}`).set('Host', 'localhost:3456').buffer(true);

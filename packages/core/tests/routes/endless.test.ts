@@ -153,7 +153,7 @@ describe('endless routes', () => {
     expect(png.headers['content-security-policy']).toBeUndefined();
   });
 
-  it('both frame headers let the app, and only the app, frame a pdf of Chat; another type keeps none', async () => {
+  it('both frame headers let the same origin, and no other, frame a pdf of Chat; another type keeps none', async () => {
     fs.mkdirSync(svc.mediaDir, { recursive: true });
     fs.writeFileSync(path.join(svc.mediaDir, 'a.pdf'), '%PDF-1.4 test');
     fs.writeFileSync(path.join(svc.mediaDir, 'b.txt'), 'text');

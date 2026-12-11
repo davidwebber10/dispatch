@@ -171,9 +171,9 @@ export default function activate(d) {
   const KEEP = 1000; // previews kept; the oldest seen ones are removed past this
   // A card's picture asks for a small copy (`?thumb=480`, 2026-11-09): 185 full-size images closed the page on an iPhone.
   const fileUrl = (f) => files.url(f.fileId);
-  // A saved copy is cached for a year WITH its headers, and until 2026-12-10 those headers blocked a pdf in the
-  // viewer's frame. The query gives the pdf a new address, so a browser that kept the old answer asks again.
-  const viewUrl = (f) => (f.mime === 'application/pdf' ? `${fileUrl(f)}?frame=1` : fileUrl(f));
+  // A saved copy is cached for a year WITH its headers, and those used to block the viewer's frame: for an HTML file
+  // until 2026-11-24, for a pdf until 2026-12-10. The query is a new address, so a browser with the old answer asks again.
+  const viewUrl = (f) => (f.mime === 'application/pdf' || f.mime === 'text/html' ? `${fileUrl(f)}?frame=1` : fileUrl(f));
   const newestFirst = (a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0);
   const isPreview = (v) => !!v && typeof v === 'object' && typeof v.id === 'string' && Array.isArray(v.files);
 
