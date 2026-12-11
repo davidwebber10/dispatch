@@ -5,14 +5,15 @@ import { EndlessStore } from '../../src/endless/store.js';
 import { ViewKeeper } from '../../src/endless/view-keeper.js';
 import { Compactor } from '../../src/endless/compactor.js';
 import { appendLogged, type LogInput } from '../../src/endless/log.js';
-import { TurnRunner, formatTurnTiming, type EndlessEvent, type TurnTiming, type TurnDone } from '../../src/endless/turn-runner.js';
+import { TurnRunner, formatTurnTiming, REPORT_TURN_NOTE, type EndlessEvent, type TurnTiming, type TurnDone } from '../../src/endless/turn-runner.js';
 import { TURN_ENV } from '../../src/endless/claude-args.js';
 import { PLACEHOLDER } from '../../src/endless/view.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
 import { FakeManager, texts } from './fake-manager.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
+import { REPORT_TURN_ALERT_NOTE } from '../../src/endless/reports.js';
 
-function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void } = {}) {
+function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void; threadWaits?: (id: string) => boolean; reportAlerts?: () => boolean } = {}) {
   const db = new Database(':memory:');
   initSchema(db);
   const store = new EndlessStore(db);
@@ -30,7 +31,7 @@ function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegist
     systemPrompt: () => 'SYS', statusBlock: (p) => `<status>\nnow: X; project ${p ?? 'none'}\n</status>`,
     projectName: (id) => (id ? `name-${id}` : null), log, emit: (e) => { events.push(e); opts.onEmit?.(e); },
     readImage: opts.readImage ?? (() => ({ mimeType: 'image/png', data: 'AAAA' })), waitMs: opts.waitMs ?? 50, graceMs: 10, keys: opts.keys ? () => opts.keys : undefined, loginEnv: opts.loginEnv,
-    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone,
+    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone, threadWaits: opts.threadWaits, reportAlerts: opts.reportAlerts,
   });
   return { store, views, compactor, summarizer, fake, events, log, runner };
 }
@@ -1000,5 +1001,120 @@ describe('TurnRunner onTurnDone', () => {
     expect(done).toHaveLength(2);
     expect(done[0].reply?.text).toBe('first answer');
     expect(done[1]).toEqual({ stopped: false, reply: null });
+  });
+});
+
+// A turn that only answers thread reports is quiet unless an explicit signal says Chat needs the user. The push
+// service sends nothing for a quiet turn while the owner's switch is off (push/service.ts notifyChat).
+describe('TurnRunner onTurnDone: quiet', () => {
+  const make = (threadWaits?: (id: string) => boolean) => {
+    const done: TurnDone[] = [];
+    const t = setup({ onTurnDone: (d) => { done.push(d); }, threadWaits });
+    const report = (thread: string, text = `[${thread}] report: done`) => {
+      const m = t.log({ kind: 'work', text, project: null, ref: thread })[0];
+      t.runner.deliver({ i: m.i, kind: 'work', text, project: null, thread });
+    };
+    return { t, done, report };
+  };
+
+  it('a turn that a thread report started is quiet', async () => {
+    const { t, done, report } = make();
+    report('t1'); await settle();
+    reply(t, 'The thread is done.'); await finish(t);
+    expect(done).toEqual([{ stopped: false, reply: expect.objectContaining({ text: 'The thread is done.' }), quiet: true }]);
+  });
+
+  it("a turn that the user's message started is not quiet", async () => {
+    const { t, done } = make(() => true);
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    reply(t, 'answer'); await finish(t);
+    expect(done[0].quiet).toBeUndefined();
+  });
+
+  it('a report that arrives during a user turn: the user turn alerts, and the report turn after it is quiet', async () => {
+    const { t, done, report } = make();
+    t.runner.send({ text: 'q', project: null, media: [] }); await settle();
+    report('t1');
+    reply(t, 'answer'); await finish(t); await settle();
+    reply(t, 'noted'); await finish(t);
+    expect(done.map((d) => [d.reply?.text, d.quiet ?? false])).toEqual([['answer', false], ['noted', true]]);
+  });
+
+  it('a user message sent during a report turn gets its own turn, which alerts', async () => {
+    const { t, done, report } = make();
+    report('t1'); await settle();
+    t.runner.send({ text: 'q', project: null, media: [] });
+    reply(t, 'noted'); await finish(t); await settle();
+    reply(t, 'answer'); await finish(t);
+    expect(done.map((d) => [d.reply?.text, d.quiet ?? false])).toEqual([['noted', true], ['answer', false]]);
+  });
+
+  it('needsUser() during a report turn makes that turn alert, and only that turn', async () => {
+    const { t, done, report } = make();
+    report('t1'); await settle();
+    t.runner.needsUser();
+    reply(t, 'Merge it?'); await finish(t);
+    report('t1', '[t1] report: again'); await settle();
+    reply(t, 'noted'); await finish(t);
+    expect(done.map((d) => d.quiet ?? false)).toEqual([false, true]);
+  });
+
+  it('a thread of this turn that still waits for an answer at its end makes the turn alert', async () => {
+    const waiting = new Set(['t2']);
+    const { t, done, report } = make((id) => waiting.has(id));
+    report('t1'); await settle();
+    report('t2');                       // joins the running report turn
+    reply(t, 'Which file?'); await finish(t);
+    expect(done[0].quiet).toBeUndefined();
+    // Another thread's report while t2 still waits: the user was told already.
+    report('t1', '[t1] report: more'); await settle();
+    reply(t, 'noted'); await finish(t);
+    expect(done[1].quiet).toBe(true);
+  });
+
+  it('a thread that Chat answered in the turn does not make it alert', async () => {
+    const waiting = new Set(['t1']);
+    const { t, done, report } = make((id) => waiting.has(id));
+    report('t1'); await settle();
+    waiting.delete('t1');               // message_thread answered its card
+    reply(t, 'I answered it.'); await finish(t);
+    expect(done[0].quiet).toBe(true);
+  });
+
+  it('a delivery that no thread sent makes its turn alert: one that starts the turn, and one that joins a running report turn', async () => {
+    const { t, done, report } = make();
+    const daemonLine = (o: { trusted?: boolean; reduced?: boolean } = {}) => {
+      const m = t.log({ kind: 'work', text: 'a line of the daemon', project: null })[0];
+      t.runner.deliver({ i: m.i, kind: 'work', text: 'a line of the daemon', project: null, ...o });
+    };
+    for (const o of [{ trusted: true, reduced: true }, { trusted: true, reduced: false }, {}]) {
+      daemonLine(o); await settle(); reply(t, 'x'); await finish(t);
+    }
+    report('t1'); await settle(); daemonLine(); reply(t, 'x'); await finish(t);
+    report('t1', '[t1] report: more'); await settle(); reply(t, 'x'); await finish(t);
+    expect(done.map((d) => d.quiet ?? false)).toEqual([false, false, false, false, true]);
+  });
+
+  it('a threadWaits that throws does not lose the alert', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { t, done, report } = make(() => { throw new Error('db closed'); });
+      report('t1'); await settle();
+      reply(t, 'x'); await finish(t);
+      expect(done).toHaveLength(1);
+      expect(done[0].quiet).toBeUndefined();
+    } finally { warn.mockRestore(); }
+  });
+
+  it('a report turn hears that its reply sends no alert, and how to alert, only while the switch is off', async () => {
+    for (const [reportAlerts, told] of [[undefined, false], [() => true, false], [() => false, true], [() => { throw new Error('db closed'); }, false]] as const) {
+      const t = setup({ reportAlerts });
+      const m = t.log({ kind: 'work', text: '[t1] report: done', project: null, ref: 't1' })[0];
+      t.runner.deliver({ i: m.i, kind: 'work', text: '[t1] report: done', project: null, thread: 't1' }); await settle();
+      const note = texts(t.fake.sent[0].content).find((x) => x.startsWith('This turn was started by a thread report'))!;
+      expect(note).toBe(told ? REPORT_TURN_NOTE + REPORT_TURN_ALERT_NOTE : REPORT_TURN_NOTE);
+      reply(t, 'noted'); await finish(t);
+    }
+    expect(REPORT_TURN_ALERT_NOTE).toContain('ledger_add');
   });
 });

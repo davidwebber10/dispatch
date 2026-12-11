@@ -9,6 +9,7 @@ import * as terminalsDb from '../../src/db/terminals.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import * as pluginData from '../../src/db/plugin-data.js';
 import { createApp } from '../../src/server.js';
+import { contentSecurityPolicy } from '../../src/auth/security-headers.js';
 import { configureRefusalLog } from '../../src/auth/route-policy.js';
 import { PROJECT_FILE_MAX_BYTES } from '../../src/plugins/files.js';
 import { KeysManager } from './keys-manager.js';
@@ -121,6 +122,34 @@ describe('plugin file routes (2026-11-07)', () => {
     expect((await register({}, 'previews', { path: 'notes.md' })).status).toBe(400);
     expect((await register({}, 'previews', { path: 'notes.md', sessionId: 'nope' })).status).toBe(404);
     expect((await register({}, 'nope', { path: 'notes.md', sessionId: 'A' })).status).toBe(404);
+  });
+
+  // 2026-12-10: Chrome said "localhost refused to connect" in place of a pdf. Only X-Frame-Options had been
+  // relaxed (2026-11-24), and a browser ignores that header when the policy has frame-ancestors.
+  it('both frame headers let the same origin, and no other, frame a pdf: the saved copy and the project file', async () => {
+    fs.writeFileSync(path.join(proj, 'report.pdf'), '%PDF-1.4 test');
+    const { body: { fileId } } = await register(asThread(), 'previews', { path: 'report.pdf' });
+    const get = () => request(app).get(`/api/plugins/previews/files/${fileId}`).set('Host', 'localhost:3456').buffer(true);
+    const copy = await get();
+    asOldRow(fileId);
+    const project = await get();
+    expect(copy.headers['cache-control']).toContain('immutable'); // the two branches of the route
+    expect(project.headers['cache-control']).toBe('private, max-age=60');
+    for (const r of [copy, project]) {
+      expect(r.status).toBe(200);
+      expect(r.headers['content-type']).toBe('application/pdf');
+      expect(r.headers['x-frame-options']).toBe('SAMEORIGIN');
+      // The app's policy, with that one directive changed.
+      expect(r.headers['content-security-policy']).toBe(contentSecurityPolicy('localhost:3456').replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+    }
+  });
+
+  it("another file type keeps frame-ancestors 'none'", async () => {
+    for (const name of ['shot.png', 'notes.md']) {
+      const { body: { fileId } } = await register(asThread(), 'previews', { path: name });
+      const r = await request(app).get(`/api/plugins/previews/files/${fileId}`);
+      expect(r.headers['content-security-policy'], name).toContain("frame-ancestors 'none'");
+    }
   });
 
   it('a path in the real form of the project folder (through a symlinked parent) is inside the project', async () => {

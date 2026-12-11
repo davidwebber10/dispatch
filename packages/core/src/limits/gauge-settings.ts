@@ -16,12 +16,17 @@ export interface UsageLimitSettings {
   browserChatReplies: boolean;
   /** Web Push gets a new Inbox item. APNs devices are not affected (final review D1). */
   browserInboxItems: boolean;
+  /**
+   * Every device (Web Push and APNs) gets an alert when Chat replies to a thread report (design 6.2 rule 1). Off: such
+   * a reply alerts only when Chat needs the owner; a failed turn and a reply to the owner's own message always alert.
+   */
+  chatReportAlerts: boolean;
 }
 
 export const KEY = 'usage_limit_settings';
 export const WARN_MIN = 50;
 export const WARN_MAX = 99;
-export const DEFAULTS: UsageLimitSettings = { warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true };
+export const DEFAULTS: UsageLimitSettings = { warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true };
 
 /** A finite number, rounded then clamped to 50..99. Anything else is null (the route answers 400). */
 export function sanitizeWarn(v: unknown): number | null {
@@ -40,6 +45,7 @@ export function sanitize(raw: unknown): UsageLimitSettings {
     // The same: only an explicit false turns a browser kind off (design 6.2: browsers get both).
     browserChatReplies: o.browserChatReplies !== false,
     browserInboxItems: o.browserInboxItems !== false,
+    chatReportAlerts: o.chatReportAlerts !== false,
   };
 }
 

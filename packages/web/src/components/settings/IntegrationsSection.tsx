@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DownloadSimple, Globe, Terminal, UploadSimple } from '@phosphor-icons/react';
 import { api } from '../../api/client';
-import type { Integration, AddIntegrationInput, IntegrationsExport } from '../../api/types';
+import type { Integration, AddIntegrationInput, IntegrationsExport, IntegrationLiveReport } from '../../api/types';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { describeCreator } from '../../lib/creator';
 import { useSecrets } from '../../stores/secrets';
@@ -14,7 +14,8 @@ import {
 import { useSubPage } from './subPageNav';
 import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
-import { AuthFields, SignInGroup, authFrom, emptyAuthDraft, secretNotRef, statusLine, type AuthDraft } from './IntegrationSignIn';
+import { AuthFields, SignInGroup, LocalCheckGroup, authFrom, emptyAuthDraft, secretNotRef, statusLine, type AuthDraft } from './IntegrationSignIn';
+import { IntegrationAddResult } from './IntegrationAddResult';
 
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: fontVar(11.5) };
 const oneLine: React.CSSProperties = { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -68,6 +69,9 @@ export function IntegrationsSection() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authDraft, setAuthDraft] = useState<AuthDraft>(emptyAuthDraft);
   const [removing, setRemoving] = useState<Integration | null>(null);
+  // The add sheet's second step: the new row, checked at once, and what the running threads got.
+  const [added, setAdded] = useState<{ row: Integration; live: IntegrationLiveReport | null } | null>(null);
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const page = useSubPage('integrations');
 
@@ -78,7 +82,14 @@ export function IntegrationsSection() {
     catch { setErr('Could not reach Dispatch.'); }
     setLoaded(true);
   }, []);
-  useEffect(() => { void reload(); }, [reload]);
+  // Opening the page checks every row that is on (Dispatch asks each server itself), so an ended
+  // sign-in or a server that is down shows here before a thread fails on it.
+  useEffect(() => {
+    void (async () => {
+      await reload();
+      try { setList((await api.checkIntegrations()).integrations); } catch { /* the list from reload stays */ }
+    })();
+  }, [reload]);
   // The list follows each row's status while it is open: faster while a row starts or signs in
   // (a thread can start a row at any time, and a sign-in can end while the list is open).
   const moving = list.some((i) => i.enabled && (i.status?.state === 'starting' || i.status?.state === 'signing_in'));
@@ -97,7 +108,19 @@ export function IntegrationsSection() {
   const ordered = [...list.filter((i) => i.enabled), ...list.filter((i) => !i.enabled)];
   const current = page.openId ? list.find((i) => i.id === page.openId) ?? null : null;
 
-  function openSheet() { setSheetErr(''); setSheet(true); }
+  function openSheet() { setSheetErr(''); setAdded(null); setSheet(true); }
+  function closeSheet() { setSheet(false); setAdded(null); }
+  /** A row's own action on the list: Sign in, or Retry after a failed check. */
+  async function rowAction(i: Integration, kind: 'sign_in' | 'retry') {
+    if (rowBusy) return;
+    setRowBusy(i.id); setErr('');
+    try {
+      if (kind === 'sign_in') await api.signInIntegration(i.id);
+      else await api.checkIntegration(i.id, true);
+    } catch { setErr(kind === 'sign_in' ? 'Could not start the sign-in.' : 'Could not reach Dispatch.'); }
+    await reload();
+    setRowBusy(null);
+  }
   async function add() {
     if (!canAdd) return;
     setBusy(true); setSheetErr('');
@@ -105,9 +128,10 @@ export function IntegrationsSection() {
       ? { type: 'stdio', name: name.trim(), command: command.trim(), args: args.split(' ').filter(Boolean), env: parseKV(env) }
       : { type: 'remote', name: name.trim(), url: url.trim(), headers: parseKV(headers), ...(authFrom(authDraft) ? { auth: authFrom(authDraft) } : {}) };
     try {
-      await api.addIntegration(inputData);
+      const row = await api.addIntegration(inputData);
       setName(''); setUrl(''); setHeaders(''); setCommand(''); setArgs(''); setEnv(''); setAuthDraft(emptyAuthDraft); setAuthOpen(false);
-      setSheet(false);
+      if (row?.id) setAdded({ row, live: row.live ?? null }); // the sheet stays open on the check of the new row
+      else setSheet(false);
       await reload();
     } catch (e) {
       // A typed-in secret is refused with advice to use a ${NAME} reference: show that text, not the generic line.
@@ -180,7 +204,7 @@ export function IntegrationsSection() {
               </SettingsRow>
             )}
           </SettingsGroup>
-          {remote && <SignInGroup integration={current} isMobile={isMobile} onChanged={reload} />}
+          {remote ? <SignInGroup integration={current} isMobile={isMobile} onChanged={reload} /> : current.enabled && <LocalCheckGroup integration={current} onChanged={reload} />}
           {err && <div style={errText}>{err}</div>}
           <SettingsGroup>
             <SettingsRow label="Remove integration" danger onClick={() => setRemoving(current)} />
@@ -210,17 +234,28 @@ export function IntegrationsSection() {
       ) : (
         <SettingsGroup title="Integrations" action={addButton('Add…')} footer={footer}>
           {ordered.map((i) => {
-            // A problem with the sign-in or the connection shows on the row itself, not only inside a thread.
+            // Every row that is on says how it is (from Dispatch's own check), not only inside a thread.
             const line = i.enabled ? statusLine(i.status) : null;
-            const problem = line && (i.status?.state === 'needs_sign_in' || i.status?.state === 'error') ? line : null;
+            const st = i.status?.state;
+            const problem = line && (st === 'needs_sign_in' || st === 'error') ? line : null;
+            const action = !i.enabled ? null
+              : st === 'needs_sign_in' && i.type === 'remote'
+                ? <Button size="sm" variant="primary" aria-label={`Sign in to ${i.name}`} disabled={rowBusy === i.id} onClick={() => void rowAction(i, 'sign_in')}>Sign in</Button>
+                : st === 'error'
+                  ? <Button size="sm" variant="ghost" aria-label={`Retry ${i.name}`} disabled={rowBusy === i.id} onClick={() => void rowAction(i, 'retry')}>Retry</Button>
+                  : null;
             return (
             <div key={i.id} data-testid="integration-row" data-name={i.name}>
               <SettingsRow icon={i.type === 'remote' ? Globe : Terminal}
                 label={<span style={{ color: i.enabled ? undefined : 'var(--color-text-tertiary)' }}>{i.name}</span>} ariaLabel={`${i.name}, ${i.enabled ? 'on' : 'off'}`}
                 hint={problem
-                  ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${i.status.message}` : ''}</span>
-                  : <span style={{ ...oneLine, ...mono }}>{target(i)}</span>}
-                control={<Toggle on={i.enabled} label={`${i.name} on`} onClick={() => void toggle(i)} />}
+                  ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${st === 'needs_sign_in' ? i.status.message.split(/(?<=\.) /)[0] : i.status.message}` : ''}</span>
+                  : line
+                    ? <span data-testid="integration-row-status" style={{ ...oneLine, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: line.color, flexShrink: 0 }} />{line.text}
+                      </span>
+                    : <span style={{ ...oneLine, ...mono }}>{target(i)}</span>}
+                control={<>{action}<Toggle on={i.enabled} label={`${i.name} on`} onClick={() => void toggle(i)} /></>}
                 onClick={() => page.open(i.id, i.name)} />
             </div>
             );
@@ -236,7 +271,8 @@ export function IntegrationsSection() {
       <input ref={fileRef} data-testid="integrations-import-file" type="file" accept="application/json" style={{ display: 'none' }}
         onChange={(e) => { const f = e.target.files?.[0]; if (f) void doImport(f); e.target.value = ''; }} />
 
-      <Sheet open={sheet} onClose={() => setSheet(false)} title="Add an integration">
+      <Sheet open={sheet} onClose={closeSheet} title={added ? `Add ${added.row.name}` : 'Add an integration'}>
+        {added ? <IntegrationAddResult added={added.row} live={added.live} onDone={closeSheet} onChanged={reload} isMobile={isMobile} /> : <>
         <Segmented ariaLabel="Kind of integration" value={advanced ? 'local' : 'remote'} onChange={(v) => setAdvanced(v === 'local')}
           options={[
             { value: 'remote', label: 'Remote', hint: 'A server on the web, reached by its URL.' },
@@ -275,9 +311,10 @@ export function IntegrationsSection() {
         )}
         {sheetErr && <div style={{ fontSize: fontVar(12), color: 'var(--color-status-red)' }}>{sheetErr}</div>}
         <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-          <Button onClick={() => setSheet(false)} variant="ghost" size="sm" style={{ flex: 1, height: isMobile ? 40 : 32 }}>Cancel</Button>
+          <Button onClick={closeSheet} variant="ghost" size="sm" style={{ flex: 1, height: isMobile ? 40 : 32 }}>Cancel</Button>
           <Button aria-label="Add integration" onClick={() => void add()} disabled={!canAdd} variant="primary" size="sm" style={{ flex: 1, height: isMobile ? 40 : 32 }}>{busy ? 'Adding…' : 'Add'}</Button>
         </div>
+        </>}
       </Sheet>
       {removeConfirm}
     </SettingsPage>

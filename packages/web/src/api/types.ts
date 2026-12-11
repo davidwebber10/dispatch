@@ -446,7 +446,14 @@ export interface IntegrationStatus {
   message?: string; since?: string; lastStart?: { at: string; ok: boolean };
   signedInAt?: string; tokenExpiresAt?: string; tools?: number; warning?: string;
 }
-export interface Integration { id: string; name: string; type: 'stdio' | 'remote'; command: string | null; args: string[]; url: string | null; headers: Record<string, string>; env: Record<string, string>; enabled: boolean; createdAt: string; updatedAt: string; createdBy?: Creator | null; auth?: IntegrationAuth | null; status?: IntegrationStatus }
+/** What a new or turned-on integration did for the threads that already run (core integrations/live-servers.ts). */
+export interface IntegrationLiveReport {
+  /** Threads that got its tools while they run. */
+  updated: { id: string; label: string; type: string }[];
+  /** Threads that get its tools after a restart. `busy`: a turn runs now. */
+  needRestart: { id: string; label: string; type: string; busy: boolean }[];
+}
+export interface Integration { id: string; name: string; type: 'stdio' | 'remote'; command: string | null; args: string[]; url: string | null; headers: Record<string, string>; env: Record<string, string>; enabled: boolean; createdAt: string; updatedAt: string; createdBy?: Creator | null; auth?: IntegrationAuth | null; status?: IntegrationStatus; live?: IntegrationLiveReport }
 export type AddIntegrationInput =
   | { type: 'remote'; name: string; url: string; headers?: Record<string, string>; env?: Record<string, string>; auth?: IntegrationAuth | null }
   | { type: 'stdio'; name: string; command: string; args?: string[]; env?: Record<string, string> };
@@ -720,7 +727,7 @@ export interface UsageSummary {
   paused: UsagePausedGroup[];
 }
 /** GET/PUT /api/settings/usage-limits: daemon-wide, every device sees the same values. */
-export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean; /** "Show message text in notifications" (4.22.0). Default true. */ notificationText: boolean }
+export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean; /** "Show message text in notifications" (4.22.0). Default true. */ notificationText: boolean; /** Any device gets an alert when Chat replies to a thread report. Absent in an older daemon's answer: on, and it cannot be changed. */ chatReportAlerts?: boolean }
 
 /** The APNs key of the iPhone app (`GET /api/push/apns`): its ids only, never the key. */
 export interface ApnsKeyInfo { configured: boolean; keyId?: string; teamId?: string; bundleId?: string }

@@ -216,6 +216,17 @@ export class IntegrationsService {
     return integrationsDb.setAuth(this.db, id, normalizeRemoteAuth(auth));
   }
 
+  /**
+   * A check found that this remote row's server asks for a sign-in: record `oauth: true` on it, so
+   * the card keeps its Sign in button and threads never start a copy that can only fail. The other
+   * sign-in settings stay as they are. The row as it is now (unchanged when it was already set).
+   */
+  markOAuth(id: string): Integration | null {
+    const row = integrationsDb.getById(this.db, id);
+    if (!row || row.type !== 'remote' || row.auth?.oauth) return row;
+    return integrationsDb.setAuth(this.db, id, { ...(row.auth ?? {}), oauth: true });
+  }
+
   getById(id: string): Integration | null { return integrationsDb.getById(this.db, id); }
 
   remove(id: string): { removed: boolean } { integrationsDb.remove(this.db, id); return { removed: true }; }

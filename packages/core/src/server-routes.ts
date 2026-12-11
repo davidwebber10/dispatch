@@ -73,6 +73,8 @@ import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
 import { createStateRouter } from './routes/state.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
 import type { SharedIntegrations } from './integrations/shared-proxy.js';
+import type { IntegrationHealth } from './integrations/health.js';
+import type { LiveIntegrations } from './integrations/live-servers.js';
 import { createPushRouter } from './routes/push.js';
 import { createToolsRouter } from './routes/tools.js';
 import { createUpdateRouter } from './routes/update.js';
@@ -129,6 +131,10 @@ export interface ApiRouteDeps {
   integrationsService: IntegrationsService;
   /** The daemon's shared copy of remote integrations (integrations/shared-proxy.ts); absent in a bare app. */
   sharedIntegrations?: SharedIntegrations | null;
+  /** Every row's status and the check with no thread (integrations/health.ts); absent in a bare app. */
+  integrationHealth?: IntegrationHealth | null;
+  /** A new integration and the running threads (integrations/live-servers.ts); absent in a bare app. */
+  liveIntegrations?: LiveIntegrations | null;
   pushService: PushService;
   /** The APNs key of the iPhone app (push/apns-key.ts). Absent: the `/api/push/apns` routes are not mounted. */
   apnsKeys?: ApnsKeyStore;
@@ -355,7 +361,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     }));
   }
   mount('/api/state', createStateRouter(d.db));
-  mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null));
+  mount('/api/integrations', createIntegrationsRouter(d.integrationsService, d.sharedIntegrations ?? null, { health: d.integrationHealth ?? null, live: d.liveIntegrations ?? null }));
   mount('/api/push', createPushRouter(d.pushService));
   if (d.apnsKeys) mount('/api/push/apns', createApnsRouter({ keys: d.apnsKeys, push: d.pushService }));
   mount('/api/tools', createToolsRouter({ base: d.toolsBase, prober: d.toolsAuth }));

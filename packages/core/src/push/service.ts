@@ -80,6 +80,8 @@ export class PushService {
   private showText: () => boolean;
   /** Which kinds Web Push gets (final review D1). Read per send; a reader that throws keeps both on. */
   private readonly browserKindsOf: () => { chat: boolean; inbox: boolean };
+  /** "Alert me when Chat replies to a thread report" (`chatReportAlerts`). Read per send; a reader that throws keeps it on. */
+  private readonly reportAlertsOf: () => boolean;
   /** The limits of Inbox notifications and the daemon-wide limit that `notify` shares (review B2). */
   readonly noticeLimits: NoticeLimits;
   /** `webPushId`: the Web Push subscription of a signed-in browser whose entry is keyed by its device cookie (security review S8). */
@@ -89,9 +91,10 @@ export class PushService {
    * `showText`: the owner's switch "Show message text in notifications" (`notificationText`, D7 and D15). False:
    * a Chat reply says "Chat replied" and a notice says "Sent you a notice". Default: on.
    */
-  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits; browserKinds?: () => { chat: boolean; inbox: boolean } } = {}) {
+  constructor(db: Database.Database, opts: { vapidDir?: string; send?: Sender; apns?: ApnsDeps; showText?: () => boolean; noticeLimits?: NoticeLimits; browserKinds?: () => { chat: boolean; inbox: boolean }; reportAlerts?: () => boolean } = {}) {
     this.db = db;
     this.browserKindsOf = opts.browserKinds ?? (() => ({ chat: true, inbox: true }));
+    this.reportAlertsOf = opts.reportAlerts ?? (() => true);
     this.noticeLimits = opts.noticeLimits ?? createNoticeLimits();
     this.apns = opts.apns ?? null;
     this.showText = opts.showText ?? (() => true);
@@ -196,6 +199,11 @@ export class PushService {
     try { const k = this.browserKindsOf(); return { chat: k.chat !== false, inbox: k.inbox !== false }; } catch { return { chat: true, inbox: true }; }
   }
 
+  /** The switch of Chat replies to thread reports, for Web Push and APNs alike. */
+  private reportAlerts(): boolean {
+    try { return this.reportAlertsOf() !== false; } catch { return true; }
+  }
+
   /** The text switch. A reader that throws (the database closed) keeps the default: on. */
   private textShown(): boolean {
     try { return this.showText() !== false; } catch { return true; }
@@ -272,12 +280,15 @@ export class PushService {
    * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
    * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply
    * as plain text (`replyAsPlainText`) with each run of white space as one space, clipped to 140 code points ("Chat replied" with the text switch
-   * off). Never rejects.
+   * off). Its tag is `chat`: the newest one replaces the one before on each device. Never rejects.
+   * `quiet` (endless/turn-runner.ts TurnDone): the turn only answered thread reports and needs nothing from the
+   * owner. With the switch `chatReportAlerts` off its reply sends nothing; its failure still does, because then the
+   * report has no answer.
    */
-  async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null }): Promise<void> {
+  async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null; quiet?: boolean }): Promise<void> {
     try {
       if (t.stopped) return;
-      if (!t.error && !t.reply) return;
+      if (!t.error && (!t.reply || (t.quiet && !this.reportAlerts()))) return;
       if (this.chatInForeground()) return;
       let body: string;
       if (t.error) body = 'Chat stopped with an error';
@@ -286,7 +297,7 @@ export class PushService {
         if (!body) return;
         if (!this.textShown()) body = 'Chat replied';
       }
-      await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
+      await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', tag: 'chat', renotify: true, url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
     } catch (err) {
       console.warn('[push] the Chat notification failed:', err instanceof Error ? err.message : String(err));
     }

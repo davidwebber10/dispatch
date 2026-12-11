@@ -118,7 +118,8 @@ test('Remove asks first, then removes and goes back to the list', async () => {
 
 test('the add form lives in a sheet: remote by URL, or a local command', async () => {
   vi.spyOn(api, 'listIntegrations').mockResolvedValue({ integrations: INTEGRATIONS });
-  const add = vi.spyOn(api, 'addIntegration').mockResolvedValue(undefined as never);
+  const add = vi.spyOn(api, 'addIntegration').mockImplementation(async (input) => ({ ...INTEGRATIONS[0], id: 'new', name: input.name }));
+  vi.spyOn(api, 'checkIntegration').mockImplementation(async (id) => ({ ...INTEGRATIONS[0], id, status: { state: 'connected', tools: 4 } }));
   render(<IntegrationsSection />);
   await waitFor(() => expect(screen.getByText('linear')).toBeInTheDocument());
   expect(screen.queryByLabelText('Name')).not.toBeInTheDocument(); // not open inline
@@ -131,7 +132,11 @@ test('the add form lives in a sheet: remote by URL, or a local command', async (
   expect(addBtn()).toBeEnabled();
   fireEvent.click(addBtn());
   await waitFor(() => expect(add).toHaveBeenCalledWith({ type: 'remote', name: 'notion', url: 'https://mcp.notion.com/sse', headers: { Authorization: 'Bearer ${NOTION}' } }));
-  await waitFor(() => expect(screen.queryByLabelText('Name')).not.toBeInTheDocument());
+  // The sheet moves on to the check of the new row; Done closes it.
+  await waitFor(() => expect(screen.getByTestId('integration-add-headline')).toHaveTextContent('Connected · 4 tools'));
+  expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  await waitFor(() => expect(screen.queryByTestId('integration-add-result')).not.toBeInTheDocument());
 
   fireEvent.click(screen.getByRole('button', { name: 'Add…' }));
   fireEvent.click(screen.getByRole('radio', { name: 'Local command' }));
@@ -181,7 +186,8 @@ test('a remote row that needs a sign-in, or did not connect, says so on the row'
   const problems = screen.getAllByTestId('integration-row-problem');
   expect(problems).toHaveLength(1);
   expect(problems[0]).toHaveTextContent('Needs sign-in · The sign-in ended.');
-  expect(screen.getByText('https://x.example/mcp')).toBeInTheDocument(); // a healthy row keeps its URL line
+  // A healthy row says so too, with its tool count (it used to show only its URL).
+  expect(screen.getAllByTestId('integration-row-status')[0]).toHaveTextContent('Connected · 3 tools');
 });
 
 test('the page of an OAuth row shows its status and a Sign in button that starts the sign-in', async () => {

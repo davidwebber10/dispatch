@@ -805,6 +805,10 @@ export const api = {
   addIntegration: (input: AddIntegrationInput) => req<Integration>('/api/integrations', { method: 'POST', body: body(input) }),
   setIntegrationEnabled: (id: string, enabled: boolean) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ enabled }) }),
   setIntegrationAuth: (id: string, auth: IntegrationAuth | null) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'PATCH', body: body({ auth }) }),
+  /** Check one row now, with no thread involved (Retry: `retry` asks again at once). */
+  checkIntegration: (id: string, retry = false) => req<Integration>(`/api/integrations/${encodeURIComponent(id)}/check`, { method: 'POST', body: body({ retry }) }),
+  /** Check every row that is on (when Settings > Integrations opens). */
+  checkIntegrations: () => req<{ integrations: Integration[] }>('/api/integrations/check', { method: 'POST', body: body({}) }),
   signInIntegration: (id: string) => req<{ status: IntegrationStatus | null }>(`/api/integrations/${encodeURIComponent(id)}/sign-in`, { method: 'POST' }),
   removeIntegration: (id: string) => req<{ removed: boolean }>(`/api/integrations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   exportIntegrations: () => req<IntegrationsExport>('/api/integrations/export'),

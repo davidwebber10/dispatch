@@ -14,27 +14,35 @@
  */
 export const BADGE_CACHE = 'dispatch-badge';
 export const BADGE_URL = '/__badge-count';
+/** The header of the stored count that names the tags counted in it. On the count's own entry: a clear forgets them too. */
+export const BADGE_TAGS = 'X-Counted-Tags';
 
-async function readCount(): Promise<number> {
+async function readCount(): Promise<{ count: number; tags: Set<string> }> {
+  const none = () => ({ count: 0, tags: new Set<string>() });
   try {
     const cache = await caches.open(BADGE_CACHE);
     const hit = await cache.match(BADGE_URL);
-    if (!hit) return 0;
+    if (!hit) return none();
     const n = Number(await hit.text());
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    if (!Number.isFinite(n) || n <= 0) return none();
+    return { count: n, tags: new Set((hit.headers.get(BADGE_TAGS) ?? '').split(',').filter(Boolean)) };
   } catch {
-    return 0;
+    return none();
   }
 }
 
 /** Increment the unread-alert count and paint it on the app icon. Returns the new
- *  count, or undefined on an insecure origin with no Cache API (no SW, no badge). */
-export async function bumpBadge(): Promise<number | undefined> {
+ *  count, or undefined on an insecure origin with no Cache API (no SW, no badge).
+ *  `onceTag`: alerts with this tag replace each other, so together they count once until the clear. */
+export async function bumpBadge(onceTag?: string): Promise<number | undefined> {
   if (typeof caches === 'undefined') return undefined;
-  const count = (await readCount()) + 1;
+  const { count: prior, tags } = await readCount();
+  const tag = onceTag ? encodeURIComponent(onceTag) : '';
+  const count = tags.has(tag) ? prior : prior + 1;
+  if (tag) tags.add(tag);
   try {
     const cache = await caches.open(BADGE_CACHE);
-    await cache.put(BADGE_URL, new Response(String(count)));
+    await cache.put(BADGE_URL, new Response(String(count), { headers: { [BADGE_TAGS]: [...tags].join(',') } }));
   } catch {
     /* best effort — worst case the count is under-reported, never wrong-app */
   }
