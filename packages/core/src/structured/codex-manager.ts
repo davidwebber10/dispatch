@@ -84,6 +84,17 @@ function refusedRequest(err: unknown): PlainRefusal {
 export class CodexRpcError extends Error {}
 
 /**
+ * Codex refused a `turn/steer` because the turn it names is over: no turn runs, or another one does. It took nothing,
+ * so the same content may go again as `turn/start`. The exact answers of codex-cli 0.174.0 (live probe, 2026-12-10; both
+ * have the general code -32600, so the text is what tells them apart). Any other refusal, a timeout or a lost
+ * connection is not this: Codex may have taken the message then, and a second send would deliver it twice.
+ */
+function steerMissedTheTurn(err: unknown): boolean {
+  return err instanceof CodexRpcError
+    && (err.message === 'no active turn to steer' || /^expected active turn id `[^`]*` but found `[^`]*`$/.test(err.message));
+}
+
+/**
  * Open the single shared newline-delimited JSON-RPC channel to a `codex app-server` child and run
  * its `initialize` handshake (every request awaits `ready`). The channel itself is the shared
  * JsonRpcStdioClient; only the handshake, the refusal class and the wording are Codex's own.
@@ -1200,25 +1211,35 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   }
 
   private async startTurn(session: CodexSession, content: string | ContentBlock[]): Promise<void> {
+    const closed = () => this.sessions.get(session.terminalId) !== session;
+    if (closed()) return; // it waited behind another message, and the thread was closed (or replaced) meanwhile
     if (!this.conn?.alive || !session.threadId) throw new Error('Codex thread is not connected');
     const input = toUserInput(content);
     if (session.turnActive && session.currentTurnId) {
-      await this.conn.request('turn/steer', { threadId: session.threadId, expectedTurnId: session.currentTurnId, input });
-    } else {
-      // A pending model switch rides this turn: Codex applies `model` to "this turn and
-      // subsequent turns" (TurnStartParams, codex-cli 0.167.0), so it is sent once.
-      const model = session.nextTurnModel;
-      const effort = session.pickedEffort;
       try {
-        await this.conn.request('turn/start', { threadId: session.threadId, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+        await this.conn.request('turn/steer', { threadId: session.threadId, expectedTurnId: session.currentTurnId, input });
+        return;
       } catch (err) {
-        if (model || effort) this.dropRefusedPick(session, model, effort, err);
-        // The turn's error result says the same plain sentence (the view shows it on the failed turn).
-        if (err instanceof CodexRpcError) throw refusedRequest(err);
-        throw err;
+        if (!steerMissedTheTurn(err)) throw err;
       }
-      if (session.nextTurnModel === model) { session.nextTurnModel = undefined; session.modelBeforePick = undefined; }
+      // The turn ended before its `turn/completed` got here: the message starts the next turn instead. (When another
+      // turn runs by now, Codex adds a turn/start to it.) Not for a thread that was closed in the meantime.
+      if (closed()) return;
+      if (!this.conn?.alive || !session.threadId) throw new Error('Codex thread is not connected');
     }
+    // A pending model switch rides this turn: Codex applies `model` to "this turn and
+    // subsequent turns" (TurnStartParams, codex-cli 0.167.0), so it is sent once.
+    const model = session.nextTurnModel;
+    const effort = session.pickedEffort;
+    try {
+      await this.conn.request('turn/start', { threadId: session.threadId, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+    } catch (err) {
+      if (model || effort) this.dropRefusedPick(session, model, effort, err);
+      // The turn's error result says the same plain sentence (the view shows it on the failed turn).
+      if (err instanceof CodexRpcError) throw refusedRequest(err);
+      throw err;
+    }
+    if (session.nextTurnModel === model) { session.nextTurnModel = undefined; session.modelBeforePick = undefined; }
   }
 
   /**
@@ -1233,6 +1254,9 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (!(err instanceof CodexRpcError)) return;
     if (this.sessions.get(session.terminalId) !== session) return;
     const msg = err instanceof Error ? err.message : String(err);
+    // A compaction runs and takes no message (codex-cli 0.174.0: "failed to submit turn input: ActiveTurnNotSteerable
+    // { turn_kind: Compact }"): nothing about the picks.
+    if (msg.includes('ActiveTurnNotSteerable')) return;
     const effortHit = !!effort && /effort|reasoning/i.test(msg);
     const modelHit = !!model && /model/i.test(msg);
     const dropEffort = !!effort && (effortHit || !modelHit);
