@@ -81,6 +81,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'replaced' || mode === 'compacting') { t.active = `turn-${++turns}`; t.untold.push(...ended(p.threadId, old, endStatus()), started(p.threadId, t.active)); }
     if (!t.active) { out([...before, refuse('no active turn to steer')]); return; }
     if (t.active !== p.expectedTurnId) { out([refuse(`expected active turn id \`${p.expectedTurnId}\` but found \`${t.active}\``)]); return; }
+    if (t.compacting) { out([refuse('cannot steer a compact turn')]); return; }
     const id = t.active;
     log({ reached: textOf(p.input), turn: id });
     const msgs = [ok({ turnId: id })];

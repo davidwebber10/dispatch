@@ -57,8 +57,7 @@ it.each(['over', 'over-told'])('a message that meets an ended turn starts the ne
   await settled();
   expect(reached()).toEqual(['first, hold', 'second']);
   expect(turnRequests()).toEqual(['turn/start', 'turn/steer', 'turn/start']);
-  const steer = rows().find((r) => r.method === 'turn/steer');
-  expect(starts()[1].params.input).toEqual(steer.params.input); // the same content, the image too
+  expect(starts()[1].params.input).toEqual([{ type: 'text', text: 'second', text_elements: [] }, { type: 'image', url: 'https://example.test/a.png' }]);
   expect(errors()).toEqual([]);
   expect(edges).not.toContain('failed');
   expect(edges.at(-1)).toBe('idle');
