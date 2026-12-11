@@ -258,7 +258,13 @@ final class ServersUITests: XCTestCase {
         let row = el(app, "server-row-\(Self.studio)").label
         XCTAssertTrue(row.hasPrefix("Studio, ") && row.hasSuffix(", active") && !row.hasSuffix("not active"), row)
         el(app, "server-row-main").tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "/etc/hosts")).firstMatch.waitForExistence(timeout: 5))
+        // Chat opens at its NEWEST rows after a switch: Mac mini's last question and the start of its reply. (An older
+        // row, such as the "/etc/hosts" one, is not in the tree then; it was only while a switch put Chat at its oldest rows.)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "How do I pair a second phone?")).firstMatch.waitForExistence(timeout: 5),
+                      "Mac mini's newest rows are not on screen")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Make a pairing code on the Mac.")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Nightly render")).firstMatch.exists,
+                       "Studio's conversation is still on screen")
     }
 
     @MainActor func testRenameAsksForAName() {
