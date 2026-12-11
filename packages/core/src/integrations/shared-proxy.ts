@@ -32,6 +32,7 @@ import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, prun
 import { filterHiddenTools, serverUrlHash, toolHidden, type SignInFacts } from './remote-auth.js';
 import { defaultCallbackPort, runDirectSignIn } from './oauth-sign-in.js';
 import { findSecretRefs, substituteSecretRefs } from './secret-refs.js';
+import { probeRemote } from './probe.js';
 import { inheritedEnv } from '../platform/inherited-env.js';
 
 type Json = Record<string, any>;
@@ -93,6 +94,12 @@ export interface SharedProxyDeps {
   fetch?: typeof fetch;
   /** Tests: open a sign-in page; resolves false when no browser started. */
   openBrowser?: (url: string) => Promise<boolean>;
+  /**
+   * Record on the row that it signs in with OAuth (IntegrationsService.markOAuth), when a check or a
+   * start finds that the server asks for a sign-in. The card then keeps its Sign in button and a
+   * thread never starts a copy that can only fail. Returns the updated row.
+   */
+  markOAuth?: (i: Integration) => Integration | null;
 }
 
 /** The default wait for one tool call: a stuck call returns an error to the thread instead of holding it. */
@@ -232,6 +239,8 @@ export class SharedIntegrations {
   /** Per row: the thread requests held right now (admission bound, MAX_PENDING). */
   private held = new Map<string, number>();
   private listeners = new Set<(name: string) => void>();
+  /** Per row: the check in flight (check), so two at once make one probe. */
+  private checks = new Map<string, Promise<IntegrationStatus | null>>();
   private readonly startTimeoutMs: number;
   private readonly signInTimeoutMs: number;
   private readonly callTimeoutMs: number;
@@ -397,6 +406,68 @@ export class SharedIntegrations {
     await Promise.race([c.ready, new Promise<void>((r) => { timer = setTimeout(r, waitMs); timer.unref?.(); })]);
     if (timer) clearTimeout(timer);
     return c;
+  }
+
+  /**
+   * The check (docs/integrations.md "Check"): what the row's card should say, found now, with no
+   * thread involved. Called when a row is added, turned on or changed, when Settings > Integrations
+   * opens, and by Retry. `retry`: ask again now, also inside the wait after a failed start.
+   *
+   *   - A signed-in row: its shared copy starts (or is already up), and the card gets its tool count;
+   *     a sign-in the server no longer takes shows as "needs sign-in" (the marker, in start).
+   *   - An OAuth row with no usable sign-in: "needs sign-in" at once, no request.
+   *   - Any other row: one bare `initialize` (probe.ts). A 401 means a sign-in: the row is marked
+   *     OAuth and shows Sign in. No answer is an error with the reason. Any other answer starts the
+   *     shared copy, as a thread's first use would.
+   */
+  check(i: Integration, opts: { retry?: boolean; waitMs?: number } = {}): Promise<IntegrationStatus | null> {
+    if (i.type !== 'remote' || !i.url) return Promise.resolve(null);
+    const running = this.checks.get(i.id);
+    if (running) return running;
+    const p: Promise<IntegrationStatus | null> = this.checkOnce(i, opts).finally(() => { if (this.checks.get(i.id) === p) this.checks.delete(i.id); });
+    this.checks.set(i.id, p);
+    return p;
+  }
+
+  private async checkOnce(i: Integration, opts: { retry?: boolean; waitMs?: number }): Promise<IntegrationStatus | null> {
+    const current = (): Integration => this.deps.list().find((r) => r.id === i.id) ?? i;
+    if (!i.enabled) return this.status(i);
+    const c = this.conn(i);
+    if (c.state === 'signing_in') return this.status(i);
+    if (c.state === 'connected' && c.child && c.print === fingerprint(i)) return this.status(i);
+    if (opts.retry && c.state === 'error') { c.failedAt = 0; this.set(c, 'idle', undefined); }
+    let facts: SignInFacts | null = null;
+    try { facts = this.deps.signInOf(i); } catch { facts = null; }
+    if (facts?.state !== 'signed_in') {
+      if (i.auth?.oauth) return this.status(i); // known: it needs a sign-in, and Sign in is on the card
+      const names = findSecretRefs(i);
+      let values: Record<string, string> = {};
+      try { values = names.length ? await this.deps.resolve(names) : {}; } catch { values = {}; }
+      const missing = names.filter((n) => !Object.hasOwn(values, n));
+      if (missing.length) { this.failStart(c, `Cannot resolve ${missing.map((n) => '${' + n + '}').join(', ')}: not set in Doppler or the daemon environment.`); return this.status(current()); }
+      const headers = Object.fromEntries(Object.entries(i.headers ?? {}).map(([k, v]) => [k, substituteSecretRefs(v, values)]));
+      const probe = await probeRemote(i.url!, headers, this.deps.fetch ?? fetch);
+      if (this.conns.get(c.id) !== c) return this.status(current()); // the row was removed, changed or turned off while it waited
+      let host = i.url!;
+      try { host = new URL(i.url!).host; } catch { /* the whole URL */ }
+      if (probe.kind === 'unreachable') {
+        this.failStart(c, `Dispatch could not reach ${host}: ${probe.reason}. Check the URL and the network, then click Retry.`);
+        return this.status(current());
+      }
+      if (probe.kind === 'auth_required') {
+        const keyed = Object.keys(i.headers ?? {}).some((k) => /^(authorization|x-api-key|api-key)$/i.test(k));
+        if (!probe.oauth && keyed) {
+          this.failStart(c, `The server at ${host} refused the key in the headers (HTTP 401). Check the header value, then click Retry.`);
+          return this.status(current());
+        }
+        let row: Integration | null = i;
+        try { row = this.deps.markOAuth?.(i) ?? i; } catch { row = i; }
+        this.set(c, 'needs_sign_in', signInNeededMessage(i.name, 'none'));
+        return this.status(row ?? current());
+      }
+    }
+    await this.ensure(current(), opts.waitMs ?? 20_000);
+    return this.status(current());
   }
 
   /**
@@ -596,9 +667,13 @@ export class SharedIntegrations {
         if (c.child !== child) return;
         if (AUTH_MARKER.test(text)) {
           if (mode === 'normal') {
-            // A refresh failed or access was taken back: never a browser tab from a thread.
+            // A refresh failed or access was taken back, or (no token was ever saved) the row was never
+            // signed in: never a browser tab from a thread.
+            let saved: number | undefined;
+            try { saved = this.deps.signInOf(i).savedAt; } catch { saved = undefined; }
             c.refusedAt = Date.now();
-            this.set(c, 'needs_sign_in', signInNeededMessage(i.name, 'refused'));
+            this.set(c, 'needs_sign_in', signInNeededMessage(i.name, saved === undefined ? 'none' : 'refused'));
+            if (!i.auth?.oauth) { try { this.deps.markOAuth?.(i); } catch { /* the card still says it */ } }
             void this.stopConn(c);
             this.listChanged(i.name);
           } else {

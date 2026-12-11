@@ -160,10 +160,20 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     const list = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     expect(list).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
     await until(() => proxy.status(row)?.state === 'needs_sign_in');
-    expect(proxy.status(row)).toMatchObject({ state: 'needs_sign_in', message: expect.stringMatching(/asked for a new sign-in/) });
+    // No token was ever saved: the first-time words, not "asked for a new sign-in".
+    expect(proxy.status(row)).toMatchObject({ state: 'needs_sign_in', message: expect.stringMatching(/not signed in yet/) });
     expect(changed).toContain('docs');
     await proxy.handle(row, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(spawnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a row that had a sign-in and is refused mid-run says the server asked for a new sign-in', async () => {
+    mode = 'auth';
+    signIn();
+    const row = add('docs');
+    await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    await until(() => proxy.status(row)?.state === 'needs_sign_in');
+    expect(proxy.status(row)).toMatchObject({ state: 'needs_sign_in', message: expect.stringMatching(/asked for a new sign-in/) });
   });
 
   it('after a refused sign-in, a newer saved sign-in lets the copy start again', async () => {
