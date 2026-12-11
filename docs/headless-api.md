@@ -761,7 +761,8 @@ read and replace the APNs key and report presence; a key (a thread's, Chat's, a 
   Chat reply, a usage warning, a plugin notification) is the `apns-collapse-id`; a tag over 64 bytes is sent as its
   SHA-256 hex. A payload over 4096 bytes gets a shorter body.
 - The senders: Chat replied (title `Chat`, the first 140 characters of the reply; a failed turn says
-  `Chat stopped with an error`; a stopped turn sends nothing), a thread's notice (`notify`), a new Inbox
+  `Chat stopped with an error`; a stopped turn sends nothing; `chatReportAlerts` below can silence replies to
+  thread reports), a thread's notice (`notify`), a new Inbox
   item (the body: the item's title only, or `New item`; the title: `<project> · <thread label>` for an item
   of a thread, `Inbox` for an item of a plugin), and the senders that existed before: the thread bell, the
   usage warning, roles, plugins and share requests.
@@ -854,6 +855,16 @@ default `true`). Off: Web Push subscriptions (a browser, the installed web app) 
 new Inbox item. The iPhone app (APNs) still gets both, and thread bells and notices still reach every
 browser. Any value that is not a boolean answers `400 {"error":"browserChatReplies must be a boolean"}`
 (or `browserInboxItems`). The owner only: a key gets `403`.
+
+`chatReportAlerts` (a boolean, default `true`; a missing or bad stored value reads as `true`) is the switch
+"Alert me when Chat replies to a thread report". It applies to every device, Web Push and the iPhone app
+alike. On: every Chat turn that ends with a reply rings. Off: a turn that only answered thread reports sends
+nothing, unless Chat needs the owner. That is so when Chat called `ledger_add` in the turn (also when the
+ledger refused the item), or when a thread whose report the turn answered still waits for an answer at its end
+(status `needs_input`). While it is off, Chat hears in each such turn how to alert the owner. These ring
+whatever the switch says: a turn that a message of the owner started, a turn that failed, and a turn with a
+line that no thread sent (Chat's own wake-up after a usage limit, and the notice that auto-resume gave up on a
+thread). It is written the same way (owner only, `400 {"error":"chatReportAlerts must be a boolean"}`).
 
 ## 15. Accounts of Grok and Antigravity (4.22.0)
 

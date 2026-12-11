@@ -367,6 +367,44 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, tag: 'chat', renotify: true, url: '/chat' });
   });
 
+  describe('the switch "Alert me when Chat replies to a thread report"', () => {
+    const ok = { stopped: false, reply: { i: 1, text: 'hi' } };
+    const turns = {
+      'a report turn': { ...ok, quiet: true },
+      'a report turn that needs the user': ok,          // the turn runner leaves `quiet` out (endless/turn-runner.ts)
+      'a report turn that failed': { stopped: false, error: 'boom', reply: null, quiet: true },
+      'a user turn': ok,
+      'a user turn that failed': { stopped: false, error: 'boom', reply: null },
+    };
+    const readers: Record<string, (() => boolean) | undefined> = {
+      on: () => true, off: () => false, missing: undefined, broken: () => { throw new Error('db closed'); },
+    };
+    const cases = Object.keys(readers).flatMap((state) => Object.keys(turns).map((turn) => [state, turn] as const));
+    it.each(cases)('%s, %s: Web Push and APNs agree', async (state, turn) => {
+      const reader = readers[state];
+      const p = new PushService(db, {
+        vapidDir: dir, send: async (_s, body) => { webSent.push(body); },
+        apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, ...(reader ? { reportAlerts: reader } : {}),
+      });
+      await p.notifyChat(turns[turn as keyof typeof turns]);
+      const silent = state === 'off' && turn === 'a report turn';
+      expect(webSent.length > 0).toBe(!silent);
+      expect(apnsSent.length > 0).toBe(!silent);
+    });
+
+    it('the browser switch still stops Web Push only, whatever this switch says', async () => {
+      for (const on of [true, false]) {
+        webSent.length = 0; apnsSent = [];
+        const p = new PushService(db, {
+          vapidDir: dir, send: async (_s, body) => { webSent.push(body); },
+          apns: { key: () => key, send: (k, m) => apnsSend(k, m) }, reportAlerts: () => on, browserKinds: () => ({ chat: false, inbox: true }),
+        });
+        await p.notifyChat(ok);
+        expect(webSent).toEqual([]); expect(apnsSent.length).toBeGreaterThan(0);
+      }
+    });
+  });
+
   it('only a Chat alert asks to ring again: an account alert and a plugin alert keep their payload', async () => {
     await push.notifyAccount({ title: 'Claude', body: '80%', tag: 'limit:x' });
     await push.notifyPlugin({ pluginId: 'p', title: 'P', body: 'b' });

@@ -720,7 +720,7 @@ export interface UsageSummary {
   paused: UsagePausedGroup[];
 }
 /** GET/PUT /api/settings/usage-limits: daemon-wide, every device sees the same values. */
-export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean; /** "Show message text in notifications" (4.22.0). Default true. */ notificationText: boolean }
+export interface UsageLimitSettings { warnPercent: number; pushOnWarn: boolean; /** "Show message text in notifications" (4.22.0). Default true. */ notificationText: boolean; /** Any device gets an alert when Chat replies to a thread report. Absent in an older daemon's answer: on, and it cannot be changed. */ chatReportAlerts?: boolean }
 
 /** The APNs key of the iPhone app (`GET /api/push/apns`): its ids only, never the key. */
 export interface ApnsKeyInfo { configured: boolean; keyId?: string; teamId?: string; bundleId?: string }

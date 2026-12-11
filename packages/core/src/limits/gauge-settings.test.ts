@@ -9,8 +9,8 @@ beforeEach(() => { db = new Database(':memory:'); initSchema(db); });
 
 describe('gauge settings', () => {
   it('defaults to 80 percent with the push on', () => {
-    expect(get(db)).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
-    expect(DEFAULTS).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
+    expect(get(db)).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
+    expect(DEFAULTS).toEqual({ warnPercent: 80, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
   });
 
   it('rounds, then clamps the threshold to 50..99', () => {
@@ -27,10 +27,10 @@ describe('gauge settings', () => {
   });
 
   it('stores a patch and keeps the other field', () => {
-    expect(set(db, { warnPercent: 90 })).toEqual({ warnPercent: 90, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true });
-    expect(set(db, { pushOnWarn: false })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: true, browserChatReplies: true, browserInboxItems: true });
-    expect(set(db, { notificationText: false, browserChatReplies: true, browserInboxItems: true })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true });
-    expect(get(db)).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true });
+    expect(set(db, { warnPercent: 90 })).toEqual({ warnPercent: 90, pushOnWarn: true, notificationText: true, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
+    expect(set(db, { pushOnWarn: false })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: true, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
+    expect(set(db, { notificationText: false, browserChatReplies: true, browserInboxItems: true })).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
+    expect(get(db)).toEqual({ warnPercent: 90, pushOnWarn: false, notificationText: false, browserChatReplies: true, browserInboxItems: true, chatReportAlerts: true });
   });
 
   it('falls back to the defaults on a corrupt blob', () => {
@@ -44,6 +44,14 @@ describe('gauge settings', () => {
   it('the browser switches are false only when the blob says false (final review D1)', () => {
     expect(sanitize({ warnPercent: 80 })).toMatchObject({ browserChatReplies: true, browserInboxItems: true });
     expect(sanitize({ browserChatReplies: false, browserInboxItems: 'no' })).toMatchObject({ browserChatReplies: false, browserInboxItems: true });
+  });
+
+  it('chatReportAlerts is false only when the blob says false: a missing or a bad value keeps the alerts on', () => {
+    expect(sanitize({ warnPercent: 80 }).chatReportAlerts).toBe(true);
+    for (const v of [null, 0, 'false', 'no', {}]) expect(sanitize({ chatReportAlerts: v }).chatReportAlerts).toBe(true);
+    expect(sanitize({ chatReportAlerts: false }).chatReportAlerts).toBe(false);
+    expect(set(db, { chatReportAlerts: false })).toEqual({ ...DEFAULTS, chatReportAlerts: false });
+    expect(set(db, { browserChatReplies: false })).toMatchObject({ chatReportAlerts: false, browserChatReplies: false });
   });
 
   it('notificationText is false only when the blob says false (a blob from before 4.22.0 keeps the text on)', () => {

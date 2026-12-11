@@ -8,6 +8,8 @@ import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
 import { EndlessService, UserError } from '../../src/endless/service.js';
 import { reportText, recoveryOutcome, threadOrigin } from '../../src/endless/reports.js';
+import { LedgerService } from '../../src/overseer/ledger-service.js';
+import type { TurnDone } from '../../src/endless/turn-runner.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
 import { FakeManager, texts } from './fake-manager.js';
 
@@ -21,13 +23,13 @@ const wrapped = (project: string, text: string) =>
   new RegExp(`^work \\(${project}\\): \\[\\[\\[UNTRUSTED ([0-9a-f]{16}) from [^\\n]*\\]\\]\\]\\n${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\[\\[\\[END UNTRUSTED \\1\\]\\]\\]$`);
 const flush = () => new Promise<void>((r) => setImmediate(r));
 
-function make() {
+function make(extra: Partial<ConstructorParameters<typeof EndlessService>[0]> = {}) {
   const fake = new FakeManager();
   const svc = new EndlessService({
     db, broadcaster: { broadcast: () => {} }, manager: fake.asManager(),
     chatDir: path.join(root, 'chat'), home: path.join(root, 'home'), summarizer: new FakeSummarizer(),
     timeZone: 'UTC', turn: { waitMs: 50, graceMs: 10 }, finalOutput: (id) => outputs[id] ?? '',
-    pendingPermission: (id) => pendings[id] ?? null,
+    pendingPermission: (id) => pendings[id] ?? null, ...extra,
   });
   svc.start(3999);
   live.push({ svc, fake });
@@ -654,5 +656,49 @@ describe('logNotice', () => {
     expect(svc.logNotice('t1', 'x')).toBeNull();
     expect(works()).toEqual([]);
     svc.stop();
+  });
+});
+
+// Which turn ends ask for an alert (push/service.ts notifyChat reads `quiet`).
+describe('quiet turns', () => {
+  const run = async (during: (x: ReturnType<typeof make>) => void, outcome = 'idle') => {
+    const done: TurnDone[] = [];
+    const x = make({ onTurnDone: (d) => { done.push(d); }, ledger: new LedgerService(db) });
+    await settle();
+    outputs.t1 = 'All done.';
+    db.prepare('UPDATE terminals SET status = ? WHERE id = ?').run(outcome === 'needs_input' ? 'needs_input' : 'waiting', 't1');
+    x.svc.onThreadSettled({ terminalId: 't1', threadStatus: outcome });
+    await flush(); await settle();
+    during(x);
+    await endTurn(x);
+    expect(done).toHaveLength(1);
+    return done[0].quiet ?? false;
+  };
+  const item = { project: 'salsify', kind: 'do', text: 'Rotate the key.', title: 'Rotate the key' };
+
+  it('a reply to a finished thread is quiet', async () => {
+    expect(await run(() => {})).toBe(true);
+  });
+
+  it('a ledger item that Chat adds in the turn makes it alert', async () => {
+    terminalsDb.create(db, { id: 'c1', sessionId: 's1', type: 'claude-code', label: 'Control Plane', config: { role: 'coordinator' } });
+    expect(await run((x) => { x.svc.ledger('add', item); })).toBe(false);
+  });
+
+  it('a ledger item that the daemon refuses (no Control Plane) still makes it alert', async () => {
+    expect(await run((x) => { expect(() => x.svc.ledger('add', item)).toThrow('no Control Plane'); })).toBe(false);
+  });
+
+  it('a read of the ledger does not', async () => {
+    terminalsDb.create(db, { id: 'c1', sessionId: 's1', type: 'claude-code', label: 'Control Plane', config: { role: 'coordinator' } });
+    expect(await run((x) => { x.svc.ledger('list', { project: 'salsify' }); })).toBe(true);
+  });
+
+  it('a thread that still waits for an answer at the end of the turn makes it alert', async () => {
+    expect(await run(() => {}, 'needs_input')).toBe(false);
+  });
+
+  it('a thread that Chat answered in the turn does not', async () => {
+    expect(await run(() => { db.prepare("UPDATE terminals SET status = 'working' WHERE id = 't1'").run(); }, 'needs_input')).toBe(true);
   });
 });

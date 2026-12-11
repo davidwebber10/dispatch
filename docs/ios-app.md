@@ -239,6 +239,13 @@ on that ends, a thread's `notify` (title "<project> · <thread>"), a new Inbox i
 and the usage warnings, roles, plugins and share requests. A Chat reply does not ring while Chat is
 open on a screen (the iPhone or a browser). A new Chat notification replaces the one before it.
 
+When a thread that Chat started reports, Chat replies, and that reply rings too (the default). To turn
+those off, open **Settings › Notifications** on the Mac and turn off **Alert me when Chat replies to a
+thread report**. The iPhone then rings for such a reply only when Chat needs you. It still rings when
+Chat answers your own message, when a turn fails, and when Chat continues after a usage limit. The switch
+**Chat replies in browser notifications** beside it is for browsers only and does not change the iPhone
+app.
+
 ## 7. Built-in Tailscale (optional)
 
 With built-in Tailscale the app joins your tailnet by itself. The Tailscale app is not necessary.

@@ -556,6 +556,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // "Show message text in notifications" (Settings > Notifications, D7).
     showText: () => gaugeSettings.get(db).notificationText,
     browserKinds: () => { const g = gaugeSettings.get(db); return { chat: g.browserChatReplies, inbox: g.browserInboxItems }; },
+    reportAlerts: () => gaugeSettings.get(db).chatReportAlerts,
   });
   // A revoke of a signed-in device, a cap eviction and a stale-token prune remove its APNs token too (D1, D2).
   auth.devices?.onRevoke((id) => { pushService.removeApnsDevice(id); });
@@ -674,6 +675,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     pendingPermission: (id) => sessionService.getPendingPermission(id),
     // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
     onTurnDone: (t) => { void pushService.notifyChat(t); },
+    reportAlerts: () => gaugeSettings.get(db).chatReportAlerts,
   });
   // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
   const notifier = createThreadNotifier({ db, push: pushService, logNotice: (id, text) => endless.logNotice(id, text), limits: pushService.noticeLimits });
