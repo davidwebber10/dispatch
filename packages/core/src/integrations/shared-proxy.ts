@@ -452,6 +452,7 @@ export class SharedIntegrations {
       try { host = new URL(i.url!).host; } catch { /* the whole URL */ }
       if (probe.kind === 'unreachable') {
         this.failStart(c, `Dispatch could not reach ${host}: ${probe.reason}. Check the URL and the network, then click Retry.`);
+        c.failedAt = 0; // only a failed start holds back a thread's own try; a probe that got no answer does not
         return this.status(current());
       }
       if (probe.kind === 'auth_required') {

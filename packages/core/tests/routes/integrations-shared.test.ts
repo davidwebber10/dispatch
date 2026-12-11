@@ -29,7 +29,9 @@ describe('shared integration routes', () => {
     sessionsDb.create(db, { id: 'S', provider: 'claude-code', name: 's', workingDir: '/tmp' });
     terminalsDb.create(db, { id: 'w', sessionId: 'S', type: 'claude-code', label: 'w', config: { transport: 'structured', role: 'agent' } });
     terminalsDb.create(db, { id: 'rr', sessionId: 'S', type: 'claude-code', label: 'rr', config: { transport: 'structured', role: 'agent', roleRun: 'nightly' } });
-    app = createApp({ db, skipPty: true, secretsDir: root, sharedIntegrations: { bridgePath: '/dist/bridge.js', command: { command: process.execPath, args: [FAKE] }, mcpRemoteConfigDir: path.join(root, 'auth') } });
+    app = createApp({ db, skipPty: true, secretsDir: root, sharedIntegrations: { bridgePath: '/dist/bridge.js', command: { command: process.execPath, args: [FAKE] }, mcpRemoteConfigDir: path.join(root, 'auth'),
+      // The check at add time asks the server once: here it answers without a sign-in, and never over the network.
+      fetch: (async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch } });
     key = app.locals.keys.mint({ kind: 'thread', terminalId: 'w' }).key;
     const add = await request(app).post('/api/integrations').send({ type: 'remote', name: 'docs', url: 'https://mcp.example.com/mcp', auth: { hiddenTools: ['delete*'] } });
     expect(add.status).toBe(200);

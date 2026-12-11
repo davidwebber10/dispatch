@@ -92,6 +92,15 @@ describe('checking an integration with no thread involved', () => {
     expect(await proxy.check(svc.getById(row.id)!, { retry: true })).toMatchObject({ state: 'connected' });
   });
 
+  it('a probe with no answer does not hold back a thread: its own use still tries a start', async () => {
+    server = 'down';
+    const row = svc.add({ type: 'remote', name: 'docs', url: URL1 });
+    expect(await proxy.check(row)).toMatchObject({ state: 'error' });
+    const list = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect((list as any).result.tools).toHaveLength(2);
+  });
+
   it('a 401 with a key in the headers and no sign-in metadata is a refused key, not a sign-in', async () => {
     server = 'bare401';
     const row = svc.add({ type: 'remote', name: 'docs', url: URL1, headers: { Authorization: 'Bearer ${DOCS_TOKEN}' } });

@@ -198,7 +198,7 @@ export interface BuildDaemonOptions {
 
   // Test seams, as `createApp` always had them.
   /** Test seam: run the shared integrations (integrations/shared-proxy.ts) with this bridge path and server command. */
-  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string };
+  sharedIntegrations?: { bridgePath: string; command: { command: string; args: string[] }; mcpRemoteConfigDir?: string; fetch?: typeof fetch };
   /** Directory for bundled CLI tools (defaults to <dataDir>/tools). */
   toolsDir?: string;
   /** The plugins folder (defaults to <dataDir>/plugins). */
@@ -882,6 +882,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     dataDir,
     env,
     ...(sharedSeam ? { command: sharedSeam.command } : {}),
+    ...(sharedSeam?.fetch ? { fetch: sharedSeam.fetch } : {}),
     serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
   }) : null;
   // Every row's status and the check with no thread involved (integrations/health.ts).

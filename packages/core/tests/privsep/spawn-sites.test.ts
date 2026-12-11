@@ -55,6 +55,7 @@ const SPAWN_SITES = [
   'inbox/write-file.ts', // `git check-ignore` after a secret file is written (child_process.execFile)
   'integrations/launcher.ts',
   'integrations/shared-proxy.ts', // the daemon's one mcp-remote per remote integration (child_process.spawn)
+  'integrations/probe.ts', // the check of a local command integration: started once, listed, stopped (child_process.spawn)
   'limits/agy-poll.ts', // `agy usage --json` for each Antigravity account (child_process.execFile)
   'limits/claude-get-usage.ts',
   'limits/claude-usage.ts',
