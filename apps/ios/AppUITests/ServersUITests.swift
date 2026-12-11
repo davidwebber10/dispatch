@@ -121,23 +121,22 @@ final class ServersUITests: XCTestCase {
             let response = inRoot(root, "response-value")
             XCTAssertTrue(response.waitForExistence(timeout: 3))
             let route = root.staticTexts["Route"].firstMatch
-            for _ in 0..<8 where !(route.isHittable && response.isHittable) { root.swipeUp() }
-            // The section's label at the top of the screen: a slow drag of the label to under the top bar.
             let label = root.staticTexts.matching(NSPredicate(format: "label ==[c] 'connection'")).firstMatch
             XCTAssertTrue(label.exists)
+            // Slow steps with no fling (a swipe goes past the section at random): up while the section's label is
+            // below the place under the top bar, down when it went above it.
             let top = el(app, "settings-back").frame.maxY + 24
-            if label.isHittable && label.frame.minY > top {
-                let origin = app.coordinate(withNormalizedOffset: .zero)
-                origin.withOffset(CGVector(dx: app.frame.midX, dy: label.frame.minY))
-                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: top)),
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            func step(_ dy: CGFloat) {
+                origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY))
+                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY + dy)),
                            withVelocity: .slow, thenHoldForDuration: 0.4)
             }
-            // A drag that went too far: back down in small steps until Route is on screen.
-            for _ in 0..<6 where !route.isHittable {
-                let origin = app.coordinate(withNormalizedOffset: .zero)
-                origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY))
-                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY + 120)),
-                           withVelocity: .slow, thenHoldForDuration: 0.4)
+            for _ in 0..<30 {
+                let y = label.frame.minY
+                if y > top + 160 { step(-min(y - top, app.frame.height * 0.4)) }
+                else if y < top - 10 { step(min(top - y, app.frame.height * 0.4)) }
+                else { break }
             }
             XCTAssertTrue(route.isHittable, "Route is not on screen")
             sleep(1)
