@@ -249,7 +249,7 @@ export function IntegrationsSection() {
               <SettingsRow icon={i.type === 'remote' ? Globe : Terminal}
                 label={<span style={{ color: i.enabled ? undefined : 'var(--color-text-tertiary)' }}>{i.name}</span>} ariaLabel={`${i.name}, ${i.enabled ? 'on' : 'off'}`}
                 hint={problem
-                  ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${i.status.message}` : ''}</span>
+                  ? <span data-testid="integration-row-problem" style={{ ...oneLine, color: problem.color }}>{problem.text}{i.status?.message ? ` · ${st === 'needs_sign_in' ? i.status.message.split(/(?<=\.) /)[0] : i.status.message}` : ''}</span>
                   : line
                     ? <span data-testid="integration-row-status" style={{ ...oneLine, display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span aria-hidden style={{ width: 6, height: 6, borderRadius: 3, background: line.color, flexShrink: 0 }} />{line.text}

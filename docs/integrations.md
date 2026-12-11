@@ -292,7 +292,7 @@ says what it can do through `LiveServerSupport.addServers`.
 
 | Harness and view | A row added while the thread runs | A row that was there, signed in later |
 | --- | --- | --- |
-| Claude Code, Pretty | Added now with the stream-json control request `mcp_set_servers` (verified on 2.1.345). The entry is the stdio bridge with no key value: it inherits `DISPATCH_AUTH` from the CLI. | The shared route sends `notifications/tools/list_changed`; Claude Code reloads its tool list. |
+| Claude Code, Pretty | Added now with the stream-json control request `mcp_set_servers` (verified on 2.1.345). The entry is the stdio bridge with no key value: it inherits `DISPATCH_AUTH` from the CLI. | The shared route sends `notifications/tools/list_changed` (as before this change). Whether the harness reloads on it was not checked live here. |
 | Claude Code terminal, Codex (both views), Grok, OpenCode, Antigravity | After a restart. The add sheet names these threads and restarts the idle ones with one tap. | `notifications/tools/list_changed`, where the harness reloads on it; otherwise after a restart. |
 | Chat | Its next turn: Chat reads the servers at each turn. | Its next turn. |
 

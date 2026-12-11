@@ -79,7 +79,7 @@ export function IntegrationAddResult({ added, live, onDone, onChanged, isMobile 
     if (state === 'needs_sign_in') {
       icon = <Key size={18} weight="duotone" color="var(--color-status-red)" />;
       headline = 'Sign in to finish';
-      detail = <p style={body}>{row.name} asks for a sign-in. Sign in once here: a browser window opens on this computer. Threads never open one.</p>;
+      detail = <p style={body}>{row.name} asks for a sign-in. Sign in once here: a browser window opens on the computer that runs Dispatch. Threads never open one.</p>;
       action = <Button variant="primary" size="sm" style={{ width: '100%', ...tall }} disabled={busy} onClick={() => void signIn()}>Sign in</Button>;
     } else if (state === 'signing_in') {
       icon = <Spinner size={14} color="var(--color-status-yellow)" />;

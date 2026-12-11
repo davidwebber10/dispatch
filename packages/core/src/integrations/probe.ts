@@ -36,6 +36,7 @@ function failReason(e: unknown, timedOut: boolean): string {
     UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'its certificate could not be checked',
   };
   if (typeof code === 'string') return words[code] ?? `the request failed (${code})`;
+  if ((cause as { message?: unknown })?.message === 'bad port') return 'the port is one that web requests may not use';
   return 'the request failed';
 }
 
