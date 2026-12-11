@@ -87,6 +87,22 @@ export function askText(question: string, projectName: string | null, chat = fal
   return `Ask my memory (${chat ? 'Chat' : projectName ? `project ${projectName}` : 'all projects'}): ${question.trim()}`;
 }
 
+/**
+ * Send a memory question to Chat and open Chat (MemoryAsk, and the Memory tab's "Continue in Chat").
+ * Throws Chat's error in words: a 503 means Chat is not running.
+ */
+export async function sendToChat(question: string, project: MemoryLogProject | null): Promise<void> {
+  // A deleted project, or Chat's own conversation, is not a Chat project: its name goes in the words only.
+  const live = project && !project.chat && !project.name.startsWith('Deleted project') ? project.id : null;
+  try {
+    // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
+    await useEndless.getState().send(askText(question, project?.name ?? null, !!project?.chat), live, [], [], { purpose: 'memory' });
+  } catch (e) {
+    throw new Error(e instanceof Error && /503/.test(e.message) ? 'Chat is not running, so it cannot answer. Turn Chat on, then ask again.' : e instanceof Error ? e.message : String(e));
+  }
+  useNavigation.getState().navigate({ view: 'chat' });
+}
+
 export function MemoryAsk({ compact = false }: { compact?: boolean }) {
   const projects = useMemoryBrowser((s) => s.projects);
   const [text, setText] = useState('');
@@ -100,14 +116,10 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
     setBusy(true);
     setErr('');
     try {
-      // A deleted project, or Chat's own conversation, is not a Chat project: its name goes in the words only.
-      const live = chosen && !chosen.chat && !chosen.name.startsWith('Deleted project') ? chosen.id : null;
-      // `purpose: 'memory'`: the turn runs as any Chat turn, and Analytics names its usage "Memory questions".
-      await useEndless.getState().send(askText(q, chosen?.name ?? null, !!chosen?.chat), live, [], [], { purpose: 'memory' });
+      await sendToChat(q, chosen);
       setText('');
-      useNavigation.getState().navigate({ view: 'chat' });
     } catch (e) {
-      setErr(e instanceof Error && /503/.test(e.message) ? 'Chat is not running, so it cannot answer. Turn Chat on, then ask again.' : e instanceof Error ? e.message : String(e));
+      setErr(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   };
   return (
@@ -124,33 +136,6 @@ export function MemoryAsk({ compact = false }: { compact?: boolean }) {
       <div style={{ ...noteText, paddingLeft: compact ? 0 : 24 }}>Opens Chat. Chat searches memory, reads only, and links each fact to the events below.</div>
       {err && <div role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', paddingLeft: compact ? 0 : 24 }}>{err}</div>}
     </div>
-  );
-}
-
-// ---- projects (the left column) ----
-
-export function LogProjectList({ selected, onSelect }: { selected: string | null; onSelect: (id: string) => void }) {
-  const projects = useMemoryBrowser((s) => s.projects);
-  if (!projects) return null;
-  if (!projects.length) return <div style={{ ...noteText, padding: '0 8px 8px' }}>No log yet. Threads go into the log when they settle.</div>;
-  return (
-    <>
-      {projects.map((p) => <LogProjectRow key={p.id} p={p} on={p.id === selected} onSelect={onSelect} />)}
-    </>
-  );
-}
-
-function LogProjectRow({ p, on, onSelect }: { p: MemoryLogProject; on: boolean; onSelect: (id: string) => void }) {
-  return (
-    <button type="button" data-testid={`log-project-${p.id}`} onClick={() => onSelect(p.id)} aria-current={on ? 'page' : undefined}
-      style={{
-        display: 'flex', flexDirection: 'column', gap: 1, width: '100%', padding: '6px 8px', marginBottom: 1, borderRadius: 'var(--radius-sm)',
-        border: 'none', cursor: 'pointer', textAlign: 'left', opacity: p.remembered ? 1 : 0.6,
-        background: on ? 'color-mix(in srgb, var(--color-accent) 12%, transparent)' : 'transparent',
-      }}>
-      <span style={{ fontSize: fontVar(12.5), fontWeight: on ? 500 : 400, color: on ? 'var(--color-text-primary)' : 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{p.name}</span>
-      <Facts items={[plural(p.threads, 'thread', 'threads'), `${n(p.events)} ev`, sizeFact(p), sinceFact(p)]} />
-    </button>
   );
 }
 

@@ -264,3 +264,29 @@ describe('<FilterBar> multi-select facet (2026-11-28)', () => {
     expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument();
   });
 });
+
+describe('<FilterBar> inputLeading (the Memory tab, 2026-12-10)', () => {
+  it('renders the control inside the search field, at its left end, with no magnifier glass', () => {
+    render(<FilterBar variant="popover" facets={[]} query="" onQueryChange={() => {}} placeholder="Search memory"
+      inputLeading={<span data-testid="mode">Search|Ask</span>} />);
+    const input = screen.getByRole('searchbox', { name: 'Search memory' });
+    const field = screen.getByTestId('filterbar-field');
+    expect(field).toContainElement(screen.getByTestId('mode'));
+    expect(field).toContainElement(input);
+    expect(field.firstElementChild).toBe(screen.getByTestId('mode'));
+    expect(field.querySelector('svg')).toBeNull();
+  });
+
+  it('`inputAccent` gives the field the accent border', () => {
+    const { rerender } = render(<FilterBar variant="popover" facets={[]} query="" onQueryChange={() => {}} inputLeading={<span />} />);
+    expect(screen.getByTestId('filterbar-field').style.border).toContain('var(--color-border-strong)');
+    rerender(<FilterBar variant="popover" facets={[]} query="" onQueryChange={() => {}} inputLeading={<span />} inputAccent />);
+    expect(screen.getByTestId('filterbar-field').style.border).toContain('var(--color-accent)');
+  });
+
+  it('without it the field is as before: no wrapper, the magnifier glass', () => {
+    render(<FilterBar variant="popover" facets={[]} query="" onQueryChange={() => {}} />);
+    expect(screen.queryByTestId('filterbar-field')).toBeNull();
+    expect(screen.getByRole('searchbox').parentElement?.querySelector('svg')).not.toBeNull();
+  });
+});

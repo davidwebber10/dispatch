@@ -21,6 +21,12 @@ import { clientMessage } from '../http/client-message.js';
  *                        and POST /log/sql, each naming the project it wants. It writes nothing: no route
  *                        that writes has a Chat rule. The rule puts `memoryReader` in res.locals.
  *
+ *   an Ask key           (the Memory tab's Ask process, memory/ask.ts) has the reader's rule on the same read
+ *                        routes as Chat's key, and no rule anywhere else.
+ *
+ * A thread key's successful call of a memory tool route is recorded as a retrieval ("Recently retrieved",
+ * GET /retrievals); the person's own calls, Chat's and Ask's are not.
+ *
  * Every route has a row in profile/business-routes.ts (refused there: memory waits for the host).
  */
 
@@ -43,8 +49,8 @@ export const memoryReaderRule: Rule = (req, ctx) => {
   return { ok: true };
 };
 /** A read route: a thread key (its own project), or Chat's key (any remembered project). */
-const readKey = keyRoute({ thread: memoryThreadRule, roleRun: memoryThreadRule, chat: memoryReaderRule });
-const readerKey = keyRoute({ chat: memoryReaderRule });
+const readKey = keyRoute({ thread: memoryThreadRule, roleRun: memoryThreadRule, chat: memoryReaderRule, ask: memoryReaderRule });
+const readerKey = keyRoute({ chat: memoryReaderRule, ask: memoryReaderRule });
 /**
  * Reader mode: Chat's key, or a caller with no key (the person, or Chat's memory server, which runs with
  * no DISPATCH_API and so sends no key) that asks for it with `reader=1`. The reader rules are narrower
@@ -105,6 +111,13 @@ export function createMemoryRouter(svc: MemoryService): Router {
     if (callerOf(res) && !svc.available()) throw new MemoryError('Memory is off.', 403);
   };
 
+  /** A thread key's memory tool call, once it succeeded: a retrieval. The person, Chat and Ask are not recorded. */
+  const record = (res: Response, call: Parameters<MemoryService['recordRetrieval']>[1]) => {
+    const caller = callerOf(res);
+    if (caller && !isReader(res)) svc.recordRetrieval(caller, call);
+  };
+  const logRef = (h: { project: string; thread: string; threadName: string; ord: number }) => ({ project: h.project, thread: h.thread, threadName: h.threadName, from: h.ord, to: h.ord });
+
   router.get('/scopes', handle(200, () => ({ scopes: svc.scopes() })));
 
   router.get('/pages', threadKey, handle(200, (req, res) => {
@@ -153,11 +166,14 @@ export function createMemoryRouter(svc: MemoryService): Router {
       threadNeedsMemory(res);
       const e = svc.entry(Number(ref[2]), caller);
       if (e.provider !== ref[1]) throw new MemoryError('no such entry', 404);
+      record(res, { tool: 'memory_read', query: slug, resultCount: 1 });
       return { entry: e };
     }
     if (caller) {
       const which = req.query.scope === 'you' || req.query.scope === 'project' ? req.query.scope : undefined;
-      return svc.readForThread(caller, slug, which);
+      const out = svc.readForThread(caller, slug, which);
+      record(res, { tool: 'memory_read', query: slug, resultCount: 1 });
+      return out;
     }
     const scope = scopeParam(req.query.scope);
     const page = svc.listPages(scope).find((p) => p.slug === slug && p.status === 'active');
@@ -194,11 +210,21 @@ export function createMemoryRouter(svc: MemoryService): Router {
     // No query: the index (pages, the newest notes, the mirrored entries), each with its source.
     if (!q.trim() && !inLog) {
       const scopes = caller ? svc.readableScopes(caller.sessionId) : req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
-      return { index: svc.index(scopes), log: svc.logScent(caller ? caller.sessionId : str(req.query.project) || null) };
+      const index = svc.index(scopes);
+      record(res, { tool: 'memory_search', query: null, resultCount: index.pages.length + index.notes.length + index.entries.length });
+      return { index, log: svc.logScent(caller ? caller.sessionId : str(req.query.project) || null) };
     }
     // Subagents' turns only when asked (subagents=1): by default search gives the threads' own turns.
-    if (inLog) return { results: svc.searchLog(q, caller, str(req.query.project) || null, limit, { subagents: req.query.subagents === '1' }) };
-    if (caller) return { results: svc.search(q, svc.readableScopes(caller.sessionId), limit) };
+    if (inLog) {
+      const results = svc.searchLog(q, caller, str(req.query.project) || null, limit, { subagents: req.query.subagents === '1' });
+      record(res, { tool: 'memory_search', query: q, resultCount: results.length, refs: results.map(logRef) });
+      return { results };
+    }
+    if (caller) {
+      const results = svc.search(q, svc.readableScopes(caller.sessionId), limit);
+      record(res, { tool: 'memory_search', query: q, resultCount: results.length });
+      return { results };
+    }
     const scopes = req.query.scope === undefined ? svc.allScopes() : [scopeParam(req.query.scope)];
     return { results: svc.search(q, scopes, limit) };
   }));
@@ -268,10 +294,21 @@ export function createMemoryRouter(svc: MemoryService): Router {
     if (!project) throw new MemoryError('project is required');
     return svc.logThreads(project, Number(req.query.limit) || 500, { subagents: req.query.subagents === '1' });
   }));
+  // Every project log plus Chat, newest thread first (the Memory tab's left column; the person only).
+  router.get('/log/recent', ownerOnlyStrict, handle(200, (req) => {
+    const before = str(req.query.before) || null;
+    // beforeProject + beforeThread: the last row of the page before (a tie-safe cursor; `before` is its time, if any).
+    const bp = str(req.query.beforeProject);
+    const bt = str(req.query.beforeThread);
+    const after = bp && bt ? { project: bp.slice(0, 200), thread: bt.slice(0, 200) } : null;
+    return svc.recentThreads(Number(req.query.limit) || 50, { before, after, subagents: req.query.subagents === '1' });
+  }));
   router.get('/log/describe', readKey, handle(200, (req, res) => {
     // Chat with no project: the list of projects that have a log, with their counts.
     if (isReader(res) && !str(req.query.project)) return { projects: svc.logProjects(true), hint: 'Name a project (its id or name) to see its log\'s schema and threads.' };
-    return svc.describeLog(logProject(req, res));
+    const out = svc.describeLog(logProject(req, res));
+    record(res, { tool: 'memory_describe', query: null, resultCount: out.threads.length });
+    return out;
   }));
   router.get('/log/read', readKey, handle(200, (req, res) => {
     const project = logProject(req, res);
@@ -280,13 +317,21 @@ export function createMemoryRouter(svc: MemoryService): Router {
     const from = req.query.from === undefined ? 1 : Number(req.query.from);
     const to = req.query.to === undefined ? from + 49 : Number(req.query.to);
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1) throw new MemoryError('from and to are event numbers (ord), from 1');
-    return svc.readLog(project, thread, from, to);
+    const out = svc.readLog(project, thread, from, to);
+    const ev = out.events;
+    record(res, {
+      tool: 'memory_read_log', query: null, resultCount: ev.length,
+      refs: ev.length ? [{ project: out.project.id, thread: out.thread.id, threadName: out.thread.name, from: ev[0].ord, to: ev[ev.length - 1].ord }] : [],
+    });
+    return out;
   }));
   router.post('/log/sql', readKey, async (req, res) => {
     if (offRecordRefused(res)) return;
     try {
       const project = logProject(req, res);
-      res.json(await svc.sqlLog(project, req.body?.query));
+      const out = await svc.sqlLog(project, req.body?.query);
+      record(res, { tool: 'memory_sql', query: typeof req.body?.query === 'string' ? req.body.query : null, resultCount: Array.isArray(out.rows) ? out.rows.length : 0 });
+      res.json(out);
     } catch (err) { fail(res, err); }
   });
   // "Forget this project's log" (the person only): the file is deleted. Every project's log only with an
@@ -299,6 +344,17 @@ export function createMemoryRouter(svc: MemoryService): Router {
     if (project && !isLogProject(project)) throw new MemoryError('bad project id');
     return project ? svc.forgetLog(project) : svc.forgetLog(null, { all: true });
   }));
+
+  // "Recently retrieved": each memory tool call of a thread (the person only).
+  router.get('/retrievals', ownerOnlyStrict, handle(200, (req) => svc.retrievals(Number(req.query.limit) || 50)));
+
+  // In-page Ask (the person only): a read-only process answers from the log, with numbered sources.
+  router.post('/ask', ownerOnlyStrict, async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      res.json(await svc.ask({ q: b.q, project: b.project, thread: b.thread }));
+    } catch (err) { fail(res, err); }
+  });
 
   router.get('/settings', handle(200, () => svc.settings()));
   router.put('/settings', ownerOnlyStrict, handle(200, (req) => svc.updateSettings(req.body)));

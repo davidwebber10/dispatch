@@ -35,6 +35,7 @@ import { nodeName } from './tree.js';
 import { redactKeys, redactKeysDeep } from '../auth/redact-keys.js';
 import { resolveProject, overseerOf, type ProjectRef } from './projects.js';
 import { runLookup, LookupError } from './lookup.js';
+import { runMemoryAsk, AskError, type AskRunInput, type AskRunOutput } from '../memory/ask.js';
 import * as ledgerDb from '../db/ledger.js';
 import { SNIPPET_OPEN, SNIPPET_CLOSE } from './store.js';
 import type { LedgerService } from '../overseer/ledger-service.js';
@@ -390,6 +391,32 @@ export class EndlessService {
     }
   }
   private lookupLoginEnv: ((processId: string) => Record<string, string>) | undefined;
+  /**
+   * The Memory tab's Ask (memory/ask.ts): one read-only process on Chat's memory server alone, with an Ask key
+   * (the memory read routes only). It runs on the account it is given (null: the default Claude account),
+   * writes nothing to the Chat log, and its usage counts under the `memory` surface. Several may run at once.
+   */
+  memoryAsk(input: AskRunInput): Promise<AskRunOutput> {
+    if (this.phase !== 'ready' || this.closed) return Promise.reject(new AskError('Ask is unavailable: Chat is not running.', 503));
+    const accountId = input.accountId ?? this.o.claudeAccounts?.defaultId() ?? null;
+    return runMemoryAsk({
+      manager: this.o.manager, workDir: this.o.chatDir, mcpConfigPath: this.mcpConfigPath,
+      keys: () => this.keys,
+      env: this.o.claudeLoginEnv?.(input.accountId) ?? {},
+      ...(this.o.lookup?.command ? { command: this.o.lookup.command } : {}),
+      ...(this.o.lookup?.commandArgs ? { commandArgs: this.o.lookup.commandArgs } : {}),
+      onUsage: (u) => {
+        if (this.closed) return;
+        recordSurfaceTurn(this.o.db, {
+          surface: 'memory', ...(u.id ? { key: `ask:${u.id}` } : {}), terminalId: 'memory-ask',
+          provider: 'claude-code', model: u.model ?? input.model, accountId: accountId ?? '',
+          endedAt: new Date(this.now()).toISOString(), durationMs: u.durationMs, outcome: u.error ? 'error' : 'idle', coverage: 'reported',
+          tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheCreate: u.cacheWrite },
+        });
+      },
+    }, input);
+  }
+
 
   /**
    * The accounts that are signed out for Chat (its own turn, or a thread it started), for the sign-in

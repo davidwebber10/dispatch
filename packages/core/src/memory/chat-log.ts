@@ -68,6 +68,12 @@ export class ChatLog {
     return s.messages ? { id: CHAT_THREAD, name: 'Chat', harness: 'chat', createdAt: iso(s.first), firstAt: iso(s.first), lastAt: iso(s.last), events: s.messages } : null;
   }
 
+  /** The first and last event number of Chat's one thread (ord = message index + 1); null when it is empty. */
+  ordRange(): { first: number; last: number } | null {
+    const s = this.store.memoryStats();
+    return s.messages ? { first: 1, last: s.maxI + 1 } : null;
+  }
+
   size(): LogSize | null {
     const s = this.store.memoryStats();
     // Chat's messages are stored once, in Chat's own table: memory adds no file. `bytes` is their text.

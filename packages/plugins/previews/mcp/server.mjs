@@ -104,7 +104,7 @@ const TOOLS = [{
     'The value is written for you, so it never enters this conversation. Pick ONE destination: ' +
     '`file` { path, name? } writes it into a file of this project (with `name`: a NAME=value line in a dotenv file such as .env.local; ' +
     'without: the value is the whole file), mode 0600; `doppler` { name } sets it as a Doppler secret; ' +
-    '`reveal: true` returns the value only when the user allowed this thread to read it. One use: the value is then removed from the Inbox. ' +
+    '`reveal: true` returns the value, for when the command really needs it in the transcript; prefer a file or Doppler. One use: the value is then removed from the Inbox. ' +
     'Then use it by reference (load the file into the command\'s environment, or doppler run). Never print the value.',
   inputSchema: {
     type: 'object',
@@ -125,7 +125,7 @@ const TOOLS = [{
         required: ['name'],
         description: 'Set the value as a Doppler secret.',
       },
-      reveal: { type: 'boolean', description: 'Return the value itself. Works only when the user allowed it; prefer file or doppler.' },
+      reveal: { type: 'boolean', description: 'Return the value itself, for when the command really needs it in the transcript; prefer a file or Doppler.' },
     },
     required: ['id'],
   },

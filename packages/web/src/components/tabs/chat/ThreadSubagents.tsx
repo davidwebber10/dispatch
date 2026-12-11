@@ -227,6 +227,11 @@ export function subagentWindow(terminalId: string, agent: ThreadSubagent, onClos
   };
 }
 
+// The list's height limit. Desktop: the card (its padding and title row take about 80px) ends near 70% of
+// the screen. Phone: the sheet's own limit, the screen less its dimmed strip (48px), its header and padding.
+const LIST_MAX_DESKTOP = 'calc(70vh - 80px)';
+const LIST_MAX_PHONE = 'calc(100dvh - 150px - env(safe-area-inset-top) - env(safe-area-inset-bottom))';
+
 /**
  * The float dock's pill, the list it opens and the window a row opens, for one thread. The pill shows
  * only while a subagent runs; nothing at all when the thread has no subagents (or its harness reports none).
@@ -242,7 +247,9 @@ export function ThreadSubagentsPill({ terminalId, list }: { terminalId: string; 
     meta: (t, now) => subagentMeta(byId.get(t.id), now),
     finishedHeading: 'Finished',
     emptyText: 'This thread has no subagents.',
+    activeFirst: { idleText: 'No subagents running' },
   }), [agents, byId]);
+  const mobile = useIsMobile();
   const open = openId ? byId.get(openId) : undefined;
   if (agents.length === 0) return null;
   // Like Chat's "N threads": only the subagents that run now. RunningPill draws nothing at 0; an open list
@@ -252,7 +259,10 @@ export function ThreadSubagentsPill({ terminalId, list }: { terminalId: string; 
     <>
       <RunningPill testId="subagents-pill" count={running} label={subagentCount} onOpen={() => setListOpen(true)} />
       <Modal open={listOpen} onClose={() => setListOpen(false)} title="Subagents" sheet>
-        <ChatThreadsList source={source} onNavigate={() => setListOpen(false)} />
+        {/* The body scrolls, the title stays: the list never grows past the screen (owner, 2026-12-10). */}
+        <div data-testid="subagents-list-body" style={{ maxHeight: mobile ? LIST_MAX_PHONE : LIST_MAX_DESKTOP, overflowY: 'auto', overscrollBehavior: 'contain', margin: '0 -8px', padding: '0 8px' }}>
+          <ChatThreadsList source={source} onNavigate={() => setListOpen(false)} />
+        </div>
       </Modal>
       {/* Out of the float dock: its stacking order must not hold the window under the composer. */}
       {open && createPortal(

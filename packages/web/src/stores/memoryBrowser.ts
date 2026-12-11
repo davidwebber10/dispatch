@@ -25,6 +25,9 @@ import type { MemoryCite } from '../lib/routes';
 export const PAGE = 50;
 /** How many events before a cited range the browser shows, so the range has its context. */
 const LEAD = 5;
+/** The desktop reader (2026-12-10): about 5 events before a passage and 10 after, then 20 more at a time. */
+export const READER_AFTER = 10;
+export const READER_STEP = 20;
 
 export type KindFilter = 'all' | MemoryLogKind;
 export type BrowserSelection = { kind: 'log'; project: string } | { kind: 'scope' };
@@ -55,13 +58,23 @@ export interface MemoryBrowserState {
   loadProjects: () => Promise<void>;
   selectProject: (project: string) => Promise<void>;
   selectScope: (scope: string) => void;
-  selectThread: (thread: string | null, range?: { from: number; to: number }) => Promise<void>;
+  selectThread: (thread: string | null, range?: { from: number; to: number }, after?: number) => Promise<void>;
   /** Open the subagent thread that the tool call at `ord` started; `goBack` returns to that call. */
   openSubagent: (thread: string, ord: number) => Promise<void>;
   /** From a subagent's thread to its parent, at the call that started it when known. */
   goBack: () => Promise<void>;
-  loadOlder: () => Promise<void>;
-  loadNewer: () => Promise<void>;
+  /** `count`: how many events to add (default PAGE; the desktop reader adds READER_STEP). */
+  loadOlder: (count?: number) => Promise<void>;
+  loadNewer: (count?: number) => Promise<void>;
+  /**
+   * The desktop reader (2026-12-10): open a passage of any project's log without loading that
+   * project's thread list: about LEAD events before it and READER_AFTER after it, the passage lit.
+   */
+  openPassage: (c: Cite) => Promise<void>;
+  /** The desktop reader: a stored thread from its first event (a row of the Memory tab's list). */
+  openThreadStart: (project: string, thread: string) => Promise<void>;
+  /** The reader is closed: nothing is open (the Memory tab then shows "Recently retrieved"). */
+  closeReader: () => void;
   setKinds: (k: KindFilter) => void;
   search: (q: string) => Promise<void>;
   /** A cite link: go to its address (the Memory view), then `showCite`. */
@@ -124,7 +137,7 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
     if (useMemory.getState().scope !== scope) useMemory.getState().setScope(scope);
   },
 
-  selectThread: async (thread, range) => {
+  selectThread: async (thread, range, after) => {
     const sel = get().selection;
     if (sel.kind !== 'log') return;
     const mine = ++eventsReq;
@@ -134,7 +147,9 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
     // A range (a cite or a search hit) shows every kind, so the range keeps its context.
     set({ thread, threadInfo: null, back: null, events: [], lastOrd: 0, highlight: range ?? null, loading: true, error: null, ...(range ? { kinds: 'all' as const } : {}) });
     try {
-      const r = await api.memoryLogRead(sel.project, thread, from, from + PAGE - 1);
+      // `after` (the reader): the range and that many events after it; else a page from the lead.
+      const to = range && after !== undefined ? Math.max(range.to, range.from) + after : from + PAGE - 1;
+      const r = await api.memoryLogRead(sel.project, thread, from, to);
       if (mine !== eventsReq) return;
       let events = r.events;
       // A long cited range may need more than one page.
@@ -145,7 +160,7 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
       }
       // A subagent's thread opened another way (a cite) still leads back to its parent.
       const back = get().back ?? (r.thread?.parent ? { thread: r.thread.parent.thread, ord: null } : null);
-      set({ events, lastOrd: r.last, loading: false, threadInfo: r.thread ?? null, back });
+      set({ events, lastOrd: r.last, loading: false, threadInfo: r.thread ?? null, back, ...(r.project?.name ? { projectName: r.project.name } : {}) });
     } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
   },
 
@@ -162,19 +177,19 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
     await get().selectThread(back.thread, back.ord ? { from: back.ord, to: back.ord } : undefined);
   },
 
-  loadOlder: async () => {
+  loadOlder: async (count = PAGE) => {
     const { selection: sel, thread, events } = get();
     if (sel.kind !== 'log' || !thread || !events.length || events[0].ord <= 1) return;
     const mine = ++eventsReq;
     const to = events[0].ord - 1;
     set({ loading: true });
     try {
-      const r = await api.memoryLogRead(sel.project, thread, Math.max(1, to - PAGE + 1), to);
+      const r = await api.memoryLogRead(sel.project, thread, Math.max(1, to - count + 1), to);
       if (mine === eventsReq) set({ events: merge(r.events, get().events), lastOrd: r.last, loading: false });
     } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
   },
 
-  loadNewer: async () => {
+  loadNewer: async (count = PAGE) => {
     const { selection: sel, thread, events, lastOrd } = get();
     if (sel.kind !== 'log' || !thread) return;
     const from = events.length ? events[events.length - 1].ord + 1 : 1;
@@ -182,7 +197,7 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
     const mine = ++eventsReq;
     set({ loading: true });
     try {
-      const r = await api.memoryLogRead(sel.project, thread, from, from + PAGE - 1);
+      const r = await api.memoryLogRead(sel.project, thread, from, from + count - 1);
       if (mine === eventsReq) set({ events: merge(get().events, r.events), lastOrd: r.last, loading: false });
     } catch (e) { if (mine === eventsReq) set({ error: message(e), loading: false }); }
   },
@@ -198,6 +213,29 @@ export const useMemoryBrowser = create<MemoryBrowserState>((set, get) => ({
       const { results } = await api.memorySearchLog(q, sel.project);
       if (mine === searchReq) set({ hits: results });
     } catch (e) { if (mine === searchReq) set({ error: message(e), hits: [] }); }
+  },
+
+  openPassage: async (c) => {
+    // Another project: its thread list is not loaded here (the reader does not need it); a later
+    // selectProject (the phone's list) loads it.
+    if (get().selection.kind !== 'log' || (get().selection as { project: string }).project !== c.project) {
+      threadsReq++;
+      set({ selection: { kind: 'log', project: c.project }, threads: null, subagentThreads: 0, projectName: null, query: '', hits: null, error: null });
+    }
+    await get().selectThread(c.thread, { from: c.from, to: Math.max(c.from, c.to) }, READER_AFTER);
+  },
+
+  openThreadStart: async (project, thread) => {
+    if (get().selection.kind !== 'log' || (get().selection as { project: string }).project !== project) {
+      threadsReq++;
+      set({ selection: { kind: 'log', project }, threads: null, subagentThreads: 0, projectName: null, query: '', hits: null, error: null });
+    }
+    await get().selectThread(thread);
+  },
+
+  closeReader: () => {
+    eventsReq++;
+    set({ thread: null, threadInfo: null, back: null, events: [], lastOrd: 0, highlight: null, loading: false });
   },
 
   openCite: async (c) => {

@@ -23,6 +23,7 @@ import { platform } from './platform/index.js';
 import { guardLoopback } from './platform/loopback-guard.js';
 import { listenOn, parseBindHost, writeListenInfo } from './platform/bind.js';
 import type { SecretsService } from './secrets/service.js';
+import type { MemoryAskRunner } from './memory/ask.js';
 import type { EndlessService } from './endless/service.js';
 import type { AssistRunner } from './assist/run.js';
 import type { IStructuredManager } from './structured/manager.js';
@@ -63,6 +64,8 @@ interface CreateAppOptions {
   bundledDir?: string | null;
   /** Test seam: the memory event log folder (default: a fresh folder under the system temp folder). */
   memoryLogDir?: string;
+  /** Test seam: the runner of the Memory tab's Ask, in place of Chat's process. */
+  memoryAsk?: MemoryAskRunner;
   /** Inject a pre-built SecretsService (e.g. with a fake Doppler client) for tests. */
   secretsService?: SecretsService;
   /** Override the structured command (test seam: spawn fake-claude instead of real claude). */
