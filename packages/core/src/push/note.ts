@@ -18,6 +18,8 @@ export interface PushNote {
   group: string;
   /** Coalesces repeats: the Web Push `tag` and the APNs `apns-collapse-id`. */
   tag?: string;
+  /** Web Push, with a `tag`: the alert that replaces another one rings again (a browser is silent without it). */
+  renotify?: boolean;
   /** The Chat row of a reply or a notice. */
   i?: number;
   terminalId?: string;
@@ -34,7 +36,8 @@ export function webPayload(n: PushNote): string {
   if (THREAD_KINDS.has(n.kind)) {
     return JSON.stringify({ title: n.title, body: n.body, terminalId: n.terminalId ?? '', sessionId: n.sessionId ?? '' });
   }
-  return JSON.stringify({ title: n.title, body: n.body, ...(n.tag ? { tag: n.tag } : {}), ...(n.url ? { url: n.url } : {}) });
+  // `renotify`: this alert replaces the one with its tag and still rings (sw.js); its tag counts once in the icon badge.
+  return JSON.stringify({ title: n.title, body: n.body, ...(n.tag ? { tag: n.tag } : {}), ...(n.tag && n.renotify ? { renotify: true } : {}), ...(n.url ? { url: n.url } : {}) });
 }
 
 /** Apple refuses an alert payload over 4096 bytes. */

@@ -68,11 +68,11 @@ describe('NotificationsSection', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Show message text in notifications' })).toHaveAttribute('aria-checked', 'false'));
   });
 
-  it('the order: usage alerts, message text, browsers, the iPhone app, then the devices', async () => {
+  it('the order: usage alerts, message text, Chat replies, browsers, the iPhone app, then the devices', async () => {
     render(<NotificationsSection />);
     await screen.findByRole('group', { name: 'iPhone app' });
     const names = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
-    const order = ['Usage alerts', 'Message text', 'Browsers', 'iPhone app', 'Devices that get alerts'];
+    const order = ['Usage alerts', 'Message text', 'Chat replies', 'Browsers', 'iPhone app', 'Devices that get alerts'];
     expect(names.filter((n) => order.includes(n ?? ''))).toEqual(order);
     expect(screen.getByText(/Off: a notification says only that Chat replied or that a thread sent a notice\./)).toBeInTheDocument();
   });
@@ -86,7 +86,8 @@ describe('NotificationsSection', () => {
     const inbox = () => screen.getByRole('switch', { name: 'Inbox items in browser notifications' });
     await waitFor(() => expect(chat()).toHaveAttribute('aria-checked', 'true'));
     expect(inbox()).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getAllByText('Turn this off if the iPhone app also notifies you.')).toHaveLength(2);
+    expect(screen.getAllByText(/Turn this off if the iPhone app also notifies you\.$/)).toHaveLength(2);
+    expect(screen.getByText(/^Browsers only\. Off: no Chat alert at all in a browser or the installed web app\./)).toBeInTheDocument();
     fireEvent.click(chat());
     expect(save).toHaveBeenCalledWith({ browserChatReplies: false });
     await waitFor(() => expect(chat()).toHaveAttribute('aria-checked', 'false'));
@@ -95,6 +96,22 @@ describe('NotificationsSection', () => {
     expect(save).toHaveBeenLastCalledWith({ browserInboxItems: true });
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not save'));
     expect(inbox()).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('the switch for Chat replies to thread reports: on by default, saves its own field, rolls back on a failed save', async () => {
+    const save = vi.spyOn(api, 'setUsageLimitSettings').mockResolvedValue({ warnPercent: 85, pushOnWarn: true, notificationText: true, chatReportAlerts: false } as never);
+    render(<NotificationsSection />); // the daemon's answer has no such field (an older daemon)
+    const sw = () => screen.getByRole('switch', { name: 'Alert me when Chat replies to a thread report' });
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'true'));
+    fireEvent.click(sw());
+    expect(save).toHaveBeenCalledWith({ chatReportAlerts: false });
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'false'));
+    expect(screen.getByRole('switch', { name: 'Chat replies in browser notifications' })).toHaveAttribute('aria-checked', 'true');
+    save.mockRejectedValueOnce(new Error('down'));
+    fireEvent.click(sw());
+    expect(save).toHaveBeenLastCalledWith({ chatReportAlerts: true });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not save'));
+    expect(sw()).toHaveAttribute('aria-checked', 'false');
   });
 
   it('an older daemon with no browser switches shows them on', async () => {

@@ -20,6 +20,7 @@ import { claudeReportedFast } from '../providers/telemetry.js';
 import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { untrustedBlock } from '../security/untrusted-text.js';
 import { CODEX_REPORT_TURN_NOTE, type ChatHarness } from './codex-turn.js';
+import { REPORT_TURN_ALERT_NOTE } from './reports.js';
 
 export const TURN_WAIT_MS = 30_000;
 /** After a `result`, wait this long for more events (a queued message starts a second turn). */
@@ -57,6 +58,8 @@ export function attachedFilesLine(files: string[]): string {
 /** A message already in the log that a turn must answer: a thread's report (spec section 6.4). */
 export interface LoggedInput {
   i: number; kind: 'work'; text: string; project: string | null;
+  /** The thread that reported. Its turn alerts the owner when it still waits for an answer at the end; a turn with a line that no thread sent always alerts (TurnDone.quiet). */
+  thread?: string;
   /** How many log rows the message takes (a text over 30,000 characters is split over several rows); default 1. */
   rows?: number;
   /** The daemon wrote this line itself (the usage-limit wake-up), not a thread: no data block, and the full tool set. */
@@ -76,8 +79,12 @@ export type EndlessEvent =
 /**
  * How a turn ended. `stopped`: the owner pressed Stop (then `error` is absent). `error`: the turn failed.
  * `reply`: the last `unii` row that the turn logged (`i` is its first row, `text` the whole text), or null.
+ * `quiet`: a thread sent everything the turn answered (no owner message, no line of the daemon such as the wake-up
+ * after a usage limit), and nothing said that Chat needs the owner (`needsUser()`, or a thread of this turn that
+ * still waits for an answer). The push service sends no notification for its reply while the owner's switch
+ * `chatReportAlerts` is off.
  */
-export interface TurnDone { stopped: boolean; error?: string; reply: { i: number; text: string } | null }
+export interface TurnDone { stopped: boolean; error?: string; reply: { i: number; text: string } | null; quiet?: true }
 
 export interface TurnDeps {
   store: EndlessStore;
@@ -125,6 +132,10 @@ export interface TurnDeps {
    * "Chat replied" notification, design 6.2 rule 1). Called before the `endless:turn` emit; a throw is logged.
    */
   onTurnDone?: (t: TurnDone) => void;
+  /** The owner's switch `chatReportAlerts`, read at each report turn: off, the turn is told how to alert. Absent: on. */
+  reportAlerts?: () => boolean;
+  /** True while this thread waits for an answer (a question card, or it said that it needs the user). Absent: never. */
+  threadWaits?: (terminalId: string) => boolean;
   /** The harness that runs the next turn (the Chat setting), read at each turn. Absent: Claude. */
   harness?: () => ChatHarness;
   /**
@@ -217,6 +228,9 @@ export class TurnRunner {
   private stopTurn: (() => void) | null = null;
   /** The last reply row that this turn logged (TurnDone.reply). Cleared when a turn starts. */
   private lastReply: { i: number; text: string } | null = null;
+  /** The threads whose reports this turn answers, and whether it alerts whatever they do: `needsUser()`, or a message that no thread sent (TurnDone.quiet). */
+  private readonly turnThreads = new Set<string>();
+  private turnAlerts = false;
   /** The timing marks of the running turn (null between turns). */
   private marks: TimingMarks | null = null;
 
@@ -287,6 +301,23 @@ export class TurnRunner {
     return true;
   }
 
+  /** Chat said in the running turn that it needs the owner (it added a ledger item): the turn's reply alerts. */
+  needsUser(): void { this.turnAlerts = true; }
+
+  /**
+   * The turn that ends now only answered thread reports and needs nothing from the owner (TurnDone.quiet).
+   * A failed look at a thread is not quiet: one alert too many is better than a question that nobody sees.
+   */
+  private isQuiet(): boolean {
+    if (this.turnAlerts) return false;
+    try { return ![...this.turnThreads].some((id) => this.d.threadWaits?.(id)); }
+    catch (err) { console.warn('[endless] could not read whether a thread waits:', err instanceof Error ? err.message : String(err)); return false; }
+  }
+
+  private reportAlertsOff(): boolean {
+    try { return this.d.reportAlerts?.() === false; } catch { return false; }
+  }
+
   /** Run the last user message again (it is already logged; it is not logged twice). */
   retry(): boolean {
     if (this.state !== 'idle') return false;
@@ -301,6 +332,9 @@ export class TurnRunner {
     this.marks = { arrived: this.now() };
     this.turnReduced = first.logged && isReduced(first.input);
     this.turnPurpose = first.logged ? undefined : first.input.purpose;
+    this.turnAlerts = false;
+    this.turnThreads.clear();
+    this.noteSender(first);
     this.lastReduced = this.turnReduced;
     try { this.d.store.setState('last_turn_reduced', this.turnReduced ? '1' : '0'); } catch { /* the flag is a safety net; the turn goes on */ }
     this.turnProject = first.input.project;
@@ -308,6 +342,12 @@ export class TurnRunner {
     this.d.emit({ type: 'endless:turn', status: 'waiting' });
     const done: Promise<void> = this.run(first, logIt).finally(() => { if (this.done === done) this.done = null; });
     this.done = done;
+  }
+
+  /** Note who sent a message of this turn, for `isQuiet()`. */
+  private noteSender(p: Pending): void {
+    if (p.logged && p.input.thread) this.turnThreads.add(p.input.thread);
+    else this.turnAlerts = true;
   }
 
   private content(p: Pending, before: string[]): ContentBlock[] {
@@ -343,6 +383,7 @@ export class TurnRunner {
   /** Send a message to the running process. `logIt` false: the caller already logged it. */
   private handOff(p: Pending, logIt = true): void {
     if (logIt && !p.logged && !p.at) this.logUser(p.input);
+    this.noteSender(p);
     this.handoffPending = true;
     this.afterHandOff?.();
     this.m.sendMessage(this.turnId!, this.content(p, []));
@@ -415,7 +456,9 @@ export class TurnRunner {
       this.mark('spawned');
       this.state = 'running';
       d.emit({ type: 'endless:turn', status: 'running' });
-      const note = this.turnReduced ? [this.onCodex ? CODEX_REPORT_TURN_NOTE : REPORT_TURN_NOTE] : [];
+      // The alert note is true only where the turn can be quiet: every message of it came from a thread.
+      const alertNote = this.reportAlertsOff() && order.every((o) => o.p.logged && o.p.input.thread) ? REPORT_TURN_ALERT_NOTE : '';
+      const note = this.turnReduced ? [(this.onCodex ? CODEX_REPORT_TURN_NOTE : REPORT_TURN_NOTE) + alertNote] : [];
       this.m.sendMessage(id, this.content(order[0].p, [...view, status, ...note]));
       for (const o of order.slice(1)) this.handOff(o.p, false);
       const result = await Promise.race([w.ended, stopSignal.then(() => null)]);
@@ -447,7 +490,7 @@ export class TurnRunner {
       }
       const reply = this.lastReply;
       this.lastReply = null;
-      try { d.onTurnDone?.({ stopped, ...(error ? { error } : {}), reply }); }
+      try { d.onTurnDone?.({ stopped, ...(error ? { error } : {}), reply, ...(this.isQuiet() ? { quiet: true as const } : {}) }); }
       catch (err) { console.warn('[endless] a turn-done listener failed:', err instanceof Error ? err.message : String(err)); }
       this.reportTiming(!!error);
       d.emit(error ? { type: 'endless:turn', status: 'failed', error } : { type: 'endless:turn', status: 'idle' });

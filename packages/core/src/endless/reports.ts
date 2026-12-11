@@ -5,6 +5,17 @@
  * thread), so Chat hears every turn. Pure helpers; the service logs.
  */
 
+/**
+ * Said to the model on a turn that a thread report started, only while the owner's switch `chatReportAlerts` is off:
+ * then its reply rings no device (push/service.ts `notifyChat`), so what needs the user goes in the ledger.
+ * `ledger_add` is the signal (EndlessService.ledger).
+ */
+export const REPORT_TURN_ALERT_NOTE =
+  ' Normally the user gets no alert for your reply in this turn. If the user must now approve, choose or do something, ' +
+  'say so in the reply and also record it with ledger_add, unless that item is already open: that call alerts the user, ' +
+  'even when the ledger refuses the item. ' +
+  'Never use ledger_add for progress or for something that needs nothing from the user yet.';
+
 const NOTES: Record<string, string> = {
   needs_input: '(waiting for an answer) ',
   error: '(stopped with an error) ',

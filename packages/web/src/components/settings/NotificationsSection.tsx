@@ -31,51 +31,61 @@ function MessageTextGroup() {
   );
 }
 
-/** The two browser switches of the daemon's notification settings (final review D1). Absent in an older daemon's answer: on. */
-type BrowserKinds = { browserChatReplies: boolean; browserInboxItems: boolean };
-const browserKindsOf = (s: object): BrowserKinds => {
-  const o = s as Partial<BrowserKinds>;
-  return { browserChatReplies: o.browserChatReplies !== false, browserInboxItems: o.browserInboxItems !== false };
+/** The switches of the daemon's notification settings that the usage broadcast does not carry. Absent in an older daemon's answer: on. */
+type KindSwitches = { chatReportAlerts: boolean; browserChatReplies: boolean; browserInboxItems: boolean };
+const kindSwitchesOf = (s: object): KindSwitches => {
+  const o = s as Partial<KindSwitches>;
+  return { chatReportAlerts: o.chatReportAlerts !== false, browserChatReplies: o.browserChatReplies !== false, browserInboxItems: o.browserInboxItems !== false };
 };
 
 /**
- * Whether browsers (Web Push: a browser or the installed web app) get Chat replies and new Inbox items. All
- * browsers; the iPhone app, thread bells and notices are not affected. Its own copy of the two values: the
- * usage broadcast does not carry them. A failed save rolls the row back.
+ * Two groups with one copy of the daemon's values. Chat replies: whether a Chat reply to a thread report alerts, on
+ * every device. Browsers (final review D1): whether browsers (Web Push: a browser or the installed web app) get Chat
+ * replies and new Inbox items; the iPhone app, thread bells and notices are not affected. A failed save rolls the
+ * row back and says so under its group.
  */
-function BrowserKindsGroup() {
-  const [cfg, setCfg] = useState<BrowserKinds | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+function KindGroups() {
+  const [cfg, setCfg] = useState<KindSwitches | null>(null);
+  const [failed, setFailed] = useState<keyof KindSwitches | null>(null);
   useEffect(() => {
     let alive = true;
-    api.getUsageLimitSettings().then((s) => { if (alive) setCfg(browserKindsOf(s)); }).catch(() => {});
+    api.getUsageLimitSettings().then((s) => { if (alive) setCfg(kindSwitchesOf(s)); }).catch(() => {});
     return () => { alive = false; };
   }, []);
-  const save = (field: keyof BrowserKinds) => {
+  const save = (field: keyof KindSwitches) => {
     if (!cfg) return;
     const prior = cfg;
     setCfg({ ...cfg, [field]: !cfg[field] });
-    setErr(null);
+    setFailed(null);
     api.setUsageLimitSettings({ [field]: !cfg[field] } as never)
-      .then((s) => setCfg(browserKindsOf(s)))
-      .catch(() => { setErr(hostCopy('settings.save.failed', 'Could not save. The daemon kept the old value.')); setCfg(prior); });
+      .then((s) => setCfg(kindSwitchesOf(s)))
+      .catch(() => { setFailed(field); setCfg(prior); });
   };
+  const toggle = (field: keyof KindSwitches, label: string) => (cfg ? <Toggle on={cfg[field]} onClick={() => save(field)} label={label} /> : null);
+  const error = <span role="alert" style={{ color: 'var(--color-status-red)' }}>{hostCopy('settings.save.failed', 'Could not save. The daemon kept the old value.')}</span>;
   const hint = 'Turn this off if the iPhone app also notifies you.';
   return (
-    <SettingsGroup title="Browsers" footer={err ? <span role="alert" style={{ color: 'var(--color-status-red)' }}>{err}</span> : undefined}>
-      <SettingsRow label="Chat replies in browser notifications" hint={hint}
-        control={cfg ? <Toggle on={cfg.browserChatReplies} onClick={() => save('browserChatReplies')} label="Chat replies in browser notifications" /> : null} />
-      <SettingsRow label="Inbox items in browser notifications" hint={hint}
-        control={cfg ? <Toggle on={cfg.browserInboxItems} onClick={() => save('browserInboxItems')} label="Inbox items in browser notifications" /> : null} />
-    </SettingsGroup>
+    <>
+      <SettingsGroup title="Chat replies" footer={failed === 'chatReportAlerts' ? error : undefined}>
+        <SettingsRow label="Alert me when Chat replies to a thread report"
+          hint="On all devices, the iPhone app too. Off: such a reply alerts you only when Chat needs you. You always get an alert when Chat answers your own message or stops with an error."
+          control={toggle('chatReportAlerts', 'Alert me when Chat replies to a thread report')} />
+      </SettingsGroup>
+      <SettingsGroup title="Browsers" footer={failed && failed !== 'chatReportAlerts' ? error : undefined}>
+        <SettingsRow label="Chat replies in browser notifications" hint={`Browsers only. Off: no Chat alert at all in a browser or the installed web app. ${hint}`}
+          control={toggle('browserChatReplies', 'Chat replies in browser notifications')} />
+        <SettingsRow label="Inbox items in browser notifications" hint={hint}
+          control={toggle('browserInboxItems', 'Inbox items in browser notifications')} />
+      </SettingsGroup>
+    </>
   );
 }
 
 /**
  * Settings → Notifications. This device: whether this browser or phone receives push. Usage alerts:
- * the alert the daemon sends beyond the per-thread bell. Message text: the text switch. Browsers: whether
- * browsers get Chat replies and Inbox items. The iPhone app: its
- * APNs key. Then the devices that receive them.
+ * the alert the daemon sends beyond the per-thread bell. Message text: the text switch. Chat replies:
+ * whether a Chat reply to a thread report alerts. Browsers: whether browsers get Chat replies and Inbox items. The
+ * iPhone app: its APNs key. Then the devices that receive them.
  */
 export function NotificationsSection() {
   const pushEnabled = useSettings((s) => s.pushEnabled);
@@ -102,7 +112,7 @@ export function NotificationsSection() {
       </SettingsGroup>
       <UsageAlertGroup />
       <MessageTextGroup />
-      <BrowserKindsGroup />
+      <KindGroups />
       <IphoneAppCard />
       <PushSubscriptionsList />
     </SettingsPage>

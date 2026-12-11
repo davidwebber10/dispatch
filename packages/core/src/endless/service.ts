@@ -164,6 +164,8 @@ export interface EndlessServiceOptions {
   ledger?: LedgerService;
   /** Each Chat turn has ended (TurnRunner `onTurnDone`): the "Chat replied" notification (design 6.2 rule 1). */
   onTurnDone?: (t: TurnDone) => void;
+  /** The owner's switch `chatReportAlerts` (TurnDeps.reportAlerts). Absent: on. */
+  reportAlerts?: () => boolean;
 }
 
 /** The clientId of a Chat send (4.22.0, the iPhone app): 1 to 64 letters, digits, `_` or `-`. */
@@ -482,6 +484,8 @@ export class EndlessService {
       harness: () => this.harness(),
       onTurnEnded: (t) => this.noteTurnEnded(t),
       onTurnDone: o.onTurnDone,
+      reportAlerts: o.reportAlerts,
+      threadWaits: (id) => { const t = terminalsDb.getById(o.db, id); return !!t && !t.archived_at && t.status === 'needs_input'; },
       codex: o.codexManager ? {
         manager: o.codexManager,
         spawn: (t) => {
@@ -663,6 +667,8 @@ export class EndlessService {
     const ledger = this.o.ledger;
     if (!ledger) throw new UserError('the ledger is not available');
     const { project: ref, ...args } = body;
+    // Chat says that something needs the user: the turn is not quiet (TurnDone.quiet), also when the ledger refuses the item.
+    if (action === 'add') this.turns.needsUser();
     const p = this.project(typeof ref === 'string' ? ref : '');
     const overseer = overseerOf(this.o.db, p.id);
     if (!overseer) throw new UserError(`${p.name} has no Control Plane, and its ledger belongs to it. Ask the user to open the project's Control Plane once.`);
@@ -797,7 +803,7 @@ export class EndlessService {
       : () => { const ok = this.store.claimAllReports(terminalId); if (ok) note(); return ok; };
     const written = this.log({ kind: 'work', text, project: t?.session_id ?? null, ref: terminalId }, { claim });
     if (written.length) {
-      this.turns.deliver({ i: written[0].i, kind: 'work', text: written.map((m) => m.text).join(''), project: written[0].project, rows: written.length });
+      this.turns.deliver({ i: written[0].i, kind: 'work', text: written.map((m) => m.text).join(''), project: written[0].project, rows: written.length, thread: terminalId });
     }
     return written;
   }

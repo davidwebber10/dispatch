@@ -68,6 +68,17 @@ describe('app-icon badge', () => {
     expect(await bumpBadge()).toBe(1);
   });
 
+  it('alerts with one tag count once until the clear (a Chat alert replaces the one before it)', async () => {
+    installFakeCaches();
+    installFakeBadge();
+    expect(await bumpBadge('chat')).toBe(1);
+    expect(await bumpBadge('chat')).toBe(1);
+    expect(await bumpBadge()).toBe(2);
+    expect(await bumpBadge('chat')).toBe(2);
+    await clearBadge();
+    expect(await bumpBadge('chat')).toBe(1);
+  });
+
   it('is inert (no throw) on a browser without the Badging API', async () => {
     installFakeCaches();
     // no installFakeBadge() — navigator.setAppBadge is undefined
