@@ -171,6 +171,9 @@ export default function activate(d) {
   const KEEP = 1000; // previews kept; the oldest seen ones are removed past this
   // A card's picture asks for a small copy (`?thumb=480`, 2026-11-09): 185 full-size images closed the page on an iPhone.
   const fileUrl = (f) => files.url(f.fileId);
+  // A saved copy is cached for a year WITH its headers, and those used to block the viewer's frame: for an HTML file
+  // until 2026-11-24, for a pdf until 2026-12-10. The query is a new address, so a browser with the old answer asks again.
+  const viewUrl = (f) => (f.mime === 'application/pdf' || f.mime === 'text/html' ? `${fileUrl(f)}?frame=1` : fileUrl(f));
   const newestFirst = (a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0);
   const isPreview = (v) => !!v && typeof v === 'object' && typeof v.id === 'string' && Array.isArray(v.files);
 
@@ -520,7 +523,7 @@ export default function activate(d) {
     // A picture opens on the card's cached small copy, then the 1600 copy; Original opens the file (2026-11-11).
     const viewerFiles = preview.files.map((f) => (kindOf(f) === 'image' && f.mime !== 'image/svg+xml'
       ? { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size, placeholderSrc: `${fileUrl(f)}?thumb=480`, displaySrc: `${fileUrl(f)}?thumb=1600` }
-      : { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size }));
+      : { src: viewUrl(f), name: f.name, mime: f.mime, size: f.size }));
     const hasImage = preview.files.some((f) => kindOf(f) === 'image');
     const hasOther = preview.files.some((f) => kindOf(f) !== 'image');
     const text = typeof preview.text === 'string' && preview.text ? preview.text : null;
@@ -673,7 +676,7 @@ export default function activate(d) {
   const imagesOf = (p) => (p.files || []).map((f, k) => ({ f, k })).filter((x) => kindOf(x.f) === 'image');
   const viewerOf = (list) => list.map((f) => (kindOf(f) === 'image' && f.mime !== 'image/svg+xml'
     ? { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size, placeholderSrc: `${fileUrl(f)}?thumb=480`, displaySrc: `${fileUrl(f)}?thumb=1600` }
-    : { src: fileUrl(f), name: f.name, mime: f.mime, size: f.size }));
+    : { src: viewUrl(f), name: f.name, mime: f.mime, size: f.size }));
   // No lazy loading: Safari never starts a lazy image inside the sheet. The page of 20 bounds the count.
   const thumb = (f, size) => h('img', { src: `${fileUrl(f)}?thumb=480`, alt: '', decoding: 'async', style: { width: size, height: size, objectFit: 'cover', objectPosition: 'top', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-pane)' } });
   /** A picture that the voice sent by its web address (4.17.0): an `images` item with no file and an http(s) `url`. */

@@ -18,6 +18,7 @@ import { Compactor } from '../../src/endless/compactor.js';
 import { EndlessStore } from '../../src/endless/store.js';
 import { claudeMemoryProjectDir, sharedProjectMemoryDir } from '../../src/overseer/memory-scope.js';
 import { callTool } from '../../src/endless/memory-mcp.js';
+import { securityHeaders } from '../../src/auth/security-headers.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 import { parseClaudeTranscript } from '../../src/conversation/transcript.js';
 import type { AddressInfo } from 'node:net';
@@ -150,6 +151,19 @@ describe('endless routes', () => {
     const png = await request(app).get('/api/endless/media/d.png');
     expect(png.headers['x-content-type-options']).toBe('nosniff');
     expect(png.headers['content-security-policy']).toBeUndefined();
+  });
+
+  it('both frame headers let the same origin, and no other, frame a pdf of Chat; another type keeps none', async () => {
+    fs.mkdirSync(svc.mediaDir, { recursive: true });
+    fs.writeFileSync(path.join(svc.mediaDir, 'a.pdf'), '%PDF-1.4 test');
+    fs.writeFileSync(path.join(svc.mediaDir, 'b.txt'), 'text');
+    const daemon = express().use(securityHeaders).use('/api/endless', createEndlessRouter(svc)); // the daemon's order
+    const pdf = await request(daemon).get('/api/endless/media/a.pdf').buffer(true);
+    expect(pdf.headers['content-type']).toBe('application/pdf');
+    expect(pdf.headers['x-frame-options']).toBe('SAMEORIGIN');
+    expect(pdf.headers['content-security-policy']).toMatch(/; frame-ancestors 'self'$/);
+    const txt = await request(daemon).get('/api/endless/media/b.txt');
+    expect(txt.headers['content-security-policy']).toMatch(/; frame-ancestors 'none'$/);
   });
 
   it('an unexpected server error answers a fixed message, not the system text with its path', async () => {
