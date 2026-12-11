@@ -1,14 +1,15 @@
 import SwiftUI
 import DispatchKit
 
-/// Screen 10: the state of the link to the Mac, and "Disconnect this iPhone". `BottomSheet` draws it.
+/// Screen 10. From Chat's top line (`close` set) it is a server switcher: the list of servers, "Add a server" and
+/// "Settings"; a problem of the link shows above the list, and only then. From a thread page (`close` nil, no list) it
+/// is a small status sheet: the state, and Route, Response and Tailscale app. Everything else is in Settings.
+/// `BottomSheet` draws it.
 struct ConnectionSheet: View {
     let model: AppModel
     /// Closes the sheet (a switch to another server, "Add a server"). Nil: the sheet shows no Servers section (a thread page).
     var close: (() -> Void)?
-    @State private var askDisconnect = false
     @Environment(ServerShelf.self) private var shelf: ServerShelf?
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -26,106 +27,90 @@ struct ConnectionSheet: View {
                             bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
         .frame(maxHeight: UIScreen.main.bounds.height * Theme.Metric.sheetMaxFraction, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await model.refreshNotificationState() }
-        .confirmationDialog("Disconnect this iPhone from \(model.macName)?", isPresented: $askDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { close?(); Task { await model.requestDisconnect() } }
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
-    private var rows: some View {
+    @ViewBuilder private var rows: some View {
         let status = model.status
-        return VStack(alignment: .leading, spacing: 0) {
-            header(status)
-            if let facts = model.facts, !facts.missing.isEmpty {
-                Text(updateText)
-                    .themeText(Theme.Text.preview)
-                    .foregroundStyle(Theme.Color.amber.swiftUI)
-                    .padding(.top, Theme.Metric.paragraphGap)
-            }
-            if status.showsOpenTailscale {
-                OpenTailscaleButton().padding(.top, Theme.Metric.paragraphGap)
-            }
-            // Security A1: the address did not prove that it is the Mac.
-            if let problem = model.proofProblem, let text = Self.proofText(problem) {
-                Text(text)
-                    .themeText(Theme.Text.preview)
-                    .foregroundStyle(Theme.Color.amber.swiftUI)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Theme.Metric.paragraphGap)
-                    .accessibilityIdentifier("proof-text")
-                Spacer().frame(height: Theme.Metric.paragraphGap)
-                list {
-                    if problem != .oldPairing {
-                        actionRow("Try again", icon: .arrowClockwise, tint: Theme.Color.accent, id: "proof-try-again", off: model.proofRetry.running) {
-                            Task { await model.tryProofAgain() }
-                        }
-                    }
-                    if problem != .oldDaemon {
-                        actionRow("Pair again", icon: .qrCode, tint: problem == .oldPairing ? Theme.Color.accent : Theme.Color.sec, id: "proof-pair-again") {
-                            Task { await model.pairAgain() }
-                        }
-                    }
+        if let shelf, let close {
+            // MARK: The switcher
+            VStack(alignment: .leading, spacing: 0) {
+                // The dot of each row carries a good link: the header shows only for a problem.
+                problem(status, header: !Self.isConnected(status) || model.proofProblem != nil)
+                ServersSection(shelf: shelf, close: close, manages: false)
+                Spacer().frame(height: Theme.Metric.sectionLabelTop)
+                SettingsList {
+                    SettingsActionRow(title: "Settings", color: Theme.Color.text, caret: true, id: "connection-settings") { model.showSettings = true }
                 }
             }
-            // MARK: Servers (the first section: a switch, Rename, Disconnect, Add a server)
-            if let shelf, let close { ServersSection(shelf: shelf, close: close) }
-            section("Connection")
-            list {
-                row("Route", model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address")
-                row("Response", Self.response(model), valueId: "response-value")
-                row("Tailscale app", model.route.kind == .tailscale ? "Not needed" : (model.vpnUp ? "On" : "Off"))
-                // MARK: Notifications
-                NotificationsRow(push: model.push)     // the state, the switch, a build with no push (Task 31)
-                // MARK: Tailscale
-                if let tailscale = model.tailscale { TailscaleSignInView(tailscale: tailscale) }
-            }
-            section("This iPhone")
-            list {
-                row("Signed in as", "iPhone app")
-                Button { askDisconnect = true } label: {
-                    Text("Disconnect this iPhone")
-                        .themeText(Theme.Text.kvLabel)
-                        .foregroundStyle(Theme.Color.red.swiftUI)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, Theme.Metric.listRowV)
-                        .padding(.horizontal, Theme.Metric.listRowH)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            // MARK: Tailscale
-            if model.tailscale != nil {
-                // Multi-server review A9: the node stays while another server of the app needs it.
-                Text(model.isLastServer()
-                     ? "Disconnect this iPhone ends the pairing with \(model.macName) and signs this iPhone out of Tailscale."
-                     : "Disconnect this iPhone ends the pairing with \(model.macName). Tailscale stays on for your other servers.")
-                    .themeText(Theme.Text.meta)
-                    .foregroundStyle(Theme.Color.dim.swiftUI)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(EdgeInsets(top: Theme.Metric.sectionLabelBottom, leading: Theme.Metric.sectionLabelH, bottom: 0, trailing: Theme.Metric.sectionLabelH))
-            }
-            // MARK: Settings
-            Spacer().frame(height: Theme.Metric.sectionLabelTop)
-            list {
-                Button { model.showSettings = true } label: {
-                    HStack {
-                        Text("Settings").themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
-                        Spacer(minLength: Theme.Metric.listRowH)
-                        IconView(.caretRight, size: Theme.Metric.foldCaret).foregroundStyle(Theme.Color.dim.swiftUI)
-                    }
-                    .padding(.vertical, Theme.Metric.listRowV)
-                    .padding(.horizontal, Theme.Metric.listRowH)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Settings")
-                .accessibilityIdentifier("connection-settings")
+        } else {
+            // MARK: The status sheet of a thread page
+            VStack(alignment: .leading, spacing: 0) {
+                problem(status, header: true)
+                SettingsSection("Connection")
+                SettingsList { Self.factRows(model) }
             }
         }
     }
 
+    static func isConnected(_ status: ConnectionStatus) -> Bool {
+        if case .connected = status { return true }
+        return false
+    }
+
+    /// The state of the link and what to do about it: the header (when `header`), the amber update text, "Open
+    /// Tailscale", and a failed proof with "Try again" and "Pair again" (security A1). Nothing at all for a good link.
+    @ViewBuilder private func problem(_ status: ConnectionStatus, header showsHeader: Bool) -> some View {
+        if showsHeader { header(status) }
+        if let facts = model.facts, !facts.missing.isEmpty {
+            Text(updateText)
+                .themeText(Theme.Text.preview)
+                .foregroundStyle(Theme.Color.amber.swiftUI)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, showsHeader ? Theme.Metric.paragraphGap : 0)
+                .padding(.horizontal, showsHeader ? 0 : Theme.Metric.sectionLabelH)
+        }
+        if status.showsOpenTailscale {
+            OpenTailscaleButton().padding(.top, Theme.Metric.paragraphGap)
+        }
+        // Security A1: the address did not prove that it is the Mac.
+        if let problem = model.proofProblem, let text = Self.proofText(problem) {
+            Text(text)
+                .themeText(Theme.Text.preview)
+                .foregroundStyle(Theme.Color.amber.swiftUI)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Theme.Metric.paragraphGap)
+                .accessibilityIdentifier("proof-text")
+            Spacer().frame(height: Theme.Metric.paragraphGap)
+            SettingsList {
+                if problem != .oldPairing {
+                    actionRow("Try again", icon: .arrowClockwise, tint: Theme.Color.accent, id: "proof-try-again", off: model.proofRetry.running) {
+                        Task { await model.tryProofAgain() }
+                    }
+                }
+                if problem != .oldDaemon {
+                    actionRow("Pair again", icon: .qrCode, tint: problem == .oldPairing ? Theme.Color.accent : Theme.Color.sec, id: "proof-pair-again") {
+                        Task { await model.pairAgain() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension ConnectionSheet {
+    /// Route, Response and Tailscale app: the facts of the link (Settings › Connection, and a thread page's sheet).
+    @ViewBuilder static func factRows(_ model: AppModel) -> some View {
+        SettingsValueRow(label: "Route", value: route(model), id: "route-value")
+        SettingsValueRow(label: "Response", value: response(model), id: "response-value")
+        SettingsValueRow(label: "Tailscale app", value: tailscaleApp(model), id: "tailscale-app-value")
+    }
+
+    static func route(_ model: AppModel) -> String { model.route.kind == .tailscale ? "Built-in Tailscale" : "Direct address" }
+
+    static func tailscaleApp(_ model: AppModel) -> String { model.route.kind == .tailscale ? "Not needed" : (model.vpnUp ? "On" : "Off") }
+}
+
+extension ConnectionSheet {
     /// What the sheet says about a failed proof (security A1). No answer at all keeps the "not connected" words.
     static func proofText(_ problem: ProofFailure) -> String? {
         switch problem {
@@ -194,47 +179,6 @@ struct ConnectionSheet: View {
             }
         }
         .padding(EdgeInsets(top: 2, leading: 2, bottom: 4, trailing: 2))
-    }
-
-    private func section(_ text: String) -> some View {
-        Text(text)
-            .themeText(Theme.Text.sectionLabel)
-            .foregroundStyle(Theme.Color.dim.swiftUI)
-            .padding(EdgeInsets(top: Theme.Metric.sectionLabelTop, leading: Theme.Metric.sectionLabelH,
-                                bottom: Theme.Metric.sectionLabelBottom, trailing: Theme.Metric.sectionLabelH))
-    }
-
-    private func list<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Metric.listRadius, style: .continuous)
-        return VStack(spacing: 0) {
-            Group(subviews: content()) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
-                    // The line between two rows takes no room (a box-shadow in the mockup).
-                    row.overlay(alignment: .top) {
-                        if i > 0 { Rectangle().fill(Theme.Color.hair.swiftUI).frame(height: 1).offset(y: -0.5) }
-                    }
-                }
-            }
-        }
-        .background(Theme.Color.listBg.swiftUI, in: shape)
-        .overlay(shape.strokeBorder(Theme.Color.hair.swiftUI, lineWidth: 1))
-    }
-
-    private func row(_ label: String, _ value: String, valueId: String? = nil) -> some View {
-        // The mockup puts the value at the top of the row (not on the baseline of the label).
-        // At the accessibility sizes the value goes under its label (side by side, both are cut).
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
-        return layout {
-            Text(label).themeText(Theme.Text.kvLabel).foregroundStyle(Theme.Color.text.swiftUI)
-                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Metric.listRowH) }
-            Text(value).themeText(Theme.Text.kvValue).foregroundStyle(Theme.Color.sec.swiftUI)
-                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
-                .accessibilityIdentifier(valueId ?? "")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, Theme.Metric.listRowV)
-        .padding(.horizontal, Theme.Metric.listRowH)
     }
 }
 

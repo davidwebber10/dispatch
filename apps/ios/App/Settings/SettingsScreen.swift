@@ -60,14 +60,16 @@ struct SettingsScreen: View {
                             .padding(.horizontal, Theme.Metric.sectionLabelH)
                             .padding(.top, Theme.Metric.bigTitleTop)
                             .accessibilityAddTraits(.isHeader)
-                        // First, as in the Connection sheet: the owner looks for the servers in Settings. A switch, an
-                        // add or a removal closes Settings (the page is the page of one server).
-                        if let shelf { ServersSection(shelf: shelf, close: { model.showSettings = false }) }
+                        // First: the owner looks for the servers in Settings, and Rename, Disconnect and Remove are
+                        // here (the sheet of Chat's top line only switches). A switch, an add or a removal closes
+                        // Settings (the page is the page of one server).
+                        if let shelf { ServersSection(shelf: shelf, close: { model.showSettings = false }, manages: true) }
                         mac
                         connection
                         notifications
                         chat
                         about
+                        disconnect
                     }
                     .padding(EdgeInsets(top: 0, leading: Theme.Metric.sheetPaddingH, bottom: Theme.Metric.sheetPaddingBottom, trailing: Theme.Metric.sheetPaddingH))
                 }
@@ -96,6 +98,7 @@ struct SettingsScreen: View {
         .task {
             nameDraft = settings.macName
             fallbackDraft = settings.fallbackAddress
+            await model.refreshNotificationState()
             await settings.load()
         }
         .onChange(of: model.client.map(ObjectIdentifier.init)) { Task { await settings.load() } }
@@ -139,6 +142,8 @@ struct SettingsScreen: View {
         Group {
             SettingsSection("Connection")
             SettingsList {
+                // The facts of the link (they were in the sheet of the top line, which is a switcher now).
+                ConnectionSheet.factRows(model)
                 if let tailscale = model.tailscale {
                     TailscaleSignInView(tailscale: tailscale)     // the same switch as the Connection sheet
                 } else {
@@ -215,9 +220,24 @@ struct SettingsScreen: View {
                 if let url = settings.webURL {
                     SettingsActionRow(title: "Open Dispatch in Safari", color: Theme.Color.accent, id: "settings-open-web") { openURL(url) }
                 }
-                SettingsActionRow(title: "Disconnect this iPhone", color: Theme.Color.red, id: "settings-disconnect") { askDisconnect = true }
             }
             SettingsNote("Safari has the parts that this app does not: projects, files and the Settings pages of Dispatch.")
+        }
+    }
+
+    /// The one action that ends the pairing, alone at the end of the page, with what it does to Tailscale.
+    private var disconnect: some View {
+        Group {
+            Spacer().frame(height: Theme.Metric.sectionLabelTop)
+            SettingsList {
+                SettingsActionRow(title: "Disconnect this iPhone", color: Theme.Color.red, id: "settings-disconnect") { askDisconnect = true }
+            }
+            if model.tailscale != nil {
+                // Multi-server review A9: the node stays while another server of the app needs it.
+                SettingsNote(model.isLastServer()
+                             ? "Disconnect this iPhone ends the pairing with \(model.macName) and signs this iPhone out of Tailscale."
+                             : "Disconnect this iPhone ends the pairing with \(model.macName). Tailscale stays on for your other servers.")
+            }
         }
     }
 

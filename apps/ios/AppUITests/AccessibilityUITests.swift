@@ -309,16 +309,17 @@ final class AccessibilityUITests: XCTestCase {
         audit(app, "voice")
     }
 
+    /// The Tailscale row is in Settings › Connection (the sheet of the top line is a switcher).
     @MainActor func testConnectionInEachTailscaleState() {
         for state in ["off", "starting", "waiting", "approval", "connected", "stopped", "failed"] {
-            let app = launch(["-scene", "chat", "-tailscale-state", state])
-            let line = app.buttons["status-line"]
-            XCTAssertTrue(line.waitForExistence(timeout: 5))
-            line.tap()
+            let app = launch(["-scene", "chat", "-open", "settings", "-tailscale-state", state])
+            let root = el(app, "settings-root")
+            XCTAssertTrue(root.waitForExistence(timeout: 5))
             let text = app.staticTexts["tailscale-state"]
             XCTAssertTrue(text.waitForExistence(timeout: 3), state)
             XCTAssertFalse(text.label.isEmpty, state)                       // each state has words, not only a colour
-            audit(app, "connection \(state)")
+            for _ in 0..<6 where !text.isHittable { root.swipeUp() }
+            audit(app, "settings connection \(state)")
             app.terminate()
         }
     }

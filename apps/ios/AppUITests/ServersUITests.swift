@@ -33,6 +33,137 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
     }
 
+    /// The servers of Settings (Rename, Disconnect and Remove live there): the switcher of the top line, then its
+    /// "Settings" row. Settings sits over the switcher, which has `server-row-…` too: each query is in `settings-root`.
+    @MainActor private func openSettingsServers(_ app: XCUIApplication) -> XCUIElement {
+        openServers(app)
+        let open = el(app, "connection-settings")
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        open.tap()
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        XCTAssertTrue(root.descendants(matching: .any)["server-row-main"].firstMatch.waitForExistence(timeout: 3))
+        return root
+    }
+
+    @MainActor private func inRoot(_ root: XCUIElement, _ id: String) -> XCUIElement { root.descendants(matching: .any)[id].firstMatch }
+
+    /// The sheet of the top line is a switcher: the servers, "Add a server" and "Settings". No menu on a row, no
+    /// "Connected" tile, no rows of the link, no "Disconnect this iPhone" (they are in Settings).
+    @MainActor func testTheSwitcherIsOnlyTheList() {
+        for (size, suffix) in [([String](), ""), (Self.largest, "-largest")] {
+            let app = launch(size)
+            openServers(app)
+            let main = el(app, "server-row-main"), studio = el(app, "server-row-\(Self.studio)")
+            XCTAssertTrue(studio.exists)
+            XCTAssertTrue(el(app, "server-add").exists)
+            XCTAssertTrue(el(app, "connection-settings").exists)
+            XCTAssertFalse(el(app, "server-more-main").exists, "a row of the switcher has a menu")
+            XCTAssertFalse(el(app, "server-more-\(Self.studio)").exists, "a row of the switcher has a menu")
+            XCTAssertFalse(app.staticTexts["Connected"].exists)
+            XCTAssertFalse(app.staticTexts["Route"].exists)
+            XCTAssertFalse(app.staticTexts["Connection"].exists)
+            XCTAssertFalse(app.staticTexts["Disconnect this iPhone"].exists)
+            XCTAssertFalse(app.buttons["Disconnect this iPhone"].exists)
+            XCTAssertFalse(el(app, "response-value").exists)
+            // A row keeps the size of a touch target, and its check mark is at the row's right edge (no hole).
+            XCTAssertGreaterThanOrEqual(main.frame.height, 44)
+            XCTAssertEqual(main.frame.width, studio.frame.width, accuracy: 1)
+            // "Settings" is the last row, under "Add a server".
+            XCTAssertLessThan(el(app, "server-add").frame.maxY, el(app, "connection-settings").frame.minY)
+            sleep(1)
+            shot("30-switcher-two-servers\(suffix)")
+            app.terminate()
+        }
+    }
+
+    /// A scene with one server: the switcher is its row, "Add a server" and "Settings".
+    @MainActor func testTheSwitcherWithOneServer() {
+        let app = launch(scene: "chat")
+        let line = app.buttons["status-line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        line.tap()
+        XCTAssertTrue(el(app, "server-row-main").waitForExistence(timeout: 3))
+        XCTAssertTrue(el(app, "server-add").exists)
+        XCTAssertTrue(el(app, "connection-settings").exists)
+        XCTAssertFalse(app.staticTexts["Connected"].exists)
+        sleep(1)
+        shot("31-switcher-one-server")
+    }
+
+    /// A problem (a machine that is not the Mac answers): its header, its words and its actions above the list.
+    @MainActor func testTheSwitcherWithAProblem() {
+        for (size, suffix) in [([String](), ""), (Self.largest, "-largest")] {
+            let app = launch(size, scene: "not-my-mac")
+            let line = app.buttons["status-line"]
+            XCTAssertTrue(line.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Not your Mac"].waitForExistence(timeout: 5))
+            line.tap()
+            let header = app.staticTexts["Not connected"]
+            XCTAssertTrue(header.waitForExistence(timeout: 3))
+            XCTAssertTrue(el(app, "proof-text").exists)
+            XCTAssertTrue(el(app, "proof-try-again").exists)
+            let main = el(app, "server-row-main")
+            XCTAssertTrue(main.exists)
+            XCTAssertLessThan(header.frame.maxY, main.frame.minY)
+            sleep(1)
+            shot("32-switcher-problem\(suffix)")
+            app.terminate()
+        }
+    }
+
+    /// Settings › Connection: Route, Response and Tailscale app, then the Tailscale row and Notifications.
+    @MainActor func testSettingsConnectionPicture() {
+        for (size, suffix) in [([String](), ""), (Self.largest, "-largest")] {
+            let app = launch(size + ["-open", "settings"])
+            let root = el(app, "settings-root")
+            XCTAssertTrue(root.waitForExistence(timeout: 5))
+            let response = inRoot(root, "response-value")
+            XCTAssertTrue(response.waitForExistence(timeout: 3))
+            let route = root.staticTexts["Route"].firstMatch
+            for _ in 0..<8 where !(route.isHittable && response.isHittable) { root.swipeUp() }
+            // The section's label at the top of the screen: a slow drag of the label to under the top bar.
+            let label = root.staticTexts["CONNECTION"].firstMatch
+            if label.exists && label.isHittable {
+                let top = el(app, "settings-back").frame.maxY + 24
+                let from = label.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                from.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: label.frame.midX, dy: top)))
+            }
+            XCTAssertTrue(route.isHittable, "Route is not on screen")
+            sleep(1)
+            shot("33-settings-connection\(suffix)")
+            app.terminate()
+        }
+    }
+
+    /// The thread page's sheet: a small status sheet (the header, Route, Response, Tailscale app), no list of servers.
+    @MainActor func testTheThreadPageStatusSheet() {
+        let app = launch(["-now", "2026-12-09T14:41:00Z"], scene: "threads")
+        app.buttons["threads-button"].tap()
+        let row = app.staticTexts["Release note 4.22.0"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        XCTAssertTrue(app.buttons["thread-close"].waitForExistence(timeout: 3))
+        // Chat's top line is under the page: the page's own is the one that can be tapped.
+        let line = app.buttons.matching(identifier: "status-line").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(line)
+        line?.tap()
+        XCTAssertTrue(app.staticTexts["Route"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Response"].exists)
+        XCTAssertTrue(app.staticTexts["Tailscale app"].exists)
+        XCTAssertTrue(el(app, "response-value").exists)
+        XCTAssertTrue(app.staticTexts["Connected"].exists || app.staticTexts["Not connected"].exists
+                      || app.staticTexts["Connecting"].exists || app.staticTexts["Reconnecting"].exists, "the header")
+        XCTAssertFalse(el(app, "server-row-main").exists)
+        XCTAssertFalse(el(app, "connection-settings").exists, "Settings opens under the thread page")
+        XCTAssertFalse(app.staticTexts["Disconnect this iPhone"].exists)
+        XCTAssertFalse(app.buttons["Disconnect this iPhone"].exists)
+        XCTAssertFalse(app.staticTexts["Signed in as"].exists)
+        XCTAssertFalse(app.staticTexts["Notifications"].exists)
+        sleep(1)
+        shot("34-thread-status-sheet")
+    }
+
     /// Settings shows the same "Servers" section first (the owner looked for the servers there): each server, the
     /// active one marked, and "Add a server". A tap on another server closes Settings and switches to it.
     @MainActor func testSettingsShowsTheServers() {
@@ -97,7 +228,7 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(main.label.hasPrefix("Mac mini, ") && main.label.hasSuffix(", active") && main.label.contains("mini.tail1a2b.ts.net"), main.label)
         XCTAssertTrue(studio.label.hasPrefix("Studio, ") && studio.label.hasSuffix(", not active") && studio.label.contains("studio.example.com"), studio.label)
         XCTAssertTrue(el(app, "server-add").exists)
-        XCTAssertTrue(app.staticTexts["Connection"].exists)
+        XCTAssertFalse(app.staticTexts["Connection"].exists, "the switcher has the rows of the link")
         shot("02-servers-sheet")
     }
 
@@ -122,8 +253,8 @@ final class ServersUITests: XCTestCase {
 
     @MainActor func testRenameAsksForAName() {
         let app = launch()
-        openServers(app)
-        el(app, "server-more-\(Self.studio)").tap()
+        let root = openSettingsServers(app)
+        inRoot(root, "server-more-\(Self.studio)").tap()
         app.buttons["Rename"].tap()
         let field = app.textFields.firstMatch
         XCTAssertTrue(app.staticTexts["Name this server"].waitForExistence(timeout: 3))
@@ -140,9 +271,9 @@ final class ServersUITests: XCTestCase {
         again.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
         again.typeText("Render box")
         app.alerts.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(el(app, "server-row-\(Self.studio)").waitForExistence(timeout: 3))
-        let row = el(app, "server-row-\(Self.studio)").label
-        XCTAssertTrue(row.hasPrefix("Render box, "), row)
+        XCTAssertTrue(inRoot(root, "server-row-\(Self.studio)").waitForExistence(timeout: 3))
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH 'Render box, '"), object: inRoot(root, "server-row-\(Self.studio)"))
+        XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 3), .completed, inRoot(root, "server-row-\(Self.studio)").label)
     }
 
     @MainActor func testAddAServerThenNameIt() {
@@ -200,17 +331,17 @@ final class ServersUITests: XCTestCase {
 
     @MainActor func testDisconnectOfAServerThatIsNotActive() {
         let app = launch()
-        openServers(app)
-        el(app, "server-more-\(Self.studio)").tap()
+        let root = openSettingsServers(app)
+        inRoot(root, "server-more-\(Self.studio)").tap()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(app.staticTexts["Disconnect this iPhone from Studio?"].waitForExistence(timeout: 3))
         shot("09-disconnect-question")
         app.sheets.buttons["Disconnect"].firstMatch.tap()
-        let studio = el(app, "server-row-\(Self.studio)")
+        let studio = inRoot(root, "server-row-\(Self.studio)")
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: studio)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(el(app, "server-row-main").exists)
+        XCTAssertTrue(inRoot(root, "server-row-main").exists)
     }
 
     /// The largest text size: the sheet, the prompt and the add screen. Pictures only, the audit is in AccessibilityUITests.
@@ -235,7 +366,10 @@ final class ServersUITests: XCTestCase {
         XCTAssertTrue(studio.label.hasSuffix(", Not paired"), studio.label)
         XCTAssertFalse(el(app, "server-row-main").label.contains("Not paired"))
         shot("16-not-paired-mark")
-        el(app, "server-more-\(Self.studio)").tap()
+        el(app, "connection-settings").tap()
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        inRoot(root, "server-more-\(Self.studio)").tap()
         XCTAssertTrue(app.buttons["Remove this server"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["Disconnect"].exists)
         shot("17-not-paired-menu")
@@ -382,9 +516,14 @@ final class ServersUITests: XCTestCase {
         XCTAssertEqual(alert.buttons.count, 1)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
-        // The row of main has no "more" menu in this state: no Rename, no Disconnect, no Remove.
+        // The row of main has no "more" menu in this state, in Settings either: no Rename, no Disconnect, no Remove.
         XCTAssertTrue(el(app, "server-row-main").exists)
         XCTAssertFalse(el(app, "server-more-main").exists, "main offers its menu")
+        el(app, "connection-settings").tap()
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        XCTAssertTrue(inRoot(root, "server-row-main").waitForExistence(timeout: 3))
+        XCTAssertFalse(inRoot(root, "server-more-main").exists, "main offers its menu in Settings")
     }
 
     /// Review 3: the pictures 19 and 20 at the largest text size.
@@ -414,14 +553,24 @@ final class ServersUITests: XCTestCase {
         shot("12-servers-sheet-largest")
         app.swipeUp()
         shot("12b-servers-sheet-largest-three-lines")
-        el(app, "server-more-\(Self.studio)").tap()
+        // Rename is in Settings.
+        let open = el(app, "connection-settings")
+        if !open.isHittable { app.swipeUp() }
+        open.tap()
+        let root = el(app, "settings-root")
+        XCTAssertTrue(root.waitForExistence(timeout: 3))
+        let more = inRoot(root, "server-more-\(Self.studio)")
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        for _ in 0..<4 where !more.isHittable { root.swipeUp() }
+        more.tap()
         app.buttons["Rename"].tap()
         XCTAssertTrue(app.staticTexts["Name this server"].waitForExistence(timeout: 3))
         shot("13-rename-prompt-largest")
         app.alerts.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(el(app, "server-add").waitForExistence(timeout: 3))
-        if !el(app, "server-add").isHittable { app.swipeUp() }
-        el(app, "server-add").tap()
+        let add = inRoot(root, "server-add")
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        for _ in 0..<4 where !add.isHittable { root.swipeUp() }
+        add.tap()
         XCTAssertTrue(app.staticTexts["Add a server"].waitForExistence(timeout: 5))
         shot("14-add-pairing-largest")
     }

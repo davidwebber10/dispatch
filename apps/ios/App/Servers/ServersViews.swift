@@ -2,12 +2,15 @@ import SwiftUI
 import DispatchKit
 
 /// The "Servers" section: one row for each server (a tap on a row that is not active switches to it), a "more"
-/// menu on each (Rename, Disconnect), and "Add a server". The Connection sheet shows it first; the pairing screen of
+/// menu on each (Rename, Disconnect) where the section `manages` the servers, and "Add a server". Settings shows it
+/// first, with the menus; the sheet of Chat's top line is a switcher and shows it with no menus; the pairing screen of
 /// a server whose pairing is gone shows it in a sheet of its own.
 struct ServersSection: View {
     let shelf: ServerShelf
     /// A switch or an add closes the sheet that holds the section.
     let close: () -> Void
+    /// True: each row has its "more" menu (Rename, Disconnect, Remove). False: a switcher, the rows only switch.
+    let manages: Bool
     @State private var askDisconnect: ServerShelf.Row?
 
     var body: some View {
@@ -16,7 +19,7 @@ struct ServersSection: View {
             SettingsList {
                 ForEach(shelf.rows) { row in
                     ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: row.isActive ? shelf.active.phase == .ready : !row.lostPairing,
-                              protected: shelf.protectsMain(row.id),
+                              manages: manages, protected: shelf.protectsMain(row.id),
                               open: { close(); shelf.switchTo(row.id) },
                               rename: { shelf.naming = row.id },
                               disconnect: { askDisconnect = row },
@@ -142,13 +145,15 @@ extension View {
 }
 
 /// One server: the dot (the live status for the active one, quiet for the others), the name, the address under it in
-/// mono, a check on the active one, and the "more" button.
+/// mono, a check on the active one, and the "more" button (only where the list `manages` the servers).
 struct ServerRow: View {
     let row: ServerShelf.Row
     /// The live status of the active server; nil for the others.
     let status: ConnectionStatus?
     /// False for the active server when its pairing is gone (its menu offers Remove, not Disconnect).
     let paired: Bool
+    /// False: a row of the switcher, with no "more" button and no room for one (the check sits at the row's edge).
+    var manages = true
     /// Review 6, R6-1: no "more" menu at all (`ServerShelf.protectsMain`): no Rename, no Disconnect, no Remove.
     var protected = false
     let open: () -> Void
@@ -211,6 +216,7 @@ struct ServerRow: View {
                 }
                 .padding(.vertical, Theme.Metric.serverRowV)
                 .padding(.leading, Theme.Metric.listRowH)
+                .padding(.trailing, manages ? 0 : Theme.Metric.listRowH)
                 .frame(minHeight: Theme.Metric.listRowMinHeight)
                 .contentShape(Rectangle())
             }
@@ -223,7 +229,9 @@ struct ServerRow: View {
             .accessibilityAddTraits(row.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("server-row-\(row.id)")
             // A protected row has no menu: nothing there may write or remove what the app could not read.
-            if !protected {
+            if !manages {
+                // A row of the switcher: the button is the whole row, nothing after it.
+            } else if !protected {
             Menu {
                 Button { rename() } label: { Label { Text("Rename") } icon: { Image(uiImage: IconName.pencilSimple.menuImage) } }
                 if paired {
@@ -447,7 +455,7 @@ struct ServerNeedsPairingView: View {
             }
             .scrollIndicators(.hidden)
             BottomSheet(isPresented: $showServers) {
-                ServersSection(shelf: shelf, close: { showServers = false })
+                ServersSection(shelf: shelf, close: { showServers = false }, manages: true)
                     .padding(.bottom, Theme.Metric.listRowV)
             }
         }

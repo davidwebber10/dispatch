@@ -1,18 +1,26 @@
 import XCTest
 
-/// The "Built-in Tailscale" row of the Connection sheet in each state, through a stand-in node
-/// (DEBUG: `-scene chat -tailscale-state <name>`).
+/// The "Built-in Tailscale" row of Settings › Connection in each state, through a stand-in node
+/// (DEBUG: `-scene chat -tailscale-state <name>`). The sheet of Chat's top line has no Tailscale row: it is a switcher.
 final class TailscaleUITests: XCTestCase {
     @MainActor
     private func open(_ state: String?) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-scene", "chat"] + (state.map { ["-tailscale-state", $0] } ?? [])
+        app.launchArguments = ["-scene", "chat", "-open", "settings"] + (state.map { ["-tailscale-state", $0] } ?? [])
         app.launch()
-        let line = app.buttons["status-line"]
-        XCTAssertTrue(line.waitForExistence(timeout: 5))
-        line.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings-root"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Route"].waitForExistence(timeout: 3))
         return app
+    }
+
+    /// Settings closes; Chat's top line says that the link is up (its value is the dot's state in words).
+    @MainActor
+    private func chatIsConnected(_ app: XCUIApplication) {
+        app.descendants(matching: .any)["settings-back"].firstMatch.tap()
+        let line = app.buttons["status-line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let up = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Connected'"), object: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [up], timeout: 5), .completed, "\(line.value ?? "")")
     }
 
     @MainActor
@@ -74,11 +82,16 @@ final class TailscaleUITests: XCTestCase {
         let route = app.staticTexts.matching(NSPredicate(format: "label == 'Built-in Tailscale'"))
         XCTAssertTrue(route.count >= 2, "the Route value and the row label")
         XCTAssertTrue(app.staticTexts["Not needed"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 5))
         // The facts and the response time come again over the new route.
-        XCTAssertTrue(app.staticTexts["Mac mini · Dispatch 4.22.0"].waitForExistence(timeout: 5))
+        let version = app.descendants(matching: .any)["settings-mac-version"].firstMatch
+        let facts = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '4.22.0'"), object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [facts], timeout: 5), .completed, version.label)
+        let response = app.staticTexts["response-value"]
+        let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label ENDSWITH ' ms'"), object: response)
+        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 5), .completed, response.label)
         XCTAssertFalse(app.staticTexts["No answer"].exists)
         XCTAssertTrue(app.buttons["tailscale-sign-out"].exists)
+        chatIsConnected(app)
     }
 
     @MainActor
@@ -105,6 +118,6 @@ final class TailscaleUITests: XCTestCase {
         app.buttons["Sign Out"].tap()
         XCTAssertTrue(app.staticTexts["Direct address"].waitForExistence(timeout: 5))
         XCTAssertEqual(stateText(app), "Off. Not signed in to Tailscale.")
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 5))
+        chatIsConnected(app)
     }
 }

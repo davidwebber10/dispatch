@@ -20,7 +20,7 @@ final class SettingsUITests: XCTestCase {
     func testTheRows() {
         let app = XCUIApplication.launch(scene: "settings")
         let root = openSettings(app)
-        // Exact: the Connection sheet under Settings has some of the same words.
+        // Exact: the sheet of the top line under Settings has some of the same words.
         for id in ["settings-name", "settings-address", "settings-fallback", "settings-show-text", "settings-tool-calls",
                    "settings-licences", "settings-disconnect", "settings-test", "settings-app-version", "settings-mac-version"] {
             XCTAssertTrue(root.descendants(matching: .any)[id].waitForExistence(timeout: 3), id)
@@ -28,6 +28,31 @@ final class SettingsUITests: XCTestCase {
         for t in ["Name", "Address", "Fallback address", "Show message text", "Tool calls", "Licences", "Disconnect this iPhone"] {
             XCTAssertTrue(root.descendants(matching: .any)[t].firstMatch.exists, t)
         }
+    }
+
+    /// Settings › Connection holds the facts of the link that left the sheet of the top line: Route, Response and
+    /// Tailscale app, before the Tailscale row; and the Notifications switch.
+    @MainActor
+    func testTheConnectionSectionHasTheFactsOfTheLink() {
+        let app = XCUIApplication.launch(scene: "settings")
+        let root = openSettings(app)
+        let response = root.descendants(matching: .any)["response-value"].firstMatch
+        XCTAssertTrue(response.waitForExistence(timeout: 3))
+        XCTAssertTrue(response.label.hasSuffix(" ms") || response.label == "No answer", response.label)
+        let route = root.staticTexts["Route"].firstMatch
+        XCTAssertTrue(route.exists)
+        XCTAssertTrue(root.staticTexts["Direct address"].firstMatch.exists)
+        let tailscaleApp = root.staticTexts["Tailscale app"].firstMatch
+        XCTAssertTrue(tailscaleApp.exists)
+        XCTAssertTrue(root.staticTexts["Response"].firstMatch.exists)
+        // The order: Route, Response, Tailscale app, then the row of the built-in Tailscale.
+        XCTAssertLessThan(route.frame.minY, response.frame.minY)
+        XCTAssertLessThan(response.frame.minY, tailscaleApp.frame.minY)
+        let builtIn = root.staticTexts["Built-in Tailscale"].firstMatch     // the label of the Tailscale row (the route is direct)
+        XCTAssertTrue(builtIn.exists)
+        XCTAssertLessThan(tailscaleApp.frame.minY, builtIn.frame.minY)
+        XCTAssertTrue(root.descendants(matching: .any)["Notifications"].firstMatch.exists)
+        XCTAssertFalse(root.staticTexts["Signed in as"].exists)
     }
 
     @MainActor
