@@ -35,6 +35,15 @@ import DispatchKit
     /// A snapshot is being applied (`render`).
     private(set) var applying = false
     private var renderedOnce = false
+    /// The rows were drawn one time in a list that has room for rows. Until then the place of the list is its bottom:
+    /// "at the bottom" cannot be read from a list with no height (SwiftUI can lay the list out first with a width and
+    /// no height; a switch to a server whose cache has rows then left Chat at its first row).
+    private var placedOnce = false
+    /// The list has room for rows between its insets.
+    private var hasRoom: Bool {
+        guard let cv = collectionView else { return false }
+        return cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom > 0
+    }
     private var measuredWidth: CGFloat = 0
     private var measuredCategory: UIContentSizeCategory = .unspecified
 
@@ -150,10 +159,15 @@ import DispatchKit
         updateInsets()
         let width = collectionView.bounds.width
         let category = traitCollection.preferredContentSizeCategory
+        let unplaced = !placedOnce
         if width > 0 && (width != measuredWidth || category != measuredCategory) {
-            let pinned = isPinnedToBottom
+            let pinned = unplaced || isPinnedToBottom
             render()
             if pinned { scrollToBottom() }
+        } else if unplaced, renderedOnce, hasRoom {
+            // The rows were drawn before the list had its height: this is their first place, one time.
+            placedOnce = true
+            scrollToBottom()
         }
     }
 
@@ -378,6 +392,8 @@ import DispatchKit
                                       applyMs: (t3 - t2) * 1000, prepared: prepared != nil))
         if renderTimes.count > 400 { renderTimes.removeFirst(200) }
         renderedOnce = renderedOnce || !next.isEmpty
+        // Each first draw of rows goes to the bottom (its caller scrolls). In a list with room, the place counts.
+        if renderedOnce, hasRoom { placedOnce = true }
         #if DEBUG
         if !next.isEmpty, !renderedOnceWithRows { renderedOnceWithRows = true; LaunchClock.mark("first-rows-applied"); perf?.rowsDrawn() }
         #endif
