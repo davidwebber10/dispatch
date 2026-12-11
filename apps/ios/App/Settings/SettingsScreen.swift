@@ -282,13 +282,15 @@ struct SettingsTopBar: View {
 /// A section label (`.slabel`).
 struct SettingsSection: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    /// The room above the label: none for the first label under a sheet's grabber (the grabber has its own gap).
+    var top: CGFloat = Theme.Metric.sectionLabelTop
+    init(_ text: String, top: CGFloat = Theme.Metric.sectionLabelTop) { self.text = text; self.top = top }
 
     var body: some View {
         Text(text)
             .themeText(Theme.Text.sectionLabel)
             .foregroundStyle(Theme.Color.dim.swiftUI)
-            .padding(EdgeInsets(top: Theme.Metric.sectionLabelTop, leading: Theme.Metric.sectionLabelH,
+            .padding(EdgeInsets(top: top, leading: Theme.Metric.sectionLabelH,
                                 bottom: Theme.Metric.sectionLabelBottom, trailing: Theme.Metric.sectionLabelH))
             .accessibilityAddTraits(.isHeader)
     }

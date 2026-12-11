@@ -123,11 +123,14 @@ final class ServersUITests: XCTestCase {
             let route = root.staticTexts["Route"].firstMatch
             for _ in 0..<8 where !(route.isHittable && response.isHittable) { root.swipeUp() }
             // The section's label at the top of the screen: a slow drag of the label to under the top bar.
-            let label = root.staticTexts["CONNECTION"].firstMatch
-            if label.exists && label.isHittable {
-                let top = el(app, "settings-back").frame.maxY + 24
-                let from = label.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                from.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: label.frame.midX, dy: top)))
+            let label = root.staticTexts.matching(NSPredicate(format: "label ==[c] 'connection'")).firstMatch
+            XCTAssertTrue(label.exists)
+            let top = el(app, "settings-back").frame.maxY + 24
+            if label.isHittable && label.frame.minY > top {
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: app.frame.midX, dy: label.frame.minY))
+                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: top)),
+                           withVelocity: .slow, thenHoldForDuration: 0.4)
             }
             XCTAssertTrue(route.isHittable, "Route is not on screen")
             sleep(1)
@@ -256,7 +259,8 @@ final class ServersUITests: XCTestCase {
         let root = openSettingsServers(app)
         inRoot(root, "server-more-\(Self.studio)").tap()
         app.buttons["Rename"].tap()
-        let field = app.textFields.firstMatch
+        // The prompt's own field (Settings under it has a name field too).
+        let field = app.alerts.textFields.firstMatch
         XCTAssertTrue(app.staticTexts["Name this server"].waitForExistence(timeout: 3))
         XCTAssertEqual(field.value as? String, "Studio")
         shot("04-rename-prompt")
@@ -266,7 +270,7 @@ final class ServersUITests: XCTestCase {
         field.typeText("Mac mini")
         app.alerts.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Another server has the name Mac mini. Choose another name."].waitForExistence(timeout: 3))
-        let again = app.textFields.firstMatch
+        let again = app.alerts.textFields.firstMatch
         again.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()     // the caret at the end
         again.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
         again.typeText("Render box")
@@ -440,9 +444,9 @@ final class ServersUITests: XCTestCase {
         shot("20-list-problem")
         if !el(app, "server-add").isHittable { app.swipeUp() }
         el(app, "server-add").tap()
-        let notice = app.alerts.firstMatch
+        // By its title: the sheet's `isModal` trait makes XCUITest report its first row as an Alert too.
+        let notice = app.alerts["Dispatch could not read the list of servers. To add a server, choose Restore the servers first."]
         XCTAssertTrue(notice.waitForExistence(timeout: 3))
-        XCTAssertTrue(notice.staticTexts["Dispatch could not read the list of servers. To add a server, choose Restore the servers first."].exists)
         shot("20b-add-while-list-problem")
         notice.buttons["OK"].tap()
         XCTAssertTrue(notice.waitForNonExistence(timeout: 3))

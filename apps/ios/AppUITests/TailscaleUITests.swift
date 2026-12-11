@@ -33,7 +33,8 @@ final class TailscaleUITests: XCTestCase {
     @MainActor
     func testNoRowWithNoNode() {
         let app = open(nil)
-        XCTAssertFalse(app.staticTexts["Built-in Tailscale"].exists)
+        // Settings says that this build has none, in place of the switch.
+        XCTAssertEqual(app.staticTexts["settings-tailscale"].label, "This build has no built-in Tailscale.")
         XCTAssertFalse(app.switches["tailscale-switch"].exists)
     }
 

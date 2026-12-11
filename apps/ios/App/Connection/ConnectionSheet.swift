@@ -35,8 +35,9 @@ struct ConnectionSheet: View {
             // MARK: The switcher
             VStack(alignment: .leading, spacing: 0) {
                 // The dot of each row carries a good link: the header shows only for a problem.
-                problem(status, header: !Self.isConnected(status) || model.proofProblem != nil)
-                ServersSection(shelf: shelf, close: close, manages: false)
+                let header = !Self.isConnected(status) || model.proofProblem != nil
+                problem(status, header: header)
+                ServersSection(shelf: shelf, close: close, manages: false, first: !header && !Self.hasNotes(model, status))
                 Spacer().frame(height: Theme.Metric.sectionLabelTop)
                 SettingsList {
                     SettingsActionRow(title: "Settings", color: Theme.Color.text, caret: true, id: "connection-settings") { model.showSettings = true }
@@ -50,6 +51,11 @@ struct ConnectionSheet: View {
                 SettingsList { Self.factRows(model) }
             }
         }
+    }
+
+    /// A line of the problem block that shows without the header: the amber update text, "Open Tailscale".
+    static func hasNotes(_ model: AppModel, _ status: ConnectionStatus) -> Bool {
+        !(model.facts?.missing.isEmpty ?? true) || status.showsOpenTailscale
     }
 
     static func isConnected(_ status: ConnectionStatus) -> Bool {

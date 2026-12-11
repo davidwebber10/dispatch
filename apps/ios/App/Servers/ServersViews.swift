@@ -11,11 +11,13 @@ struct ServersSection: View {
     let close: () -> Void
     /// True: each row has its "more" menu (Rename, Disconnect, Remove). False: a switcher, the rows only switch.
     let manages: Bool
+    /// True: the section is the first thing under a sheet's grabber (its label then needs no room above it).
+    var first = false
     @State private var askDisconnect: ServerShelf.Row?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsSection("Servers")
+            SettingsSection("Servers", top: first ? 0 : Theme.Metric.sectionLabelTop)
             SettingsList {
                 ForEach(shelf.rows) { row in
                     ServerRow(row: row, status: row.isActive ? shelf.active.status : nil, paired: row.isActive ? shelf.active.phase == .ready : !row.lostPairing,
