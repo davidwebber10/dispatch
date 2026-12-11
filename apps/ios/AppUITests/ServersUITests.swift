@@ -132,6 +132,13 @@ final class ServersUITests: XCTestCase {
                     .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: top)),
                            withVelocity: .slow, thenHoldForDuration: 0.4)
             }
+            // A drag that went too far: back down in small steps until Route is on screen.
+            for _ in 0..<6 where !route.isHittable {
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY))
+                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.midY + 120)),
+                           withVelocity: .slow, thenHoldForDuration: 0.4)
+            }
             XCTAssertTrue(route.isHittable, "Route is not on screen")
             sleep(1)
             shot("33-settings-connection\(suffix)")

@@ -348,7 +348,8 @@ enum AuditFilter {
     /// The items of the glass menus: the text is on a material, and the audit samples the blurred Chat behind it.
     static let onGlass: Set<String> = ["Photos", "Camera", "Project"]
     /// Texts in `sec` or `text` on the sheet (5.6:1 or more by the tokens), where the audit samples a neighbour.
-    static let tokenChecked: Set<String> = ["Notifications", "Low", "Address", "Fallback address", "Disconnect this iPhone", "Opus", "Mac mini"]
+    static let tokenChecked: Set<String> = ["Notifications", "Low", "Address", "Fallback address", "Disconnect this iPhone", "Opus", "Mac mini",
+                                                "Route", "Response", "Tailscale app"]
     /// Values that are an address or a host: VoiceOver reads them as they are, and that is what the owner must hear.
     static let addresses: Set<String> = ["settings-address", "item-url", "item-host"]
     /// Texts that keep one line by design; the element's label is the whole text, so VoiceOver reads it all.
