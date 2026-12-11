@@ -18,16 +18,24 @@ const INTENT_URL = '/__pending-thread';
 const BADGE_CACHE = 'dispatch-badge';
 const BADGE_URL = '/__badge-count';
 
+// The header of the stored count that names the tags counted in it (`bumpBadge(onceTag)`). It sits on the count's
+// own entry, so the app's clear (which deletes the entry) forgets the tags too.
+const BADGE_TAGS = 'X-Counted-Tags';
+
 // Increment the unread-alert count and paint it on the app icon (iOS 16.4+ PWA).
-async function bumpBadge() {
+// `onceTag`: alerts with this tag replace each other, so together they count once until the app is opened.
+async function bumpBadge(onceTag) {
   if (typeof caches === 'undefined') return;
   let count = 0;
   try {
     const cache = await caches.open(BADGE_CACHE);
     const hit = await cache.match(BADGE_URL);
     if (hit) { const n = Number(await hit.text()); if (Number.isFinite(n) && n > 0) count = n; }
-    count += 1;
-    await cache.put(BADGE_URL, new Response(String(count)));
+    const tags = new Set((count && hit.headers.get(BADGE_TAGS) || '').split(',').filter(Boolean));
+    const tag = onceTag ? encodeURIComponent(onceTag) : '';
+    if (!tags.has(tag)) count += 1;
+    if (tag) tags.add(tag);
+    await cache.put(BADGE_URL, new Response(String(count), { headers: { [BADGE_TAGS]: [...tags].join(',') } }));
   } catch { count = count || 1; }
   try {
     if (self.navigator && 'setAppBadge' in self.navigator) await self.navigator.setAppBadge(count);
@@ -259,23 +267,53 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
+/**
+ * Close the older alerts with this tag. iOS ignores `tag` (WebKit bug 258922, open in 2026-12), so a new alert does
+ * not replace the old one there. It runs after the new one is shown and skips it by its `stamp`: Chrome keeps one
+ * alert for a tag, and a close of the old one there would close the new one. Best effort: iOS refuses a close in
+ * the first 30 seconds of an alert, so two quick alerts both stay until the next one.
+ */
+async function closeOlder(tag, stamp) {
+  try {
+    for (const n of await self.registration.getNotifications()) {
+      if (n.tag === tag && !(n.data && n.data.stamp === stamp)) n.close();
+    }
+  } catch { /* this browser cannot list its alerts */ }
+}
+
+// Alerts that replace each other run one at a time, in the order they came: the cleanup of the first would else close
+// the second, and the first could be shown last. The browser stops a worker whose show never ends, and the line with it.
+let replaceLine = Promise.resolve();
+function inLine(job) {
+  const run = replaceLine.then(job);
+  replaceLine = run.catch(() => {}); // a failed alert does not block the next one
+  return run;
+}
+
 // --- Web push: show a notification when a thread finishes / needs input ---
 self.addEventListener('push', (event) => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch { d = {}; }
   const title = d.title || 'Dispatch';
-  event.waitUntil((async () => {
+  const tag = d.terminalId || d.tag || undefined;   // coalesce repeated pings per thread (or per usage window, #127)
+  // A Chat alert: it replaces the one before it and still rings. `renotify` with no tag throws, so it needs both.
+  const replaces = !!tag && d.renotify === true;
+  const stamp = replaces ? `${Date.now()}-${Math.random()}` : undefined;
+  const alert = async () => {
     await self.registration.showNotification(title, {
       body: d.body || '',
       icon: scoped('/icons/icon-192.png'),
       badge: scoped('/icons/icon-192.png'),
-      tag: d.terminalId || d.tag || undefined,   // coalesce repeated pings per thread (or per usage window, #127)
+      tag,
+      ...(replaces ? { renotify: true } : {}),
       // A plugin's push (`notify:push`) may name an app path to open; never another origin.
-      data: { terminalId: d.terminalId || null, sessionId: d.sessionId || null, url: typeof d.url === 'string' && /^\/(?![/\\])/.test(d.url) ? d.url : null },
+      data: { terminalId: d.terminalId || null, sessionId: d.sessionId || null, url: typeof d.url === 'string' && /^\/(?![/\\])/.test(d.url) ? d.url : null, ...(stamp ? { stamp } : {}) },
     });
+    if (replaces) await closeOlder(tag, stamp);
     // Bump the app-icon count too, so the home screen shows how many alerts are waiting.
-    await bumpBadge();
-  })());
+    await bumpBadge(replaces ? tag : undefined);
+  };
+  event.waitUntil(replaces ? inLine(alert) : alert());
 });
 
 self.addEventListener('notificationclick', (event) => {

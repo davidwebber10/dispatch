@@ -343,3 +343,102 @@ describe('service worker: version and alerts (W2-H)', () => {
     expect(w.self.clients.openWindow).toHaveBeenCalledWith('/p/s1/t/t1');
   });
 });
+
+describe('service worker: a Chat alert replaces the one before it', () => {
+  const chat = (body) => ({ title: 'Chat', body, tag: 'chat', renotify: true, url: '/chat' });
+  const thread = { title: 'Done', body: 'b', terminalId: 't1', sessionId: 's1' };
+  const push = (w, d) => w.run('push', { data: { json: () => d } }).settled();
+  /** `ignoresTag`: iOS, which shows each alert apart and keeps them all in the list. Else Chrome: one alert for one tag. */
+  function withCentre(w, { ignoresTag = false } = {}) {
+    let shown = [];
+    w.self.navigator.setAppBadge = vi.fn(async () => {});
+    w.self.registration.showNotification = vi.fn(async (title, o) => {
+      if (o.renotify && !o.tag) throw new TypeError('renotify needs a tag');
+      if (!ignoresTag && o.tag) shown = shown.filter((n) => n.tag !== o.tag);
+      const n = { title, body: o.body, tag: o.tag ?? '', data: o.data, close: vi.fn(() => { shown = shown.filter((x) => x !== n); }) };
+      shown.push(n);
+    });
+    w.self.registration.getNotifications = vi.fn(async () => [...shown]);
+    return { bodies: () => shown.map((n) => n.body), badges: () => w.self.navigator.setAppBadge.mock.calls.map((c) => c[0]) };
+  }
+
+  it('has the tag and rings again; a thread alert and a usage alert keep their options', async () => {
+    const w = load(); withCentre(w);
+    await push(w, chat('one'));
+    await push(w, thread);
+    await push(w, { title: 'Claude', body: '80%', tag: 'limit:x' });
+    const opts = w.self.registration.showNotification.mock.calls.map((c) => c[1]);
+    expect(opts[0]).toMatchObject({ tag: 'chat', renotify: true });
+    expect(opts[1]).toMatchObject({ tag: 't1' }); expect('renotify' in opts[1]).toBe(false);
+    expect(opts[2]).toMatchObject({ tag: 'limit:x' }); expect('renotify' in opts[2]).toBe(false);
+  });
+
+  it('renotify with no tag is dropped: the browser refuses that pair and would show nothing', async () => {
+    const w = load(); const c = withCentre(w);
+    await push(w, { title: 'x', body: 'b', renotify: true });
+    expect(c.bodies()).toEqual(['b']);
+  });
+
+  it('the icon badge counts the Chat alert once; each other alert counts as before', async () => {
+    const w = load(); const c = withCentre(w);
+    await push(w, chat('one')); await push(w, chat('two')); await push(w, thread); await push(w, chat('three')); await push(w, thread);
+    expect(c.badges()).toEqual([1, 1, 2, 2, 3]);
+  });
+
+  it('after the app cleared the badge, the next Chat alert counts again', async () => {
+    const w = load(); const c = withCentre(w);
+    await push(w, chat('one'));
+    w.stores.get('dispatch-badge').clear(); // what lib/badge.ts clearBadge does
+    await push(w, chat('two'));
+    expect(c.badges()).toEqual([1, 1]);
+  });
+
+  it('where the system ignores the tag (iOS), the worker closes the older Chat alerts and no other', async () => {
+    const w = load(); const c = withCentre(w, { ignoresTag: true });
+    await push(w, thread); await push(w, chat('one')); await push(w, chat('two'));
+    expect(c.bodies()).toEqual(['b', 'two']);
+  });
+
+  it('where the system replaces the alert (Chrome), the worker never closes the new one', async () => {
+    const w = load(); const c = withCentre(w);
+    await push(w, chat('one')); await push(w, chat('two'));
+    expect(c.bodies()).toEqual(['two']);
+  });
+
+  it.each([['Chrome', false], ['iOS', true]])('two Chat alerts that overlap: the newest one stays (%s)', async (_name, ignoresTag) => {
+    const w = load(); const c = withCentre(w, { ignoresTag });
+    const show = w.self.registration.showNotification;
+    // The first alert takes longer to show (its icon loads), so it would finish last.
+    let n = 0;
+    w.self.registration.showNotification = async (...a) => { const wait = n++ ? 0 : 20; await new Promise((r) => setTimeout(r, wait)); return show(...a); };
+    await Promise.all([push(w, chat('one')), push(w, chat('two'))]);
+    expect(c.bodies()).toEqual(['two']);
+    expect(c.badges()).toEqual([1, 1]);
+  });
+
+  it('two Chat alerts that overlap with no wait in the show: the newest one stays', async () => {
+    const w = load(); const c = withCentre(w);
+    await Promise.all([push(w, chat('one')), push(w, chat('two'))]);
+    expect(c.bodies()).toEqual(['two']);
+  });
+
+  it('a Chat alert that cannot be shown does not block the next one, and a thread alert never waits for a Chat alert', async () => {
+    const w = load(); const c = withCentre(w);
+    const show = w.self.registration.showNotification;
+    let fail;
+    w.self.registration.showNotification = (title, o) => (o.body === 'one' ? new Promise((_r, rej) => { fail = () => rej(new Error('no')); }) : show(title, o));
+    const first = push(w, chat('one')); const failed = expect(first).rejects.toThrow('no');
+    const second = push(w, chat('two'));
+    await push(w, thread);
+    expect(c.bodies()).toEqual(['b']);
+    fail(); await failed; await second;
+    expect(c.bodies()).toEqual(['b', 'two']);
+  });
+
+  it('a browser that cannot list its alerts still shows the alert and counts it', async () => {
+    const w = load(); const c = withCentre(w);
+    w.self.registration.getNotifications = async () => { throw new Error('no'); };
+    await push(w, chat('one'));
+    expect(c.bodies()).toEqual(['one']); expect(c.badges()).toEqual([1]);
+  });
+});

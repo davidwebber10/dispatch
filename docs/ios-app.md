@@ -237,7 +237,7 @@ build would use production. The app tells the Mac which one. You set nothing.
 What rings the iPhone: a Chat reply (title "Chat"), a Chat turn that failed, a thread with the bell
 on that ends, a thread's `notify` (title "<project> · <thread>"), a new Inbox item (title "Inbox"),
 and the usage warnings, roles, plugins and share requests. A Chat reply does not ring while Chat is
-open on a screen (the iPhone or a browser).
+open on a screen (the iPhone or a browser). A new Chat notification replaces the one before it.
 
 ## 7. Built-in Tailscale (optional)
 

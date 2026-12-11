@@ -272,7 +272,7 @@ export class PushService {
    * error. While some device reported Chat in the foreground in the last 90 s, no device gets it. Else title
    * `Chat`, and the body is "Chat stopped with an error" for a failure (never the error text), or the reply
    * as plain text (`replyAsPlainText`) with each run of white space as one space, clipped to 140 code points ("Chat replied" with the text switch
-   * off). Never rejects.
+   * off). Its tag is `chat`: the newest one replaces the one before on each device. Never rejects.
    */
   async notifyChat(t: { stopped: boolean; error?: string; reply: { i: number; text: string } | null }): Promise<void> {
     try {
@@ -286,7 +286,7 @@ export class PushService {
         if (!body) return;
         if (!this.textShown()) body = 'Chat replied';
       }
-      await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
+      await this.fanOut({ kind: 'chat', title: 'Chat', body, group: 'chat', tag: 'chat', renotify: true, url: '/chat', ...(t.reply ? { i: t.reply.i } : {}) }, () => false);
     } catch (err) {
       console.warn('[push] the Chat notification failed:', err instanceof Error ? err.message : String(err));
     }

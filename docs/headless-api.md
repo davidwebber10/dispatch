@@ -758,7 +758,7 @@ read and replace the APNs key and report presence; a key (a thread's, Chat's, a 
   group together or replace each other. No access token (a hosted box): no `from`, and no prefix.
 - `badge`: the Inbox unread total at the time of the send.
 - Headers: `apns-push-type: alert`, `apns-topic: <bundleId>`, `apns-priority: 10`. A sender's tag (a
-  usage warning, a plugin notification) is the `apns-collapse-id`; a tag over 64 bytes is sent as its
+  Chat reply, a usage warning, a plugin notification) is the `apns-collapse-id`; a tag over 64 bytes is sent as its
   SHA-256 hex. A payload over 4096 bytes gets a shorter body.
 - The senders: Chat replied (title `Chat`, the first 140 characters of the reply; a failed turn says
   `Chat stopped with an error`; a stopped turn sends nothing), a thread's notice (`notify`), a new Inbox
@@ -769,6 +769,10 @@ read and replace the APNs key and report presence; a key (a thread's, Chat's, a 
   `terminalId` and `sessionId` from the key, whatever the body says (a body that names another thread
   also loses its `terminalLabel` and `sessionName`). A thread's Inbox notifications and its notices
   share one budget: 6 in a rolling hour. A plugin has 12 Inbox notifications in a rolling hour.
+- A new Chat notification replaces the one before it and rings again (`tag` and `apns-collapse-id`:
+  `chat`). In the web app's icon badge, Chat notifications count once until the app is opened. An iPhone
+  web app ignores the tag, so there the service worker closes the older one; iOS can refuse that in the
+  first 30 seconds of a notification.
 
 ### Presence
 

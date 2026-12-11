@@ -362,8 +362,15 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(p.aps.alert).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}` });
     expect(p.aps).toMatchObject({ 'thread-id': 'chat', category: 'CHAT_REPLY' });
     expect(p.dispatch).toEqual({ kind: 'chat', i: 7, url: '/chat' });
-    expect(apnsSent[0].collapseId).toBeUndefined();
-    expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, url: '/chat' });
+    // The next Chat alert replaces this one on the device, and rings again.
+    expect(apnsSent[0].collapseId).toBe('chat');
+    expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, tag: 'chat', renotify: true, url: '/chat' });
+  });
+
+  it('only a Chat alert asks to ring again: an account alert and a plugin alert keep their payload', async () => {
+    await push.notifyAccount({ title: 'Claude', body: '80%', tag: 'limit:x' });
+    await push.notifyPlugin({ pluginId: 'p', title: 'P', body: 'b' });
+    expect(webSent.map((w) => JSON.parse(w).renotify)).toEqual([undefined, undefined]);
   });
 
   it('Chat replied shows a link as its text, never the raw Markdown', async () => {
