@@ -250,6 +250,58 @@ later on its page:
   browser tabs either. On Linux and WSL such a copy can still open one when its sign-in is refused
   (the bundled opener ignores `PATH`); the shared copy is the fix there. A row's own literal `MCP_REMOTE_CONFIG_DIR` or `HOME` decides where its sign-in is read.
 
+## Check
+
+Dispatch checks a row by itself, with no thread involved, so the card says how the row is before a
+thread fails on it (`integrations/probe.ts`, `integrations/health.ts`, `SharedIntegrations.check`).
+
+- **When.** At once when a row is added, turned on, or gets new sign-in settings; for every row that
+  is on when Settings > Integrations opens (`POST /api/integrations/check`, at most about 25 s); and
+  with **Retry** or **Check now** on a row (`POST /api/integrations/:id/check`).
+- **A remote row with a usable sign-in** is checked through its shared copy: the copy starts (or is
+  already up) and the card gets its tool count. A sign-in the server no longer takes shows as
+  "Needs sign-in".
+- **A remote row with OAuth on and no usable sign-in** shows "Needs sign-in" at once, with no request.
+- **Any other remote row** gets one bare MCP `initialize` POST to its URL, with its own headers (their
+  `${NAME}` values resolved) and never a token. Nothing from it is stored.
+  - A **401** (or a 403 with a Bearer challenge) means a sign-in. When the challenge names
+    `resource_metadata`, or the server publishes protected-resource metadata, or the row has no key
+    header, Dispatch turns **Signs in with OAuth** on for the row and the card shows **Sign in**. A
+    401 for a row that sends a key header (`Authorization`, `X-API-Key`, `API-Key`) and publishes no
+    OAuth details is "the server refused the key", not a sign-in.
+  - **No answer** (a name not found, a refused connection, a timeout, a bad certificate) is
+    "Can't connect" with the reason and **Retry**. No `mcp-remote` starts.
+  - **Any other answer** starts the shared copy, as a thread's first use would. When `mcp-remote` then
+    asks for a sign-in (the "Please authorize" marker) and no token was ever saved, the card says
+    "It is not signed in yet" and the row is marked OAuth too.
+- **A local command row** is started once the way a thread starts it (the daemon environment without
+  its credentials, plus the row's values), asked for `initialize` and `tools/list`, and stopped with
+  its whole process group. The card says "Connected · N tools" or "Can't connect" with the reason. A
+  command that downloads itself (`npx -y …`) can take a while the first time; the check waits up to
+  60 s.
+- **Before this (until 4.26.0)** the shared copy started only when a thread used the row, and the card
+  showed Sign in only for a row with the OAuth switch on. A row added without the switch showed
+  "Not started yet" until a thread's tool call failed; only then did the card offer Sign in.
+
+## Running threads
+
+A thread's set of MCP servers is fixed when its process starts: each harness reads it from the
+config Dispatch writes at spawn. So a row added (or turned on) later is not in a running thread's
+set. `integrations/live-servers.ts` decides, per running thread, what happens instead. Each harness
+says what it can do through `LiveServerSupport.addServers`.
+
+| Harness and view | A row added while the thread runs | A row that was there, signed in later |
+| --- | --- | --- |
+| Claude Code, Pretty | Added now with the stream-json control request `mcp_set_servers` (verified on 2.1.345). The entry is the stdio bridge with no key value: it inherits `DISPATCH_AUTH` from the CLI. | The shared route sends `notifications/tools/list_changed`; Claude Code reloads its tool list. |
+| Claude Code terminal, Codex (both views), Grok, OpenCode, Antigravity | After a restart. The add sheet names these threads and restarts the idle ones with one tap. | `notifications/tools/list_changed`, where the harness reloads on it; otherwise after a restart. |
+| Chat | Its next turn: Chat reads the servers at each turn. | Its next turn. |
+
+- Codex's app-server has `config/mcpServer/reload`, but it reloads `config.toml` from disk, and
+  Dispatch gives a Codex thread its servers in the thread's own config, so it does not apply.
+- The add answer (`POST /api/integrations`, and `PATCH` that turns a row on) carries
+  `live: { updated, needRestart }` for the owner's page. A thread key that adds a row gets the row
+  as before.
+
 ## Company tools on a hosted box (one server per system)
 
 A box that POLYWOOD OS provisions (`OS_BASE_URL` + `OS_BOX_TOKEN`) asks OS
