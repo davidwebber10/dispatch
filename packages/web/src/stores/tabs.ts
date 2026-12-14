@@ -116,6 +116,11 @@ const loadEpoch: Record<string, number> = {};
 // least as fresh a response as the one I awaited" for every one of the ~20 call sites that rely
 // on it — see loadTabs() below for why this can never deadlock.
 const inflight: Record<string, Promise<void>> = {};
+// The epoch of the newest list applied per project. When the newest request fails, an older call that
+// succeeded may still apply its answer (a failed request never drops a good one), but never over a newer one.
+const appliedEpoch: Record<string, number> = {};
+// The ids of threads whose status came in before any list showed them: each is looked up once (no loop).
+const lookedUp = new Set<string>();
 
 // W2-I: the optimistic changes whose request is still open. A list that the daemon built before it
 // handled the request must not undo what the owner already sees: loadTabs passes each list through
@@ -129,6 +134,11 @@ function withPending(tabs: Terminal[]): Terminal[] {
     const r = renaming.get(t.id);
     return r && t.label !== r.label ? { ...t, label: r.label, labelSource: 'user' as const } : t;
   });
+}
+
+/** A row that the project's thread list shows: not archived, not an agent run's runner (core listTerminals). */
+function isListed(t: Terminal): boolean {
+  return !t.archivedAt && !(t.config as { runner?: boolean } | undefined)?.runner;
 }
 
 /** True when ISO stamp `a` is later than `b` (or `b` is absent or unreadable). */
@@ -194,9 +204,13 @@ export const useTabs = create<TabsState>((set, get) => ({
         // transition and replay an animation for a rename that already happened). Instead, wait
         // on the call that IS current so our own promise still resolves only once real state has
         // caught up to at least this request.
-        await inflight[projectId];
-        return;
+        try { await inflight[projectId]; return; }
+        catch {
+          // The newer request failed. Our answer is good: apply it, unless a newer one is already applied.
+          if ((appliedEpoch[projectId] ?? 0) >= epoch) return;
+        }
       }
+      appliedEpoch[projectId] = epoch;
       const tabs = withPending(listed);
       const now = Date.now();
       const prev = get().byProject[projectId];
@@ -415,6 +429,30 @@ export const useTabs = create<TabsState>((set, get) => ({
         set({ byProject: { ...prev, [pid]: next } });
         return;
       }
+      // A status for a thread that no loaded list shows: a terminal:created or a list reload was missed.
+      // Look up its project and reload that list, once for each id. Before any list is here, the first
+      // load brings every row, so nothing is looked up then.
+      const id = e.terminalId;
+      if (e.type === 'terminal:status' && typeof id === 'string' && Object.keys(prev).length > 0 && !lookedUp.has(id)) {
+        lookedUp.add(id);
+        void api.getTerminal(id).then((t) => {
+          if (!t || !isListed(t) || findTerminal(get().byProject, t.id)) return;
+          return get().loadTabs(t.sessionId);
+        }).catch(() => { /* gone, or offline: the next resync reloads every list */ });
+      }
+    } else if (e.type === 'terminal:created') {
+      // The event carries the row: it goes into its project's list at once, with no request that can fail.
+      const t = e.terminal as Terminal;
+      if (!t || typeof t.id !== 'string' || typeof t.sessionId !== 'string' || !isListed(t)) return;
+      const [row] = withPending([t]);
+      if (!row) return;
+      const prev = get().byProject;
+      const list = prev[t.sessionId] ?? [];
+      const idx = list.findIndex((x) => x.id === t.id);
+      const next = list.slice();
+      if (idx >= 0) next[idx] = { ...list[idx], ...row }; else next.push(row);
+      set({ byProject: { ...prev, [t.sessionId]: next }, tabSession: { ...get().tabSession, [t.id]: t.sessionId } });
+      persist(get());
     } else if (e.type === 'terminal:removed' && typeof e.terminalId === 'string') {
       get().closeTab(e.terminalId, { force: true });
       if (typeof e.sessionId === 'string') void get().loadTabs(e.sessionId);

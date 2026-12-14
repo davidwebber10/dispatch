@@ -287,3 +287,52 @@ test('a PTY activity event with a stamp updates the row\'s lastActivityAt', () =
   useTabs.getState().applyEvent({ type: 'terminal:activity', terminalId: 'a1', activity: 'busy' });
   expect(useTabs.getState()).toBe(before);
 });
+
+// A new thread came only through session:tabs-changed → a GET: when that GET failed, the thread stayed
+// away until a refresh. The created event carries the row: it goes into its project's list at once.
+test('terminal:created adds the row without a request', () => {
+  const listTerminals = vi.spyOn(api, 'listTerminals').mockRejectedValue(new Error('offline'));
+  useTabs.setState({ byProject: { A: [{ id: 'a1', sessionId: 'A', status: 'waiting' } as any] }, activeTabId: null, tabSession: {} });
+  const row = { id: 'a2', sessionId: 'A', label: 'New', status: 'working', config: {}, archivedAt: null } as any;
+  useTabs.getState().applyEvent({ type: 'terminal:created', terminal: row });
+  useTabs.getState().applyEvent({ type: 'terminal:created', terminal: row });
+  expect(useTabs.getState().byProject.A.map((t) => t.id)).toEqual(['a1', 'a2']);
+  expect(useTabs.getState().tabSession.a2).toBe('A');
+  expect(listTerminals).not.toHaveBeenCalled();
+});
+
+test('terminal:created skips an agent run\'s runner row and an archived row (the list leaves them out too)', () => {
+  useTabs.setState({ byProject: { A: [] }, activeTabId: null, tabSession: {} });
+  useTabs.getState().applyEvent({ type: 'terminal:created', terminal: { id: 'r', sessionId: 'A', config: { runner: true }, archivedAt: null } });
+  useTabs.getState().applyEvent({ type: 'terminal:created', terminal: { id: 'x', sessionId: 'A', config: {}, archivedAt: '2026-12-01T00:00:00Z' } });
+  expect(useTabs.getState().byProject.A).toEqual([]);
+});
+
+test('terminal:status for an unknown id reloads its project once', async () => {
+  useTabs.setState({ byProject: { A: [{ id: 'a1', sessionId: 'A', status: 'waiting' } as any] }, activeTabId: null, tabSession: {} });
+  const getTerminal = vi.spyOn(api, 'getTerminal').mockResolvedValue({ id: 'zz', sessionId: 'A' } as any);
+  const listTerminals = vi.spyOn(api, 'listTerminals').mockResolvedValue([{ id: 'a1', sessionId: 'A', status: 'waiting' } as any, { id: 'zz', sessionId: 'A', status: 'working' } as any]);
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'zz', status: 'working' });
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'zz', status: 'working' });
+  await vi.waitFor(() => expect(useTabs.getState().byProject.A.map((t) => t.id)).toEqual(['a1', 'zz']));
+  // A thread that no list shows (a runner): the next events for it send nothing more.
+  useTabs.setState({ byProject: { A: [{ id: 'a1', sessionId: 'A', status: 'waiting' } as any] } });
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'zz', status: 'waiting' });
+  await Promise.resolve();
+  expect(getTerminal).toHaveBeenCalledTimes(1);
+  expect(listTerminals).toHaveBeenCalledTimes(1);
+});
+
+test('a failed loadTabs keeps the earlier good answer', async () => {
+  useTabs.setState({ byProject: { A: [{ id: 'old', sessionId: 'A' } as any] }, activeTabId: null, tabSession: {} });
+  let release!: (v: any) => void;
+  vi.spyOn(api, 'listTerminals')
+    .mockImplementationOnce(() => new Promise((r) => { release = r; }) as any)
+    .mockImplementationOnce(() => Promise.reject(new Error('offline')));
+  const first = useTabs.getState().loadTabs('A');
+  const second = useTabs.getState().loadTabs('A');
+  await expect(second).rejects.toThrow('offline');
+  release([{ id: 'old', sessionId: 'A' }, { id: 'new', sessionId: 'A' }]);
+  await first;
+  expect(useTabs.getState().byProject.A.map((t) => t.id)).toEqual(['old', 'new']);
+});
