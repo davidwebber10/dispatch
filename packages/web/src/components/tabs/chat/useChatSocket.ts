@@ -402,6 +402,11 @@ export function useChatSocket(args: {
 
         // --- Streaming protocol (Anthropic stream_event) ---------------------
         if (type === 'stream_event' && event.event) {
+          // A helper agent's stream (a sub-thread, `parent_tool_use_id`) is not this thread's message. Each helper
+          // counts its block indexes from 0, so its blocks would share keys with other helpers and with the main
+          // message: the newest text overwrote every bubble with that key (owner 2026-12-14, five "copies"). Its
+          // steps still show, as its whole tool frames below; its prose stays out, as after a reload (convFold).
+          if (event.parent_tool_use_id != null) return;
           streamingRef.current = true;
           clearApiRetry(); // the call went through — retries are over
           const se = event.event;
