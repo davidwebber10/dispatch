@@ -261,3 +261,29 @@ test('rename to the same label, or to nothing, sends no request', async () => {
   expect(await useTabs.getState().rename('t1', '   ')).toBe(false);
   expect(spy).not.toHaveBeenCalled();
 });
+
+// The Threads view sorts and filters by lastActivityAt: a status event that carries the row's new stamp
+// must move it, or a thread that worked keeps its old place until a refresh.
+test('a status event with a stamp updates the row\'s lastActivityAt', () => {
+  const a = [{ id: 'a1', sessionId: 'A', status: 'waiting', lastActivityAt: '2026-12-01T10:00:00.000Z' } as any];
+  useTabs.setState({ byProject: { A: a }, activeTabId: null });
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'a1', status: 'working', lastActivityAt: '2026-12-14T09:00:00.000Z' });
+  expect(useTabs.getState().byProject.A[0]).toMatchObject({ status: 'working', lastActivityAt: '2026-12-14T09:00:00.000Z' });
+  // The status is the same, the stamp is newer: the stamp still moves.
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'a1', status: 'working', lastActivityAt: '2026-12-14T09:05:00.000Z' });
+  expect(useTabs.getState().byProject.A[0].lastActivityAt).toBe('2026-12-14T09:05:00.000Z');
+  // An older stamp (a late frame) does not move it back.
+  useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'a1', status: 'working', lastActivityAt: '2026-12-14T08:00:00.000Z' });
+  expect(useTabs.getState().byProject.A[0].lastActivityAt).toBe('2026-12-14T09:05:00.000Z');
+});
+
+test('a PTY activity event with a stamp updates the row\'s lastActivityAt', () => {
+  const a = [{ id: 'a1', sessionId: 'A', status: 'waiting', lastActivityAt: '2026-12-01T10:00:00.000Z' } as any];
+  useTabs.setState({ byProject: { A: a }, activeTabId: null });
+  useTabs.getState().applyEvent({ type: 'terminal:activity', terminalId: 'a1', activity: 'idle', lastActivityAt: '2026-12-14T09:00:00.000Z' });
+  expect(useTabs.getState().byProject.A[0].lastActivityAt).toBe('2026-12-14T09:00:00.000Z');
+  // An activity event with no stamp changes nothing.
+  const before = useTabs.getState();
+  useTabs.getState().applyEvent({ type: 'terminal:activity', terminalId: 'a1', activity: 'busy' });
+  expect(useTabs.getState()).toBe(before);
+});

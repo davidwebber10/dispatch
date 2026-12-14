@@ -152,24 +152,9 @@ export class TerminalMonitor {
         const wasBusy = status.activity === 'busy';
         status.activity = 'idle';
         this.burstBytes.set(terminalId, 0);
-        this.broadcast(terminalId, status);
-        // Bump last_activity_at only when this burst was real work — it crossed the
-        // busy threshold outside the grace window. Attach/resize repaints end their
-        // burst still 'idle' (or grace-suppressed) and must NOT stamp: unconditional
-        // stamping here is what made "last active" mean "last opened". The thread
-        // STATUS column stays owned by the StatusService (Claude hooks / Codex
-        // notify) — writing 'waiting' here on every output pause is what made
-        // status flap mid-turn, so we don't.
-        if (wasBusy && this.db) {
-          try {
-            const row = this.db.prepare('SELECT session_id FROM terminals WHERE id = ?').get(terminalId) as any;
-            if (row?.session_id) {
-              terminalsDb.touchActivity(this.db, terminalId);
-              sessionsDb.touchActivity(this.db, row.session_id);
-              this.onThreadActivity?.(terminalId);
-            }
-          } catch {}
-        }
+        // Stamp first, so the idle event carries the new stamp (the thread lists sort by it).
+        const stamp = wasBusy ? this.stampActivity(terminalId) : undefined;
+        this.broadcast(terminalId, status, stamp);
       }
     }, this.idleThresholdMs));
   }
@@ -209,7 +194,26 @@ export class TerminalMonitor {
     this.idleTimers.delete(terminalId);
   }
 
-  private broadcast(terminalId: string, status: TerminalStatus) {
+  /**
+   * Bump last_activity_at only when this burst was real work — it crossed the busy threshold outside
+   * the grace window. Attach/resize repaints end their burst still 'idle' (or grace-suppressed) and must
+   * NOT stamp: unconditional stamping here is what made "last active" mean "last opened". The thread
+   * STATUS column stays owned by the StatusService (Claude hooks / Codex notify) — writing 'waiting' here
+   * on every output pause is what made status flap mid-turn, so we don't. Returns the new stamp.
+   */
+  private stampActivity(terminalId: string): string | undefined {
+    if (!this.db) return undefined;
+    try {
+      const row = this.db.prepare('SELECT session_id FROM terminals WHERE id = ?').get(terminalId) as any;
+      if (!row?.session_id) return undefined;
+      terminalsDb.touchActivity(this.db, terminalId);
+      sessionsDb.touchActivity(this.db, row.session_id);
+      this.onThreadActivity?.(terminalId);
+      return (this.db.prepare('SELECT last_activity_at FROM terminals WHERE id = ?').get(terminalId) as any)?.last_activity_at ?? undefined;
+    } catch { return undefined; }
+  }
+
+  private broadcast(terminalId: string, status: TerminalStatus, lastActivityAt?: string) {
     this.onActivity?.(terminalId, status.activity);
     const event = {
       type: 'terminal:activity',
@@ -222,6 +226,7 @@ export class TerminalMonitor {
       percentage: status.percentage || null,
       version: status.version || null,
       sessionId: status.sessionId || null,
+      ...(lastActivityAt ? { lastActivityAt } : {}),
     };
     // Send only a change (W1-E). The idle timer fires after every pause in the output, and a terminal
     // that prints a short line now and then sent the same idle payload each time: a frame to every

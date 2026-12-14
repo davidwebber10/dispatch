@@ -131,6 +131,14 @@ function withPending(tabs: Terminal[]): Terminal[] {
   });
 }
 
+/** True when ISO stamp `a` is later than `b` (or `b` is absent or unreadable). */
+function isNewer(a: string, b: string | undefined): boolean {
+  const ta = Date.parse(a);
+  if (Number.isNaN(ta)) return false;
+  const tb = b ? Date.parse(b) : NaN;
+  return Number.isNaN(tb) || ta > tb;
+}
+
 function persist(s: Pick<TabsState, 'openTabIds' | 'activeTabId' | 'tabSession'>) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ openTabIds: s.openTabIds, activeTabId: s.activeTabId, tabSession: s.tabSession }));
@@ -383,20 +391,27 @@ export const useTabs = create<TabsState>((set, get) => ({
     }
   },
   applyEvent: (e) => {
-    if (e.type === 'terminal:status' || e.type === 'terminal:exit') {
+    if (e.type === 'terminal:status' || e.type === 'terminal:exit' || e.type === 'terminal:activity') {
       // These events fire constantly while agents flip working<->idle. Replace only the one
       // row and the one array that holds it; every other project's array keeps its identity,
       // so a selector on another project (stores/tabsSelectors.ts) does not notify. An equal
-      // status, or a terminal this client has not loaded, changes nothing at all.
-      const status = e.type === 'terminal:exit' ? 'waiting' : (e.status as Terminal['status']);
+      // status with no newer activity stamp, or a terminal this client has not loaded, changes nothing.
+      // The stamp (`lastActivityAt`) rides on a status edge that counted as activity and on the PTY's
+      // idle edge after real output: the Threads view sorts and filters by it.
+      const status = e.type === 'terminal:exit' ? 'waiting' : e.type === 'terminal:status' ? (e.status as Terminal['status']) : undefined;
+      const carried = e.type === 'terminal:exit' ? undefined : (e as { lastActivityAt?: unknown }).lastActivityAt;
+      const stamp = typeof carried === 'string' ? carried : undefined;
+      if (status === undefined && stamp === undefined) return;
       const prev = get().byProject;
       for (const pid of Object.keys(prev)) {
         const list = prev[pid];
         const idx = list.findIndex((t) => t.id === e.terminalId);
         if (idx < 0) continue;
-        if (list[idx].status === status) return;
+        const row = list[idx];
+        const newerStamp = stamp !== undefined && isNewer(stamp, row.lastActivityAt);
+        if ((status === undefined || row.status === status) && !newerStamp) return;
         const next = list.slice();
-        next[idx] = { ...list[idx], status };
+        next[idx] = { ...row, ...(status !== undefined ? { status } : {}), ...(newerStamp ? { lastActivityAt: stamp } : {}) };
         set({ byProject: { ...prev, [pid]: next } });
         return;
       }

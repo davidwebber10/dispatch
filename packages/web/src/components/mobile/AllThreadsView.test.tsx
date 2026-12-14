@@ -486,12 +486,23 @@ describe('Active within: a thread that works now, an idle page, and the empty te
     expect(labels()).toEqual(['Ten minutes', 'Long turn', 'Waits for you']);
   });
 
-  it('a thread that was hidden shows when it starts to work, and goes when its turn ends', async () => {
+  it('a thread that was hidden shows when it starts to work; when its turn ends it moves to the top and stays in Last hour', async () => {
     seed([t('i', 'A', 'Idle since 70 min', ago(70 * MIN)), t('r', 'A', 'Ten minutes', ago(10 * MIN))]);
     localStorage.setItem('dispatch:threadsActiveWithin', 'hour');
     await show(<AllThreadsView onOpenThread={() => {}} />);
     expect(labels()).toEqual(['Ten minutes']);
-    // The status event carries no activity stamp: the old stamp stays.
+    // The daemon's status events carry the stamp each turn edge wrote.
+    act(() => { useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'i', status: 'working', lastActivityAt: ago(0) }); });
+    expect(labels()).toEqual(['Idle since 70 min', 'Ten minutes']);
+    act(() => { vi.advanceTimersByTime(5 * MIN); });
+    act(() => { useTabs.getState().applyEvent({ type: 'terminal:status', terminalId: 'i', status: 'waiting', lastActivityAt: ago(0) }); });
+    expect(labels()).toEqual(['Idle since 70 min', 'Ten minutes']);
+  });
+
+  it('a status event with no stamp (an older daemon) keeps the old stamp: the thread goes when its turn ends', async () => {
+    seed([t('i', 'A', 'Idle since 70 min', ago(70 * MIN)), t('r', 'A', 'Ten minutes', ago(10 * MIN))]);
+    localStorage.setItem('dispatch:threadsActiveWithin', 'hour');
+    await show(<AllThreadsView onOpenThread={() => {}} />);
     setStatus('i', 'working');
     expect(labels()).toEqual(['Ten minutes', 'Idle since 70 min']);
     setStatus('i', 'idle');

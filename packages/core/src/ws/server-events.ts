@@ -36,6 +36,8 @@ export type TerminalStatusEvent = {
   turnOpen?: boolean;
   generation?: number;
   sequence?: number;
+  /** The row's new last_activity_at (ISO) when this transition counted as activity. Absent otherwise. */
+  lastActivityAt?: string;
 };
 /** The stall watchdog (W1-D): a working thread with no output past the threshold; null clears the flag. */
 export type TerminalStallEvent = { type: 'terminal:stall'; terminalId: string; stalledSince: string | null };
@@ -50,6 +52,8 @@ export type TerminalActivityEvent = {
   percentage?: string | null;
   version?: string | null;
   sessionId?: string | null;
+  /** The row's new last_activity_at (ISO) when this burst of output counted as real work. */
+  lastActivityAt?: string;
 };
 /**
  * `status` is never sent: an exit always reads as `waiting`. It is declared so that a reader which

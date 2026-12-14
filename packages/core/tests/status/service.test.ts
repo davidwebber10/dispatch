@@ -557,3 +557,28 @@ describe('StatusService config writes (W2-A)', () => {
     expect(cfg).toMatchObject({ model: 'opus', scheduledWake: 'kept' });
   });
 });
+
+// The Threads view sorts and filters by the row's activity stamp: the status event must carry the stamp
+// that the transition wrote, or a thread that worked keeps its old place until a refresh.
+describe('terminal:status carries the activity stamp', () => {
+  const OLD = '2020-01-01T00:00:00.000Z';
+  const stamp = () => (db.prepare("SELECT last_activity_at FROM terminals WHERE id = 'term'").get() as { last_activity_at: string }).last_activity_at;
+
+  it('apply() broadcasts terminal:status with the row\'s last_activity_at', () => {
+    db.prepare('UPDATE terminals SET last_activity_at = ?').run(OLD);
+    const service = new StatusService(db, broadcaster);
+    service.markWorking('term');
+    expect(stamp()).not.toBe(OLD);
+    expect(statusEvents().at(-1)).toMatchObject({ terminalId: 'term', status: 'working', lastActivityAt: stamp() });
+    service.markIdle('term');
+    expect(statusEvents().at(-1)).toMatchObject({ terminalId: 'term', status: 'waiting', lastActivityAt: stamp() });
+  });
+
+  it('a reset (not activity) does not move the stamp, and sends no new one', () => {
+    db.prepare('UPDATE terminals SET last_activity_at = ?').run(OLD);
+    const service = new StatusService(db, broadcaster);
+    service.resetStatus('term');
+    expect(stamp()).toBe(OLD);
+    expect(statusEvents().at(-1)?.lastActivityAt).toBeUndefined();
+  });
+});

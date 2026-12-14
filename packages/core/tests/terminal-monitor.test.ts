@@ -159,3 +159,26 @@ describe('TerminalMonitor activity events', () => {
     expect(events()).toHaveLength(2);
   });
 });
+
+describe('TerminalMonitor activity stamp on the event', () => {
+  it('the idle event after a real burst carries the row\'s new last_activity_at', () => {
+    vi.useFakeTimers();
+    try {
+      const db = new Database(':memory:');
+      initSchema(db);
+      sessionsDb.create(db, { id: 's1', provider: 'claude-code', name: 'p', workingDir: '/tmp' });
+      terminalsDb.create(db, { id: 't1', sessionId: 's1', type: 'claude-code', label: 't' });
+      db.prepare('UPDATE terminals SET last_activity_at = ?').run(OLD);
+      const broadcast = vi.fn();
+      const monitor = new TerminalMonitor({ broadcast } as any, db);
+      monitor.onOutput('t1', 'boot');
+      vi.advanceTimersByTime(6000);
+      monitor.onOutput('t1', 'y'.repeat(600));
+      vi.advanceTimersByTime(4000);
+      const stamp = (db.prepare("SELECT last_activity_at FROM terminals WHERE id = 't1'").get() as any).last_activity_at;
+      expect(stamp).not.toBe(OLD);
+      const last = broadcast.mock.calls.map((c) => c[0]).filter((e: any) => e.type === 'terminal:activity').at(-1);
+      expect(last).toMatchObject({ activity: 'idle', lastActivityAt: stamp });
+    } finally { vi.useRealTimers(); }
+  });
+});

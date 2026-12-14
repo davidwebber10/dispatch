@@ -142,7 +142,7 @@ export class StatusService {
    * sent for a transaction that rolled back. `known.threadStatus` absent: only the coarse status is known
    * (an inferred status); `known.activity` absent: the activity text stays as it was.
    */
-  private publish(terminalId: string, terminalStatus: string, at: string, known: { threadStatus?: ThreadStatus; activity?: string | null }): void {
+  private publish(terminalId: string, terminalStatus: string, at: string, known: { threadStatus?: ThreadStatus; activity?: string | null; lastActivityAt?: string }): void {
     const sequence = ++this.sequence;
     const status = known.threadStatus ?? threadStatusOf(terminalStatus, null);
     this.defer(() => {
@@ -153,6 +153,8 @@ export class StatusService {
         type: 'terminal:status', terminalId, status: terminalStatus,
         ...(known.threadStatus ? { threadStatus: known.threadStatus } : {}),
         ...('activity' in known ? { activity: known.activity ?? null } : {}),
+        // The stamp this transition wrote (apply()): the thread lists sort and filter by it.
+        ...(known.lastActivityAt ? { lastActivityAt: known.lastActivityAt } : {}),
         turnOpen: snapshot.turnOpen, generation: snapshot.generation, sequence,
       });
       for (const listener of this.statusListeners) {
@@ -575,8 +577,10 @@ export class StatusService {
     // Activity means "the thread thought about something": a turn started/ended, it
     // asked for input, went dormant, or errored. 'starting' (SessionStart) is an
     // open/revive edge — attaching to a thread must not make it look recently active.
+    let lastActivityAt: string | undefined;
     if (status !== 'starting' && opts.activity !== false) {
       terminalsDb.touchActivity(this.db, terminalId);
+      lastActivityAt = terminalsDb.getById(this.db, terminalId)?.last_activity_at ?? undefined;
       sessionsDb.touchActivity(this.db, sessionId);
       this.defer(() => this.onActivity?.(terminalId));
     }
@@ -595,7 +599,7 @@ export class StatusService {
         current.boardState?.override ? { boardState: { ...current.boardState, override: null } } : null
       ));
     } catch { /* best effort — status must never fail on board bookkeeping */ }
-    this.publish(terminalId, terminalStatus, at, { threadStatus: status, activity: activity ?? null });
+    this.publish(terminalId, terminalStatus, at, { threadStatus: status, activity: activity ?? null, ...(lastActivityAt ? { lastActivityAt } : {}) });
     if (status !== 'starting' && prior === 'working' && (terminalStatus === 'waiting' || terminalStatus === 'needs_input')) {
       for (const fn of this.settledListeners) {
         this.defer(() => fn({ terminalId, sessionId, threadStatus: status }));
