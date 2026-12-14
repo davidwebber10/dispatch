@@ -47,7 +47,7 @@ import { startPresence } from './lib/presence';
 import { useUI } from './stores/ui';
 import { bootDesktopNavigation, stopDesktopSync } from './stores/navigation';
 import { readPendingIntent } from './lib/pendingIntent';
-import { resyncAfterReconnect } from './lib/resync';
+import { resyncAfterReconnect, resyncIfOwed } from './lib/resync';
 import { clearBadge } from './lib/badge';
 import { loadBootstrap } from './lib/bootstrap';
 
@@ -129,6 +129,9 @@ export default function App() {
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    // The browser is online again: a resync that failed while offline runs now.
+    const onOnline = () => { void resyncIfOwed(); };
+    window.addEventListener('online', onOnline);
     // Detect a *re*connect (an 'open' that follows a 'closed'), not the first connect.
     // On reconnect we resync: while the socket was down we missed every terminal:status
     // broadcast, so a finished thread can be pinned at a stale 'working' in the live
@@ -143,6 +146,9 @@ export default function App() {
         else if (s === 'open' && !socketWasClosed && projectsFailed) {
           projectsFailed = false;
           void useProjects.getState().load().catch(() => { /* offline again: the next reconnect resyncs */ });
+        } else if (s === 'open' && !socketWasClosed) {
+          // A resync that failed (offline, a daemon restart) runs again now (lib/resync.ts).
+          void resyncIfOwed();
         } else if (s === 'open' && socketWasClosed) {
           socketWasClosed = false;
           void resyncAfterReconnect();
@@ -173,7 +179,7 @@ export default function App() {
     // sockets for events, chats and terminals, no page load: the events socket's reopen above
     // reloads the state in place, and drafts, tabs and the grid stay as they are.
     const offBack = setBoxBackHandler(() => { sock.reconnect(); reconnectStructuredSockets(); reconnectTerminalSockets(); });
-    return () => { offBack(); clearTimeout(laterViews); unsubSnapProjects(); unsubSnapTabs(); clearTimeout(snapTimer); sock.close(); sockRef.current = null; document.removeEventListener('visibilitychange', onVisible); navigator.serviceWorker?.removeEventListener('message', onSwMessage); };
+    return () => { offBack(); clearTimeout(laterViews); unsubSnapProjects(); unsubSnapTabs(); clearTimeout(snapTimer); sock.close(); sockRef.current = null; document.removeEventListener('visibilitychange', onVisible); navigator.serviceWorker?.removeEventListener('message', onSwMessage); window.removeEventListener('online', onOnline); };
   }, []);
 
   // Hosted: a profile change from OS reloads the page once (lib/hostContext.ts). Local: nothing.
@@ -210,7 +216,8 @@ export default function App() {
   // are not remounted (W2-I): each keeps its content until its own replay arrives (lib/resumeSockets.ts).
   useResume(() => {
     const sock = sockRef.current;
-    if (sock) void resumeSockets(sock, () => sockRef.current === sock);
+    // Alive: a resync that failed runs again now. Reconnected: the socket's open resyncs anyway.
+    if (sock) void resumeSockets(sock, () => sockRef.current === sock).then((r) => { if (r === 'alive') void resyncIfOwed(); });
   }, 2000);
 
   // Browser close / refresh with unsaved file edits — the tab-close guard can't see this one.

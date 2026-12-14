@@ -1,5 +1,5 @@
 import { expect, test, vi, beforeEach } from 'vitest';
-import { resyncAfterReconnect } from './resync';
+import { resyncAfterReconnect, resyncIfOwed, resyncIsOwed } from './resync';
 import { useThreadStatus } from '../stores/threadStatus';
 import { useProjects } from '../stores/projects';
 import { useTabs } from '../stores/tabs';
@@ -168,5 +168,64 @@ describe('resyncAfterReconnect with the bootstrap (W2-H)', () => {
     expect(useTabs.getState().byProject.p2.map((t) => t.id)).toEqual(['t-p2', 't-p2-new']);
     expect(calls.filter((u) => /\/terminals$/.test(u))).toEqual(['/api/sessions/p2/terminals', '/api/sessions/p2/terminals']);
     expect(useTabs.getState().byProject.p1.map((t) => t.status)).toEqual(['waiting']);
+  });
+});
+
+// Two resyncs can overlap (the socket drops and opens twice in a row). The older one's answer must not
+// replace the lists of the newer one; and a resync that failed must run again at the next chance.
+describe('resync generations and a resync owed', () => {
+  const row = (id: string, sessionId: string) => ({ id, sessionId, label: id, type: 'claude-code', status: 'waiting', config: {} });
+  beforeEach(() => {
+    resetBootstrapForTest();
+    useProjects.setState({ sessions: [{ id: 'p1', name: 'p1' } as any], activeId: null });
+    useTabs.setState({ byProject: { p1: [] }, tabSession: {} });
+  });
+  afterEach(() => { resetBootstrapForTest(); vi.unstubAllGlobals(); });
+
+  test('an older resync answer does not replace a newer list', async () => {
+    let releaseOld!: () => void;
+    const held = new Promise<void>((r) => { releaseOld = r; });
+    let n = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = String(input);
+      if (url.startsWith('/api/bootstrap')) {
+        const mine = ++n;
+        if (mine === 1) await held;
+        const list = mine === 1 ? [row('t-old', 'p1')] : [row('t-old', 'p1'), row('t-new', 'p1')];
+        return new Response(JSON.stringify({ sessions: [{ id: 'p1', name: 'p1' }], terminalsByProject: { p1: list }, stalls: [], usageSummary: null }), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    }));
+    const older = resyncAfterReconnect();
+    const newer = resyncAfterReconnect();
+    await newer;
+    expect(useTabs.getState().byProject.p1.map((t) => t.id)).toEqual(['t-old', 't-new']);
+    releaseOld();
+    await older;
+    expect(useTabs.getState().byProject.p1.map((t) => t.id)).toEqual(['t-old', 't-new']);
+  });
+
+  test('a failed resync runs again at the next socket open', async () => {
+    let online = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = String(input);
+      if (!online) throw new TypeError('Failed to fetch');
+      if (url.startsWith('/api/bootstrap')) {
+        return new Response(JSON.stringify({ sessions: [{ id: 'p1', name: 'p1' }], terminalsByProject: { p1: [row('t-1', 'p1')] }, stalls: [], usageSummary: null }), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    }));
+    await resyncAfterReconnect();
+    expect(useTabs.getState().byProject.p1).toEqual([]);
+    expect(resyncIsOwed()).toBe(true);
+    online = true;
+    await resyncIfOwed(); // the next events-socket open, resume or online event
+    expect(useTabs.getState().byProject.p1.map((t) => t.id)).toEqual(['t-1']);
+    expect(resyncIsOwed()).toBe(false);
+    // Nothing owed: the next chance sends nothing.
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+    const before = fetchMock.mock.calls.length;
+    await resyncIfOwed();
+    expect(fetchMock.mock.calls.length).toBe(before);
   });
 });

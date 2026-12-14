@@ -40,20 +40,46 @@ import { resyncWithBootstrap } from './bootstrap';
  * phone woke. Each store still runs its own loader on its part. An older daemon, or a part the answer
  * lacks, gets the old request.
  */
+// Each resync has a generation; the answer of an older one is dropped, so two overlapping resyncs
+// (the socket closed and opened twice in a row) cannot let the slower, older answer replace newer lists.
+let generation = 0;
+// A resync whose reads failed (offline, a daemon restart) is owed: it runs again at the next chance
+// that the app already has (the events socket opens, the app resumes, the browser is online again).
+// No timer: an event hook only.
+let owed = false;
+
+/** True when the last resync failed and has not run again since. */
+export function resyncIsOwed(): boolean { return owed; }
+
+/** The next chance (socket open, resume, `online`): run the resync that failed, once. Nothing owed, nothing sent. */
+export async function resyncIfOwed(): Promise<void> {
+  if (!owed) return;
+  await resyncAfterReconnect();
+}
+
 export async function resyncAfterReconnect(): Promise<void> {
+  const gen = ++generation;
+  owed = false;
+  let failed = false;
   useThreadStatus.getState().reset();
-  await resyncWithBootstrap(['sessions', 'terminalsByProject', 'stalls', 'usageSummary'], async () => {
-    // A session:created missed while down never replays: reload the projects first, so a new one's tabs load below.
-    await useProjects.getState().load().catch(() => { /* offline: go on with the projects we know */ });
-    const ids = useProjects.getState().sessions.map((s) => s.id);
-    await Promise.all([
-      ...ids.map((id) => useTabs.getState().loadTabs(id).catch(() => { /* project gone — skip it */ })),
-      useLedgerCard.getState().reloadAll(),
-      useMemory.getState().reloadAll(),
-      useUsageLimits.getState().load(),
-      useThreadStatus.getState().loadStalls(),
-      // A share:changed missed while down never replays (share a thread live, 2026-12-01).
-      useShares.getState().resync(),
-    ]);
-  });
+  try {
+    await resyncWithBootstrap(['sessions', 'terminalsByProject', 'stalls', 'usageSummary'], async () => {
+      if (gen !== generation) return; // a newer resync started while this answer was on its way
+      // A session:created missed while down never replays: reload the projects first, so a new one's tabs load below.
+      await useProjects.getState().load().catch(() => { failed = true; /* offline: go on with the projects we know */ });
+      if (gen !== generation) return;
+      const ids = useProjects.getState().sessions.map((s) => s.id);
+      await Promise.all([
+        ...ids.map((id) => useTabs.getState().loadTabs(id).catch(() => { failed = true; /* project gone — skip it */ })),
+        useLedgerCard.getState().reloadAll(),
+        useMemory.getState().reloadAll(),
+        useUsageLimits.getState().load(),
+        useThreadStatus.getState().loadStalls(),
+        // A share:changed missed while down never replays (share a thread live, 2026-12-01).
+        useShares.getState().resync(),
+      ]);
+    });
+  } catch { failed = true; }
+  // Only the newest resync says whether one is owed.
+  if (gen === generation && failed) owed = true;
 }
