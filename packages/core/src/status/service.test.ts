@@ -69,6 +69,8 @@ describe('StatusService.snapshot', () => {
     expect(statusEvents()).toEqual([{
       type: 'terminal:status', terminalId: 't1', status: 'working', threadStatus: 'working', activity: 'Working…',
       turnOpen: true, generation: snapshot.generation, sequence: snapshot.sequence,
+      // The row's new activity stamp: the thread lists sort and filter by it.
+      lastActivityAt: expect.any(String),
     }]);
   });
 
