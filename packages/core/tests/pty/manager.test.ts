@@ -135,14 +135,14 @@ describe('PTYManager (real PTY)', () => {
     process.env.T_DAEMON = '0';
     try {
       const manager = new PTYManager();
-      manager.setDefaultEnv({ T_SHARED: 'shared' });
+      manager.setDefaultEnv({ T_SHARED: 'shared', T_CLEARED: '' });
       const chunks: string[] = [];
       manager.on('data', (id: string, data: string) => { if (id === 'sess-defaults') chunks.push(data); });
       const exitPromise = new Promise<void>((resolve) => manager.on('exit', (id: string) => { if (id === 'sess-defaults') resolve(); }));
-      manager.spawn('sess-defaults', '/bin/sh', ['-c', 'printf "[$T_DAEMON $T_SHARED $T_SPAWN $T_UNSET]"'], os.tmpdir(), { T_SPAWN: 'spawn' },
-        { T_DAEMON: 'd', T_SHARED: 'd', T_SPAWN: 'd', T_UNSET: 'default' });
+      manager.spawn('sess-defaults', '/bin/sh', ['-c', 'printf "[$T_DAEMON $T_SHARED $T_SPAWN $T_UNSET ${T_CLEARED:-cleared} ${DISPATCH_BOX_TOKEN:-none}]"'], os.tmpdir(), { T_SPAWN: 'spawn' },
+        { T_DAEMON: 'd', T_SHARED: 'd', T_SPAWN: 'd', T_UNSET: 'default', T_CLEARED: 'd', DISPATCH_BOX_TOKEN: 'd' }); // a box secret never passes, whatever names it
       await exitPromise;
-      expect(chunks.join('')).toContain('[0 shared spawn default]');
+      expect(chunks.join('')).toContain('[0 shared spawn default cleared none]');
     } finally {
       if (saved === undefined) delete process.env.T_DAEMON; else process.env.T_DAEMON = saved;
     }
