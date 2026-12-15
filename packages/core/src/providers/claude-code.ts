@@ -117,21 +117,19 @@ export function mcpStartupTimeoutMs(env: NodeJS.ProcessEnv = process.env): numbe
 }
 
 /**
- * How long a scheduled run waits for helpers (background subagents) that still work after the main
- * agent's last turn. Claude Code's own limit in print mode is 10 minutes: it then stops the helpers,
- * drops their work and exits with 0. The wait starts again each time a helper's report wakes the main
- * agent, so this is the longest silence, not the length of the run.
+ * How long a headless run (buildRunnerCommand) waits for helpers (background subagents) that still work
+ * after the main agent's last turn. Claude Code's own limit in print mode is 10 minutes: it then stops the
+ * helpers, drops their work and exits with 0. The wait starts again each time a helper's report wakes the
+ * main agent, so this is the longest silence, not the length of the run.
  *
  * Two hours and not 0 (no limit): Dispatch has no time limit of its own for such a run, and a schedule
- * does not fire again while its last run is open, so one hung helper would block it for good.
+ * does not fire again while its last run is open, so one hung helper would block it for good. (A background
+ * shell command that the main agent started is outside this limit, in Claude Code itself.)
+ *
+ * It is a default: a value in the daemon's environment wins (PtyManager.spawn), and so does one in the
+ * `env` of a Claude settings file, which the CLI puts over the process environment.
  */
 export const RUN_HELPER_WAIT_MS = 2 * 60 * 60_000;
-
-/** The environment of a scheduled Claude Code run. A value in the daemon's own environment stays; a value
- *  in the `env` of a Claude settings file wins by itself (the CLI puts it over the process environment). */
-function runnerEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS ? {} : { CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(RUN_HELPER_WAIT_MS) };
-}
 
 export const claudeCodeProvider: SessionProvider = {
   name: 'claude-code',
@@ -172,7 +170,7 @@ export const claudeCodeProvider: SessionProvider = {
     return {
       command: 'claude',
       args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), '--verbose', '--output-format', 'stream-json', '--print', prompt],
-      env: runnerEnv(),
+      envDefaults: { CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(RUN_HELPER_WAIT_MS) },
     };
   },
 

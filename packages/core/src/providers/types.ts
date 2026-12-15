@@ -104,9 +104,9 @@ export interface SessionProvider {
    * headlessly with the prompt so it executes the agentic loop to completion
    * and the process EXITS when done (a clean completion signal), rather than
    * dropping into an interactive REPL. Used by scheduled/triggered agent runs.
-   * `env`: what this launch alone adds to the environment; every other layer of the spawn env wins over it.
+   * `envDefaults`: variables for this launch alone, each used only when nothing else sets it.
    */
-  buildRunnerCommand(args: { workDir: string; prompt: string; secretsMcp?: SecretsMcpInjection }): { command: string; args: string[]; env?: Record<string, string> };
+  buildRunnerCommand(args: { workDir: string; prompt: string; secretsMcp?: SecretsMcpInjection }): { command: string; args: string[]; envDefaults?: Record<string, string> };
   /** Shape the provider-specific status-hooks plan, or undefined to opt out. */
   buildStatusHooks?(ctx: StatusHooksContext): StatusHooksPlan | undefined;
   /**

@@ -18,15 +18,15 @@ import { dispatchClaudeSettings, RUN_HELPER_WAIT_MS } from '../../src/providers/
 
 class FakePty extends EventEmitter {
   alive = new Set<string>();
-  spawns: { id: string; command: string; args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+  spawns: { id: string; command: string; args: string[]; cwd: string; env?: Record<string, string>; envDefaults?: Record<string, string> }[] = [];
   failNext: Error | null = null;
   isAlive(id: string) { return this.alive.has(id); }
   kill(id: string) { this.alive.delete(id); }
   killAll() { this.alive.clear(); }
   write() {}
-  spawn(id: string, command: string, args: string[], cwd: string, env?: Record<string, string>) {
+  spawn(id: string, command: string, args: string[], cwd: string, env?: Record<string, string>, envDefaults?: Record<string, string>) {
     if (this.failNext) { const e = this.failNext; this.failNext = null; throw e; }
-    this.spawns.push({ id, command, args, cwd, env }); this.alive.add(id); return 700 + this.spawns.length;
+    this.spawns.push({ id, command, args, cwd, env, envDefaults }); this.alive.add(id); return 700 + this.spawns.length;
   }
   setDefaultEnv() {}
 }
@@ -158,21 +158,14 @@ describe('SessionService spawn (characterization)', () => {
 
   describe('a scheduled run waits for its helpers (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS)', () => {
     const NAME = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS';
-    const saved = process.env[NAME];
-    beforeEach(() => { delete process.env[NAME]; });
-    afterEach(() => { if (saved === undefined) delete process.env[NAME]; else process.env[NAME] = saved; });
 
     it('a Claude Code run gets a limit far above the CLI default of 10 minutes, and a finite one', () => {
       svc.createRunnerTerminal('s1', 'claude-code', 'run', undefined, 'go');
-      expect(pty.spawns[0].env?.[NAME]).toBe(String(RUN_HELPER_WAIT_MS));
+      // A default, never in `env`: a value that the user or the host set wins (tests/pty/manager.test.ts).
+      expect(pty.spawns[0].envDefaults?.[NAME]).toBe(String(RUN_HELPER_WAIT_MS));
+      expect(pty.spawns[0].env).not.toHaveProperty(NAME);
       expect(RUN_HELPER_WAIT_MS).toBeGreaterThanOrEqual(60 * 60_000);
       expect(RUN_HELPER_WAIT_MS).toBeLessThanOrEqual(24 * 60 * 60_000); // 0 would mean no limit
-    });
-
-    it('a value in the daemon\'s own environment stays as it is', () => {
-      process.env[NAME] = '0';
-      svc.createRunnerTerminal('s1', 'claude-code', 'run', undefined, 'go');
-      expect(pty.spawns[0].env).not.toHaveProperty(NAME); // the PTY manager passes the daemon's value on
     });
 
     it('no other launch gets it: a CLI thread, a Pretty thread, a Codex run', () => {
@@ -180,7 +173,7 @@ describe('SessionService spawn (characterization)', () => {
       svc.createTerminal('s1', 'claude-code', 'pretty', undefined, undefined, undefined, { transport: 'structured' });
       svc.createRunnerTerminal('s1', 'codex', 'codex run', undefined, 'go');
       expect(pty.spawns).toHaveLength(2);
-      for (const s of pty.spawns) expect(s.env).not.toHaveProperty(NAME);
+      for (const s of pty.spawns) expect({ ...s.env, ...s.envDefaults }).not.toHaveProperty(NAME);
       expect(mgr.spawns[0].opts.env).not.toHaveProperty(NAME);
     });
   });

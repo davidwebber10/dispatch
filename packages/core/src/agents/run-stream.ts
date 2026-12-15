@@ -36,7 +36,7 @@ export type RunEvent =
   | {
       kind: 'result';
       isError: boolean;
-      /** The harness stopped helpers (subagents) that still worked when the run ended. Absent: it did not, or it does not say. */
+      /** The harness itself stopped helpers (subagents) that still worked. Absent: it did not, or it does not say. */
       helpersCutOff?: boolean;
       result?: string;
       costUsd?: number;
@@ -328,7 +328,7 @@ export function runEventToStep(ev: RunEvent): RunStep {
     case 'result':
       return {
         kind: 'result',
-        title: ev.isError ? 'Failed' : ev.helpersCutOff ? 'Stopped before its helpers finished' : 'Completed',
+        title: ev.isError ? 'Failed' : ev.helpersCutOff ? 'Helpers stopped before they finished' : 'Completed',
         detail: ev.result,
         status: ev.isError || ev.helpersCutOff ? 'error' : 'ok',
         timeline: true,

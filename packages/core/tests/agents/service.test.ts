@@ -475,9 +475,9 @@ describe('AgentService', () => {
   });
 
   describe('a run that ended while its helpers still worked', () => {
-    const resultLine = (killed: Record<string, number>) => `${JSON.stringify({
+    const resultLine = (killed: Record<string, number>, over: Record<string, unknown> = {}) => `${JSON.stringify({
       type: 'result', subtype: 'success', is_error: false, result: 'Helpers started.', num_turns: 2, total_cost_usd: 0.5,
-      subagent_stats: { spawned: 1, completed: 0, failed: 0, killed: { parent: 0, user: 0, system: 0, ...killed } },
+      subagent_stats: { spawned: 1, completed: 0, failed: 0, killed: { parent: 0, user: 0, system: 0, ...killed } }, ...over,
     })}\n`;
     const runWith = (line: string) => {
       const service = new AgentService(db, sessionService, broadcaster);
@@ -498,6 +498,11 @@ describe('AgentService', () => {
       expect(run.error).toBe(HELPERS_CUT_OFF_ERROR);
       expect(run.resultText).toBe('Helpers started.');
       expect(run.costUsd).toBe(0.5);
+    });
+
+    it('an error with an empty text is still failed', () => {
+      const run = runWith(resultLine({}, { is_error: true, result: '' }));
+      expect(run.status).toBe('failed');
     });
 
     it('a helper that the agent itself stopped is not a cutoff', () => {

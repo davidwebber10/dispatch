@@ -31,7 +31,8 @@ export class PTYManager extends EventEmitter {
     this.defaultEnv = defaultEnv;
   }
 
-  spawn(sessionId: string, command: string, args: string[], workDir: string, env?: Record<string, string>): number {
+  /** `envDefaults`: each one is used only when no layer of the environment (the daemon's own, the shared one, `env`) has a value. */
+  spawn(sessionId: string, command: string, args: string[], workDir: string, env?: Record<string, string>, envDefaults?: Record<string, string>): number {
     if (this.ptys.has(sessionId)) {
       throw new Error(`PTY already exists for session ${sessionId}`);
     }
@@ -41,6 +42,7 @@ export class PTYManager extends EventEmitter {
       COLORTERM: env?.COLORTERM || this.defaultEnv.COLORTERM || process.env.COLORTERM || 'truecolor',
     });
 
+    for (const [k, v] of Object.entries(envDefaults ?? {})) if (!childEnv[k]) childEnv[k] = v;
     delete childEnv.NO_COLOR;
 
     const proc = pty.spawn(command, args, {
