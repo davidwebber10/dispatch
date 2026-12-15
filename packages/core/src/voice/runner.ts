@@ -55,8 +55,8 @@ export interface RunnerOptions {
   workDir: string;
   /** The Dispatch memory server and integrations, without Doppler. */
   mcpConfigPath: () => string;
-  /** Extra env (the summarizer key for the memory server). */
-  env?: () => Record<string, string>;
+  /** Extra env (the summarizer key for the memory server), for the process with this id. */
+  env?: (process: string) => Record<string, string>;
   command?: string;
   commandArgs?: string[];
   readyMs?: number;
@@ -141,7 +141,7 @@ export class VoiceToolRunner {
       command: this.o.command ?? 'claude',
       args: [...(this.o.commandArgs ?? []), ...runnerClaudeArgs({ mcpConfigPath: this.o.mcpConfigPath() })],
       workDir: this.o.workDir,
-      env: { ...COMPACTION_ENV, ...(this.o.env?.() ?? {}), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'dispatch-voice-tools-no-model' },
+      env: { ...COMPACTION_ENV, ...(this.o.env?.(this.id) ?? {}), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'dispatch-voice-tools-no-model' },
       toolPolicy: () => ({ allow: false, message: 'No tool runs here by a model.' }),
     });
     // Up: no server is still pending (or the time is over: what is up is used).

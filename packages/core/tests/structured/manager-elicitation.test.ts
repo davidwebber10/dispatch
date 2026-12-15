@@ -8,7 +8,7 @@ import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StructuredSessionManager } from '../../src/structured/manager.js';
-import { approvalForm, elicitationTool, formStructure, googleApprovalForm, googleServer, titleTool } from '../../src/structured/elicitation.js';
+import { approvalForm, elicitationTool, formStructure, googleApprovalForm, googleServer, setGoogleRowCheck, titleTool } from '../../src/structured/elicitation.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude-elicit.mjs');
 let m: StructuredSessionManager;
@@ -18,7 +18,7 @@ beforeEach(() => {
   logs = [];
   vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
 });
-afterEach(() => { m.kill('t1'); vi.restoreAllMocks(); });
+afterEach(() => { m.kill('t1'); setGoogleRowCheck(null); vi.restoreAllMocks(); });
 
 function waitForEvent(pred: (e: any) => boolean, timeoutMs = 6000): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -205,6 +205,77 @@ it("a claude.ai Google connector's form follows the thread's own setting: refuse
   const answer = elicited();
   m.answerPermission('t1', p.requestId, { behavior: 'allow' });
   expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+});
+
+// The company's own Google Workspace server (integrations/google-rows.ts): the same rules as the Google rows,
+// when the daemon's check says the row is the company's. Its tool names carry the Google service.
+const COMPANY = 'example-suite';
+
+it("the company Google server's form: one open call follows the thread's own setting, never an \"always\" value", async () => {
+  setGoogleRowCheck((name, thread) => name === COMPANY && thread === 't1');
+  for (const [opts, choice] of [
+    [{}, 'ALLOW_ONCE'],
+    [{ approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } }, 'ALLOW_ONCE'],
+    [{ toolPolicy: (name: string) => (name === `mcp__${COMPANY}__drive_trash_file` ? { allow: false, message: 'no trash here' } : { allow: true }) }, 'DENY_ONCE'],
+  ] as [Record<string, unknown>, string][]) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    spawn(opts);
+    await waitForEvent((e) => e.type === 'system');
+    let surfaced = false;
+    m.on('permission', () => { surfaced = true; });
+    m.sendMessage('t1', `CONNECTOR_FORM ${COMPANY}|drive_trash_file`);
+    expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: choice } });
+    expect(surfaced).toBe(false);
+  }
+});
+
+it("the company Google server's form in a thread that asks is a card for its call, with only \"once\" answers", async () => {
+  setGoogleRowCheck((name, thread) => name === COMPANY && thread === 't1');
+  for (const [behavior, choice] of [['allow', 'ALLOW_ONCE'], ['deny', 'DENY_ONCE']] as const) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    spawn({ escalate: true });
+    await waitForEvent((e) => e.type === 'system');
+    const card = waitForPermission();
+    m.sendMessage('t1', `CONNECTOR_FORM ${COMPANY}|drive_trash_file`);
+    const p = await card;
+    expect(p).toMatchObject({ toolName: `mcp__${COMPANY}__drive_trash_file`, input: { documentId: 'd1' }, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+    expect(p.overlap).toBeUndefined();
+    const answer = elicited();
+    m.answerPermission('t1', p.requestId, { behavior });
+    expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
+  }
+});
+
+it('two open calls of the company Google server, also of two Google services: one card that lists both, in every thread', async () => {
+  setGoogleRowCheck((name, thread) => name === COMPANY && thread === 't1');
+  for (const opts of [{}, { escalate: true }]) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    spawn(opts);
+    await waitForEvent((e) => e.type === 'system');
+    const cards: any[] = [];
+    m.on('permission', (_id: string, p: any) => cards.push(p));
+    const card = waitForPermission();
+    m.sendMessage('t1', `CONNECTOR_TWO ${COMPANY}|drive_trash_file|gmail_trash_thread`);
+    const p = await card;
+    expect(p).toMatchObject({ toolName: `mcp__${COMPANY}__*`, overlap: true, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+    expect(p.input.calls).toEqual([{ tool: `mcp__${COMPANY}__drive_trash_file`, input: { id: 'd1' } }, { tool: `mcp__${COMPANY}__gmail_trash_thread`, input: { id: 'd2' } }]);
+    const answer = elicited();
+    m.answerPermission('t1', p.requestId, { behavior: 'allow' });
+    expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+    expect(cards).toHaveLength(1);
+  }
+});
+
+it('a lookalike of the company Google server (the check says no) is declined with a notice, as any other server', async () => {
+  setGoogleRowCheck(() => false);
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', `CONNECTOR_FORM ${COMPANY}|drive_trash_file`);
+  expect(await elicited()).toEqual({ action: 'decline' });
+  expect(m.getEvents('t1').some((e: any) => e.subtype === 'dispatch_notice' && String(e.message).includes(COMPANY))).toBe(true);
 });
 
 it('the same form from a server that is not one of the Google servers is not covered: declined, even when its name says Google', async () => {

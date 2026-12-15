@@ -94,6 +94,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-u`, name: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }] }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, message: 'You are about to change the document "get_doc".', requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: 'Go ahead?' } } } } });
+    } else if (text.includes('CONNECTOR_TWO ')) {
+      // "CONNECTOR_TWO <server>|<tool>|<tool>": the same form while two calls of that server run.
+      const [server, ...names] = text.slice(text.indexOf('CONNECTOR_TWO ') + 'CONNECTOR_TWO '.length).split(/["\\]/)[0].split('|');
+      send({ type: 'assistant', message: { role: 'assistant', content: names.map((tool, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__${tool}`, input: { id: `d${i + 1}` } })) }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: `${id}-0` });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: server } });
     } else if (text.includes('CONNECTOR_FORM ')) {
       // "CONNECTOR_FORM <server>|<tool>": the Docs form, in words Dispatch has never seen, from that server
       // (for example a claude.ai connector, "claude.ai Google Docs"), about a running call of its tool.

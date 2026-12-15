@@ -124,7 +124,7 @@ describe('a Chat turn on Codex', () => {
     expect(o.env).toEqual({}); // the app-server env is shared: nothing per turn rides it
     const cfg = o.threadConfig as Record<string, any>;
     const key = cfg['mcp_servers.memory'].env.DISPATCH_AUTH;
-    expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user' });
+    expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user', process: codex.spawned[0].id });
     expect(cfg['mcp_servers.memory'].env.DISPATCH_PORT).toBe('3999');
     expect(cfg['mcp_servers.doppler']).toMatchObject({ command: 'node', env: { DISPATCH_AUTH: key } });
     // A user turn is not locked down: the manager's sandbox and the user's servers.

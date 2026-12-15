@@ -68,7 +68,7 @@ describe('runLookup', () => {
     const { opts: spawned, id } = fake.spawned[0];
     expect(spawned.args).toEqual(lookupClaudeArgs({ model: 'sonnet', systemPrompt: LOOKUP_SYSTEM_PROMPT, mcpConfigPath: '/tmp/lookup.mcp.json' }));
     // The key: a Chat key that the daemon treats as the summarizer's, so every write route refuses it.
-    expect(keys.resolve(spawned.env!.DISPATCH_AUTH)).toMatchObject({ kind: 'chat', startedBy: 'summarizer' });
+    expect(keys.resolve(spawned.env!.DISPATCH_AUTH)).toMatchObject({ kind: 'chat', startedBy: 'summarizer', process: id });
     expect(spawned.toolPolicy!('mcp__memory__read_thread', {})).toEqual({ allow: true });
     expect(spawned.toolPolicy!('mcp__memory__spawn_agent', {})).toEqual({ allow: false, message: LOOKUP_REFUSAL });
     expect(spawned.toolPolicy!('mcp__doppler__doppler_get_secret', {})).toEqual({ allow: false, message: LOOKUP_REFUSAL });
@@ -162,10 +162,10 @@ describe('the voice tool runner gets the Dispatch integrations (4.17.0: Jira, Mo
     const keys = new KeyRegistry();
     svc.setKeyRegistry(keys);
     const setup = svc.voiceToolsSetup();
-    const env = setup.env();
+    const env = setup.env('voice-tools-1-1');
     expect(env.DISPATCH_AUTH).toBeTruthy();
-    expect(setup.env().DISPATCH_AUTH).toBe(env.DISPATCH_AUTH);
-    expect(keys.resolve(env.DISPATCH_AUTH)).toMatchObject({ startedBy: 'summarizer' });
+    expect(setup.env('voice-tools-1-1').DISPATCH_AUTH).toBe(env.DISPATCH_AUTH);
+    expect(keys.resolve(env.DISPATCH_AUTH)).toMatchObject({ startedBy: 'summarizer', process: 'voice-tools-1-1' });
     setup.revoke();
     expect(keys.resolve(env.DISPATCH_AUTH)).toBeNull();
   });

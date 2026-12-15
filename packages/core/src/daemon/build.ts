@@ -59,6 +59,7 @@ import { OsSkillsSync, osSkillsTarget } from '../os/os-skills.js';
 import { notePersonMessage } from '../os/idle-info.js';
 import { createOsToolsRouter, OsToolCatalog, osSystemServerSpecs, systemsForSpawn } from '../os/tools-proxy.js';
 import { SharedIntegrations, noBrowserDir } from '../integrations/shared-proxy.js';
+import { googleRowCheck } from '../integrations/google-rows.js';
 import { IntegrationHealth } from '../integrations/health.js';
 import { LiveIntegrations } from '../integrations/live-servers.js';
 import { claudeLiveServers } from '../structured/claude-live-servers.js';
@@ -99,6 +100,7 @@ import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
 import { ClaudeStructuredSessionManager, type IStructuredManager } from '../structured/manager.js';
 import { CodexStructuredSessionManager } from '../structured/codex-manager.js';
+import { setGoogleRowCheck } from '../structured/elicitation.js';
 import type { UsageLimitService } from '../limits/service.js';
 import type { LimitSnapshots } from '../limits/snapshot.js';
 import type { UsageGauge } from '../limits/gauge.js';
@@ -885,6 +887,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     ...(sharedSeam?.fetch ? { fetch: sharedSeam.fetch } : {}),
     serving: () => env.DISPATCH_SHARED_INTEGRATIONS !== '0',
   }) : null;
+  // The company's own Google server: its forms follow the Google rules, by the name and address the shared copy saw
+  // for this process: a thread with its live key, which a restart replaces, or a Chat or Talk process by its id. A
+  // Codex thread keeps its key over a restart, so the end of a process also ends its questions.
+  setGoogleRowCheck(googleRowCheck((name, id) => sharedIntegrations?.askedFrom(name, id, id && keys.liveHandleFor(id)) ?? null));
+  for (const manager of [...harnesses.managers.values(), endlessManager, endlessCodexManager]) manager.on('exit', (id: string) => sharedIntegrations?.forget(id));
   // Every row's status and the check with no thread involved (integrations/health.ts).
   const integrationHealth = new IntegrationHealth({ shared: sharedIntegrations, resolve: resolveIntegrationRefs, env });
   // DISPATCH_SHARED_INTEGRATIONS=0 puts every thread back on its own copy (the way back, docs/integrations.md).

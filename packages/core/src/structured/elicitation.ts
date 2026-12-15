@@ -9,15 +9,17 @@
  *   answer: {"type":"control_response","response":{"subtype":"success","request_id":"…",
  *            "response":{"action":"accept","content":{…}}}}   (or {"action":"decline"} / {"action":"cancel"})
  *
- * Codex sends the same form as an `mcpServer/elicitation/request` (codex-translate.ts).
+ * Codex sends the same form as an `mcpServer/elicitation/request` (codex-translate.ts). With codex-cli
+ * 0.177.4 as installed, no form comes through the daemon's shared copy: Codex speaks MCP 2025-06-18 there,
+ * so the server refuses the call instead of asking (docs/integrations.md "Approval forms").
  *
  * An unanswered request is never given up on: the tool call waits forever. On 2026-12-03 Google's Gmail
  * and Drive servers began to ask "Allow claude-code to use <tool>?" on some calls, and Google's Docs
  * server "Allow this app to use update_doc for this file?" on every edit of a doc shared with others.
  * The answers are one enum field: ALLOW_ONCE, ALLOW_RESOURCE_ALWAYS, ALLOW_TOOL_ALWAYS, DENY_ONCE.
  *
- * Google servers (googleServer(): the six Google integration rows and the same six claude.ai Google
- * connectors): the form is decided by WHO sent it, never by its wording (owner decision 2026-12-03:
+ * Google servers (googleServer(): the six Google integration rows, the same six claude.ai Google
+ * connectors, and the company's own Google server): the form is decided by WHO sent it, never by its wording (owner decision 2026-12-03:
  * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one
  * field is a choice with an "allow once" value and a refusing value is a tool approval
  * (googleApprovalForm()), answered by the thread's own permission rule for the one open call of that
@@ -58,9 +60,18 @@ export const GOOGLE_SERVERS: ReadonlySet<string> = new Set([
   'claude.ai Gmail', 'claude.ai Google Docs', 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Google Calendar', 'claude.ai Google Chat',
 ]);
 
-/** True when the form came from one of the Google servers (GOOGLE_SERVERS), by its exact name. */
-export function googleServer(name: unknown): boolean {
-  return typeof name === 'string' && GOOGLE_SERVERS.has(name);
+let googleRow: ((name: string, thread?: string) => boolean) | null = null;
+
+/** The daemon's check for the company's own Google server: the name and address of the question it passed on to this process (integrations/google-rows.ts). */
+export function setGoogleRowCheck(check: ((name: string, thread?: string) => boolean) | null): void { googleRow = check; }
+
+/**
+ * True when the form came from one of the Google servers: by its exact name (GOOGLE_SERVERS), or the
+ * company's own Google server, by the name and address of the question the shared copy passed on to
+ * `thread` (the manager's id of the process that shows the form).
+ */
+export function googleServer(name: unknown, thread?: string): boolean {
+  return typeof name === 'string' && (GOOGLE_SERVERS.has(name) || !!googleRow?.(name, thread));
 }
 
 function schemaOf(r: Json | null): Json | null {

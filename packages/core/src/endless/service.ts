@@ -337,13 +337,13 @@ export class EndlessService {
    * summarizer key for the memory server: every write route of the daemon refuses that key. `revoke`
    * ends the key when the runner stops.
    */
-  voiceToolsSetup(): { manager: IStructuredManager; workDir: string; mcpConfigPath: () => string; env: () => Record<string, string>; revoke: () => void } {
+  voiceToolsSetup(): { manager: IStructuredManager; workDir: string; mcpConfigPath: () => string; env: (process: string) => Record<string, string>; revoke: () => void } {
     let minted: ReturnType<KeyRegistry['mint']> | null | undefined = null;
     return {
       manager: this.o.manager, workDir: this.o.chatDir,
       mcpConfigPath: () => this.writeLookupConfig(),
-      env: (): Record<string, string> => {
-        minted ??= this.keys?.mint({ kind: 'chat', startedBy: 'summarizer' });
+      env: (process: string): Record<string, string> => {
+        minted ??= this.keys?.mint({ kind: 'chat', startedBy: 'summarizer', process });
         return minted ? { DISPATCH_AUTH: minted.key } : {};
       },
       revoke: () => { if (minted) { try { this.keys?.revoke(minted.handle); } catch { /* gone */ } minted = null; } },
