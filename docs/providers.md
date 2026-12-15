@@ -51,6 +51,12 @@ claude --version
 
 Credentials and settings are stored under `~/.claude`. Docs: <https://docs.claude.com/en/docs/claude-code>
 
+**Scheduled runs and helpers.** After the main agent's last turn, a run of a schedule without a role
+(**Run now** included) waits up to 2 hours for background helpers (subagents) that still work. Claude
+Code's own limit is 10 minutes. To change it, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (milliseconds,
+`0` for no limit) in the `env` object of `~/.claude/settings.json`; your value wins. A run whose helpers
+were stopped by Claude Code is shown as failed. A role run has its own time limit ([roles](roles.md)).
+
 ---
 
 ## Codex

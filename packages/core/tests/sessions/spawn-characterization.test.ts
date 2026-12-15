@@ -14,19 +14,19 @@ import { SessionService } from '../../src/sessions/service.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 import { setProfileSource, fallbackProfile } from '../../src/os/profile.js';
 import { BUSINESS_AUTO_COMPACT_WINDOW, businessClaudeEnv } from '../../src/sessions/thread-spawner.js';
-import { dispatchClaudeSettings } from '../../src/providers/claude-code.js';
+import { dispatchClaudeSettings, RUN_HELPER_WAIT_MS } from '../../src/providers/claude-code.js';
 
 class FakePty extends EventEmitter {
   alive = new Set<string>();
-  spawns: { id: string; command: string; args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+  spawns: { id: string; command: string; args: string[]; cwd: string; env?: Record<string, string>; envDefaults?: Record<string, string> }[] = [];
   failNext: Error | null = null;
   isAlive(id: string) { return this.alive.has(id); }
   kill(id: string) { this.alive.delete(id); }
   killAll() { this.alive.clear(); }
   write() {}
-  spawn(id: string, command: string, args: string[], cwd: string, env?: Record<string, string>) {
+  spawn(id: string, command: string, args: string[], cwd: string, env?: Record<string, string>, envDefaults?: Record<string, string>) {
     if (this.failNext) { const e = this.failNext; this.failNext = null; throw e; }
-    this.spawns.push({ id, command, args, cwd, env }); this.alive.add(id); return 700 + this.spawns.length;
+    this.spawns.push({ id, command, args, cwd, env, envDefaults }); this.alive.add(id); return 700 + this.spawns.length;
   }
   setDefaultEnv() {}
 }
@@ -154,6 +154,28 @@ describe('SessionService spawn (characterization)', () => {
     expect(businessClaudeEnv('claude-code', 'developer')).toEqual({});
     expect(businessClaudeEnv('codex', 'business')).toEqual({});
     expect(businessClaudeEnv('opencode', 'business')).toEqual({});
+  });
+
+  describe('a scheduled run waits for its helpers (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS)', () => {
+    const NAME = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS';
+
+    it('a Claude Code run gets a limit far above the CLI default of 10 minutes, and a finite one', () => {
+      svc.createRunnerTerminal('s1', 'claude-code', 'run', undefined, 'go');
+      // A default, never in `env`: a value that the user or the host set wins (tests/pty/manager.test.ts).
+      expect(pty.spawns[0].envDefaults?.[NAME]).toBe(String(RUN_HELPER_WAIT_MS));
+      expect(pty.spawns[0].env).not.toHaveProperty(NAME);
+      expect(RUN_HELPER_WAIT_MS).toBeGreaterThanOrEqual(60 * 60_000);
+      expect(RUN_HELPER_WAIT_MS).toBeLessThanOrEqual(24 * 60 * 60_000); // 0 would mean no limit
+    });
+
+    it('no other launch gets it: a CLI thread, a Pretty thread, a Codex run', () => {
+      svc.createTerminal('s1', 'claude-code', 'cli');
+      svc.createTerminal('s1', 'claude-code', 'pretty', undefined, undefined, undefined, { transport: 'structured' });
+      svc.createRunnerTerminal('s1', 'codex', 'codex run', undefined, 'go');
+      expect(pty.spawns).toHaveLength(2);
+      for (const s of pty.spawns) expect({ ...s.env, ...s.envDefaults }).not.toHaveProperty(NAME);
+      expect(mgr.spawns[0].opts.env).not.toHaveProperty(NAME);
+    });
   });
 
   it('a spawn that fails removes the new row and its MCP config file, revokes its key, and names the thread in the error', () => {

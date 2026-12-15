@@ -36,6 +36,8 @@ export type RunEvent =
   | {
       kind: 'result';
       isError: boolean;
+      /** The harness itself stopped helpers (subagents) that still worked. Absent: it did not, or it does not say. */
+      helpersCutOff?: boolean;
       result?: string;
       costUsd?: number;
       inputTokens?: number;
@@ -212,6 +214,9 @@ function parseResult(o: any): RunEvent {
   return {
     kind: 'result',
     isError: o.is_error === true || (typeof o.subtype === 'string' && o.subtype !== 'success'),
+    // `killed.system`: stopped by Claude Code itself, as at the end of its wait for background work. It still
+    // reports `success` then. `killed.parent` (the agent stopped its own helper) is normal.
+    helpersCutOff: (num(o.subagent_stats?.killed?.system) ?? 0) > 0 || undefined,
     result: str(o.result),
     costUsd: num(o.total_cost_usd),
     inputTokens: input,
@@ -323,9 +328,9 @@ export function runEventToStep(ev: RunEvent): RunStep {
     case 'result':
       return {
         kind: 'result',
-        title: ev.isError ? 'Failed' : 'Completed',
+        title: ev.isError ? 'Failed' : ev.helpersCutOff ? 'Helpers stopped before they finished' : 'Completed',
         detail: ev.result,
-        status: ev.isError ? 'error' : 'ok',
+        status: ev.isError || ev.helpersCutOff ? 'error' : 'ok',
         timeline: true,
       };
   }

@@ -353,6 +353,8 @@ export class ThreadSpawner {
     let ptyAccountEnv: Record<string, string> | undefined;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
     let launchModel: string | undefined;
+    /** Variables of a headless run, each used only when nothing else sets it. */
+    let envDefaults: Record<string, string> | undefined;
 
     if (terminal.type === 'shell') {
       // A "Sign in — X" thread runs that CLI's login command DIRECTLY rather than a shell
@@ -408,7 +410,9 @@ export class ThreadSpawner {
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
-        cmd = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
+        const runner = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
+        cmd = runner;
+        envDefaults = runner.envDefaults;
       } else {
         // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
         ptyAccountEnv = this.wiring.accountEnv?.(terminal.type, config) ?? {};
@@ -461,7 +465,7 @@ export class ThreadSpawner {
       if (sk.keyFile) spawnEnv.DISPATCH_AUTH_FILE = sk.keyFile;
       else spawnEnv.DISPATCH_AUTH = sk.key;
     }
-    const pid = this.ptyManager.spawn(terminalId, command, args, workDir, spawnEnv);
+    const pid = this.ptyManager.spawn(terminalId, command, args, workDir, spawnEnv, envDefaults);
     // `model`: what the CLI was started with; null = its own default (the log line then cannot say which ran).
     boxLog('thread.start', { thread: terminalId, harness: terminal.type, transport: 'pty', resume: !!terminal.external_id, model: launchModel ?? null });
     if (sk) this.wiring.threadKeys?.bindPty(terminalId, pid, sk.handle);
