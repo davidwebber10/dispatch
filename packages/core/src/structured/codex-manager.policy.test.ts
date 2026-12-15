@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexStructuredSessionManager } from './codex-manager.js';
+import { setGoogleRowCheck } from './elicitation.js';
 import { makeCoordinatorPolicy, coordinatorMemoryDirFor } from '../overseer/coordinator-policy.js';
 
 const fake = path.join(
@@ -371,6 +372,38 @@ it('a Google form for a tool the thread\'s policy refuses is answered DENY_ONCE'
   m.sendMessage('t1', 'gform google-docs update_doc');
   const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+});
+
+// The company's own Google Workspace server (integrations/google-rows.ts): the same rules, when the daemon's
+// check says the row is the company's. A lookalike keeps the rule for any other server: declined.
+it("the company Google server's form follows the Google rules in a Codex thread; a lookalike is declined", async () => {
+  const server = 'example-suite';
+  const run = async (opts: Record<string, unknown>, text: string) => {
+    m.kill('t1');
+    const logPath = makeFakeLogPath();
+    spawnFake(m, 't1', { ...opts, env: { CODEX_FAKE_LOG: logPath } });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+    const cards: any[] = [];
+    const on = (_id: string, p: any) => { cards.push(p); m.answerPermission('t1', p.requestId, { behavior: 'allow' }); };
+    m.on('permission', on);
+    m.sendMessage('t1', text);
+    const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request');
+    m.off('permission', on);
+    return { cards, result: resp.result };
+  };
+  const once = { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null };
+  try {
+    setGoogleRowCheck((name, thread) => name === server && thread === 't1');
+    expect(await run({}, `gform ${server} drive_trash_file`)).toEqual({ cards: [], result: once });
+    const asks = await run({ escalate: true }, `gform ${server} drive_trash_file`);
+    expect(asks.result).toEqual(once);
+    expect(asks.cards).toEqual([expect.objectContaining({ toolName: `mcp__${server}__drive_trash_file`, elicitation: expect.objectContaining({ allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' }) })]);
+    const two = await run({}, `gtwo ${server} drive_trash_file`);
+    expect(two.result).toEqual(once);
+    expect(two.cards).toEqual([expect.objectContaining({ overlap: true, input: { calls: [expect.anything(), expect.anything()] } })]);
+    setGoogleRowCheck(() => false);
+    expect(await run({}, `gform ${server} drive_trash_file`)).toEqual({ cards: [], result: { action: 'decline', content: null, _meta: null } });
+  } finally { setGoogleRowCheck(null); }
 });
 
 it('a Google form with two running calls of the tool: the policy checks both, so a refused document refuses the form', async () => {

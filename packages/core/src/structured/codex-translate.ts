@@ -185,6 +185,8 @@ const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hoo
  * instance and feeds it every inbound frame for that thread.
  */
 export class CodexTranslator {
+  /** `thread`: the Dispatch thread this one translates for; a form of the company's Google server counts per thread (googleServer()). */
+  constructor(private readonly thread?: string) {}
   private messageStarted = false; // stream_event message_start emitted for the current turn
   private nextBlockIndex = 0; // next Anthropic content-block index within the current turn
   private msgBlock = new Map<string, number>(); // agentMessage itemId → content-block index
@@ -548,7 +550,7 @@ export class CodexTranslator {
           // that server. Any other server's only when its title asks to allow a named tool (#208): about the
           // open calls of that tool. The membrane answers it with the form's "allow once" or refusing value.
           // No open call, or any other form: no action (the manager answers it, codex-manager.ts).
-          const google = googleServer(params?.serverName);
+          const google = googleServer(params?.serverName, this.thread);
           const form = google ? googleApprovalForm(params) : approvalForm(params);
           const named = google ? null : titleTool(params);
           if (!form || (!google && !named)) return [];
@@ -590,7 +592,7 @@ export class CodexTranslator {
         autoApprove = { action: 'accept', content: {}, _meta: null };
         // The person's yes to this approval may also answer the call's Google form later, but only when the
         // request names exactly one running call (same server, tool, turn and arguments) and that call is the item.
-        if (googleServer(server) && item) {
+        if (googleServer(server, this.thread) && item) {
           const turn = this.liveTurn(params.turnId);
           const same = turn == null ? [] : [...this.itemDetails.values()].filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.tool === tool && it.status === 'inProgress'
             && this.itemTurn.get(it.id) === turn && stableJson(it.arguments ?? {}) === args);

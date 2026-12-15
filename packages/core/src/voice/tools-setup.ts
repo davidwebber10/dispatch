@@ -10,6 +10,7 @@ export interface VoiceToolsSetup {
   manager: IStructuredManager;
   workDir: string;
   mcpConfigPath: () => string;
-  env: () => Record<string, string>;
+  /** `process`: the runner's process id; its key is for that process only. */
+  env: (process: string) => Record<string, string>;
   revoke: () => void;
 }

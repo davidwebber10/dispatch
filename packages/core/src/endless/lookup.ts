@@ -109,7 +109,7 @@ export function runLookup(o: LookupOptions, question: string): Promise<string> {
   const id = `endless-lookup-${++n}-${Date.now()}`;
   const keys = o.keys?.();
   // A summarizer key: every write route of the daemon refuses it.
-  const minted = keys?.mint({ kind: 'chat', startedBy: 'summarizer' });
+  const minted = keys?.mint({ kind: 'chat', startedBy: 'summarizer', process: id });
 
   return new Promise<string>((resolve, reject) => {
     let text = '';

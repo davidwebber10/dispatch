@@ -337,7 +337,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       autoTurns: 0,
       terminalId,
       accountId: opts.accountId,
-      translator: new CodexTranslator(),
+      translator: new CodexTranslator(terminalId),
       ring: new EventRing(),
       coalescer: new BlockDeltaCoalescer(),
       // Smart: a request that reaches Dispatch is one the reviewer handed to the person (high risk): surface it.
@@ -685,7 +685,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // at once, as on Claude, never left waiting. The log has its structure, not its text.
       if (method === 'mcpServer/elicitation/request' && params?._meta?.codex_approval_kind !== 'mcp_tool_call') {
         // An approval form with no open call: refused with its own value. The log names the server only.
-        const form = googleServer(params?.serverName) ? googleApprovalForm(params) : approvalForm(params);
+        const form = googleServer(params?.serverName, session.terminalId) ? googleApprovalForm(params) : approvalForm(params);
         const server = typeof params?.serverName === 'string' ? params.serverName : 'an MCP server';
         if (form) {
           this.conn?.respond(id, { ...approvalAnswer(form, false), _meta: null });
@@ -755,7 +755,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     let sub = this.subThreads.get(id);
     if (sub && sub.terminalId !== terminalId) return undefined; // owned by another thread: change nothing
     if (!sub) {
-      sub = { id, terminalId, parentId: parentSub ? parentSub.id : null, translator: new CodexTranslator(), turnActive: false };
+      sub = { id, terminalId, parentId: parentSub ? parentSub.id : null, translator: new CodexTranslator(terminalId), turnActive: false };
       this.subThreads.set(id, sub);
     }
     if (init.model) sub.translator.setModel(init.model);

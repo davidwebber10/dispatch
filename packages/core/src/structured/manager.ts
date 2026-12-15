@@ -1097,7 +1097,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const r = event.request ?? {};
     const rid = event.request_id;
     const server = typeof r.mcp_server_name === 'string' ? r.mcp_server_name : 'an MCP server';
-    const google = googleServer(r.mcp_server_name);
+    const google = googleServer(r.mcp_server_name, terminalId);
     const prefix = mcpServerPrefix(r.mcp_server_name);
     const form = google ? googleApprovalForm(r) : approvalForm(r);
     const named = google ? null : elicitationTool(r);

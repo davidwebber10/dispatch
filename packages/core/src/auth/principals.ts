@@ -22,12 +22,13 @@ export type KeyHandle = string & { readonly [handleBrand]: true };
 export type KeyPrincipal =
   | { kind: 'thread'; terminalId: string; handle: KeyHandle }
   | { kind: 'shell'; terminalId: string; handle: KeyHandle }
-  | { kind: 'chat'; startedBy: ChatStartedBy; handle: KeyHandle }
+  /** `process`: the manager's id of the one process that has this key, when a question of an integration may reach it (integrations/google-rows.ts). */
+  | { kind: 'chat'; startedBy: ChatStartedBy; process?: string; handle: KeyHandle }
   | { kind: 'plugin'; pluginId: string; handle: KeyHandle };
 export type MintInput =
   | { kind: 'thread'; terminalId: string }
   | { kind: 'shell'; terminalId: string }
-  | { kind: 'chat'; startedBy: ChatStartedBy }
+  | { kind: 'chat'; startedBy: ChatStartedBy; process?: string }
   | { kind: 'plugin'; pluginId: string };
 
 const BODY = /^[A-Za-z0-9_-]{43}$/;

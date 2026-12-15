@@ -163,14 +163,37 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   google-drive, google-docs, google-sheets, google-calendar, google-chat) and the same six Google
   connectors from claude.ai ("claude.ai Gmail", "claude.ai Google Drive", and so on). From these, any
   form with one choice that has an "allow once" value and a refusing value is an approval, for example
-  Docs' "Allow this app to use update_doc for this file?" on a shared doc. The same rules apply in
-  Claude and Codex threads.
+  Docs' "Allow this app to use update_doc for this file?" on a shared doc.
+
+  When the company's own Google Workspace server passes Google's questions on, its forms follow the same
+  rules. It is one row for all Google services, so two open calls of any of them (a Drive trash and a
+  Gmail search) already make the one card above, unless the thread's policy refuses one of them. The
+  name alone is not trusted: the form counts only when the shared copy has passed a question on
+  to the same running process, under that name, from the company's address (`integrations/google-rows.ts`, kept
+  as a digest because this repository is public). A row with that name and another address, a server with that name that a thread runs by
+  itself, and a per-thread copy (`DISPATCH_SHARED_INTEGRATIONS=0`) follow the rule for every other
+  server. A new address needs a new digest.
+
+  An answer goes back only to the connection that asked. When the row was replaced or changed, its shared
+  copy started again, or someone signed in to a row with the same address (such rows can share one account)
+  while a card was open, Dispatch does not send the answer: the thread gets an error and must call the
+  tool again, after the sign-in is complete. While the row is off, the call fails as any call to it does. This is true for every shared
+  integration.
+
+  Codex threads follow the same rules, but no form reaches a Codex thread through the shared copy
+  today. Codex (checked with codex-cli 0.177.4) speaks the new question flow (MCP 2026-07-28) only
+  behind a flag that is under development and off, and Dispatch does not turn it on. Google then
+  refuses the call ("This action requires user confirmation, which this client does not support"): the
+  thread gets that error at once, and nothing hangs. Use a Claude Code thread for a call that needs a
+  confirmation.
 
   Dispatch never picks "Always allow". From any other server, a form is an approval only when it is
   exactly one required choice with an "allow once" value, a refusing value, and a title that names the
   tool. Any other form is declined at once, with a notice in the thread. The log keeps only the form's
   structure, never its text. Each answer is a timestamped line in the daemon log. A server that sends its own
   `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
+  A confirmation question for a call whose thread did not say it can show one is a tool error that says so,
+  never a blank result.
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.
 

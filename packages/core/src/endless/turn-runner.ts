@@ -438,7 +438,7 @@ export class TurnRunner {
       const w = this.watch(id);
       cancel = w.cancel;
       const keys = d.keys?.();
-      const minted = keys?.mint({ kind: 'chat', startedBy: first.logged ? 'report' : 'user' });
+      const minted = keys?.mint({ kind: 'chat', startedBy: first.logged ? 'report' : 'user', process: id });
       if (minted) keyHandle = minted.handle;
       const settings = d.settings?.() ?? {};
       if (this.onCodex) {

@@ -41,6 +41,15 @@ describe('the voice tool runner', () => {
     r.stop();
   });
 
+  it('asks for its env with its own process id, so its key names this process', async () => {
+    const m = fakeManager();
+    const env = vi.fn(() => ({ DISPATCH_AUTH: 'x' }));
+    const r = new VoiceToolRunner({ manager: m, workDir: '/tmp', mcpConfigPath: () => '/tmp/x.json', capture: false, env });
+    await r.ready();
+    expect(env).toHaveBeenCalledWith(r.id);
+    r.stop();
+  });
+
   it('waits for pending servers, then captures the catalog from the stub', async () => {
     const m = fakeManager({ pendingPolls: 2 });
     const onCatalog = vi.fn();

@@ -26,6 +26,7 @@ import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_proc
 import fs from 'node:fs';
 import path from 'node:path';
 import * as readline from 'node:readline';
+import { randomUUID } from 'node:crypto';
 import type { Integration } from '../db/integrations.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import { buildLaunch, integrationLogPath, openIntegrationLog, pipeRedacted, pruneIntegrationLogs, redactor, unsafeValues, type LaunchSpec } from './launcher.js';
@@ -126,6 +127,8 @@ const PROTOCOL = '2025-06-18';
 /** The most requests that may wait on one shared session, and the most messages in one batch. */
 const MAX_PENDING = 256;
 export const MAX_BATCH = 32;
+/** The requests besides tools/call whose result can be a question with a state (MCP 2026-07-28). */
+const QUESTION_METHODS = new Set(['prompts/get', 'resources/read']);
 const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 
 /** The marker mcp-remote 0.14.3 prints before it opens a browser for a sign-in. */
@@ -163,6 +166,8 @@ class Connection {
   failedAt = 0;
   /** When the server refused the sign-in (the marker): no new start until a newer sign-in is saved. */
   refusedAt = 0;
+  /** Who asks a question now (sealQuestion): new at every start of the child, and at a sign-in to the same address. */
+  asks = randomUUID();
   private nextId = 1;
   private pending = new Map<number, { resolve: (m: Json) => void; timer: NodeJS.Timeout; at: number; what: string }>();
   /** The shared copy's log, one timestamped line per request and reply (no arguments, no results). */
@@ -239,6 +244,10 @@ export class SharedIntegrations {
   /** Per row: the thread requests held right now (admission bound, MAX_PENDING). */
   private held = new Map<string, number>();
   private listeners = new Set<(name: string) => void>();
+  /** The sign-ins that run now: until they end, no answer goes out on a row with the same address (openAnswer). */
+  private signIns = new Set<{ url: string }>();
+  /** Per process and row name: the last question that went there (askedFrom), until the process ends (forget). */
+  private asked = new Map<string, Map<string, { url: string; key?: string }>>();
   /** Per row: the check in flight (check), so two at once make one probe. */
   private checks = new Map<string, Promise<IntegrationStatus | null>>();
   private readonly startTimeoutMs: number;
@@ -280,6 +289,37 @@ export class SharedIntegrations {
   noteClosed(i: Integration, caller: string, ids: unknown[]): void {
     const c = this.conns.get(i.id);
     c?.note(`${caller} closed its request (id ${ids.slice(0, 8).map((x) => c.safe(x)).join(', ')}) before the answer was sent`);
+  }
+
+  /**
+   * The address of the row under this name that asked this process to confirm a call, or null (integrations/google-rows.ts).
+   * `id` is the thread, or the Chat or Talk process; `key` the handle of the thread's live key, which a restart replaces.
+   * Another process, or the same thread after a restart, may run its own server with the same name. One process keeps one server per name for its
+   * whole life, so there is no time limit: a form can arrive late, for example after the computer slept.
+   */
+  askedFrom(name: string, id: string | undefined, key?: string): string | null {
+    const q = id ? this.asked.get(id)?.get(name) : undefined;
+    // The row must still serve that name from that address: a question does not outlive its row.
+    return q && q.key === key && this.rowNamed(name)?.url === q.url ? q.url : null;
+  }
+
+  /** These answers leave for this process now (the route): a question in one of them counts from this moment (askedFrom). */
+  passedOn(i: Integration, to: { id: string; key?: string }, answers: Json[]): void {
+    if (!answers.some((a) => questionModes(a.result).length)) return;
+    const mine = this.asked.get(to.id) ?? new Map<string, { url: string; key?: string }>();
+    this.asked.set(to.id, mine.set(i.name, { url: i.url ?? '', key: to.key }));
+  }
+
+  /** The process ended: its questions no longer count. */
+  forget(id: string): void { this.asked.delete(id); }
+
+  /**
+   * A sign-in to this address started or ended: every row with it can have another account now, so their open questions
+   * end. By the address alone: two rows can use one saved sign-in through two names of one folder, and a question too
+   * many is better than an answer under another account.
+   */
+  private endQuestions(url: string): void {
+    for (const r of this.deps.list()) { const c = r.url === url ? this.conns.get(r.id) : undefined; if (c) c.asks = randomUUID(); }
   }
 
   onListChanged(cb: (name: string) => void): () => void { this.listeners.add(cb); return () => this.listeners.delete(cb); }
@@ -487,21 +527,34 @@ export class SharedIntegrations {
     const gen = c.gen; // any later stop (row off, removed, changed) moves it on
     c.refusedAt = 0;
     this.set(c, 'signing_in', 'Starting the sign-in…');
-    void this.run(c, async () => {
+    const run = { url: i.url };
+    this.signIns.add(run);
+    this.endQuestions(run.url);
+    /** The generation to go on with after the sign-in, or null when there is none. */
+    const steps = async (): Promise<number | null> => {
       await stopped;
       const row = this.ownRow(c);
-      if (c.gen !== gen || !row) return;
+      if (c.gen !== gen || !row) return null;
       if (row.auth?.oauth && row.auth.clientId && this.deps.signInDirOf) {
         const direct = await this.directSignIn(c, row, gen);
-        if (direct === 'stopped' || direct === 'failed') return;
-        if (direct === 'signed_in') return this.afterSignIn(c, gen);
+        if (direct === 'stopped' || direct === 'failed') return null;
+        if (direct === 'signed_in') return gen;
         // 'fallback': the server publishes no metadata; mcp-remote's own run is the way left.
       }
       const stuck = this.dropStaleToken(row);
-      if (stuck) return this.failStart(c, stuck);
+      if (stuck) { this.failStart(c, stuck); return null; }
       await this.start(c, row, 'sign_in');
-      if (c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in') return;
-      await this.afterSignIn(c, gen + 1);
+      return c.gen !== gen + 1 || c.state !== 'connected' || c.mode !== 'sign_in' ? null : gen + 1;
+    };
+    void this.run(c, async () => {
+      let next: number | null = null;
+      try { next = await steps(); } finally {
+        // Also after a failure or a stop: the new sign-in may be saved, until the stopped process is gone.
+        if (next === null) await this.exiting.get(c.id);
+        this.signIns.delete(run);
+        this.endQuestions(run.url);
+      }
+      if (next !== null) await this.afterSignIn(c, next);
     });
     return this.status(i);
   }
@@ -648,6 +701,7 @@ export class SharedIntegrations {
       return this.failStart(c, `Could not start mcp-remote (${(e as NodeJS.ErrnoException)?.code ?? 'failed'}).`);
     }
     c.child = child;
+    c.asks = randomUUID(); // a new start can have another secret, so another account
     c.print = fingerprint(i);
     c.init = null;
     c.tools = undefined;
@@ -795,7 +849,7 @@ export class SharedIntegrations {
   /**
    * One JSON-RPC message from a thread for row `i`. Null: a notification (nothing to answer). A
    * thread's `notifications/cancelled` is not passed on: the request runs to its end and the answer
-   * is dropped by the harness.
+   * is dropped by the harness. `caller` is for the log.
    */
   async handle(i: Integration, msg: Json, caller?: string): Promise<Json | null> {
     // Admission: every request held for a row counts, also while it waits for the row to start.
@@ -809,6 +863,17 @@ export class SharedIntegrations {
       const n = (this.held.get(i.id) ?? 1) - 1;
       if (n <= 0) this.held.delete(i.id); else this.held.set(i.id, n);
     }
+  }
+
+  /** The params with the server's own state, or null for an answer that must not go out: this connection did not ask, or its account is changing. */
+  private openAnswer(i: Integration, mark: string, params: Json): Json | null {
+    if (params.requestState === undefined && params.inputResponses === undefined) return params;
+    const { requestState, ...rest } = params;
+    if (typeof requestState !== 'string' || !requestState.startsWith(mark)) return null;
+    if ([...this.signIns].some((s) => s.url === i.url)) return null;
+    const own = requestState.slice(mark.length);
+    if (!own) return rest;
+    try { return { ...rest, requestState: JSON.parse(own) }; } catch { return null; }
   }
 
   private async handleOne(i: Integration, msg: Json, caller?: string): Promise<Json | null> {
@@ -859,8 +924,27 @@ export class SharedIntegrations {
           ? `The ${i.name} integration needs a sign-in. ${signInNeededMessage(i.name)}`
           : `The ${i.name} integration is not connected: ${c.message ?? 'it did not start'}.`);
       }
-      const a = await c.request('tools/call', msg.params ?? {}, this.toolCallTimeoutMs, who);
-      if (a.result) return ok(a.result);
+      const caps = msg.params?._meta?.['io.modelcontextprotocol/clientCapabilities'];
+      const refuse = (text: string): Json => {
+        const r = toolError(text);
+        if (caps) r.result.resultType = 'complete'; // a 2026-07-28 caller needs it; an older one does not know it
+        return r;
+      };
+      const mark = stateMark(c); // before the request: the question belongs to the connection that asked it
+      const params = this.openAnswer(i, mark, msg.params ?? {});
+      if (!params) {
+        c.note(`${who.caller} answered a question of ${c.safe(name)} that this connection did not ask, or during a sign-in: not sent`);
+        return refuse(`The ${i.name} integration changed, started again or had a sign-in after it asked this question, so Dispatch did not send the answer. The call did not finish. Do not report it as done. Call the tool again to get a new question.`);
+      }
+      const a = await c.request('tools/call', params, this.toolCallTimeoutMs, who);
+      // A confirmation question (MCP 2026-07-28) for a caller that did not say it can show one: some clients read it as an
+      // empty answer, others as a broken one. The question's own text stays out of the error.
+      const questions = questionModes(a.result);
+      if (questions.some((mode) => !canShow(caps?.elicitation, mode))) {
+        c.note(`the server asked the person to confirm ${c.safe(name)}, and ${who.caller} cannot show a question: answered with an error`);
+        return refuse(`The ${i.name} server asks the person to confirm this call, and this agent cannot show the question, so the call did not finish. Do not report it as done. Ask the person to do this step in the app, or use a thread whose agent can show the question (for example Claude Code).`);
+      }
+      if (a.result) return ok(sealQuestion(mark, a.result));
       return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/call failed' } };
     }
     const emptyLists: Record<string, Json> = { 'resources/list': { resources: [] }, 'resources/templates/list': { resourceTemplates: [] }, 'prompts/list': { prompts: [] } };
@@ -868,11 +952,40 @@ export class SharedIntegrations {
       if (emptyLists[method]) return ok(emptyLists[method]);
       return { jsonrpc: '2.0', id, error: { code: -32000, message: `The ${i.name} integration is not connected.` } };
     }
-    const a = await c.request(method, msg.params, this.callTimeoutMs, who);
-    if (a.result !== undefined) return ok(a.result);
+    const mark = QUESTION_METHODS.has(method) ? stateMark(c) : null;
+    const params = mark ? this.openAnswer(i, mark, msg.params ?? {}) : msg.params;
+    if (mark && !params) return { jsonrpc: '2.0', id, error: { code: -32000, message: `The ${i.name} integration changed, started again or had a sign-in after it asked this question, so Dispatch did not send the answer. Ask again.` } };
+    const a = await c.request(method, params, this.callTimeoutMs, who);
+    if (a.result !== undefined) return ok(mark ? sealQuestion(mark, a.result) : a.result);
     if (emptyLists[method] && a.error?.code === -32601) return ok(emptyLists[method]);
     return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: `${method} failed` } };
   }
+}
+
+/** The modes of the questions to the person (elicitations) in a tool result. Roots and sampling requests are not one: the client answers those by itself. */
+function questionModes(result: Json | undefined): ('form' | 'url')[] {
+  const asked = result?.resultType === 'input_required' ? result.inputRequests : null;
+  if (!asked || typeof asked !== 'object') return [];
+  return Object.values(asked as Json).filter((q) => q?.method === 'elicitation/create').map((q) => (q.params?.mode === 'url' ? 'url' : 'form'));
+}
+
+/**
+ * A question's `requestState` comes back with the answer (MCP 2026-07-28). A thread names a row only by its name, and
+ * another server, or another account, can have that name by the time the person answers. So the state a thread gets starts
+ * with a mark of the connection that asked, and an answer without that mark never leaves Dispatch: the thread calls the
+ * tool again. The server gets its own state back.
+ */
+const stateMark = (c: Connection): string => `dispatch1.${c.asks}.`;
+
+function sealQuestion(mark: string, result: Json): Json {
+  if (result?.resultType !== 'input_required') return result;
+  return { ...result, requestState: mark + (result.requestState === undefined ? '' : JSON.stringify(result.requestState)) };
+}
+
+/** The caller's elicitation capability covers this mode. An empty one means forms only (MCP 2026-07-28). */
+function canShow(elicitation: Json | undefined, mode: 'form' | 'url'): boolean {
+  if (!elicitation || typeof elicitation !== 'object') return false;
+  return mode === 'url' ? !!elicitation.url : !!elicitation.form || !elicitation.url;
 }
 
 /**

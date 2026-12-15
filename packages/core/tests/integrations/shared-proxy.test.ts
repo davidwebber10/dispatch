@@ -82,6 +82,146 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(log).toMatch(/cancelled \d+ \(/);
   });
 
+  it("a server's question reaches a thread that can show it, with its state, and the answer goes back to the server", async () => {
+    const row = add('docs');
+    const _meta = { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } };
+    const asked = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, _meta } });
+    expect(asked?.result).toMatchObject({ resultType: 'input_required', inputRequests: { approval_choice: { method: 'elicitation/create' } } });
+    const done = await proxy.handle(row, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, requestState: asked!.result.requestState, inputResponses: { approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } } }, _meta } });
+    expect(done?.result.content[0].text).toBe('answered ["S1",{"approval_choice":{"action":"accept","content":{"approval_choice":"ALLOW_ONCE"}}}]');
+  });
+
+  it('an answer goes only to the row and address that asked: never to a server that took the name, never without its question', async () => {
+    const _meta = { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } };
+    const call = (row: ReturnType<typeof add>, extra: object = {}) => proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, _meta, ...extra } });
+    const inputResponses = { approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } } };
+    const first = svc.add({ type: 'remote', name: 'docs', url: 'https://a.example/mcp' });
+    const requestState = (await call(first))!.result.requestState;
+    svc.remove(first.id);
+    const second = svc.add({ type: 'remote', name: 'docs', url: 'https://b.example/mcp' });
+    const other = (await call(second))!.result.requestState;
+    expect(other).not.toBe(requestState);
+    for (const extra of [{ requestState, inputResponses }, { requestState: 'S1', inputResponses }, { inputResponses }, { requestState }]) {
+      const a = await call(second, extra);
+      expect(a?.result).toMatchObject({ isError: true, resultType: 'complete' });
+      expect(a?.result.content[0].text).toMatch(/docs integration changed.*did not send the answer.*did not finish/s);
+    }
+    expect((await call(second, { requestState: other, inputResponses }))?.result.content[0].text).toMatch(/^answered \["S1"/);
+  });
+
+  it("an answer to a server's background task has no question state, and is passed on as it is", async () => {
+    const params = { taskId: 't1', inputResponses: { r: { action: 'accept' } } };
+    const a = await proxy.handle(add('docs'), { jsonrpc: '2.0', id: 1, method: 'tasks/update', params });
+    expect(a?.result).toEqual({ got: params });
+  });
+
+  it('an answer goes only to the connection that asked: not after a new start (another secret) or a sign-in to the same address', async () => {
+    const _meta = { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } };
+    type Row = ReturnType<typeof add>;
+    const call = (row: Row, extra: object = {}) => proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, _meta, ...extra } });
+    const ask = async (row: Row) => (await call(row))!.result.requestState;
+    const answer = async (row: Row, requestState: unknown) => (await call(row, { requestState, inputResponses: { approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } } } }))!.result;
+    const sent = /^answered \["S1"/;
+    const refused = /did not send the answer.*Call the tool again/s;
+
+    // The secret of the row changed, and its shared copy started again with it.
+    values = { DOCS_KEY: 'account-a' };
+    const keyed = svc.add({ type: 'remote', name: 'keyed', url: 'https://keyed.example/mcp', headers: { Authorization: 'Bearer ${DOCS_KEY}' } });
+    const open = await ask(keyed);
+    expect((await answer(keyed, open)).content[0].text).toMatch(sent);
+    const child = spawnSpy.mock.results.at(-1)!.value;
+    values = { DOCS_KEY: 'account-b' };
+    child.kill('SIGKILL');
+    await until(() => child.signalCode !== null && proxy.status(keyed)?.state !== 'connected');
+    expect((await answer(keyed, open)).content[0].text).toMatch(refused);
+    expect((await answer(keyed, await ask(keyed))).content[0].text).toMatch(sent);
+
+    // Two rows with one address use one saved sign-in: a sign-in of the second changes the account of the first.
+    const first = add('docs');
+    const second = add('docs-2');
+    const other = await ask(keyed);
+    const mine = await ask(first);
+    mode = 'signin-flow';
+    proxy.signIn(second);
+    expect((await answer(first, mine)).content[0].text).toMatch(refused);
+    const during = await ask(first); // still the old account: the new one is not saved yet
+    await until(() => proxy.status(second)?.state === 'connected' && starts().length === 5);
+    expect((await answer(first, during)).content[0].text).toMatch(refused);
+    expect((await answer(first, await ask(first))).content[0].text).toMatch(sent);
+    expect((await answer(keyed, other)).content[0].text).toMatch(sent); // another address
+  });
+
+  it('while a sign-in runs, and until its process is gone, no answer goes out on any row with that address', async () => {
+    const _meta = { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } };
+    type Row = ReturnType<typeof add>;
+    const call = async (row: Row, extra: object = {}) => (await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, _meta, ...extra } }))!.result;
+    const answer = (row: Row, q: any) => call(row, { requestState: q.requestState, inputResponses: { approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } } } });
+    const first = add('docs');
+    // Another name of the same sign-in folder (a link): the same saved account, so the address alone decides.
+    fs.symlinkSync(configDir, path.join(root, 'linked-auth'));
+    const linked = svc.add({ type: 'remote', name: 'docs-linked', url: URL1, env: { MCP_REMOTE_CONFIG_DIR: path.join(root, 'linked-auth') } });
+    const second = add('docs-2');
+    const linkedOpen = await call(linked);
+    await call(first);
+    mode = 'auth-slow-stop'; // the sign-in waits for the person in the browser, and does not stop at once
+    proxy.signIn(second);
+    await until(() => /browser/i.test(proxy.status(second)?.message ?? ''));
+    const during = await call(first);
+    expect(during.resultType).toBe('input_required');
+    expect((await answer(first, during)).content[0].text).toMatch(/did not send the answer/);
+    expect((await answer(linked, linkedOpen)).content[0].text).toMatch(/did not send the answer/);
+    // The sign-in ended (here: its row was turned off): new questions work again, the ones from before do not.
+    svc.setEnabled(second.id, false);
+    proxy.sync();
+    const run = spawnSpy.mock.results.at(-1)!.value;
+    await new Promise((r) => setTimeout(r, 100));
+    expect([run.exitCode, run.signalCode]).toEqual([null, null]); // still there: it could still save the sign-in
+    expect((await answer(first, await call(first))).content[0].text).toMatch(/did not send the answer/);
+    await until(() => run.signalCode !== null, 8000);
+    await new Promise((r) => setTimeout(r, 300)); // the proxy looks every 100 ms
+    expect((await answer(first, during)).content[0].text).toMatch(/did not send the answer/);
+    expect((await answer(first, await call(first))).content[0].text).toMatch(/^answered \["S1"/);
+  }, 15_000);
+
+  it("a server's question to a thread that did not say it can show one is a clear tool error, never a blank success", async () => {
+    const row = add('docs');
+    const caps = (c: object) => ({ 'io.modelcontextprotocol/clientCapabilities': c });
+    for (const _meta of [undefined, {}, caps({ roots: {} }), caps({ elicitation: { url: {} } })]) {
+      const a = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: { id: 'd1' }, ...(_meta ? { _meta } : {}) } });
+      expect(a?.result.isError).toBe(true);
+      // MCP 2026-07-28 needs the result type; an older caller does not know it.
+      expect(a?.result.resultType).toBe(Object.keys(_meta ?? {}).length ? 'complete' : undefined);
+      expect(a?.result.content[0].text).toMatch(/docs server asks the person to confirm this call.*cannot show the question.*did not finish/s);
+      expect(a?.result.content[0].text).not.toContain('Pay plan');
+    }
+    const dir = path.join(root, 'logs', 'integrations');
+    const log = () => fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+    await until(() => log().includes('cannot show'));
+    expect(log()).toMatch(/the server asked the person to confirm ask, and a caller cannot show a question: answered with an error/);
+    expect(log()).not.toContain('Pay plan');
+  });
+
+  it('an empty elicitation capability means forms, so the question is passed on', async () => {
+    const a = await proxy.handle(add('docs'), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask', arguments: {}, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation: {} } } } });
+    expect(a?.result.resultType).toBe('input_required');
+  });
+
+  it('every question in one answer must be one the thread can show', async () => {
+    const row = add('docs');
+    const call = (elicitation: object) => proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'askBoth', arguments: {}, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation } } } });
+    expect((await call({ form: {} }))?.result).toMatchObject({ isError: true, resultType: 'complete' });
+    expect((await call({ form: {}, url: {} }))?.result.resultType).toBe('input_required');
+  });
+
+  it('a server that asks for something other than a confirmation is passed on as it is', async () => {
+    const row = add('docs');
+    const a = await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'askRoots', arguments: {}, _meta: { 'io.modelcontextprotocol/clientCapabilities': { roots: {} } } } });
+    expect(a?.result).toEqual({ resultType: 'input_required', inputRequests: { r: { method: 'roots/list' } }, requestState: expect.any(String) });
+    // The server sent no state, so it gets none back.
+    const b = await proxy.handle(row, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echoParams', arguments: {}, requestState: a!.result.requestState, inputResponses: { r: { roots: [] } } } });
+    expect(JSON.parse(b!.result.content[0].text)).toEqual({ name: 'echoParams', arguments: {}, inputResponses: { r: { roots: [] } } });
+  });
+
   it('the tool call time limit is 2 minutes, and DISPATCH_INTEGRATION_CALL_TIMEOUT_MS changes it', () => {
     expect(toolCallTimeoutMs({})).toBe(120_000);
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '300000' })).toBe(300_000);

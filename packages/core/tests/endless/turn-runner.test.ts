@@ -774,7 +774,7 @@ describe('TurnRunner', () => {
       const spawn = t.fake.spawned[0].opts;
       const key = spawn.env!.DISPATCH_AUTH;
       expect(key).toMatch(/^dck_[A-Za-z0-9_-]{43}$/);
-      expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user' });
+      expect(keys.resolve(key)).toMatchObject({ kind: 'chat', startedBy: 'user', process: t.fake.spawned[0].id }); // the one process that has it
       expect(spawn.args.join(' ')).not.toContain(key);
       expect(spawn.command ?? '').not.toContain(key);
       await finish(t);
