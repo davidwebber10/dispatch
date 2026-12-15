@@ -11,7 +11,7 @@ import * as agentsDb from '../../src/db/agents.js';
 import { StatusService } from '../../src/status/service.js';
 import { summary } from '../../src/analytics/queries.js';
 import { attachPtyCapture } from '../../src/analytics/pty-capture.js';
-import { AgentService } from '../../src/agents/service.js';
+import { AgentService, HELPERS_CUT_OFF_ERROR } from '../../src/agents/service.js';
 
 const claudeFixture = fs.readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/claude-stream.jsonl'),
@@ -472,6 +472,39 @@ describe('AgentService', () => {
     // A subsequent process exit must NOT override the already-finalized run.
     expect(service.handleTerminalExit('term-1', 0)).toBeNull();
     expect(service.getRun(run.id)!.status).toBe('succeeded');
+  });
+
+  describe('a run that ended while its helpers still worked', () => {
+    const resultLine = (killed: Record<string, number>) => `${JSON.stringify({
+      type: 'result', subtype: 'success', is_error: false, result: 'Helpers started.', num_turns: 2, total_cost_usd: 0.5,
+      subagent_stats: { spawned: 1, completed: 0, failed: 0, killed: { parent: 0, user: 0, system: 0, ...killed } },
+    })}\n`;
+    const runWith = (line: string) => {
+      const service = new AgentService(db, sessionService, broadcaster);
+      const schedule = service.createSchedule({
+        projectId: 'proj-1', name: 'Claude Run', provider: 'claude-code', workingDir: '/srv/tenex',
+        prompt: 'go', scheduleKind: 'one-shot', runAt: '2026-05-08T12:00:00.000Z', recurrenceRule: null,
+        timezone: 'UTC', enabled: true, nextRunAt: null, defaultTerminalLabel: 'Claude Run',
+      });
+      const run = service.runNow(schedule.id);
+      service.onRunnerData('term-1', line);
+      service.handleTerminalExit('term-1', 0); // the CLI exits with 0 after a cutoff
+      return service.getRun(run.id)!;
+    };
+
+    it('is failed, with the reason, and keeps its result text and cost', () => {
+      const run = runWith(resultLine({ system: 1 }));
+      expect(run.status).toBe('failed');
+      expect(run.error).toBe(HELPERS_CUT_OFF_ERROR);
+      expect(run.resultText).toBe('Helpers started.');
+      expect(run.costUsd).toBe(0.5);
+    });
+
+    it('a helper that the agent itself stopped is not a cutoff', () => {
+      const run = runWith(resultLine({ parent: 1 }));
+      expect(run.status).toBe('succeeded');
+      expect(run.error).toBeNull();
+    });
   });
 
   it('getRunSteps re-parses a persisted transcript into timeline + activity steps', () => {

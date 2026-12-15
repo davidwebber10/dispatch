@@ -128,6 +128,7 @@ describe('runEventToStep', () => {
   it('maps a successful result to a Completed step, error to Failed', () => {
     expect(runEventToStep({ kind: 'result', isError: false }).title).toBe('Completed');
     expect(runEventToStep({ kind: 'result', isError: true }).status).toBe('error');
+    expect(runEventToStep({ kind: 'result', isError: false, helpersCutOff: true })).toMatchObject({ title: 'Stopped before its helpers finished', status: 'error' });
   });
 
   it('keeps thinking and tool-result off the timeline', () => {

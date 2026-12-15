@@ -218,6 +218,8 @@ interface RunStreamState {
 
 /** The error text of a run that a daemon restart ended (see reconcileRunsAtBoot). */
 export const RESTART_ERROR = 'The daemon restarted during this run.';
+/** The error text of a run whose helpers (subagents) were stopped while they still worked. */
+export const HELPERS_CUT_OFF_ERROR = 'The run ended while its helpers still worked. They were stopped, so the result is not complete.';
 
 export class AgentService {
   /** Live stream parsers keyed by the runner terminalId. */
@@ -630,10 +632,11 @@ export class AgentService {
   private finalizeFromResult(state: RunStreamState, ev: Extract<RunEvent, { kind: 'result' }>): void {
     if (state.finalized) return;
     state.finalized = true;
-    this.telemetry.emit(ev.isError ? 'failed' : 'idle', state.terminalId);
+    const error = ev.isError ? redactKeys(ev.result ?? 'Agent reported an error') : ev.helpersCutOff ? HELPERS_CUT_OFF_ERROR : null;
+    this.telemetry.emit(error ? 'failed' : 'idle', state.terminalId);
     const row = agentsDb.finalizeRun(this.db, state.runId, {
-      status: ev.isError ? 'failed' : 'succeeded',
-      error: ev.isError ? redactKeys(ev.result ?? 'Agent reported an error') : null,
+      status: error ? 'failed' : 'succeeded',
+      error,
       costUsd: ev.costUsd ?? null,
       totalTokens: ev.totalTokens ?? null,
       inputTokens: ev.inputTokens ?? null,

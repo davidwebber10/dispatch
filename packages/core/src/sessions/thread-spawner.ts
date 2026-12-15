@@ -353,6 +353,8 @@ export class ThreadSpawner {
     let ptyAccountEnv: Record<string, string> | undefined;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
     let launchModel: string | undefined;
+    /** What the provider's own command adds to the environment (a scheduled run only). */
+    let commandEnv: Record<string, string> = {};
 
     if (terminal.type === 'shell') {
       // A "Sign in — X" thread runs that CLI's login command DIRECTLY rather than a shell
@@ -408,7 +410,9 @@ export class ThreadSpawner {
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
-        cmd = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
+        const runner = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
+        cmd = runner;
+        commandEnv = runner.env ?? {};
       } else {
         // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
         ptyAccountEnv = this.wiring.accountEnv?.(terminal.type, config) ?? {};
@@ -451,7 +455,7 @@ export class ThreadSpawner {
     const accountEnv = ptyAccountEnv ?? this.wiring.accountEnv?.(terminal.type, config) ?? {};
     const loginEnv = terminal.type === 'shell' ? accountEnv
       : claudeLoginEnv(terminal.type, config, accountEnv, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
-    const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
+    const spawnEnv: Record<string, string> = { ...commandEnv, ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
     // On an added Grok account the account's own home (no auth.json) stays when no per-thread home was made.
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
     // The key travels in the environment of this one process, never in argv and never in the shared

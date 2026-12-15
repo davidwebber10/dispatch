@@ -14,7 +14,7 @@ import { SessionService } from '../../src/sessions/service.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 import { setProfileSource, fallbackProfile } from '../../src/os/profile.js';
 import { BUSINESS_AUTO_COMPACT_WINDOW, businessClaudeEnv } from '../../src/sessions/thread-spawner.js';
-import { dispatchClaudeSettings } from '../../src/providers/claude-code.js';
+import { dispatchClaudeSettings, RUN_HELPER_WAIT_MS } from '../../src/providers/claude-code.js';
 
 class FakePty extends EventEmitter {
   alive = new Set<string>();
@@ -154,6 +154,35 @@ describe('SessionService spawn (characterization)', () => {
     expect(businessClaudeEnv('claude-code', 'developer')).toEqual({});
     expect(businessClaudeEnv('codex', 'business')).toEqual({});
     expect(businessClaudeEnv('opencode', 'business')).toEqual({});
+  });
+
+  describe('a scheduled run waits for its helpers (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS)', () => {
+    const NAME = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS';
+    const saved = process.env[NAME];
+    beforeEach(() => { delete process.env[NAME]; });
+    afterEach(() => { if (saved === undefined) delete process.env[NAME]; else process.env[NAME] = saved; });
+
+    it('a Claude Code run gets a limit far above the CLI default of 10 minutes, and a finite one', () => {
+      svc.createRunnerTerminal('s1', 'claude-code', 'run', undefined, 'go');
+      expect(pty.spawns[0].env?.[NAME]).toBe(String(RUN_HELPER_WAIT_MS));
+      expect(RUN_HELPER_WAIT_MS).toBeGreaterThanOrEqual(60 * 60_000);
+      expect(RUN_HELPER_WAIT_MS).toBeLessThanOrEqual(24 * 60 * 60_000); // 0 would mean no limit
+    });
+
+    it('a value in the daemon\'s own environment stays as it is', () => {
+      process.env[NAME] = '0';
+      svc.createRunnerTerminal('s1', 'claude-code', 'run', undefined, 'go');
+      expect(pty.spawns[0].env).not.toHaveProperty(NAME); // the PTY manager passes the daemon's value on
+    });
+
+    it('no other launch gets it: a CLI thread, a Pretty thread, a Codex run', () => {
+      svc.createTerminal('s1', 'claude-code', 'cli');
+      svc.createTerminal('s1', 'claude-code', 'pretty', undefined, undefined, undefined, { transport: 'structured' });
+      svc.createRunnerTerminal('s1', 'codex', 'codex run', undefined, 'go');
+      expect(pty.spawns).toHaveLength(2);
+      for (const s of pty.spawns) expect(s.env).not.toHaveProperty(NAME);
+      expect(mgr.spawns[0].opts.env).not.toHaveProperty(NAME);
+    });
   });
 
   it('a spawn that fails removes the new row and its MCP config file, revokes its key, and names the thread in the error', () => {
