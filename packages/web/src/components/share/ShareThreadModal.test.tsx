@@ -52,6 +52,26 @@ describe('ShareThreadModal', () => {
     expect(inInteract().getByTestId('share-tools-scope').textContent).toBe('For messages that do not wait for you. A message you approve runs with all the tools of this thread.');
   });
 
+  it('a click on Interact the moment the tabs appear is kept', async () => {
+    setup();
+    // The observer runs right after React puts the tabs on the page, before React runs the dialog's
+    // effects. A native click, not fireEvent: act() would change when those effects run.
+    const clicked = vi.fn();
+    const observer = new MutationObserver(() => {
+      const interact = screen.queryByRole('tab', { name: /^Interact/ });
+      if (!interact) return;
+      observer.disconnect();
+      interact.click();
+      clicked();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
+    await waitFor(() => expect(clicked).toHaveBeenCalled());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(tab('Interact').getAttribute('aria-selected')).toBe('true');
+    expect(section('interact').hidden).toBe(false);
+  });
+
   it('not configured: explains and opens Settings > Sharing', async () => {
     setup({ settings: shareSettingsFixture({ configured: false, url: null }) });
     const navigate = vi.fn();
