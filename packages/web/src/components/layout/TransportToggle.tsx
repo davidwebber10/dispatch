@@ -92,7 +92,7 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
 }
 
 export function TransportToggle({ terminalId, floating = false }: { terminalId: string | null | undefined; floating?: boolean }) {
-  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi } = useTransportSwitch(terminalId);
+  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi, error } = useTransportSwitch(terminalId);
   // The Pretty <-> CLI switch is a CLI feature (lib/profile.ts 'threads.cli'); the daemon refuses the switch too.
   if (!applies || !tab || !can('threads.cli')) return null;
 
@@ -127,7 +127,7 @@ export function TransportToggle({ terminalId, floating = false }: { terminalId: 
             type="button"
             aria-pressed={on}
             disabled={disabled}
-            title={!on ? tip : undefined}
+            title={!on ? error ?? tip : undefined}
             onClick={() => request(m)}
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'center',

@@ -50,12 +50,13 @@ function prettyOnCliLogin(tab: Pick<Terminal, 'type' | 'config'>): boolean {
 }
 
 /**
- * Why a CLI-mode thread cannot switch to Pretty on its account, or null when it can. The daemon refuses the switch too.
+ * Why a CLI-mode thread cannot switch to Pretty on the account it names, or null when it can. The daemon refuses the
+ * switch too. A thread that names no account may try: only the daemon knows which login its conversation is on.
  */
 export function prettyAccountBlock(view: AccountsView | null, tab: Pick<Terminal, 'type' | 'config'> | null | undefined): string | null {
   if (!tab || !featuresOf(tab.type).sharedPrettyProcess) return null;
   const account = threadAccount(view, tab);
-  return account && account.id !== 'cli' ? `${harnessLabel(tab.type)} Pretty runs on the CLI login only. Switch the account to the CLI login first.` : null;
+  return account && account.id !== 'cli' && tab.config?.accountId === account.id ? `${harnessLabel(tab.type)} Pretty runs on the CLI login only. Switch the account to the CLI login first.` : null;
 }
 
 /**

@@ -45,6 +45,19 @@ describe('TransportToggle', () => {
     } finally { useAccounts.setState({ view: null }); }
   });
 
+  it('a Codex thread with no saved account may try: the daemon knows its login, and a refusal shows on the button', async () => {
+    const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+    useAccounts.setState({ view: { claude: [cli], codex: [cli, { id: 'cx2', label: 'Work', isCli: false, addedAt: 'x' }], defaults: { claude: 'cli', codex: 'cx2' } } as any });
+    try {
+      seedTab({ type: 'codex', externalId: 'e1', config: {} });
+      vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('runs on the CLI login only'));
+      render(<TransportToggle terminalId="t1" />);
+      const pretty = screen.getByRole('button', { name: /pretty/i });
+      fireEvent.click(pretty);
+      await waitFor(() => expect(pretty).toHaveAttribute('title', 'runs on the CLI login only'));
+    } finally { useAccounts.setState({ view: null }); }
+  });
+
   it('switches a CLI thread to Pretty and reloads tabs', async () => {
     seedTab({ type: 'claude-code', externalId: 'e1', config: {} });
     const spy = vi.spyOn(api, 'switchTransport').mockResolvedValue({} as any);

@@ -10,6 +10,7 @@ import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
+import { findCodexRolloutPath } from './codex-sessions.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -161,12 +162,11 @@ export class ThreadSettings {
     }
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === target) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
-    // The account of the thread: its own, else the default one. Checked before any teardown.
-    const account: string = typeof config.accountId === 'string' && config.accountId ? config.accountId : this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
-    if (target === 'structured') assertPrettyAccount(terminal.type, account, 'Switch its account to the CLI login first.');
-    // The conversation of a shared-process Pretty thread is in the CLI login's folder, whatever account the
-    // thread names: the CLI must open it on that login, or it does not find it.
-    const pinCli = target === 'pty' && account !== 'cli' && harnessFeatures(terminal.type).sharedPrettyProcess;
+    // Checked before any teardown.
+    const { runsOn, next } = this.accountsOf(terminal, config);
+    if (target === 'structured') assertPrettyAccount(terminal.type, runsOn, 'Switch its account to the CLI login first.');
+    // The conversation is on the CLI login but the next start would use another account and not find it: save the login.
+    const pinCli = harnessFeatures(terminal.type).sharedPrettyProcess && runsOn === 'cli' && next !== 'cli';
 
     // Idle guard. Interrupt-then-switch a busy structured turn (preferred); reject a busy
     // PTY thread, whose in-flight turn we can't cleanly interrupt without losing work.
@@ -201,6 +201,21 @@ export class ThreadSettings {
   }
 
   /**
+   * Two answers about a thread's account. `next`: the account it names, else today's default. `runsOn`: the
+   * account its conversation is on. They differ only for a harness whose Pretty threads share one process
+   * (Codex), whose conversations live in the folder of one login: a Pretty thread is on the CLI login, and a
+   * thread that names no account is on the CLI login when its conversation is there, whatever the default is now.
+   */
+  private accountsOf(terminal: terminalsDb.TerminalRow, config: Record<string, any>): { runsOn: string; next: string } {
+    const named: string | null = typeof config.accountId === 'string' && config.accountId ? config.accountId : null;
+    const next = named ?? this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
+    if (next === 'cli' || !harnessFeatures(terminal.type).sharedPrettyProcess) return { runsOn: next, next };
+    const pretty = config.transport === 'structured' && !!this.structuredManagerFor(terminal.type);
+    const onCli = pretty || (!named && !!terminal.external_id && !!findCodexRolloutPath(terminal.external_id));
+    return { runsOn: onCli ? 'cli' : next, next };
+  }
+
+  /**
    * Move a thread to another account (2026-11-06; Grok and Antigravity since 2026-12-08, the
    * provider table says which types have accounts): pin `config.accountId`
    * and, when the thread is running, restart it so the new login's env applies. The spawn env is
@@ -223,7 +238,7 @@ export class ThreadSettings {
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
     if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
-    const previous: string = typeof config.accountId === 'string' ? config.accountId : this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
+    const previous = this.accountsOf(terminal, config).runsOn;
 
     const alive = current === 'pty' ? this.ptyManager.isAlive(terminalId) : !!this.structuredManagerFor(terminal.type)?.isAlive(terminalId);
     if (alive && terminal.status === 'working') {

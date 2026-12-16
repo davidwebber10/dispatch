@@ -873,6 +873,17 @@ describe('NewThreadModal: a Codex account and Pretty', () => {
     expect(lastInput().config).toEqual({ transport: 'structured', accountId: 'cli' });
   });
 
+  it('the resume list is the CLI login\'s, so an added account does not offer it', async () => {
+    (api.recentCodexSessions as any).mockResolvedValue([{ id: 'x1', preview: 'earlier chat', mtime: Date.now(), messageCount: 3, truncated: false }]);
+    try {
+      render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+      await openCodex();
+      expect(await screen.findByRole('button', { name: /resume a recent Codex session/i })).toBeInTheDocument();
+      pickAccount(/Work/);
+      expect(screen.queryByRole('button', { name: /resume a recent/i })).toBeNull();
+    } finally { (api.recentCodexSessions as any).mockResolvedValue([]); }
+  });
+
   it('an added account as the default: the thread starts in CLI mode on it', async () => {
     (api.getAccounts as any).mockResolvedValue(accountsWith('cx-2'));
     render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);

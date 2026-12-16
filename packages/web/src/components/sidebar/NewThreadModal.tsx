@@ -196,6 +196,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const accountList = allAccounts.filter((a) => !cliLoginOnly || a.isCli);
   const defaultAccountId = (accountProvider && !cliLoginOnly && accounts?.defaults[accountProvider]) || 'cli';
   const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : defaultAccountId) : null;
+  // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
+  const accountIsCliOnly = prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli';
   // Usage in the Account menu (spec 2026-12-08, 5.5): the figures of each account, read fresh for the
   // picked harness at most one time a minute, and updated in place by the `usage-limits` event.
   const usageSummary = useUsageLimits((s) => s.summary);
@@ -339,7 +341,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
 
   // Resuming an on-disk session only makes sense for a harness that takes an externalId
   // (the daemon's capability probe, else the catalog's `features.resume`). The shell has none.
-  const canResume = !handoff && (spec.capabilities?.resume ?? spec.features.resume);
+  // The list holds the CLI login's sessions. An account that has its own (an added Codex account) cannot open them.
+  const canResume = !handoff && !accountIsCliOnly && (spec.capabilities?.resume ?? spec.features.resume);
   // Without the CLI the mode is always Pretty: `showMode` still sends the transport, the row is hidden.
   const showMode = harness !== 'terminal';
   /** The models a harness offers. OpenCode's list (a daemon setting) and Codex's (what the
@@ -353,8 +356,6 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const models = modelsFor(spec, spec.features.models === 'cli' && onSavedAccount && harnessSettings
     ? { ...harnessSettings, codexDefaultModel: null, cliDefaultModels: { ...harnessSettings.cliDefaultModels, [spec.type]: null } }
     : harnessSettings);
-  // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
-  const accountIsCliOnly = prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli';
   const prettyDisabled = !spec.modes.includes('pretty') || accountIsCliOnly;
   const cliDisabled = !spec.modes.includes('cli');
   const cliOnlyNote = `${spec.label} Pretty runs on the CLI login only. This account starts in CLI mode.`;
