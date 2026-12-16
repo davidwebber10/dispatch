@@ -63,7 +63,7 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
       return null;
     } catch (e) {
       // A 409 (no session, busy) leaves the thread as it was; the control re-enables and the reason is kept for the caller.
-      const why = e instanceof Error && e.message ? e.message : 'The thread could not be switched.';
+      const why = e instanceof Error && e.message ? e.message.replace(/^.*? failed: \d+ — /, '') : 'The thread could not be switched.';
       setError(why);
       return why;
     } finally {
@@ -77,7 +77,10 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
     return switchTo(target);
   }
   const name = (m: 'cli' | 'pretty') => (m === 'pretty' ? 'Pretty' : 'CLI');
-  const confirmUi = (
+  // A refused switch of a CLI thread has no other place to say why (a Pretty thread shows `error` above its composer).
+  const confirmUi = error && current === 'cli' ? (
+    <ConfirmModal open notice title="Could not switch to Pretty" message={error} confirmLabel="OK" onConfirm={() => setError(null)} onCancel={() => setError(null)} />
+  ) : (
     <ConfirmModal
       open={!!asking}
       title={asking ? `Switch to ${name(asking)} now?` : ''}
@@ -92,7 +95,7 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
 }
 
 export function TransportToggle({ terminalId, floating = false }: { terminalId: string | null | undefined; floating?: boolean }) {
-  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi, error } = useTransportSwitch(terminalId);
+  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi } = useTransportSwitch(terminalId);
   // The Pretty <-> CLI switch is a CLI feature (lib/profile.ts 'threads.cli'); the daemon refuses the switch too.
   if (!applies || !tab || !can('threads.cli')) return null;
 
@@ -127,7 +130,7 @@ export function TransportToggle({ terminalId, floating = false }: { terminalId: 
             type="button"
             aria-pressed={on}
             disabled={disabled}
-            title={!on ? error ?? tip : undefined}
+            title={!on ? tip : undefined}
             onClick={() => request(m)}
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'center',

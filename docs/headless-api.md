@@ -872,7 +872,7 @@ Owner only (a key gets `403`). An account id `cli` is the CLI's own login on the
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /api/accounts` | | Every account of `claude`, `codex`, `grok` and `agy`, with `defaults` and `addable` (the providers that take a new account). An added Grok account has `signedIn`. An added Antigravity account has `signedIn` once a check answered (the check runs after the answer, at most one time in 30 seconds for an account). `threadCount`: the threads pinned to the account. No token. |
+| `GET /api/accounts` | | Every account of `claude`, `codex`, `grok` and `agy`, with `defaults`, `addable` (the providers that take a new account) and `prettyOnCliLogin` (the thread types whose Pretty threads run on the CLI login only, whatever account they name). An added Grok account has `signedIn`. An added Antigravity account has `signedIn` once a check answered (the check runs after the answer, at most one time in 30 seconds for an account). `threadCount`: the threads pinned to the account. No token. |
 | `POST /api/accounts/:provider` | `{"label":"…"}` | `201 {"id","label"}`: a new account folder, not signed in yet. Only a provider in `addable` (`codex`, `grok`, and `agy` except under privilege separation or the business profile); else `404 {"error":"unknown provider"}`. |
 | `PATCH /api/accounts/:provider/:id` | `{"label":"…"}` | The new account list. `404` for an unknown account. |
 | `PUT /api/accounts/:provider/default` | `{"id":"…"}` | The defaults. |

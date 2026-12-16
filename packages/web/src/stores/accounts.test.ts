@@ -36,6 +36,14 @@ describe('threadAccount of a Codex Pretty thread', () => {
     expect(threadAccount(codexView('cli'), { type: 'codex', config: pretty })).toEqual({ id: 'cli', label: 'CLI login', pinned: false });
   });
 
+  it('with Codex Pretty off on the server the thread runs in the CLI, so it shows the account it names', () => {
+    const off = { ...codexView('cli'), prettyOnCliLogin: [] };
+    const on = { ...codexView('cli'), prettyOnCliLogin: ['codex'] };
+    const tab = { type: 'codex' as const, config: { ...pretty, accountId: 'cx2' } };
+    expect(threadAccount(off, tab)).toEqual({ id: 'cx2', label: 'Work', pinned: true });
+    expect(threadAccount(on, tab)).toMatchObject({ id: 'cli' });
+  });
+
   it('a CLI-mode Codex thread and a Claude Pretty thread keep the account they name', () => {
     expect(threadAccount(codexView('cli'), { type: 'codex', config: { accountId: 'cx2' } })).toEqual({ id: 'cx2', label: 'Work', pinned: true });
     expect(threadAccount(codexView('cli'), { type: 'claude-code', config: { ...pretty, accountId: 'cx2' } })).toEqual({ id: 'cx2', label: 'Work', pinned: true });

@@ -45,8 +45,8 @@ export function canAddAccount(view: AccountsView | null, p: AccountProvider): bo
 }
 
 /** A Pretty thread of a harness whose Pretty threads share one process, which has one login: the CLI's own (Codex). */
-function prettyOnCliLogin(tab: Pick<Terminal, 'type' | 'config'>): boolean {
-  return featuresOf(tab.type).sharedPrettyProcess && tab.config?.transport === 'structured';
+function prettyOnCliLogin(view: AccountsView, tab: Pick<Terminal, 'type' | 'config'>): boolean {
+  return tab.config?.transport === 'structured' && (view.prettyOnCliLogin?.includes(tab.type) ?? featuresOf(tab.type).sharedPrettyProcess);
 }
 
 /**
@@ -73,7 +73,7 @@ export function threadAccount(view: AccountsView | null, tab: Pick<Terminal, 'ty
   const pinned = typeof tab.config?.accountId === 'string' ? (tab.config.accountId as string) : null;
   const byDefault = view.defaults[provider] ?? 'cli';
   // Pretty threads that share one process (Codex) run on the CLI login, whatever account the row names.
-  const id = prettyOnCliLogin(tab) ? 'cli' : pinned && list.some((a) => a.id === pinned) ? pinned : byDefault;
+  const id = prettyOnCliLogin(view, tab) ? 'cli' : pinned && list.some((a) => a.id === pinned) ? pinned : byDefault;
   const account = list.find((a) => a.id === id);
   return { id, label: account?.label ?? id, pinned: pinned === id || id !== byDefault };
 }

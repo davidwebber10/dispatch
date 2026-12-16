@@ -759,6 +759,8 @@ export interface AccountsView {
   claudeFullSignIn?: boolean;
   /** The providers that offer "Add account…". Absent from an older daemon: Claude and Codex. */
   addable?: AccountProvider[];
+  /** The thread types whose Pretty threads run on the CLI login only. Absent from an older daemon: the harness table says. */
+  prettyOnCliLogin?: string[];
 }
 
 /** Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md): one row of GET /api/plugins. */

@@ -45,16 +45,20 @@ describe('TransportToggle', () => {
     } finally { useAccounts.setState({ view: null }); }
   });
 
-  it('a Codex thread with no saved account may try: the daemon knows its login, and a refusal shows on the button', async () => {
+  it('a Codex thread with no saved account may try: the daemon knows its login, and a refusal is shown', async () => {
     const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
     useAccounts.setState({ view: { claude: [cli], codex: [cli, { id: 'cx2', label: 'Work', isCli: false, addedAt: 'x' }], defaults: { claude: 'cli', codex: 'cx2' } } as any });
     try {
       seedTab({ type: 'codex', externalId: 'e1', config: {} });
-      vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('runs on the CLI login only'));
+      vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('POST /api/terminals/t1/transport failed: 409 — Runs on the CLI login only.'));
       render(<TransportToggle terminalId="t1" />);
       const pretty = screen.getByRole('button', { name: /pretty/i });
       fireEvent.click(pretty);
-      await waitFor(() => expect(pretty).toHaveAttribute('title', 'runs on the CLI login only'));
+      const notice = await screen.findByRole('alertdialog', { name: 'Could not switch to Pretty' });
+      expect(within(notice).getByText('Runs on the CLI login only.')).toBeInTheDocument(); // the reason alone, no request text
+      expect(within(notice).queryByRole('button', { name: 'Cancel' })).toBeNull();
+      fireEvent.click(within(notice).getByRole('button', { name: 'OK' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
     } finally { useAccounts.setState({ view: null }); }
   });
 

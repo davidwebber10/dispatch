@@ -51,6 +51,14 @@ describe('accounts routes', () => {
   });
   afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
+  it('names the thread types whose Pretty threads run on the CLI login only; none with Codex Pretty off', async () => {
+    expect((await request(app).get('/api/accounts').expect(200)).body.prettyOnCliLogin).toEqual(['codex']);
+    vi.stubEnv('DISPATCH_CODEX_PRETTY', '0');
+    try {
+      expect((await request(app).get('/api/accounts').expect(200)).body.prettyOnCliLogin).toEqual([]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('lists accounts with the Claude profile email/plan (cached) and the pinned-thread count', async () => {
     const w = store.addClaude({ token: 'tok-w', label: 'Work' });
     pinned[`claude:${w.id}`] = [{ id: 't1', label: 'Fix login', sessionId: 's1' }];
