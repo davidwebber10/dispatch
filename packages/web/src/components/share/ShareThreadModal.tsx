@@ -614,7 +614,8 @@ export function ShareThreadModal({ tab, onClose }: { tab: Terminal; onClose: () 
 
   // The first tab is fixed once everything has loaded, so a Create or an End link never moves it.
   const mode = picked ?? firstMode(tab, settings, shares);
-  useEffect(() => { if (loaded && picked === null) setPicked(firstMode(tab, settings, useShares.getState().live[tab.id] ?? NO_SHARES)); }, [loaded, picked, settings, tab]);
+  // `p ??`: a click can land after the tabs show and before this effect runs; the person's choice wins.
+  useEffect(() => { if (loaded && picked === null) setPicked((p) => p ?? firstMode(tab, settings, useShares.getState().live[tab.id] ?? NO_SHARES)); }, [loaded, picked, settings, tab]);
 
   return (
     <Modal open sheet title="Share thread" onClose={onClose} maxWidth={460}>

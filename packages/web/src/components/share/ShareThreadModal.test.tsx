@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from '../../api/types';
@@ -50,6 +51,23 @@ describe('ShareThreadModal', () => {
     openTools();
     expect(inInteract().getByRole('group', { name: 'Tools for messages that do not wait for you' })).toBeTruthy();
     expect(inInteract().getByTestId('share-tools-scope').textContent).toBe('For messages that do not wait for you. A message you approve runs with all the tools of this thread.');
+  });
+
+  it('a click on Interact the moment the tabs appear is kept', async () => {
+    setup();
+    // Profiler calls onRender inside React's commit: the tabs are on the page, and the dialog's effects
+    // have not run yet. A click after findBy can come too late, when the first tab is already set.
+    let clicks = 0;
+    const clickOnce = () => {
+      const interact = document.getElementById('share-tab-interact');
+      if (interact && clicks++ === 0) interact.click();
+    };
+    render(<Profiler id="share" onRender={clickOnce}><ShareThreadModal tab={claudeTab} onClose={() => {}} /></Profiler>);
+    await screen.findByTestId('share-section-interact');
+    await act(async () => {});
+    expect(clicks).toBeGreaterThan(0);
+    expect(tab('Interact').getAttribute('aria-selected')).toBe('true');
+    expect(section('interact').hidden).toBe(false);
   });
 
   it('not configured: explains and opens Settings > Sharing', async () => {
