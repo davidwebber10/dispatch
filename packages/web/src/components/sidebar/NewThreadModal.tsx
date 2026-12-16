@@ -135,8 +135,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const [harness, setHarness] = useState<Harness>(() => (handoff ? chatOnly(HARNESSES)[0]?.id ?? 'claude' : 'claude'));
   // What the person set on this harness. A field that is not here shows the harness's default (below), so
   // defaults that arrive after a click, or load again after a sign-in, never replace a choice.
-  const [picked, setPicked] = useState<{ mode?: Mode; model?: string | null; autoArchive?: boolean; autoArchiveMs?: number }>({});
-  const pick = (choice: typeof picked) => setPicked((p) => ({ ...p, ...choice }));
+  // The choices name their harness: they never move to another one when the daemon does not offer it.
+  const [picks, setPicks] = useState<{ harness: Harness; mode?: Mode; model?: string | null; autoArchive?: boolean; autoArchiveMs?: number }>({ harness });
+  const picked = picks.harness === harness ? picks : { harness };
+  const pick = (choice: Omit<Partial<typeof picks>, 'harness'>) => setPicks((p) => ({ ...(p.harness === harness ? p : {}), ...choice, harness }));
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState<CcRecentSession[] | CodexRecentSession[] | null>(null);
   // The resume list folds away by default: starting fresh is the common case, and the
@@ -383,7 +385,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     setResumeOpen(false);
     // Each harness opens on its OWN defaults: model lists are harness-specific, and carrying
     // claude's pretty default onto codex would silently change codex's transport.
-    setPicked({});
+    setPicks({ harness: h.id });
   }
 
   /**

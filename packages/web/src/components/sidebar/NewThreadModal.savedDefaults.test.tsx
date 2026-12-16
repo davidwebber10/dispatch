@@ -5,6 +5,7 @@ import { Profiler } from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { NewThreadModal } from './NewThreadModal';
 import { api } from '../../api/client';
+import { HARNESSES } from '../../lib/harnesses';
 import { useTabs } from '../../stores/tabs';
 import { pickOption, selectedText } from '../../test/select';
 // The sign-in card loads lazily (LazyCliSetup). Loaded here first, so no test waits for a cold import.
@@ -130,6 +131,21 @@ describe('NewThreadModal: the harness and the saved defaults', () => {
     click('Codex');
     if (when === 'before') await land({ 'claude-code': CLAUDE, codex: CODEX });
     expect(await started()).toEqual({ type: 'codex', config: { transport: 'structured', model: 'gpt-6.1-sol', autoArchive: true, autoArchiveMs: 3 * HOUR } });
+  });
+
+  it('a harness the daemon does not offer takes its choices with it', async () => {
+    let answer!: (v: never) => void;
+    (api as any).getHarnessCapabilities = vi.fn(() => new Promise((res) => { answer = res; }));
+    try {
+      open();
+      pickOption('Model', /^Opus/);
+      fireEvent.click(archive());
+      click('CLI mode');
+      await act(async () => { answer(HARNESSES.filter((h) => h.id !== 'claude') as never); });
+      expect(screen.getByRole('button', { name: 'Codex' })).toHaveAttribute('aria-pressed', 'true');
+      await land({ codex: CODEX });
+      expect(await started()).toEqual({ type: 'codex', config: { transport: 'structured', model: 'gpt-6.1-sol', autoArchive: true, autoArchiveMs: 3 * HOUR } });
+    } finally { delete (api as any).getHarnessCapabilities; }
   });
 
   it('a click the moment the defaults show is kept', async () => {
