@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from '../../api/types';
@@ -54,20 +55,17 @@ describe('ShareThreadModal', () => {
 
   it('a click on Interact the moment the tabs appear is kept', async () => {
     setup();
-    // The observer runs right after React puts the tabs on the page, before React runs the dialog's
-    // effects. A native click, not fireEvent: act() would change when those effects run.
-    const clicked = vi.fn();
-    const observer = new MutationObserver(() => {
-      const interact = screen.queryByRole('tab', { name: /^Interact/ });
-      if (!interact) return;
-      observer.disconnect();
-      interact.click();
-      clicked();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    render(<ShareThreadModal tab={claudeTab} onClose={() => {}} />);
-    await waitFor(() => expect(clicked).toHaveBeenCalled());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    // Profiler calls onRender inside React's commit: the tabs are on the page, and the dialog's effects
+    // have not run yet. A click after findBy can come too late, when the first tab is already set.
+    let clicks = 0;
+    const clickOnce = () => {
+      const interact = document.getElementById('share-tab-interact');
+      if (interact && clicks++ === 0) interact.click();
+    };
+    render(<Profiler id="share" onRender={clickOnce}><ShareThreadModal tab={claudeTab} onClose={() => {}} /></Profiler>);
+    await screen.findByTestId('share-section-interact');
+    await act(async () => {});
+    expect(clicks).toBeGreaterThan(0);
     expect(tab('Interact').getAttribute('aria-selected')).toBe('true');
     expect(section('interact').hidden).toBe(false);
   });
