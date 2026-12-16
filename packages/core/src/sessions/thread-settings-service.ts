@@ -9,6 +9,7 @@ import { autoArchivePatch, DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
 import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
+import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -23,6 +24,16 @@ export function transportError(status: number, message: string): Error & { statu
   const e = new Error(message) as Error & { status: number };
   e.status = status;
   return e;
+}
+
+/**
+ * Refuse (409) an added account for a Pretty thread of a harness whose Pretty threads share one process
+ * (`features.sharedPrettyProcess`: Codex's app-server). That process has one login, the CLI's own, so the
+ * thread would run on it under the other account's name. `fix` says what the person can do instead.
+ */
+export function assertPrettyAccount(type: string, accountId: unknown, fix: string): void {
+  if (typeof accountId !== 'string' || !accountId || accountId === 'cli' || !harnessFeatures(type).sharedPrettyProcess) return;
+  throw transportError(409, `A ${harnessLabel(type)} Pretty thread runs on the CLI login only. ${fix}`);
 }
 
 /**
@@ -121,6 +132,7 @@ export class ThreadSettings {
    *   - the thread must be a claude-code|codex thread (409);
    *   - it must have an `external_id` — a brand-new thread has nothing to resume (409);
    *   - Pretty must be available for the harness (codex has none until Phase B) (409);
+   *   - a thread on an added account cannot go Pretty when the harness's Pretty threads share one login (409);
    *   - it must be idle: a busy structured thread is interrupted then switched at the
    *     turn boundary (the preferred path); a busy PTY thread (no interruptible turn) is
    *     rejected so an in-flight turn isn't lost (409).
@@ -149,6 +161,12 @@ export class ThreadSettings {
     }
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === target) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
+    // The account of the thread: its own, else the default one. Checked before any teardown.
+    const account: string = typeof config.accountId === 'string' && config.accountId ? config.accountId : this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
+    if (target === 'structured') assertPrettyAccount(terminal.type, account, 'Switch its account to the CLI login first.');
+    // The conversation of a shared-process Pretty thread is in the CLI login's folder, whatever account the
+    // thread names: the CLI must open it on that login, or it does not find it.
+    const pinCli = target === 'pty' && account !== 'cli' && harnessFeatures(terminal.type).sharedPrettyProcess;
 
     // Idle guard. Interrupt-then-switch a busy structured turn (preferred); reject a busy
     // PTY thread, whose in-flight turn we can't cleanly interrupt without losing work.
@@ -172,7 +190,7 @@ export class ThreadSettings {
 
     // Only `transport` is written: the config read at the top is older than the awaits above
     // (a turn outcome, a model pick), so it is never written back.
-    this.configStore.patch(terminalId, { transport: target === 'structured' ? 'structured' : null });
+    this.configStore.patch(terminalId, { transport: target === 'structured' ? 'structured' : null, ...(pinCli ? { accountId: 'cli' } : {}) });
     terminalsDb.updatePid(this.db, terminalId, null);
 
     // Re-spawn: spawnTerminal reads the freshly-merged config and dispatches to the right
@@ -203,9 +221,7 @@ export class ThreadSettings {
     let config: Record<string, any> = {};
     try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
-    if (terminal.type === 'codex' && current === 'structured' && accountId !== 'cli') {
-      throw transportError(409, 'A Codex Pretty thread runs on the CLI login only. Switch it to CLI mode first.');
-    }
+    if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
     if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
     const previous: string = typeof config.accountId === 'string' ? config.accountId : this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
 

@@ -8,6 +8,7 @@ import { can } from '../../lib/profile';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { fontVar } from '../../lib/fontSize';
 import { hasModeSwitch } from '../../lib/harnessFeatures';
+import { useAccounts, prettyAccountBlock } from '../../stores/accounts';
 
 /**
  * CLI ⇄ Pretty transport switch for a running claude-code/codex thread. This is the ONLY
@@ -15,8 +16,9 @@ import { hasModeSwitch } from '../../lib/harnessFeatures';
  * thread's actual backend transport — killing the current process and re-spawning it RESUMING
  * its conversation in the other transport (`config.transport` structured ↔ absent).
  *
- * Disabled (dimmed, with a tooltip) in two cases: until the thread has captured an `external_id`
- * (a brand-new thread has no session to resume yet), and WHILE A TURN IS IN FLIGHT — switching
+ * Disabled (dimmed, with a tooltip) in three cases: on an account that cannot run in Pretty (an added
+ * Codex account), until the thread has captured an `external_id` (a brand-new thread has no session
+ * to resume yet), and WHILE A TURN IS IN FLIGHT — switching
  * mid-turn kills the process out from under a streaming/compacting response and strands it, so
  * you can only switch between turns. The whole control greys out when it can't switch, so its
  * unavailability reads at a glance rather than only on hover. Renders nothing for non-AI tabs.
@@ -44,8 +46,11 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
   // The reason belongs to that thread in that mode: another thread in this pane, or a switch that worked (here, in the header
   // toggle or the phone menu), makes it old news.
   useEffect(() => { setError(null); }, [terminalId, current]);
-  const canSwitch = applies && !!tab?.externalId && !busy;
-  const tip = !tab?.externalId ? 'Send a message first to enable switching' : undefined;
+  // The account of the thread cannot run in Pretty (an added Codex account): the switch is off and says so.
+  const accountsView = useAccounts((s) => s.view);
+  const accountBlock = applies && current === 'cli' ? prettyAccountBlock(accountsView, tab) : null;
+  const canSwitch = applies && !!tab?.externalId && !busy && !accountBlock;
+  const tip = !tab?.externalId ? 'Send a message first to enable switching' : accountBlock ?? undefined;
   /** Resolves with the reason when the switch did not go through, else null. */
   async function switchTo(target: 'cli' | 'pretty', force = false): Promise<string | null> {
     if (busy || !tab || target === current || !canSwitch) return null;
@@ -83,17 +88,16 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
       onCancel={() => setAsking(null)}
     />
   );
-  return { applies, tab, current, canSwitch, busy, tip, midTurn, switchTo, request, confirmUi, error, clearError: () => setError(null) };
+  return { applies, tab, current, canSwitch, busy, tip, accountBlock, midTurn, switchTo, request, confirmUi, error, clearError: () => setError(null) };
 }
 
 export function TransportToggle({ terminalId, floating = false }: { terminalId: string | null | undefined; floating?: boolean }) {
-  const { applies, tab, current, canSwitch, busy, request, confirmUi } = useTransportSwitch(terminalId);
+  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi } = useTransportSwitch(terminalId);
   // The Pretty <-> CLI switch is a CLI feature (lib/profile.ts 'threads.cli'); the daemon refuses the switch too.
   if (!applies || !tab || !can('threads.cli')) return null;
 
   const dim = floating ? { w: 46, h: 32, radius: 'var(--radius-md)', pad: 3, font: 11 } : { w: 40, h: HEADER_INNER, radius: 'var(--radius-sm)', pad: HEADER_PAD, font: 11 };
   const opts: ['cli' | 'pretty', string][] = [['cli', 'CLI'], ['pretty', 'Pretty']];
-  const tip = !tab.externalId ? 'Send a message first to enable switching' : undefined;
 
   return (
     <>

@@ -4,6 +4,7 @@ import { TransportToggle } from './TransportToggle';
 import { useTabs } from '../../stores/tabs';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { api } from '../../api/client';
+import { useAccounts } from '../../stores/accounts';
 
 function seedTab(tab: Record<string, unknown>) {
   useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', config: {}, ...tab } as any] } });
@@ -27,6 +28,21 @@ describe('TransportToggle', () => {
     seedTab({ type: 'claude-code', externalId: null, config: {} }); // CLI thread, never ran
     render(<TransportToggle terminalId="t1" />);
     expect(screen.getByRole('button', { name: /pretty/i })).toBeDisabled();
+  });
+
+  it('a Codex CLI thread on an added account cannot go Pretty, and says why', () => {
+    const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+    useAccounts.setState({ view: { claude: [cli], codex: [cli, { id: 'cx2', label: 'Work', isCli: false, addedAt: 'x' }], defaults: { claude: 'cli', codex: 'cli' } } as any });
+    try {
+      seedTab({ type: 'codex', externalId: 'e1', config: { accountId: 'cx2' } });
+      const { unmount } = render(<TransportToggle terminalId="t1" />);
+      expect(screen.getByRole('button', { name: /pretty/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /pretty/i })).toHaveAttribute('title', expect.stringMatching(/CLI login only/));
+      unmount();
+      seedTab({ type: 'codex', externalId: 'e1', config: { accountId: 'cli' } });
+      render(<TransportToggle terminalId="t1" />);
+      expect(screen.getByRole('button', { name: /pretty/i })).toBeEnabled();
+    } finally { useAccounts.setState({ view: null }); }
   });
 
   it('switches a CLI thread to Pretty and reloads tabs', async () => {

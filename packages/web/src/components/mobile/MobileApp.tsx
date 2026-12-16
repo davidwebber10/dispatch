@@ -185,7 +185,7 @@ export function MobileApp() {
       <ThreadMenu at={threadMenu} onClose={() => setThreadMenu(null)} onBranched={(t) => openThread(t.id)}
         leadView={transport.applies ? (close, row) => {
           // A short, quiet second line: why the switch is off, or that it stops the running turn.
-          const note = !transport.canSwitch && transport.tip ? 'After a message' : transport.canSwitch && transport.midTurn ? 'Stops this turn' : null;
+          const note = !transport.canSwitch && transport.tip ? (transport.accountBlock && leafTab?.externalId ? 'On the CLI login only' : 'After a message') : transport.canSwitch && transport.midTurn ? 'Stops this turn' : null;
           return (
             <button type="button" style={{ ...row, alignItems: note ? 'flex-start' : 'center', opacity: transport.canSwitch ? 1 : 0.5 }} disabled={!transport.canSwitch} title={transport.tip}
               onClick={() => { close(); transport.request(transport.current === 'pretty' ? 'cli' : 'pretty'); }}>

@@ -31,10 +31,10 @@ class CapturingPty extends PTYManager {
 
 /** A structured manager that records the start and runs nothing. */
 class CapturingManager {
-  calls: { terminalId: string; command: string; args: string[]; env?: Record<string, string> }[] = [];
+  calls: { terminalId: string; command: string; args: string[]; env?: Record<string, string>; accountId?: string }[] = [];
   isAlive(): boolean { return false; }
-  spawn(terminalId: string, opts: { command: string; args: string[]; env?: Record<string, string> }): number {
-    this.calls.push({ terminalId, command: opts.command, args: opts.args, env: opts.env });
+  spawn(terminalId: string, opts: { command: string; args: string[]; env?: Record<string, string>; accountId?: string }): number {
+    this.calls.push({ terminalId, command: opts.command, args: opts.args, env: opts.env, accountId: opts.accountId });
     return 999;
   }
   kill(): void {}
@@ -209,5 +209,48 @@ describe('Antigravity accounts (plan Task 13)', () => {
     svc.createTerminal('s1', 'shell', 'Sign in — Antigravity (Second)', false, undefined, undefined, { signIn: 'agy', accountId: g.id });
     expect(pty.calls[0].env!.HOME).toBe(g.dir);
     expect(fs.lstatSync(path.join(g.dir, '.zshrc')).isSymbolicLink()).toBe(true);
+  });
+});
+
+// Codex Pretty threads share one app-server process, which has one login: the CLI's own. A thread that names
+// an added account would run on the CLI login with the other account's name on it, so it is refused.
+describe('Codex accounts and the shared Pretty process', () => {
+  const withCodexPretty = () => {
+    const m = new CapturingManager();
+    svc.registerStructuredManager('codex', m as unknown as IStructuredManager);
+    svc.setStructuredCommandOverride({ command: 'true', args: [] });
+    return m;
+  };
+
+  it('CLI mode: the thread gets CODEX_HOME of the account', () => {
+    withCodexPretty();
+    const c = accounts.addFolderAccount('codex', 'Work');
+    svc.createTerminal('s1', 'codex', 'C', false, undefined, undefined, { accountId: c.id });
+    expect(pty.calls[0].env!.CODEX_HOME).toBe(c.dir);
+  });
+
+  it('Pretty on an added account is refused and leaves no thread, started now or queued', () => {
+    const m = withCodexPretty();
+    const c = accounts.addFolderAccount('codex', 'Work');
+    const cfg = { ...structuredCfg, accountId: c.id };
+    expect(() => svc.createTerminal('s1', 'codex', 'C', false, undefined, undefined, cfg)).toThrow(/CLI login only/);
+    expect(() => svc.createQueuedTerminal('s1', 'codex', 'C', cfg, 'later')).toThrow(/CLI login only/);
+    expect(m.calls).toHaveLength(0);
+    expect(svc.listTerminals('s1')).toHaveLength(0);
+  });
+
+  it('Pretty on the CLI login starts, pinned or not, and names the CLI login as its account', () => {
+    const m = withCodexPretty();
+    const c = accounts.addFolderAccount('codex', 'Work');
+    svc.setAccountDirectory({ has: () => true, defaultId: () => c.id }); // the added account is the default
+    svc.createTerminal('s1', 'codex', 'C', false, undefined, undefined, { ...structuredCfg, accountId: 'cli' });
+    svc.createTerminal('s1', 'codex', 'C2', false, undefined, undefined, structuredCfg);
+    expect(m.calls.map((x) => x.accountId)).toEqual(['cli', 'cli']);
+  });
+
+  it('with Codex Pretty off the thread runs in the CLI, so the account is kept', () => {
+    const c = accounts.addFolderAccount('codex', 'Work');
+    svc.createTerminal('s1', 'codex', 'C', false, undefined, undefined, { ...structuredCfg, accountId: c.id });
+    expect(pty.calls[0].env!.CODEX_HOME).toBe(c.dir);
   });
 });

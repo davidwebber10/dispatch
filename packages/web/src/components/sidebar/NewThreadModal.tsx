@@ -188,10 +188,14 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const typeProvider = accountProviderOf(spec.type);
   const accountProvider: AccountProvider | null = typeProvider && Array.isArray(accounts?.[typeProvider]) ? typeProvider : null;
   // A Pretty thread of a harness whose Pretty threads share one process (`features.sharedPrettyProcess`:
-  // Codex) runs only on the CLI login. A handoff runs Pretty, so it offers only that login there.
+  // Codex) runs only on the CLI login. A thread that can only be Pretty (a handoff, or a person without
+  // the CLI) offers only that login there.
   const prettyCliLoginOnly = spec.features.sharedPrettyProcess;
-  const accountList = (accountProvider ? accounts?.[accountProvider] ?? [] : []).filter((a) => !(handoff && prettyCliLoginOnly && !a.isCli));
-  const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : accounts?.defaults[accountProvider] ?? 'cli') : null;
+  const cliLoginOnly = prettyCliLoginOnly && (!!handoff || !cli);
+  const allAccounts = accountProvider ? accounts?.[accountProvider] ?? [] : [];
+  const accountList = allAccounts.filter((a) => !cliLoginOnly || a.isCli);
+  const defaultAccountId = (accountProvider && !cliLoginOnly && accounts?.defaults[accountProvider]) || 'cli';
+  const effectiveAccountId = accountProvider ? (accountId && accountList.some((a) => a.id === accountId) ? accountId : defaultAccountId) : null;
   // Usage in the Account menu (spec 2026-12-08, 5.5): the figures of each account, read fresh for the
   // picked harness at most one time a minute, and updated in place by the `usage-limits` event.
   const usageSummary = useUsageLimits((s) => s.summary);
@@ -350,8 +354,10 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
     ? { ...harnessSettings, codexDefaultModel: null, cliDefaultModels: { ...harnessSettings.cliDefaultModels, [spec.type]: null } }
     : harnessSettings);
   // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
-  const prettyDisabled = !spec.modes.includes('pretty') || (prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli');
+  const accountIsCliOnly = prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli';
+  const prettyDisabled = !spec.modes.includes('pretty') || accountIsCliOnly;
   const cliDisabled = !spec.modes.includes('cli');
+  const cliOnlyNote = `${spec.label} Pretty runs on the CLI login only. This account starts in CLI mode.`;
   /** The settings-configured default model for a harness, when it's still a valid option;
    *  a curated list (`features.models`: OpenCode) falls back to its first model (it has no "let the CLI choose"). */
   const defaultModelFor = (h: Harnesses, hs: HarnessSettingsResponse | null): string | null => {
@@ -368,7 +374,8 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const autoArchiveMs = picked.autoArchiveMs ?? saved?.autoArchiveMs ?? DEFAULT_AUTO_ARCHIVE_MS;
   // A stale pick from a previously-selected harness must never survive onto one that
   // doesn't offer it (Grok is pretty-only; the shell is cli-only).
-  const effectiveMode: Mode = (handoff || !cli) && spec.modes.includes('pretty') ? 'pretty' : spec.modes.includes(mode) ? mode : spec.modes[0];
+  // An account that cannot run in Pretty starts the thread in CLI mode, whatever mode was saved or picked.
+  const effectiveMode: Mode = (handoff || !cli) && spec.modes.includes('pretty') ? 'pretty' : accountIsCliOnly ? 'cli' : spec.modes.includes(mode) ? mode : spec.modes[0];
 
   const loadProviders = useCallback(async () => {
     try { setProviders(await api.recheckProviders()); } catch { setProviders(null); }
@@ -442,7 +449,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
       if (autoArchive) { config.autoArchive = true; config.autoArchiveMs = autoArchiveMs; }
       // Pinned at creation once there is a choice, so a later change of the default never moves a
       // resumed thread to another account. With only the CLI login there is nothing to pin.
-      if (accountProvider && effectiveAccountId && accountList.length > 1) config.accountId = effectiveAccountId;
+      if (accountProvider && effectiveAccountId && allAccounts.length > 1) config.accountId = effectiveAccountId;
       // W3-G: each new thread gets its own worktree (a new branch from the current commit). A resumed session
       // stays in the project directory: the CLI keys its sessions by directory.
       setWorktreeError(null);
@@ -667,7 +674,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                   return (
                     <button key={id} type="button" aria-pressed={on} disabled={disabled}
                       aria-label={`${title} mode`}
-                      title={disabled ? (id === 'pretty' ? `${spec.label} has no structured transport yet` : `${spec.label} runs structured-only`) : undefined}
+                      title={disabled ? (id === 'pretty' ? accountIsCliOnly ? cliOnlyNote : `${spec.label} has no structured transport yet` : `${spec.label} runs structured-only`) : undefined}
                       onClick={() => { if (!disabled) pick({ mode: id }); }}
                       style={{
                         flex: 1, font: `600 ${fontVar(m ? 13 : 12)} var(--font-sans)`, borderRadius: m ? 'var(--radius-sm)' : 'var(--radius-sm)', border: 'none',
@@ -710,10 +717,13 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                     }),
                     // A new account is CLI-mode only on a shared Pretty process, and a handoff runs Pretty.
                     // A provider the daemon does not take new accounts for (the provider table) has no add.
-                    ...((handoff && prettyCliLoginOnly) || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
+                    ...(cliLoginOnly || !canAddAccount(accounts, accountProvider) ? [] : [{ value: ADD_ACCOUNT, label: 'Add account…', hint: `another ${spec.label} login` }]),
                   ]} />
               </div>
             </Row>
+          )}
+          {accountIsCliOnly && mode === 'pretty' && !addingAccount && (
+            <div role="note" style={{ ...rowHint, padding: m ? '8px 0' : '8px 2px' }}>{cliOnlyNote}</div>
           )}
           {accountProvider === 'codex' && accounts && !addingAccount && (() => {
             const picked = accountList.find((a) => a.id === effectiveAccountId);
