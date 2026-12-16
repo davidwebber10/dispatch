@@ -133,13 +133,13 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   }, []);
   const isMobile = useIsMobile();
   const [harness, setHarness] = useState<Harness>(() => (handoff ? chatOnly(HARNESSES)[0]?.id ?? 'claude' : 'claude'));
-  // The initial harness is claude, so the initial mode is claude's default (pretty —
-  // see defaultModeFor); a saved per-harness preference overrides it once settings load.
-  const [mode, setMode] = useState<Mode>(handoff ? 'pretty' : defaultModeFor(HARNESSES.find((h) => h.id === 'claude')!));
-  const [model, setModel] = useState<string | null>(null);
+  // What the person set on this harness. A field that is not here shows the harness's default (below), so
+  // defaults that arrive after a click, or load again after a sign-in, never replace a choice.
+  // The choices name their harness: they never move to another one when the daemon does not offer it.
+  const [picks, setPicks] = useState<{ harness: Harness; mode?: Mode; model?: string | null; autoArchive?: boolean; autoArchiveMs?: number }>({ harness });
+  const picked = picks.harness === harness ? picks : { harness };
+  const pick = (choice: Omit<Partial<typeof picks>, 'harness'>) => setPicks((p) => ({ ...(p.harness === harness ? p : {}), ...choice, harness }));
   const [busy, setBusy] = useState(false);
-  const [autoArchive, setAutoArchive] = useState(false);
-  const [autoArchiveMs, setAutoArchiveMs] = useState(DEFAULT_AUTO_ARCHIVE_MS);
   const [recent, setRecent] = useState<CcRecentSession[] | CodexRecentSession[] | null>(null);
   // The resume list folds away by default: starting fresh is the common case, and the
   // list is the one thing that could push the panel past a phone screen.
@@ -352,6 +352,20 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   // A shared Pretty process (Codex's app-server) cannot take a per-thread login: an added account is CLI-mode only there.
   const prettyDisabled = !spec.modes.includes('pretty') || (prettyCliLoginOnly && effectiveAccountId !== null && effectiveAccountId !== 'cli');
   const cliDisabled = !spec.modes.includes('cli');
+  /** The settings-configured default model for a harness, when it's still a valid option;
+   *  a curated list (`features.models`: OpenCode) falls back to its first model (it has no "let the CLI choose"). */
+  const defaultModelFor = (h: Harnesses, hs: HarnessSettingsResponse | null): string | null => {
+    const list = modelsFor(h, hs);
+    const pref = hs?.settings?.[h.type]?.defaultModel;
+    if (pref && list.some((m) => m.model === pref)) return pref;
+    return h.features.models === 'curated' ? list[0]?.model ?? null : null;
+  };
+  // Each field: the person's choice, else the harness's saved default (Settings → Agents), else the built-in one.
+  const saved = harnessSettings?.settings?.[spec.type];
+  const model = picked.model !== undefined ? picked.model : defaultModelFor(spec, harnessSettings);
+  const mode: Mode = picked.mode ?? (saved?.defaultMode && spec.modes.includes(saved.defaultMode) ? saved.defaultMode : defaultModeFor(spec));
+  const autoArchive = picked.autoArchive ?? saved?.autoArchiveMs !== undefined;
+  const autoArchiveMs = picked.autoArchiveMs ?? saved?.autoArchiveMs ?? DEFAULT_AUTO_ARCHIVE_MS;
   // A stale pick from a previously-selected harness must never survive onto one that
   // doesn't offer it (Grok is pretty-only; the shell is cli-only).
   const effectiveMode: Mode = (handoff || !cli) && spec.modes.includes('pretty') ? 'pretty' : spec.modes.includes(mode) ? mode : spec.modes[0];
@@ -363,49 +377,15 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   useEffect(() => { void loadProviders(); }, [loadProviders]);
   useEffect(() => { api.getHarnessSettings().then(setHarnessSettings).catch(() => {}); }, []);
 
-  /** The settings-configured default model for a harness, when it's still a valid option;
-   *  a curated list (`features.models`: OpenCode) falls back to its first model (it has no "let the CLI choose"). */
-  const defaultModelFor = useCallback((h: Harnesses, hs: HarnessSettingsResponse | null): string | null => {
-    const list = modelsFor(h, hs);
-    const pref = hs?.settings?.[h.type]?.defaultModel;
-    if (pref && list.some((m) => m.model === pref)) return pref;
-    return h.features.models === 'curated' ? list[0]?.model ?? null : null;
-  }, [modelsFor]);
-
-  // Apply the saved defaults to the INITIAL harness once settings arrive. Only while the
-  // model is untouched (null === "Default"), so a fast first click is never stomped.
-  useEffect(() => {
-    if (!harnessSettings || model !== null) return;
-    const h = harnesses.find((x) => x.id === harness)!;
-    const m = defaultModelFor(h, harnessSettings);
-    if (m) setModel(m);
-    const prefMode = harnessSettings.settings?.[h.type]?.defaultMode;
-    if (prefMode && h.modes.includes(prefMode)) setMode(prefMode);
-    applyArchiveDefault(h, harnessSettings);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once when settings land
-  }, [harnessSettings]);
-
-  /** The harness's saved auto-archive default: on at its deadline, or off when unset. */
-  function applyArchiveDefault(h: Harnesses, hs: HarnessSettingsResponse | null) {
-    const ms = hs?.settings?.[h.type]?.autoArchiveMs;
-    setAutoArchive(ms !== undefined);
-    setAutoArchiveMs(ms ?? DEFAULT_AUTO_ARCHIVE_MS);
-  }
-
   function selectHarness(h: Harnesses) {
     // Every card selects, including one whose CLI is missing — selecting it is how you
     // reach its install prompt.
     setHarness(h.id);
     setKeyError(null);
     setResumeOpen(false);
-    // Model lists are harness-specific: reset to the harness's configured default.
-    setModel(defaultModelFor(h, harnessSettings));
-    const prefMode = harnessSettings?.settings?.[h.type]?.defaultMode;
-    if (prefMode && h.modes.includes(prefMode)) setMode(prefMode);
-    // Each harness opens on its OWN default, mirroring the model reset above — carrying
+    // Each harness opens on its OWN defaults: model lists are harness-specific, and carrying
     // claude's pretty default onto codex would silently change codex's transport.
-    else setMode(defaultModeFor(h));
-    applyArchiveDefault(h, harnessSettings);
+    setPicks({ harness: h.id });
   }
 
   /**
@@ -527,15 +507,15 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
   const durationControl = (
     <>
       <input type="number" min={1} step={1} inputMode="numeric" aria-label="Duration" value={duration.value}
-        onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n > 0) setAutoArchiveMs(fromDuration(n, duration.unit)); }}
+        onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n > 0) pick({ autoArchiveMs: fromDuration(n, duration.unit) }); }}
         style={{ ...control, height: m ? 40 : 30, width: m ? 64 : 52, padding: '0 8px', font: `500 ${fontVar(m ? 14 : 12)} var(--font-mono)`, textAlign: 'center' }} />
       <Select ariaLabel="Unit" value={duration.unit} options={UNITS}
-        onChange={(v) => setAutoArchiveMs(fromDuration(duration.value, v as DurationUnit))}
+        onChange={(v) => pick({ autoArchiveMs: fromDuration(duration.value, v as DurationUnit) })}
         style={{ ...control, height: m ? 40 : 30, width: m ? 84 : 72, color: 'var(--color-text-secondary)', font: `500 ${fontVar(m ? 14 : 12)} var(--font-mono)` }} />
     </>
   );
 
-  const toggleArchive = () => setAutoArchive((v) => !v);
+  const toggleArchive = () => pick({ autoArchive: !autoArchive });
 
   // The phone sheet is anchored to the bottom, so any change in its height moves its
   // top edge — and the picker's height changes with every selection (a shell has no
@@ -688,7 +668,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                     <button key={id} type="button" aria-pressed={on} disabled={disabled}
                       aria-label={`${title} mode`}
                       title={disabled ? (id === 'pretty' ? `${spec.label} has no structured transport yet` : `${spec.label} runs structured-only`) : undefined}
-                      onClick={() => { if (!disabled) setMode(id); }}
+                      onClick={() => { if (!disabled) pick({ mode: id }); }}
                       style={{
                         flex: 1, font: `600 ${fontVar(m ? 13 : 12)} var(--font-sans)`, borderRadius: m ? 'var(--radius-sm)' : 'var(--radius-sm)', border: 'none',
                         ...(m ? { height: 34 } : { padding: '5px 4px' }),
@@ -816,7 +796,7 @@ export function NewThreadModal({ sessionId: initialSession, prompts, onClose, on
                   arrives the row still renders (disabled), so the panel never jumps. */}
               <div style={{ width: controlWidth }}>
                 <SearchSelect ariaLabel="Model" size={m ? 'lg' : 'md'} value={model ?? ''} disabled={models.length === 0}
-                  onChange={(v) => setModel(v || null)}
+                  onChange={(v) => pick({ model: v || null })}
                   options={models.map((o) => ({
                     value: o.model ?? '',
                     label: o.label,
