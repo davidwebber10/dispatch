@@ -11,6 +11,8 @@ import { parseAgyUsage, createAgyPoll } from './agy-poll.js';
 const ONE = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', description: 'x', buckets: [{ id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.9734207987785339, reset_time: '2026-12-16T01:02:20Z' }] }] } } });
 const group = (name: string, remaining: unknown, reset = '2026-12-16T01:02:20Z') => ({ name, buckets: [{ id: 'w', window: 'weekly', remaining_fraction: remaining, reset_time: reset }] });
 const many = (...groups: unknown[]) => JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } });
+/** A clock before the reset times above: `record` drops a window that is more than an hour past its reset. */
+const BEFORE_RESET = Date.parse('2026-12-09T00:00:00Z');
 const SIGNED_OUT = 'Please sign in to view account usage.';
 
 describe('parseAgyUsage', () => {
@@ -70,7 +72,7 @@ describe('createAgyPoll', () => {
   it('the poll records the snapshot of the account; a read with no figure keeps the earlier one', async () => {
     const { snaps } = setup();
     let out: string | null = ONE;
-    let clock = Date.parse('2026-12-09T00:00:00Z');
+    let clock = BEFORE_RESET;
     const runs: string[] = [];
     const poll = createAgyPoll({ snapshots: snaps, accountFor: (_p, id) => `acct:${id}`, env: () => ({}), now: () => clock, run: async (id) => { runs.push(id); return out; } });
     expect(await poll('a2')).toBe(true);
@@ -89,7 +91,7 @@ describe('createAgyPoll', () => {
 
   it('with no account the poll reads the CLI login', async () => {
     const { snaps } = setup();
-    const poll = createAgyPoll({ snapshots: snaps, accountFor: () => '', env: () => ({}), run: async () => ONE });
+    const poll = createAgyPoll({ snapshots: snaps, accountFor: () => '', env: () => ({}), now: () => BEFORE_RESET, run: async () => ONE });
     expect(await poll()).toBe(true);
     expect(snaps.get('antigravity', '')?.windows.seven_day).toBeDefined();
   });
@@ -102,7 +104,7 @@ describe('createAgyPoll', () => {
     try {
       const { snaps } = setup();
       const envs: string[] = [];
-      const poll = createAgyPoll({ snapshots: snaps, accountFor: (_p, id) => `acct:${id}`, command: () => bin,
+      const poll = createAgyPoll({ snapshots: snaps, accountFor: (_p, id) => `acct:${id}`, now: () => BEFORE_RESET, command: () => bin,
         env: (id) => { envs.push(id); return { PATH: '/usr/bin:/bin', HOME: `/acct/${id}` }; } });
       expect(await poll('a2')).toBe(true);
       expect(envs).toEqual(['a2']);
