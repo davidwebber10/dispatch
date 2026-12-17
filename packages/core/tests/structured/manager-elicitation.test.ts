@@ -1,10 +1,11 @@
 // packages/core/tests/structured/manager-elicitation.test.ts
 // An MCP server's question (elicitation) reaches the host as a stream-json `control_request` of subtype
-// `elicitation`, and the CLI waits for the answer. Since 2026-12-17 every server's question is a card
-// for the person (no list of Google names, also in a thread that runs tools without asking), with
-// Allow once / Always allow / Don't allow, or a form's fields. Dispatch answers by itself only for a
-// policy refusal, a call the person already allowed, an "Always allow" rule, a question it cannot
-// draw, a turn end, or no answer in time.
+// `elicitation`, and the CLI waits for the answer. Any server, no list of names (owner decision
+// 2026-12-17, option 1): a thread whose tool setting runs the call without asking answers a plain yes/no
+// question itself, as 4.26.4 did for Google; otherwise the card (Allow once / Always allow / Don't allow,
+// or a form's fields). A form is never answered by Dispatch, and Chat always shows the card. Dispatch also
+// answers for a policy refusal, a call the person already allowed, an "Always allow" rule, a question it
+// cannot draw, a turn end, or no answer in time.
 import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,10 +60,44 @@ const elicited = (timeoutMs = 6000): Promise<any> => {
     check();
   });
 };
-const spawn = (opts: Record<string, unknown> = {}) => m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), ...opts });
+// Supervised by default: the thread asks before a call, so a question shows its card.
+const spawn = (opts: Record<string, unknown> = {}) => m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), escalate: true, ...opts });
 const ready = async (opts: Record<string, unknown> = {}) => { spawn(opts); await waitForEvent((e) => e.type === 'system'); };
 
-it('a thread that runs tools without asking still shows the question as a card: the server, the tool and its message', async () => {
+it("a thread that runs tools without asking answers a plain approval itself, with the allow-once value and no card (option 1)", async () => {
+  await ready({ escalate: false });
+  let shown = false;
+  m.on('permission', (id) => { if (id === 't1') shown = true; });
+  const answer = elicited();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(shown).toBe(false);
+  expect(logs.some((l) => l.includes("the thread's setting runs this tool without asking"))).toBe(true);
+  expect(saved).toBeNull();
+});
+
+it('a thread that runs tools without asking still shows a form: Dispatch never fills in values', async () => {
+  await ready({ escalate: false });
+  const p = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_OTHER');
+  expect((await p).question.kind).toBe('form');
+});
+
+it('a thread that runs tools without asking shows the card when the question may be about two different calls', async () => {
+  await ready({ escalate: false });
+  const p = waitForPermission();
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect((await p).question.kind).toBe('approval');
+});
+
+it('Chat (askServerQuestions) shows the card even though its turns run every tool', async () => {
+  await ready({ escalate: false, askServerQuestions: true });
+  const p = waitForPermission();
+  m.sendMessage('t1', 'ELICIT_APPROVAL');
+  expect((await p).question).toMatchObject({ server: 'gmail', tool: 'search_threads', kind: 'approval' });
+});
+
+it('a supervised thread shows the question as a card: the server, the tool and its message', async () => {
   await ready();
   const p = waitForPermission();
   m.sendMessage('t1', 'ELICIT_APPROVAL');

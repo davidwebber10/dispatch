@@ -342,11 +342,12 @@ it('a supervised (escalate) thread surfaces an MCP tool call as a pending approv
   expect(pending.toolName).toBe('mcp__dispatch__report_status');
 });
 
-// A server's question (structured/elicitation.ts), from any server: a card for the person in every thread.
-// Dispatch answers by itself only for a policy refusal, a call the person allowed, or an "Always allow" rule.
+// A server's question (structured/elicitation.ts), from any server (option 1, 2026-12-17): a thread whose setting
+// runs the call without asking answers a plain yes/no itself; otherwise a card. Dispatch also answers for a policy
+// refusal, a call the person allowed, or an "Always allow" rule. Supervised by default here.
 const ready = async (opts: Record<string, unknown> = {}) => {
   const logPath = makeFakeLogPath();
-  spawnFake(m, 't1', { ...opts, env: { CODEX_FAKE_LOG: logPath } });
+  spawnFake(m, 't1', { escalate: true, ...opts, env: { CODEX_FAKE_LOG: logPath } });
   await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
   return logPath;
 };
@@ -357,7 +358,24 @@ afterEach(() => { setQuestionRules(null); setQuestionTimeoutMs(30 * 60 * 1000); 
 const ONCE = { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null };
 const DENY = { action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null };
 
-it('a thread that runs tools without asking still shows a server question as a card; the person\'s no answers DENY_ONCE', async () => {
+it('a thread that runs tools without asking answers a plain approval itself: ALLOW_ONCE, no card (option 1)', async () => {
+  const logPath = await ready({ escalate: false });
+  let cards = 0;
+  m.on('permission', () => { cards++; });
+  m.sendMessage('t1', 'gform google-drive trash_file');
+  expect(await formAnswer(logPath)).toEqual(ONCE);
+  expect(cards).toBe(0);
+});
+
+it('Chat on Codex (askServerQuestions) shows the card even though its turns run every tool', async () => {
+  await ready({ escalate: false, askServerQuestions: true });
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gform google-drive trash_file');
+  const [pending] = await perm;
+  expect(pending.question).toMatchObject({ server: 'google-drive', tool: 'trash_file', kind: 'approval' });
+});
+
+it('a supervised thread shows a server question as a card; the person\'s no answers DENY_ONCE', async () => {
   const logPath = await ready();
   const perm = waitForManagerEvent(m, 'permission', 't1');
   m.sendMessage('t1', 'gform google-drive trash_file');
