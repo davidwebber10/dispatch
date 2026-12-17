@@ -266,14 +266,15 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect(buildApprovalResponse('mcpServer/elicitation/request', { behavior: 'deny', message: 'no' }, g.pending)).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
   });
 
-  it('a Google form is about calls of its own turn: an earlier call that never ended is not a candidate; a null turnId means the turn that runs now', () => {
+  it("a server's question is about calls of its own turn: an earlier call that never ended is not a candidate; a null turnId means the turn that runs now", () => {
     const t = new CodexTranslator();
     const form = (turnId: string | null) => t.translate({ method: 'mcpServer/elicitation/request', id: 70, params: { threadId: 'th', turnId, serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
     t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'old' } } } as any);
     t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'old', item: { type: 'mcpToolCall', id: 'stale', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'dOld' } } } } as any);
     t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'new' } } } as any);
-    expect(form('new')).toEqual([]);
-    expect(form(null)).toEqual([]);
+    // No call of this turn: still a card for the person, about no tool.
+    expect((form('new')[0] as any).candidates).toEqual([]);
+    expect((form(null)[0] as any).pending.question).toMatchObject({ server: 'google-docs', tool: null, kind: 'approval' });
     t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'new', item: { type: 'mcpToolCall', id: 'fresh', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
     expect((form('new')[0] as any).candidates).toEqual([{ id: 'fresh', toolName: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }]);
     expect((form(null)[0] as any).pending.toolUseId).toBe('fresh');
@@ -309,27 +310,38 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect(out.exactItem).toBeUndefined();
   });
 
-  it('a Google form after its turn ended has no candidate, with a null turnId or the old turn id', () => {
+  it("a server's question after its turn ended has no candidate, with a null turnId or the old turn id", () => {
     const t = new CodexTranslator();
     const form = (turnId: string | null) => t.translate({ method: 'mcpServer/elicitation/request', id: 90, params: { threadId: 'th', turnId, serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
     t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'tu' } } } as any);
     t.translate({ method: 'item/started', params: { threadId: 'th', turnId: 'tu', item: { type: 'mcpToolCall', id: 'cut', server: 'google-docs', tool: 'update_doc', status: 'inProgress', arguments: { documentId: 'd1' } } } } as any);
     expect((form('tu')[0] as any).pending.toolUseId).toBe('cut');
     t.translate({ method: 'turn/completed', params: { threadId: 'th', turn: { id: 'tu', status: 'interrupted' } } } as any);
-    expect(form(null)).toEqual([]);
-    expect(form('tu')).toEqual([]);
+    expect((form(null)[0] as any).candidates).toEqual([]);
+    expect((form('tu')[0] as any).pending.toolUseId).toBeUndefined();
   });
 
-  it('a Google form with no running call of its server is no approval (the manager declines it with a notice)', () => {
+  it("any server's approval with no running call is still a card: it always surfaces, names no tool, and never auto-answers", () => {
     const t = new CodexTranslator();
-    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 63, params: { threadId: 'th', turnId: 'tu', serverName: 'google-docs', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
-    expect(out).toEqual([]);
+    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 63, params: { threadId: 'th', turnId: 'tu', serverName: 'acme', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
+    const a = out[0] as any;
+    expect(a.alwaysSurface).toBe(true);
+    expect(a.pending).toMatchObject({ requestId: 'form:63', toolName: 'mcp__acme__*', overlap: true, question: { server: 'acme', tool: null, kind: 'approval' } });
   });
 
-  it('a REAL MCP elicitation (a form asking for data) is not an approval — nothing to auto-answer', () => {
+  it('a form asking for data is a card with its fields; the answer carries the values, checked', () => {
     const t = new CodexTranslator();
-    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 53, params: { threadId: 'th', turnId: 'tu', serverName: 'x', mode: 'form', _meta: null, message: 'What is your email?', requestedSchema: { type: 'object', properties: { email: { type: 'string' } } } } } as any);
-    expect(out).toEqual([]);
+    const out = t.translate({ method: 'mcpServer/elicitation/request', id: 53, params: { threadId: 'th', turnId: 'tu', serverName: 'x', mode: 'form', _meta: null, message: 'What is your email?', requestedSchema: { type: 'object', properties: { email: { type: 'string' } }, required: ['email'] } } } as any);
+    const p = (out[0] as any).pending;
+    expect(p.question).toMatchObject({ kind: 'form', message: 'What is your email?', fields: [{ name: 'email', type: 'string', required: true }] });
+    expect(buildApprovalResponse('mcpServer/elicitation/request', { behavior: 'allow', content: { email: 'a@b.c' } }, p)).toEqual({ action: 'accept', content: { email: 'a@b.c' }, _meta: null });
+    expect(buildApprovalResponse('mcpServer/elicitation/request', { behavior: 'allow', content: {} }, p)).toBeNull();
+    expect(buildApprovalResponse('mcpServer/elicitation/request', { behavior: 'deny', message: '' }, p)).toEqual({ action: 'decline', _meta: null });
+  });
+
+  it('a question Dispatch cannot show (a URL) yields no action: the manager declines it with a notice', () => {
+    const t = new CodexTranslator();
+    expect(t.translate({ method: 'mcpServer/elicitation/request', id: 54, params: { threadId: 'th', turnId: 'tu', serverName: 'x', mode: 'url', _meta: null, message: 'Sign in', url: 'https://x' } } as any)).toEqual([]);
   });
 
   it('buildApprovalResponse maps an MCP tool-call decision to the elicitation envelope', () => {

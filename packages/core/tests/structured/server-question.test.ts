@@ -1,0 +1,81 @@
+// The harness-neutral core of a server's question (structured/elicitation.ts) and its "Always allow"
+// rules (structured/question-rules.ts).
+import { it, expect } from 'vitest';
+import { formContent, plainText, questionAnswer, questionTool, serverQuestion } from '../../src/structured/elicitation.js';
+import { QuestionRules } from '../../src/structured/question-rules.js';
+
+const google = {
+  mode: 'form', message: 'Allow this app to use trash_file for this file?',
+  requested_schema: { type: 'object', properties: { approval_choice: { type: 'string', title: 'Allow this app to use trash_file for this file?', enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] },
+};
+
+it('an approval is known by its shape from any server, and is never answered with an "always" value', () => {
+  const b = serverQuestion(google, 'any-server', 'drive_trash_file', 1000)!;
+  expect(b.question).toMatchObject({ server: 'any-server', tool: 'drive_trash_file', kind: 'approval', message: 'Allow this app to use trash_file for this file?' });
+  expect(b.question.expiresAt).toBe(1000 + 30 * 60 * 1000);
+  expect(questionAnswer(b.question, b.approval, true)).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(questionAnswer(b.question, b.approval, false)).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('a form with no fields is a confirm; a form with fields lists them; a URL or an object field is not shown', () => {
+  expect(serverQuestion({ message: 'ok?', requestedSchema: { type: 'object', properties: {} } }, 's', null)!.question.kind).toBe('confirm');
+  const f = serverQuestion({
+    message: 'Details', requestedSchema: { type: 'object', required: ['project'], properties: {
+      project: { type: 'string', title: 'Project', oneOf: [{ const: 'DISP', title: 'Dispatch' }, { const: 'OPS', title: 'Ops' }] },
+      count: { type: 'integer', minimum: 1, maximum: 5 },
+      urgent: { type: 'boolean', default: false },
+      note: { type: 'string', maxLength: 10 },
+    } },
+  }, 's', null)!.question;
+  expect(f.kind).toBe('form');
+  expect(f.fields).toEqual([
+    { name: 'project', title: 'Project', type: 'string', required: true, choices: [{ value: 'DISP', label: 'Dispatch' }, { value: 'OPS', label: 'Ops' }] },
+    { name: 'count', type: 'integer', required: false, minimum: 1, maximum: 5 },
+    { name: 'urgent', type: 'boolean', required: false, default: false },
+    { name: 'note', type: 'string', required: false, maxLength: 10 },
+  ]);
+  expect(serverQuestion({ mode: 'url', url: 'https://x' }, 's', null)).toBeNull();
+  expect(serverQuestion({ requestedSchema: { type: 'object', properties: { a: { type: 'object' } } } }, 's', null)).toBeNull();
+});
+
+it('a form answer is checked against its fields', () => {
+  const fields = serverQuestion({ requestedSchema: { type: 'object', required: ['p'], properties: { p: { type: 'string', enum: ['A', 'B'] }, n: { type: 'number', maximum: 3 }, y: { type: 'boolean' } } } }, 's', null)!.question.fields!;
+  expect(formContent(fields, { p: 'A', n: '2', y: 'true', junk: 1 })).toEqual({ p: 'A', n: 2, y: true });
+  expect(formContent(fields, { n: 1 })).toBeNull(); // required missing
+  expect(formContent(fields, { p: 'C' })).toBeNull(); // not a choice
+  expect(formContent(fields, { p: 'A', n: 9 })).toBeNull(); // over the maximum
+});
+
+it("the server's text is plain text: control and direction characters out, capped", () => {
+  expect(plainText('a\u0007b\u202Ec')).toBe('abc');
+  expect(plainText('x'.repeat(3000)).length).toBe(2000);
+  expect(plainText(42)).toBe('');
+});
+
+it('the tool comes from the open calls, never from the message alone', () => {
+  const pre = 'mcp__acme__';
+  expect(questionTool({}, pre, ['mcp__acme__a'])).toBe('a');
+  expect(questionTool({}, pre, ['mcp__acme__a', 'mcp__acme__b'])).toBeNull();
+  const titled = { requestedSchema: { type: 'object', properties: { c: { type: 'string', title: 'Allow claude-code to use b?' } } } };
+  expect(questionTool(titled, pre, ['mcp__acme__a', 'mcp__acme__b'])).toBe('b');
+  expect(questionTool(titled, pre, ['mcp__acme__a'])).toBe('a'); // a title that names a tool with no call is not trusted
+  expect(questionTool({}, pre, [])).toBeNull();
+});
+
+it('a rule is one server and one tool; a no-tool rule covers only questions that name no tool; rules persist', () => {
+  let saved: string | null = null;
+  const r = new QuestionRules(() => saved, (v) => { saved = v; });
+  const a = r.add('gmail', 'trash', 5);
+  expect(r.add('gmail', 'trash').id).toBe(a.id); // no duplicate
+  r.add('gmail', null);
+  expect(r.match('gmail', 'trash')?.id).toBe(a.id);
+  expect(r.match('gmail', 'send')).toBeNull();
+  expect(r.match('other', 'trash')).toBeNull();
+  expect(r.match('gmail', null)).not.toBeNull();
+  r.used(a.id, 9);
+  const again = new QuestionRules(() => saved, () => {});
+  expect(again.list().find((x) => x.id === a.id)).toMatchObject({ uses: 1, lastUsedAt: 9, createdAt: 5 });
+  expect(r.remove(a.id)).toBe(true);
+  expect(r.remove(a.id)).toBe(false);
+  expect(new QuestionRules(() => 'not json', () => {}).list()).toEqual([]);
+});

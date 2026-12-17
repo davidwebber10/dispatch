@@ -1002,7 +1002,14 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.question && p.toolUseId) waiting.add(p.toolUseId); };
       if (session.pendingApproval) native(session.pendingApproval.method, session.pending);
       for (const q of session.approvalQueue) native(q.approval.method, q.pending);
-      action = { ...action, candidates: action.candidates.filter((c) => !waiting.has(c.id)) };
+      const calls = action.candidates.filter((c) => !waiting.has(c.id));
+      if (calls.length !== action.candidates.length) {
+        // The card shows only the calls the question can be about.
+        const one = calls.length === 1 ? calls[0] : null;
+        const { toolUseId: _gone, ...rest } = action.pending;
+        const pending: PendingPermission = { ...rest, input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {}, ...(one ? { toolUseId: one.id } : {}) };
+        action = { ...action, candidates: calls, pending };
+      }
     }
     // A subagent's request names its subagent, so a view finds it (subagents-v1).
     if (sub) action = { ...action, pending: { ...action.pending, agentId: sub.id } };
