@@ -316,7 +316,44 @@ export interface PendingPermission {
   input?: Record<string, unknown>;
   toolUseId?: string;
   questions?: PermissionQuestion[];
+  /** A question an MCP server asks during a tool call (core structured/elicitation.ts). */
+  question?: ServerQuestion;
 }
+
+/** One field of a server's form (core structured/elicitation.ts QuestionField). */
+export interface QuestionField {
+  name: string;
+  title?: string;
+  description?: string;
+  type: 'string' | 'number' | 'integer' | 'boolean';
+  required: boolean;
+  choices?: { value: string; label: string }[];
+  default?: string | number | boolean;
+  format?: string;
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+}
+
+/**
+ * A question an MCP server asks (MCP elicitation). `server` and `tool` come from Dispatch, not from the
+ * server's message. `message` is the server's own text: untrusted, shown as plain text only.
+ */
+export interface ServerQuestion {
+  server: string;
+  tool: string | null;
+  kind: 'approval' | 'confirm' | 'form';
+  message: string;
+  fields?: QuestionField[];
+  /** When Dispatch answers no by itself (epoch ms). */
+  expiresAt: number;
+}
+
+/** A server's question in Chat (core endless/turn-runner.ts ChatQuestion). */
+export interface ChatQuestion { requestId: string; toolName: string; input?: Record<string, unknown>; question: ServerQuestion }
+
+/** An "Always allow" rule for one server and tool (core structured/question-rules.ts). */
+export interface QuestionRule { id: string; server: string; tool: string | null; createdAt: number; uses: number; lastUsedAt?: number }
 
 export interface SearchMatch {
   line: number;        // source JSONL line index (jump target)
@@ -606,7 +643,7 @@ export interface ChatSettings {
   /** Why fast mode is not available (only when `fastAvailable` is false). */
   fastReason?: string;
 }
-export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; signedOut?: EndlessSignedOutEntry[] }
+export interface EndlessState { turn: { status: EndlessTurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; signedOut?: EndlessSignedOutEntry[]; /** A server's question waiting in Chat (absent on an older daemon). */ question?: ChatQuestion | null }
 /** An account signed out for Chat: its own turn failed on it, or threads that Chat started stopped (core endless/signed-out.ts). */
 export interface EndlessSignedOutEntry {
   provider: 'claude' | 'codex';

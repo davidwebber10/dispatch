@@ -33,6 +33,41 @@ describe('the stdio bridge for a shared integration', () => {
     expect(JSON.parse(out[0])).toEqual({ jsonrpc: '2.0', id: 5, result: { tools: [] } });
   });
 
+  it("passes a server's question from the call's event stream to the CLI at once, sends the CLI's answer back, then the call's answer", async () => {
+    const http = await import('node:http');
+    let answered: (m: any) => void = () => {};
+    const gotAnswer = new Promise<any>((r) => { answered = r; });
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const m = JSON.parse(body);
+        if (m.method === 'tools/call') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 'dispatch-question-1', method: 'elicitation/create', params: { message: 'Trash it?', requestedSchema: { type: 'object', properties: {} } } })}\n\n`);
+          void gotAnswer.then((a) => { res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `done ${a.result.action}` }] } })}\n\n`); res.end(); });
+          return;
+        }
+        if (m.method === undefined) { answered(m); res.writeHead(202).end(); return; }
+        res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as any).port;
+    const out: string[] = [];
+    const b = createBridge({ api: `http://127.0.0.1:${port}`, system: '', integration: { path: '/api/integrations/mcp/docs', name: 'docs' }, write: (l) => out.push(l), headers: () => ({ authorization: 'Bearer k' }) });
+    const call = b.line(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'trash' } }));
+    const until = async (f: () => boolean) => { const end = Date.now() + 3000; while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); };
+    await until(() => out.length > 0);
+    expect(JSON.parse(out[0])).toMatchObject({ id: 'dispatch-question-1', method: 'elicitation/create', params: { message: 'Trash it?' } });
+    // The CLI answers while the call still waits: the bridge runs lines at the same time.
+    await b.line(JSON.stringify({ jsonrpc: '2.0', id: 'dispatch-question-1', result: { action: 'accept', content: {} } }));
+    await call;
+    server.close();
+    expect(out.map((l) => JSON.parse(l).id)).toEqual(['dispatch-question-1', 7]);
+    expect(JSON.parse(out[1]).result.content[0].text).toBe('done accept');
+  });
+
   it('never sends the key over another scheme or to another host', async () => {
     const out: string[] = [];
     for (const api of ['https://127.0.0.1', 'http://example.com']) {

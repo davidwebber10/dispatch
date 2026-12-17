@@ -9,6 +9,8 @@ import { MAX_BATCH, type SharedIntegrations } from '../integrations/shared-proxy
 import type { IntegrationHealth } from '../integrations/health.js';
 import type { LiveIntegrations, LiveReport } from '../integrations/live-servers.js';
 import { isLoopbackAddress } from '../files/reveal.js';
+import { randomUUID } from 'node:crypto';
+import { questionTimeoutMs } from '../structured/elicitation.js';
 import type { Rule } from '../auth/route-policy.js';
 
 /**
@@ -148,34 +150,66 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     if (!row) res.status(404).json({ error: 'unknown_integration', message: 'No such integration is on.' });
     return row;
   };
+  // Questions passed on to an older caller (shared-proxy relayQuestions), waiting for its answer: by the request id
+  // Dispatch gave the question. Only the caller (key) that got a question may answer it.
+  const asked = new Map<string, { key: string; done: (answer: Record<string, unknown> | null) => void }>();
   router.post('/mcp/:name', keyRoute(mcpRules), async (req: Request, res: Response) => {
     if (!callerOk(req, res)) return;
     const row = rowFor(req, res);
     if (!row || !shared) return;
     const body = req.body;
-    // Who asked: for the shared copy's log, the thread id (its first 8 characters) or the chat key; and the process a
-    // question goes to (askedFrom), a thread with the handle of its key, or the process a Chat key was made for.
+    // Who asked, for the shared copy's log: the thread id (its first 8 characters) or the chat key.
     let caller = 'unknown';
-    let to: { id: string; key?: string } | undefined;
+    let key: string | undefined;
     try {
       const p = principalOf(req);
       caller = p.kind === 'thread' ? `thread ${p.terminalId.slice(0, 8)}` : p.kind;
-      if (p.kind === 'thread') to = { id: p.terminalId, key: p.handle };
-      else if (p.kind === 'chat' && p.process) to = { id: p.process };
+      key = 'handle' in p && typeof p.handle === 'string' ? p.handle : undefined;
     } catch { /* stays unknown */ }
-    const leave = (answers: Record<string, any>[]): void => { if (to && !res.destroyed) shared.passedOn(row, to, answers); };
+    // The caller's answer to a question Dispatch passed on: a JSON-RPC response, not a request.
+    if (body && typeof body === 'object' && !Array.isArray(body) && body.method === undefined && typeof body.id === 'string' && ('result' in body || 'error' in body)) {
+      const q = asked.get(body.id);
+      if (!q || !key || q.key !== key) return void res.status(202).end();
+      asked.delete(body.id);
+      q.done(body.result && typeof body.result === 'object' ? body.result : { action: 'cancel' });
+      return void res.status(202).end();
+    }
     const ids = (Array.isArray(body) ? body : [body]).map((m) => (m && typeof m === 'object' ? m.id : undefined)).filter((x) => x !== undefined && x !== null).slice(0, 8);
     // A caller that hangs up before its answer: the answer has nowhere to go. Say so in the log.
     res.on('close', () => { if (!res.writableFinished && ids.length) shared.noteClosed(row, caller, ids); });
     if (Array.isArray(body)) {
       if (body.length > MAX_BATCH) return void res.status(400).json({ error: 'batch_too_large', message: `At most ${MAX_BATCH} messages in one batch.` });
       const out = (await Promise.all(body.map((m) => shared.handle(row, m, caller)))).filter((x) => x !== null);
-      leave(out);
       return void (out.length ? res.json(out) : res.status(202).end());
     }
-    const one = await shared.handle(row, body, caller);
+    // A question for an older caller goes on this call's own event stream (MCP 2025-06-18), so the answer is
+    // sent as an event too once the stream is open.
+    let stream = false;
+    const mine = new Set<string>();
+    res.on('close', () => { for (const id of mine) { const q = asked.get(id); asked.delete(id); q?.done(null); } });
+    const ask = (params: Record<string, unknown>) => new Promise<Record<string, unknown> | null>((resolve) => {
+      if (res.writableEnded || res.destroyed || !key) return resolve(null);
+      if (!stream) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.flushHeaders();
+        stream = true;
+      }
+      const id = `dispatch-question-${randomUUID()}`;
+      // Nobody answers: no, as on every card. The thread's own card ends at the same time.
+      const timer = setTimeout(() => { if (asked.delete(id)) { mine.delete(id); resolve({ action: 'decline' }); } }, questionTimeoutMs() + 5_000);
+      timer.unref?.();
+      mine.add(id);
+      asked.set(id, { key, done: (a) => { clearTimeout(timer); mine.delete(id); resolve(a); } });
+      res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, method: 'elicitation/create', params })}\n\n`);
+    });
+    const one = await shared.handle(row, body, caller, { ...(key ? { key } : {}), ...(body && typeof body === 'object' && body.method === 'tools/call' ? { ask } : {}) });
+    if (stream) {
+      if (one !== null && !res.writableEnded) res.write(`event: message\ndata: ${JSON.stringify(one)}\n\n`);
+      return void res.end();
+    }
     if (one === null) return void res.status(202).end();
-    leave([one]);
     res.json(one);
   });
   // Server-to-client: `notifications/tools/list_changed` when the row's tools change (it connected, signed in, or lost its sign-in).

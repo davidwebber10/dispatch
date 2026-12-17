@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import type { ServerEvent } from '../api/events-socket';
-import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, EndlessSendOptions, ChatSettings, EndlessSignedOutEntry } from '../api/types';
+import type { EndlessImage, EndlessMessage, EndlessPaneThread, EndlessProject, EndlessProjectsResponse, EndlessTurnStatus, EndlessFile, EndlessSendOptions, ChatSettings, EndlessSignedOutEntry, ChatQuestion } from '../api/types';
 
 const PAGE = 60;
 
@@ -34,6 +34,10 @@ interface EndlessStoreState {
   signedOut: EndlessSignedOutEntry[];
   /** Take the daemon's list (an answer of the pill's own calls). */
   setSignedOut: (entries: EndlessSignedOutEntry[]) => void;
+  /** A question of an MCP server that waits for the person in Chat (its card above the composer); null when none. Kept live by `endless:question` and the state load. */
+  question: ChatQuestion | null;
+  /** Answer it (POST /api/endless/question). Clears the card at once; a failed answer loads the state again. */
+  answerQuestion: (a: { decision: 'allow' | 'deny'; always?: boolean; content?: Record<string, unknown> }) => Promise<void>;
   /** Chat's one model and effort (the chip); null until loaded. Kept live by `endless:settings` and a reload when the chip opens. */
   settings: ChatSettings | null;
   projects: EndlessProject[];
@@ -65,6 +69,13 @@ interface EndlessStoreState {
   resyncAfterReconnect: () => void;
   applyEvent: (e: ServerEvent) => void;
 }
+
+/** A server question as the daemon sends it: the fields the card needs, else nothing is shown. */
+const isChatQuestion = (v: unknown): v is ChatQuestion => {
+  const q = v as ChatQuestion | null;
+  return !!q && typeof q === 'object' && typeof q.requestId === 'string' && !!q.question && typeof q.question.server === 'string'
+    && ['approval', 'confirm', 'form'].includes(q.question.kind) && typeof q.question.expiresAt === 'number';
+};
 
 export const RELOAD_DEBOUNCE_MS = 600;
 export const RELOAD_MAX_WAIT_MS = 3000;
@@ -161,6 +172,14 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     turn: { status: 'idle', error: null },
     signedOut: [],
     setSignedOut: (entries) => set({ signedOut: entries }),
+    question: null,
+    answerQuestion: async (a) => {
+      const q = get().question;
+      if (!q) return;
+      set({ question: null });
+      try { await api.endlessAnswerQuestion({ requestId: q.requestId, ...a }); }
+      catch (err) { void get().refreshState().catch(() => {}); throw err; }
+    },
     settings: null,
     projects: [],
     threads: [],
@@ -254,7 +273,7 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
     retry: async () => { await api.endlessRetry(); },
     stop: async () => { await api.endlessStop(); },
     // An older daemon has no signedOut: the pill stays off.
-    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn, signedOut: Array.isArray(s.signedOut) ? s.signedOut : [] })),
+    refreshState: () => load(() => api.endlessState(), (s) => set({ turn: s.turn, signedOut: Array.isArray(s.signedOut) ? s.signedOut : [], question: isChatQuestion(s.question) ? s.question : null })),
     // An older daemon has no setting: the chip then stays off. A failed reload keeps what is shown.
     loadSettings: async () => {
       const mine = ++getGen;
@@ -336,6 +355,10 @@ export const useEndless = create<EndlessStoreState>((set, get) => {
       if (e.type === 'endless:settings') {
         broadcastGen++; writeGen++; // anything sent before this broadcast is older than it
         set({ settings: { ...(e.harness === 'claude' || e.harness === 'codex' ? { harness: e.harness } : {}), ...(Array.isArray(e.harnesses) ? { harnesses: e.harnesses.filter((h: unknown): h is 'claude' | 'codex' => h === 'claude' || h === 'codex') } : {}), model: typeof e.model === 'string' ? e.model : null, effort: typeof e.effort === 'string' ? e.effort : null, defaultModel: String(e.defaultModel ?? 'opus'), ...(e.accountId === undefined ? {} : { accountId: typeof e.accountId === 'string' ? e.accountId : null }) } });
+        return;
+      }
+      if (e.type === 'endless:question') {
+        set({ question: isChatQuestion(e.question) ? e.question : null });
         return;
       }
       if (e.type === 'endless:signed-out') {

@@ -25,9 +25,10 @@ import type {
   PermissionDecision,
   StatusDeclaration,
 } from './manager.js';
-import { CodexTranslator, buildApprovalResponse, formPending, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
+import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
-import { approvalAnswer, approvalForm, formStructure, googleApprovalForm, googleServer } from './elicitation.js';
+import { answerWord, formStructure, stableJson } from './elicitation.js';
+import { questionRules } from './question-rules.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { randomUUID } from 'node:crypto';
 import { blockedEvent, blockedResolvedEvent, approvalTitle, type BlockedAction, type Approvals } from '../os/approvals.js';
@@ -176,6 +177,8 @@ interface CodexSession {
   lastMainEnd?: 'normal' | 'other';
   /** Smart approvals (os/approvals.ts): on-request + workspace-write + the auto_review reviewer. */
   smart?: boolean;
+  /** Every question of an MCP server shows its card, whatever the tool setting (Chat). */
+  askServerQuestions?: boolean;
   /** MCP calls (item ids) the person allowed through Codex's own approval: that yes also answers one Google form for the call. */
   formConsent?: Set<string>;
   /** Reviewer denials nobody answered yet (the in-thread cards), with the raw notification for approveGuardianDeniedAction
@@ -343,6 +346,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // Smart: a request that reaches Dispatch is one the reviewer handed to the person (high risk): surface it.
       escalate: (opts.escalate ?? false) || opts.approvals === 'smart',
       smart: opts.approvals === 'smart' && !opts.toolPolicy,
+      askServerQuestions: opts.askServerQuestions === true,
       blocked: [],
       pending: null,
       pendingApproval: null,
@@ -684,17 +688,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // A server's own form that is no approval Dispatch can give (free text, or no call of it runs): answered
       // at once, as on Claude, never left waiting. The log has its structure, not its text.
       if (method === 'mcpServer/elicitation/request' && params?._meta?.codex_approval_kind !== 'mcp_tool_call') {
-        // An approval form with no open call: refused with its own value. The log names the server only.
-        const form = googleServer(params?.serverName, session.terminalId) ? googleApprovalForm(params) : approvalForm(params);
         const server = typeof params?.serverName === 'string' ? params.serverName : 'an MCP server';
-        if (form) {
-          this.conn?.respond(id, { ...approvalAnswer(form, false), _meta: null });
-          console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${server} (${formStructure(params)}): answered ${form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
-          return;
-        }
         this.conn?.respond(id, { action: 'decline', content: null, _meta: null });
-        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${server} sent a form: ${formStructure(params)}; declined (Dispatch cannot fill it in)`);
-        const event = { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `${server} asked a question that Dispatch cannot answer (${formStructure(params)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app, or tell the thread to use another tool.` };
+        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${server} sent a form: ${formStructure(params)}; declined (Dispatch cannot show it)`);
+        const event = { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `${server} asked a question that Dispatch cannot show (${formStructure(params)}), so Dispatch declined it. The call may fail. If it does, run that step yourself in the app.` };
         this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
         return;
       }
@@ -1001,23 +998,20 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
    *  a gated approval as a pending Need when supervised (or it's the always-surface
    *  AskUserQuestion analogue), else auto-approve it so an autonomous thread never blocks. */
   private handleApproval(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, sub?: SubThread): void {
-    // A server's approval form: a call whose own Codex approval still waits for the person has not run, so it
-    // cannot have sent the form (as on Claude, a call whose can_use_tool waits). Its card is built again
-    // from the calls left.
-    if (action.formOf && action.candidates) {
+    // A server's question: a call whose own Codex approval still waits for the person has not run, so it
+    // cannot have sent the question. Those calls leave the policy's list.
+    if (action.pending.question && action.candidates?.length) {
       const waiting = new Set<string>();
-      const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.elicitation && p.toolUseId) waiting.add(p.toolUseId); };
+      const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.question && p.toolUseId) waiting.add(p.toolUseId); };
       if (session.pendingApproval) native(session.pendingApproval.method, session.pending);
       for (const q of session.approvalQueue) native(q.approval.method, q.pending);
       const calls = action.candidates.filter((c) => !waiting.has(c.id));
-      if (!calls.length) {
-        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
-        console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${action.formOf.server} (${action.form ?? 'form'}): answered ${action.formOf.form.deny} (no call of this tool is running, so Dispatch cannot tell what it would allow)`);
-        return;
-      }
       if (calls.length !== action.candidates.length) {
-        const built = formPending(action.formOf, calls);
-        action = { ...action, candidates: calls, pending: built.pending, ambiguous: built.ambiguous };
+        // The card shows only the calls the question can be about.
+        const one = calls.length === 1 ? calls[0] : null;
+        const { toolUseId: _gone, ...rest } = action.pending;
+        const pending: PendingPermission = { ...rest, input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {}, ...(one ? { toolUseId: one.id } : {}) };
+        action = { ...action, candidates: calls, pending };
       }
     }
     // A subagent's request names its subagent, so a view finds it (subagents-v1).
@@ -1039,62 +1033,86 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     // AskUserQuestion's Codex analogue can't be auto-answered with a real decision — same
     // exemption the Claude manager gives AskUserQuestion — so it never runs through the policy.
-    if (!action.alwaysSurface && session.toolPolicy) {
-      // A Google form may be about any running call of its server: the policy checks each one.
+    if ((!action.alwaysSurface || action.pending.question) && session.toolPolicy) {
+      // A server's question may be about any running call of its server: the policy checks each one.
       const checks = action.candidates?.length ? action.candidates : [{ toolName: action.pending.toolName, input: action.pending.input }];
       const verdict = checks.map((c) => {
         const adapted = adaptForPolicy('codex', { toolName: c.toolName, input: c.input });
         return session.toolPolicy!(adapted.toolName, adapted.input);
       }).find((v) => !v.allow);
       if (verdict && !verdict.allow) {
-        this.noteForm(session, action, `answered ${action.pending.elicitation?.deny} (the thread's policy refuses this tool)`);
+        this.noteForm(session, action, `answered no (the thread's policy refuses this tool)`);
         this.declineWithReason(session, action, verdict.message, { pairToolUse: false }, sub);
         return;
       }
     }
-    // A Google form that may be about two or more open calls: only the person answers it, on one card that
-    // lists them, in every thread (owner decision 2026-12-07).
-    const overlap = !!action.pending.elicitation && !!action.pending.overlap;
-    if (action.pending.elicitation && session.escalate && !action.alwaysSurface && !overlap) {
-      // A smart thread's reviewer already let the call run, as Claude's classifier does (the policy checked
-      // every candidate above). The person's yes to Codex's own approval of exactly this call covers one
-      // form, once, when the form can only be about that call. No second card in either case.
+    // A server's question (structured/elicitation.ts). Dispatch answers yes by itself when the person allowed
+    // exactly this call on Codex's own approval (one consent, one question), when an "Always allow" rule of
+    // this server and tool exists, or when the thread's setting runs the tool without asking (owner decision
+    // 2026-12-17, option 1). Otherwise the card. Never for a form.
+    const q = action.pending.question;
+    if (q && q.kind !== 'form') {
       const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(action.pending.toolUseId);
-      if (consent || session.smart) {
-        this.noteForm(session, action, `answered ${action.pending.elicitation.allow} (${consent ? 'the person allowed this call' : 'the smart reviewer let this call run'})`);
+      const rule = consent ? null : questionRules()?.match(q.server, q.tool);
+      if (consent || rule) {
+        if (rule) questionRules()?.used(rule.id);
+        this.noteForm(session, action, `answered ${answerWord(q, action.pending.elicitation, true)} (${consent ? 'the person allowed this call' : 'an "Always allow" rule of this server and tool'})`);
         this.conn?.respond(action.requestId, action.autoApprove);
         return;
       }
-      // Another server's form with two different calls of its tool (#208): a card could not say which one it allows.
-      if (action.ambiguous) {
-        this.noteForm(session, action, `answered ${action.pending.elicitation.deny} (${action.candidates?.length ?? 2} calls are running and the form does not say which one it is about)`);
-        this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message: '' }, action.pending));
+      // The thread's own tool setting runs this call without asking (as in 4.26.4, now for any server): its
+      // yes answers the server's yes/no question too. Only for a question about one known call; a form never.
+      const calls = action.candidates ?? [];
+      const distinct = new Set(calls.map((c) => stableJson({ name: c.toolName, input: c.input })));
+      if (!session.escalate && !session.askServerQuestions && q.tool && calls.length > 0 && distinct.size === 1) {
+        this.noteForm(session, action, `answered ${answerWord(q, action.pending.elicitation, true)} (the thread's setting runs this tool without asking)`);
+        this.conn?.respond(action.requestId, action.autoApprove);
         return;
       }
     }
-    if (session.escalate || action.alwaysSurface || overlap) {
-      this.noteForm(session, action, overlap ? `shown to the person (${action.candidates?.length ?? 2} calls of the server are open and the form does not say which one it is about)` : 'shown to the person');
+    if (session.escalate || action.alwaysSurface) {
+      this.noteForm(session, action, 'shown to the person');
       const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
       // One request is in front of the person at a time; a second one (a subagent and the main agent
       // ask together) waits its turn and is surfaced when the first is answered.
-      if (session.pending) { session.approvalQueue.push(queued); return; }
-      this.surface(session, queued);
+      if (session.pending) session.approvalQueue.push(queued);
+      else this.surface(session, queued);
+      if (q) {
+        // Nobody answers: "Don't allow" / "Decline" when the time is up, never left waiting forever.
+        const timer = setTimeout(() => this.expireQuestion(session, action.pending.requestId), Math.max(0, q.expiresAt - Date.now()));
+        timer.unref?.();
+      }
     } else {
-      this.noteForm(session, action, `answered ${action.pending.elicitation?.allow} (the thread runs tools without asking)`);
       this.conn?.respond(action.requestId, action.autoApprove);
     }
   }
 
+  /** A question nobody answered in time: Dispatch answers no, and says so in the thread. */
+  private expireQuestion(session: CodexSession, requestId: string): void {
+    if (this.sessions.get(session.terminalId) !== session) return;
+    if (session.pending?.requestId === requestId && session.pending.question) {
+      const q = session.pending.question;
+      this.answerPermission(session.terminalId, requestId, { behavior: 'deny', message: '' });
+      this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `Nobody answered ${q.server}'s question in time, so Dispatch answered no.` });
+      return;
+    }
+    const queued = session.approvalQueue.find((x) => x.pending.requestId === requestId && x.pending.question);
+    if (!queued) return;
+    session.approvalQueue = session.approvalQueue.filter((x) => x !== queued);
+    this.conn?.respond(queued.approval.requestId, buildApprovalResponse(queued.approval.method, { behavior: 'deny', message: '' }, queued.pending));
+    this.logFormAnswer(session, queued.pending, false, 'nobody answered in time');
+  }
+
   /** The log line for a Google form answered from a card or a queue (never its text). */
   private logFormAnswer(session: CodexSession, pending: PendingPermission, allow: boolean, why: string): void {
-    if (!pending.elicitation) return;
-    console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${pending.toolName}: answered ${allow ? pending.elicitation.allow : pending.elicitation.deny} (${why})`);
+    if (!pending.question) return;
+    console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${pending.toolName}: answered ${answerWord(pending.question, pending.elicitation, allow)} (${why})`);
   }
 
   /** One daemon log line per answer to a Google form: the server's tool, the form's structure and the answer, never its text. */
   private noteForm(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, text: string): void {
-    if (!action.pending.elicitation) return;
+    if (!action.pending.question) return;
     console.log(`[codex] ${new Date().toISOString()} thread ${session.terminalId}: approval form from an MCP server: ${action.pending.toolName} (${action.form ?? 'form'}): ${text}`);
   }
 
@@ -1442,6 +1460,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (!session || !session.pending || !session.pendingApproval) return false;
     if (requestId && session.pending.requestId !== requestId) return false;
     const response = buildApprovalResponse(session.pendingApproval.method, decision, session.pending);
+    // A form answer with wrong values: not sent, the card stays.
+    if (response === null) return false;
+    const q = session.pending.question;
+    if (q && decision.behavior === 'allow' && decision.always === true && q.kind !== 'form') questionRules()?.add(q.server, q.tool);
     this.conn?.respond(session.pendingApproval.requestId, response);
     // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
     if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(session.pending.toolUseId);

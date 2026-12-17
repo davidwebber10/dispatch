@@ -222,6 +222,54 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     expect(JSON.parse(b!.result.content[0].text)).toEqual({ name: 'echoParams', arguments: {}, inputResponses: { r: { roots: [] } } });
   });
 
+  describe('an older caller that can show a form (MCP 2025-06-18, e.g. Codex)', () => {
+    const init = (row: any, key: string, elicitation?: object) =>
+      proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: elicitation ? { elicitation } : {} } }, 'thread abcd1234', { key });
+
+    it("gets the server's question as an elicitation/create request; its answer goes to the server with the state, and the call ends with the server's answer", async () => {
+      const row = add('docs');
+      await init(row, 'k1', { form: {}, url: {} });
+      const asked: any[] = [];
+      const a = await proxy.handle(row, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ask', arguments: {} } }, 'thread abcd1234', {
+        key: 'k1', ask: async (p) => { asked.push(p); return { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: { x: 1 } }; },
+      });
+      expect(asked).toEqual([{ message: 'Trash "Pay plan"?', requestedSchema: { type: 'object', properties: {} } }]);
+      expect(a?.result.resultType).toBeUndefined();
+      expect(a?.result.content[0].text).toBe(`answered ${JSON.stringify(['S1', { approval_choice: { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } } }])}`);
+    });
+
+    it('a no goes to the server as it is: Dispatch never answers for the caller', async () => {
+      const row = add('docs');
+      await init(row, 'k1', {});
+      const a = await proxy.handle(row, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ask', arguments: {} } }, 'thread abcd1234', { key: 'k1', ask: async () => ({ action: 'decline' }) });
+      expect(a?.result.content[0].text).toBe(`answered ${JSON.stringify(['S1', { approval_choice: { action: 'decline' } }])}`);
+    });
+
+    it("the call says what the caller can show, in the new form, only for a caller that said so at initialize", async () => {
+      const row = add('docs');
+      await init(row, 'k1', { form: {} });
+      await init(row, 'k2');
+      const echo = (key: string) => proxy.handle(row, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'echoParams', arguments: {} } }, 'thread abcd1234', { key, ask: async () => null });
+      expect(JSON.parse((await echo('k1'))!.result.content[0].text)._meta).toEqual({ 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } });
+      expect(JSON.parse((await echo('k2'))!.result.content[0].text)._meta).toBeUndefined();
+      // A caller that cannot show a question keeps the clear error.
+      const b = await proxy.handle(row, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'ask', arguments: {} } }, 'thread abcd1234', { key: 'k2', ask: async () => ({ action: 'accept' }) });
+      expect(b?.result.content[0].text).toMatch(/cannot show the question/);
+    });
+
+    it('a caller that went away, or a link question, ends the call with an error and sends nothing', async () => {
+      const row = add('docs');
+      await init(row, 'k1', { form: {}, url: {} });
+      const gone = await proxy.handle(row, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'ask', arguments: {} } }, 'thread abcd1234', { key: 'k1', ask: async () => null });
+      expect(gone?.result).toMatchObject({ isError: true });
+      expect(gone?.result.content[0].text).toMatch(/got no answer.*did not finish/s);
+      let asked = 0;
+      const link = await proxy.handle(row, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'askBoth', arguments: {} } }, 'thread abcd1234', { key: 'k1', ask: async () => { asked++; return { action: 'accept' }; } });
+      expect(link?.result.content[0].text).toMatch(/cannot show \(a link or another request\)/);
+      expect(asked).toBe(0);
+    });
+  });
+
   it('the tool call time limit is 2 minutes, and DISPATCH_INTEGRATION_CALL_TIMEOUT_MS changes it', () => {
     expect(toolCallTimeoutMs({})).toBe(120_000);
     expect(toolCallTimeoutMs({ DISPATCH_INTEGRATION_CALL_TIMEOUT_MS: '300000' })).toBe(300_000);

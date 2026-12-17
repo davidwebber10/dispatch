@@ -54,6 +54,7 @@ const REQUIRED_FIELDS: Record<KnownServerEventType, Record<string, FieldKind>> =
   'endless:settings': {},
   'endless:turn': { status: 'string' },
   'endless:signed-out': { entries: 'array' },
+  'endless:question': {},
   'share:changed': { terminalId: 'string', mode: 'string' },
   'plugin:changed': { id: 'string' },
   'plugin:data': { id: 'string', key: 'string' },

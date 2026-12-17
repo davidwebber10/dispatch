@@ -78,6 +78,20 @@ export function createEndlessRouter(svc: EndlessService): Router {
 
   router.get('/state', (_req, res) => { res.json(svc.state()); });
 
+  // An MCP server's question open in Chat's turn (structured/elicitation.ts): the person's answer on its card.
+  // { requestId, decision: 'allow' | 'deny', always?, content? }. 404: the question is gone, or a form's values do not fit.
+  router.post('/question', ownerOnlyStrict, (req, res) => {
+    const { requestId, decision, always, content } = req.body ?? {};
+    if (typeof requestId !== 'string' || !requestId || (decision !== 'allow' && decision !== 'deny')) return void res.status(400).json({ error: "send a requestId and a decision ('allow' or 'deny')" });
+    if (always !== undefined && (typeof always !== 'boolean' || decision !== 'allow')) return void res.status(400).json({ error: "always must be a boolean, with decision 'allow'" });
+    if (content !== undefined && (content === null || typeof content !== 'object' || Array.isArray(content))) return void res.status(400).json({ error: 'content must be an object' });
+    const ok = svc.answerQuestion(requestId, decision === 'allow'
+      ? { behavior: 'allow', ...(always ? { always: true } : {}), ...(content !== undefined ? { content } : {}) }
+      : { behavior: 'deny', message: 'Denied' });
+    if (!ok) return void res.status(404).json({ error: 'no such question, or the answer does not fit it' });
+    res.status(204).end();
+  });
+
   // Chat's sign-in pill (endless/signed-out.ts). `signed-in`: a sign-in flow of the page finished for that
   // account (the CLI login and Codex have no daemon hook of their own). `dismiss`: the X, until the next failure.
   const signedOutBody = (req: any, res: any): { provider: 'claude' | 'codex'; accountId: string } | null => {

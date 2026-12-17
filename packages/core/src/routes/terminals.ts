@@ -421,10 +421,13 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
   // unless a NEW question is pending: it sends nothing then.)
   // `canned: 'discuss' | 'dismiss'` denies with the card's fixed text instead of `message`.
   router.post('/terminals/:terminalId/permission', keyRoute({ thread: answerPermissionRule, chat: chatAnswerRule((id) => sessionService.getPendingPermission(id)) }), requireOwnerProof, (req, res) => {
-    const { requestId, decision, answers, message, reply, imageCount, canned } = req.body ?? {};
+    const { requestId, decision, answers, message, reply, imageCount, canned, always, content } = req.body ?? {};
     if (decision !== 'allow' && decision !== 'deny') {
       return res.status(400).json({ error: "decision must be 'allow' or 'deny'" });
     }
+    // A server's question (structured/elicitation.ts): `always` is its "Always allow", `content` a form's values.
+    if (always !== undefined && (typeof always !== 'boolean' || decision !== 'allow')) return res.status(400).json({ error: "always must be a boolean, with decision 'allow'" });
+    if (content !== undefined && (content === null || typeof content !== 'object' || Array.isArray(content))) return res.status(400).json({ error: 'content must be an object' });
     if (canned !== undefined && (decision !== 'deny' || (canned !== 'discuss' && canned !== 'dismiss'))) {
       return res.status(400).json({ error: "canned must be 'discuss' or 'dismiss', with decision 'deny'" });
     }
@@ -446,8 +449,12 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
     }
     try {
       const logAs = res.locals.answerLogAs === 'coordinator' ? 'coordinator' : undefined;
-      const ok = sessionService.answerPermission(req.params.terminalId, requestId, { decision, answers, message, canned, ...(logAs ? { logAs } : {}) });
-      if (!ok) return res.status(404).json({ error: 'no pending permission' });
+      const ok = sessionService.answerPermission(req.params.terminalId, requestId, { decision, answers, message, canned, ...(always !== undefined ? { always } : {}), ...(content !== undefined ? { content } : {}), ...(logAs ? { logAs } : {}) });
+      if (!ok) {
+        // A form answer whose values do not fit the form: the card stays.
+        if (content !== undefined && sessionService.getPendingPermission(req.params.terminalId)?.question?.kind === 'form') return res.status(400).json({ error: 'the answer does not fit the form' });
+        return res.status(404).json({ error: 'no pending permission' });
+      }
       statusService?.markWorking(req.params.terminalId, 'Working…');
       res.status(204).end();
     } catch (e: any) { res.status(400).json({ error: clientMessage(e) }); }

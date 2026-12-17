@@ -109,6 +109,8 @@ export type EndlessSettingsEvent = { type: 'endless:settings'; harness?: 'claude
 export type EndlessTurnEvent = { type: 'endless:turn'; status: string; error?: string };
 /** The accounts signed out for Chat, the whole list (endless/signed-out.ts SignedOutEntry). */
 export type EndlessSignedOutEvent = { type: 'endless:signed-out'; entries: unknown[] };
+/** A question of an MCP server that waits for the person in Chat (endless/turn-runner.ts ChatQuestion), or null when it ended. */
+export type EndlessQuestionEvent = { type: 'endless:question'; question: unknown };
 
 // ── Chat voice mode ──────────────────────────────────────────────────────────
 /** The state of the open voice session, for the voice bar. No transcript and no audio: a state word only. */
@@ -152,6 +154,7 @@ export type KnownServerEvent =
   | UpdateAvailableEvent | UpdateInProgressEvent | UpdateCheckedEvent | UpdateFailedEvent
   | AnalyticsDirtyEvent | LedgerChangedEvent | MemoryChangedEvent | MemoryRetrievalEvent | UsageLimitsEvent
   | EndlessMessageEvent | EndlessDeltaEvent | EndlessSettingsEvent | EndlessTurnEvent | EndlessSignedOutEvent
+  | EndlessQuestionEvent
   | VoiceStateEvent
   | VoiceSendEvent
   | ShareChangedEvent

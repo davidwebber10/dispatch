@@ -1,35 +1,30 @@
 /**
- * MCP elicitations (a form an MCP server wants the user to fill in) in Claude and Codex threads.
+ * MCP elicitations: a question an MCP server puts to the person in the middle of a tool call
+ * ("Allow this app to use trash_file for this file?", or a form that asks for values). Harness-neutral
+ * core: each harness adapter turns its own wire request into a ServerQuestion and the answer back.
  *
- * Claude Code passes an MCP server's elicitation to the host as a `control_request` of subtype
- * `elicitation` and waits for the answer:
+ * Claude Code passes the request to the host as a `control_request` of subtype `elicitation` and waits:
  *
  *   {"type":"control_request","request_id":"…","request":{"subtype":"elicitation","mcp_server_name":"gmail",
  *    "message":"…","mode":"form","requested_schema":{…}}}
  *   answer: {"type":"control_response","response":{"subtype":"success","request_id":"…",
  *            "response":{"action":"accept","content":{…}}}}   (or {"action":"decline"} / {"action":"cancel"})
  *
- * Codex sends the same form as an `mcpServer/elicitation/request` (codex-translate.ts). With codex-cli
- * 0.177.4 as installed, no form comes through the daemon's shared copy: Codex speaks MCP 2025-06-18 there,
- * so the server refuses the call instead of asking (docs/integrations.md "Approval forms").
+ * Codex sends the same form as an `mcpServer/elicitation/request` (codex-translate.ts).
  *
- * An unanswered request is never given up on: the tool call waits forever. On 2026-12-03 Google's Gmail
- * and Drive servers began to ask "Allow claude-code to use <tool>?" on some calls, and Google's Docs
- * server "Allow this app to use update_doc for this file?" on every edit of a doc shared with others.
- * The answers are one enum field: ALLOW_ONCE, ALLOW_RESOURCE_ALWAYS, ALLOW_TOOL_ALWAYS, DENY_ONCE.
+ * Any server's question is shown to the person as a card (owner decision 2026-12-17: "It should work for
+ * any MCP not a list"; "Card is fine"): there is no list of trusted servers. Three kinds:
+ * - approval: one choice field with an "allow once" value and a refusing value (Google's ALLOW_ONCE /
+ *   DENY_ONCE): Allow once / Always allow / Don't allow. Dispatch answers with the "allow once" or the
+ *   refusing value, never a server's own "always" value: an "Always allow" is Dispatch's own rule
+ *   (question-rules.ts), so the person can take it back in Dispatch.
+ * - confirm: a form with no fields (a plain yes/no): the same three buttons, answered accept/decline.
+ * - form: fields Dispatch can draw (text, number, yes/no, one choice): Send / Decline. Never "Always".
+ * A URL question, or fields Dispatch cannot draw, is declined at once with a notice in the thread.
  *
- * Google servers (googleServer(): the six Google integration rows, the same six claude.ai Google
- * connectors, and the company's own Google server): the form is decided by WHO sent it, never by its wording (owner decision 2026-12-03:
- * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one
- * field is a choice with an "allow once" value and a refusing value is a tool approval
- * (googleApprovalForm()), answered by the thread's own permission rule for the one open call of that
- * server. With two or more open calls of that server, only the person answers it, on one card that
- * lists them (owner decision 2026-12-07). Dispatch never picks an "always" value.
- *
- * Any other server keeps the #208 rule: a tool approval only when the field title asks to allow the tool
- * (approvalForm()). Any form that is not an approval asks for data Dispatch cannot fill in, so it is
- * declined at once, with a notice in the thread. The log holds only the form's structure (formStructure()),
- * never its text.
+ * The card's server and tool come from Dispatch's own record (the harness's server name and the open
+ * call), never from the server's text. The server's message is data: shown as plain text, capped.
+ * The log holds only a form's structure (formStructure()), never its text.
  */
 
 type Json = Record<string, any>;
@@ -41,38 +36,51 @@ export interface ApprovalForm {
   deny: string;
 }
 
+/** One field of a form question, as the card draws it. */
+export interface QuestionField {
+  name: string;
+  title?: string;
+  description?: string;
+  type: 'string' | 'number' | 'integer' | 'boolean';
+  required: boolean;
+  /** A single choice: the values, with their labels. */
+  choices?: { value: string; label: string }[];
+  default?: string | number | boolean;
+  /** A string's format hint (email, uri, date, date-time). */
+  format?: string;
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+}
+
+/** A server's question, as every view sees it (harness-neutral). */
+export interface ServerQuestion {
+  /** The server's name in the thread's config (from the harness, not from the server's message). */
+  server: string;
+  /** The tool of the open call the question is about (short name), or null when Dispatch cannot tell. */
+  tool: string | null;
+  kind: 'approval' | 'confirm' | 'form';
+  /** The server's own message: untrusted text, shown as plain text. */
+  message: string;
+  fields?: QuestionField[];
+  /** When Dispatch answers "Don't allow" / "Decline" by itself (epoch ms). */
+  expiresAt: number;
+}
+
+/** How long a card waits for the person before Dispatch declines it (owner decision 2026-12-17: 30 minutes). */
+let timeoutMs = 30 * 60 * 1000;
+export function questionTimeoutMs(): number { return timeoutMs; }
+/** Tests only. */
+export function setQuestionTimeoutMs(ms: number): void { timeoutMs = ms; }
+
 /** "Allow once" exactly (never an "always" value). */
 const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
-/** The whole field title asks to allow the tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\s*\?\s*$/i;
-
-/**
- * The Google servers whose approval forms are answered whatever their wording, by their exact server
- * name: the six Dispatch integration rows, and the same six Google connectors from claude.ai. Claude Code
- * names a claude.ai connector "claude.ai <Name>" (its tools are mcp__claude_ai_<Name>__…) and puts that
- * name, unchanged, in the form's mcp_server_name. A name that only contains "Google" (a connector of
- * another company, "claude.ai Google Slides", a local server) is not one of them.
- */
-export const GOOGLE_SERVERS: ReadonlySet<string> = new Set([
-  'gmail', 'google-docs', 'google-drive', 'google-sheets', 'google-calendar', 'google-chat',
-  'claude.ai Gmail', 'claude.ai Google Docs', 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Google Calendar', 'claude.ai Google Chat',
-]);
-
-let googleRow: ((name: string, thread?: string) => boolean) | null = null;
-
-/** The daemon's check for the company's own Google server: the name and address of the question it passed on to this process (integrations/google-rows.ts). */
-export function setGoogleRowCheck(check: ((name: string, thread?: string) => boolean) | null): void { googleRow = check; }
-
-/**
- * True when the form came from one of the Google servers: by its exact name (GOOGLE_SERVERS), or the
- * company's own Google server, by the name and address of the question the shared copy passed on to
- * `thread` (the manager's id of the process that shows the form).
- */
-export function googleServer(name: unknown, thread?: string): boolean {
-  return typeof name === 'string' && (GOOGLE_SERVERS.has(name) || !!googleRow?.(name, thread));
-}
+/** A field title that asks to allow a named tool: "Allow claude-code to use search_threads?". */
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\b/i;
+const MAX_MESSAGE = 2000;
+const MAX_FIELDS = 12;
 
 function schemaOf(r: Json | null): Json | null {
   const schema = r ? r.requested_schema ?? r.requestedSchema : null;
@@ -84,14 +92,8 @@ function propsOf(r: Json | null): Json {
   return schema && schema.properties && typeof schema.properties === 'object' ? (schema.properties as Json) : {};
 }
 
-function onlyField(r: Json | null): { field: string; prop: Json; schema: Json } | null {
-  if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;
-  const schema = schemaOf(r);
-  const props = propsOf(r);
-  const names = Object.keys(props);
-  if (!schema || names.length !== 1) return null;
-  const prop = props[names[0]];
-  return prop && typeof prop === 'object' ? { field: names[0], prop, schema } : null;
+function asObject(request: unknown): Json | null {
+  return request && typeof request === 'object' ? (request as Json) : null;
 }
 
 /** The allowed values of a choice field: `enum`, or the `const` of each `oneOf` entry. */
@@ -101,55 +103,161 @@ function choices(prop: Json): unknown[] {
   return [];
 }
 
-/** The "allow once" and refusing values of a string choice field, or null. `oneOf` counts only when `withOneOf`. */
-function allowDeny(field: string, prop: Json, withOneOf: boolean): ApprovalForm | null {
-  if (prop.type !== 'string') return null;
-  const values = withOneOf ? choices(prop) : Array.isArray(prop.enum) ? prop.enum : [];
+/** The labels of a choice field: `enumNames`, or each `oneOf` entry's title, else the value. */
+function choiceLabels(prop: Json, values: string[]): string[] {
+  if (Array.isArray(prop.oneOf)) return prop.oneOf.map((o: any, i: number) => (typeof o?.title === 'string' && o.title ? o.title : values[i]));
+  if (Array.isArray(prop.enumNames)) return values.map((v, i) => (typeof prop.enumNames[i] === 'string' ? prop.enumNames[i] : v));
+  return values;
+}
+
+/** Plain text of a server's string: control characters out, cut to `max`. */
+export function plainText(v: unknown, max = MAX_MESSAGE): string {
+  if (typeof v !== 'string') return '';
+  // eslint-disable-next-line no-control-regex -- the point is to strip them
+  const t = v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/**
+ * The form when it is a tool approval, by its shape alone, from any server: a form (not a URL) with one
+ * field, a string choice with an "allow once" value and a refusing value. The wording is not read.
+ */
+export function approvalShape(request: unknown): ApprovalForm | null {
+  const r = asObject(request);
+  if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;
+  const props = propsOf(r);
+  const names = Object.keys(props);
+  if (!schemaOf(r) || names.length !== 1) return null;
+  const prop = props[names[0]];
+  if (!prop || typeof prop !== 'object' || prop.type !== 'string') return null;
+  const values = choices(prop);
   if (!values.length || !values.every((v) => typeof v === 'string')) return null;
   const allow = (values as string[]).find((v) => ALLOW_ONCE.test(v));
   const deny = (values as string[]).find((v) => DENY.test(v));
-  return allow && deny ? { field, allow, deny } : null;
+  return allow && deny ? { field: names[0], allow, deny } : null;
 }
 
-/**
- * The form when it is a tool approval, else null (any server but Google). All of: a form (not a URL),
- * exactly one field, that field required, a string enum with an "allow once" value and a refusing value,
- * and a title that names the tool. A yes/no question about anything else is not one: it is declined.
- */
-export function approvalForm(request: unknown): ApprovalForm | null {
-  const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
-  if (!one) return null;
-  const { field, prop, schema } = one;
-  if (!Array.isArray(schema.required) || !schema.required.includes(field)) return null;
-  if (typeof prop.title !== 'string' || !TOOL_TITLE.test(prop.title)) return null;
-  return allowDeny(field, prop, false);
-}
-
-/**
- * A Google server's form when it is a tool approval, by its shape alone: a form (not a URL) with one
- * field, a string choice with an "allow once" value and a refusing value. The wording is not read.
- * Anything else (free text, a number, two fields, only "always" values) is null: Dispatch cannot fill it.
- */
-export function googleApprovalForm(request: unknown): ApprovalForm | null {
-  const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
-  return one ? allowDeny(one.field, one.prop, true) : null;
-}
-
-/**
- * The tool an approval form is about, as the thread knows it (`mcp__<server>__<tool>`): the server
- * name from the request, the tool from the field title. Null when either is missing.
- */
-export function elicitationTool(request: unknown): string | null {
-  const r = request && typeof request === 'object' ? (request as Json) : null;
-  const server = mcpServerPrefix(r?.mcp_server_name);
-  const tool = titleTool(r);
-  return server && tool ? `${server}${tool}` : null;
-}
-
-/** The tool an approval form's field title asks to allow ("Allow claude-code to use lookup?" -> lookup), or null. */
+/** The tool a form's one field title asks to allow ("Allow claude-code to use lookup?" -> lookup), or null. */
 export function titleTool(request: unknown): string | null {
-  const one = onlyField(request && typeof request === 'object' ? (request as Json) : null);
-  return (typeof one?.prop.title === 'string' ? TOOL_TITLE.exec(one.prop.title)?.[1] : undefined) ?? null;
+  const props = propsOf(asObject(request));
+  const names = Object.keys(props);
+  const title = names.length === 1 ? props[names[0]]?.title : undefined;
+  return (typeof title === 'string' ? TOOL_TITLE.exec(title)?.[1] : undefined) ?? null;
+}
+
+/** A field Dispatch can draw, or null. */
+function fieldOf(name: string, p: Json, required: boolean): QuestionField | null {
+  if (!p || typeof p !== 'object') return null;
+  const base = {
+    name,
+    required,
+    ...(typeof p.title === 'string' && p.title ? { title: plainText(p.title, 200) } : {}),
+    ...(typeof p.description === 'string' && p.description ? { description: plainText(p.description, 500) } : {}),
+  };
+  if (p.type === 'string') {
+    const values = choices(p);
+    if (values.length) {
+      if (!values.every((v) => typeof v === 'string') || values.length > 50) return null;
+      const labels = choiceLabels(p, values as string[]);
+      return { ...base, type: 'string', choices: (values as string[]).map((v, i) => ({ value: v, label: plainText(labels[i], 200) || v })), ...(typeof p.default === 'string' && values.includes(p.default) ? { default: p.default } : {}) };
+    }
+    return {
+      ...base, type: 'string',
+      ...(typeof p.format === 'string' ? { format: p.format } : {}),
+      ...(Number.isInteger(p.maxLength) ? { maxLength: p.maxLength } : {}),
+      ...(typeof p.default === 'string' ? { default: plainText(p.default, 2000) } : {}),
+    };
+  }
+  if (p.type === 'number' || p.type === 'integer') {
+    return {
+      ...base, type: p.type,
+      ...(typeof p.minimum === 'number' ? { minimum: p.minimum } : {}),
+      ...(typeof p.maximum === 'number' ? { maximum: p.maximum } : {}),
+      ...(typeof p.default === 'number' ? { default: p.default } : {}),
+    };
+  }
+  if (p.type === 'boolean') return { ...base, type: 'boolean', ...(typeof p.default === 'boolean' ? { default: p.default } : {}) };
+  return null;
+}
+
+/**
+ * The question from a server's elicitation request, or null when Dispatch cannot show it (a URL
+ * question, more than 12 fields, or a field it cannot draw). `server` is the harness's name for the
+ * server; `tool` the open call's tool (short name) when Dispatch knows it.
+ */
+export function serverQuestion(request: unknown, server: string, tool: string | null, now = Date.now()): { question: ServerQuestion; approval?: ApprovalForm } | null {
+  const r = asObject(request);
+  if (!r || (r.mode !== undefined && r.mode !== 'form')) return null;
+  const base = { server, tool, message: plainText(r.message), expiresAt: now + timeoutMs };
+  const approval = approvalShape(r);
+  if (approval) return { question: { ...base, kind: 'approval' }, approval };
+  const schema = schemaOf(r);
+  const props = propsOf(r);
+  const names = Object.keys(props);
+  if (!names.length) return { question: { ...base, kind: 'confirm' } };
+  if (!schema || names.length > MAX_FIELDS) return null;
+  const required: unknown[] = Array.isArray(schema.required) ? schema.required : [];
+  const fields: QuestionField[] = [];
+  for (const n of names) {
+    const f = fieldOf(n, props[n], required.includes(n));
+    if (!f) return null;
+    fields.push(f);
+  }
+  return { question: { ...base, kind: 'form', fields } };
+}
+
+/**
+ * The values of a form answer, checked against its fields: unknown keys dropped, numbers and yes/no
+ * from their text, a choice only from its values. Null when a required field is missing or a value is wrong.
+ */
+export function formContent(fields: QuestionField[], raw: unknown): Record<string, string | number | boolean> | null {
+  const input = asObject(raw) ?? {};
+  const out: Record<string, string | number | boolean> = {};
+  for (const f of fields) {
+    let v: unknown = input[f.name];
+    if (v === undefined || v === null || v === '') {
+      if (f.required) return null;
+      continue;
+    }
+    if (f.type === 'boolean') {
+      if (typeof v === 'string') v = v === 'true' ? true : v === 'false' ? false : v;
+      if (typeof v !== 'boolean') return null;
+    } else if (f.type === 'number' || f.type === 'integer') {
+      const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+      if (!Number.isFinite(n) || (f.type === 'integer' && !Number.isInteger(n))) return null;
+      if ((f.minimum !== undefined && n < f.minimum) || (f.maximum !== undefined && n > f.maximum)) return null;
+      v = n;
+    } else {
+      if (typeof v !== 'string') return null;
+      if (f.choices && !f.choices.some((c) => c.value === v)) return null;
+      if (f.maxLength !== undefined && v.length > f.maxLength) return null;
+    }
+    out[f.name] = v as string | number | boolean;
+  }
+  return out;
+}
+
+/**
+ * The MCP answer to a question. `allow`: Allow once / Always allow / Send. A form answer needs its
+ * values (formContent()); with wrong values it is null. The answer never carries an "always" value.
+ */
+export function questionAnswer(q: ServerQuestion, approval: ApprovalForm | undefined, allow: boolean, content?: unknown): Json | null {
+  if (q.kind === 'approval' && approval) return approvalAnswer(approval, allow);
+  if (!allow) return { action: 'decline' };
+  if (q.kind === 'confirm') return { action: 'accept', content: {} };
+  const values = formContent(q.fields ?? [], content);
+  return values ? { action: 'accept', content: values } : null;
+}
+
+/** The answer to an approval form: allow this call once, or refuse it. */
+export function approvalAnswer(form: ApprovalForm, allow: boolean): Json {
+  return { action: 'accept', content: { [form.field]: allow ? form.allow : form.deny } };
+}
+
+/** The word for an answer in the log: the form's value, or accept / decline. */
+export function answerWord(q: ServerQuestion, approval: ApprovalForm | undefined, allow: boolean): string {
+  if (approval) return allow ? approval.allow : approval.deny;
+  return allow ? 'accept' : 'decline';
 }
 
 /**
@@ -158,6 +266,18 @@ export function titleTool(request: unknown): string | null {
  */
 export function mcpServerPrefix(name: unknown): string {
   return typeof name === 'string' && name ? `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}__` : '';
+}
+
+/**
+ * The tool a question is about, from the open calls of its server (full names, `mcp__<server>__<tool>`):
+ * the tool its field title names when one of the calls is that tool, else the one tool of all the calls,
+ * else null. Never from the message's text alone.
+ */
+export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
+  const named = titleTool(request);
+  if (named && openNames.includes(`${prefix}${named}`)) return named;
+  const tools = [...new Set(openNames)];
+  return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
 }
 
 /** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */
@@ -169,7 +289,7 @@ const SCHEMA_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'integer'
  * Example: `form, 1 field (string choice of 4, required)`.
  */
 export function formStructure(request: unknown): string {
-  const r = request && typeof request === 'object' ? (request as Json) : null;
+  const r = asObject(request);
   const mode = r?.mode === 'url' ? 'url' : 'form';
   const required: unknown[] = Array.isArray(schemaOf(r)?.required) ? schemaOf(r)!.required : [];
   const entries = Object.entries(propsOf(r));
@@ -188,9 +308,4 @@ export function stableJson(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
   if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
   return JSON.stringify(v) ?? 'null';
-}
-
-/** The answer to an approval form: allow this call once, or refuse it. */
-export function approvalAnswer(form: ApprovalForm, allow: boolean): Json {
-  return { action: 'accept', content: { [form.field]: allow ? form.allow : form.deny } };
 }

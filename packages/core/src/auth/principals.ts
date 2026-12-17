@@ -22,7 +22,7 @@ export type KeyHandle = string & { readonly [handleBrand]: true };
 export type KeyPrincipal =
   | { kind: 'thread'; terminalId: string; handle: KeyHandle }
   | { kind: 'shell'; terminalId: string; handle: KeyHandle }
-  /** `process`: the manager's id of the one process that has this key, when a question of an integration may reach it (integrations/google-rows.ts). */
+  /** `process`: the manager's id of the one process that has this key, so a key used from another process is noticed (auth/request-principal.ts). */
   | { kind: 'chat'; startedBy: ChatStartedBy; process?: string; handle: KeyHandle }
   | { kind: 'plugin'; pluginId: string; handle: KeyHandle };
 export type MintInput =

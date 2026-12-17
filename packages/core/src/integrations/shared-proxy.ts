@@ -130,6 +130,20 @@ export const MAX_BATCH = 32;
 /** The requests besides tools/call whose result can be a question with a state (MCP 2026-07-28). */
 const QUESTION_METHODS = new Set(['prompts/get', 'resources/read']);
 const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+const CAPS_KEY = 'io.modelcontextprotocol/clientCapabilities';
+const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
+/** How many question rounds one call may take before Dispatch gives up on it (a server that asks again after each answer). */
+const MAX_QUESTION_ROUNDS = 3;
+
+/**
+ * The way back to the caller of one request (the route). `key`: the caller's own key handle, the same for all
+ * its requests. `ask`: send the caller a question as an older client knows it (an `elicitation/create` request
+ * on the call's event stream, MCP 2025-06-18) and wait for its answer; null when the caller went away.
+ */
+export interface CallerChannel {
+  key?: string;
+  ask?: (params: Json) => Promise<Json | null>;
+}
 
 /** The marker mcp-remote 0.14.3 prints before it opens a browser for a sign-in. */
 const AUTH_MARKER = /Please authorize this client by visiting/;
@@ -246,8 +260,8 @@ export class SharedIntegrations {
   private listeners = new Set<(name: string) => void>();
   /** The sign-ins that run now: until they end, no answer goes out on a row with the same address (openAnswer). */
   private signIns = new Set<{ url: string }>();
-  /** Per process and row name: the last question that went there (askedFrom), until the process ends (forget). */
-  private asked = new Map<string, Map<string, { url: string; key?: string }>>();
+  /** Callers (key handles) whose `initialize` said they can show a form question (MCP 2025-06-18 elicitation). */
+  private formCallers = new Map<string, true>();
   /** Per row: the check in flight (check), so two at once make one probe. */
   private checks = new Map<string, Promise<IntegrationStatus | null>>();
   private readonly startTimeoutMs: number;
@@ -291,27 +305,6 @@ export class SharedIntegrations {
     c?.note(`${caller} closed its request (id ${ids.slice(0, 8).map((x) => c.safe(x)).join(', ')}) before the answer was sent`);
   }
 
-  /**
-   * The address of the row under this name that asked this process to confirm a call, or null (integrations/google-rows.ts).
-   * `id` is the thread, or the Chat or Talk process; `key` the handle of the thread's live key, which a restart replaces.
-   * Another process, or the same thread after a restart, may run its own server with the same name. One process keeps one server per name for its
-   * whole life, so there is no time limit: a form can arrive late, for example after the computer slept.
-   */
-  askedFrom(name: string, id: string | undefined, key?: string): string | null {
-    const q = id ? this.asked.get(id)?.get(name) : undefined;
-    // The row must still serve that name from that address: a question does not outlive its row.
-    return q && q.key === key && this.rowNamed(name)?.url === q.url ? q.url : null;
-  }
-
-  /** These answers leave for this process now (the route): a question in one of them counts from this moment (askedFrom). */
-  passedOn(i: Integration, to: { id: string; key?: string }, answers: Json[]): void {
-    if (!answers.some((a) => questionModes(a.result).length)) return;
-    const mine = this.asked.get(to.id) ?? new Map<string, { url: string; key?: string }>();
-    this.asked.set(to.id, mine.set(i.name, { url: i.url ?? '', key: to.key }));
-  }
-
-  /** The process ended: its questions no longer count. */
-  forget(id: string): void { this.asked.delete(id); }
 
   /**
    * A sign-in to this address started or ended: every row with it can have another account now, so their open questions
@@ -851,7 +844,7 @@ export class SharedIntegrations {
    * thread's `notifications/cancelled` is not passed on: the request runs to its end and the answer
    * is dropped by the harness. `caller` is for the log.
    */
-  async handle(i: Integration, msg: Json, caller?: string): Promise<Json | null> {
+  async handle(i: Integration, msg: Json, caller?: string, channel?: CallerChannel): Promise<Json | null> {
     // Admission: every request held for a row counts, also while it waits for the row to start.
     const held = this.held.get(i.id) ?? 0;
     if (held >= MAX_PENDING) {
@@ -859,7 +852,7 @@ export class SharedIntegrations {
       return id === undefined || id === null ? null : { jsonrpc: '2.0', id, error: { code: -32000, message: `Too many requests to the ${i.name} server at once. Try again shortly.` } };
     }
     this.held.set(i.id, held + 1);
-    try { return await this.handleOne(i, msg, caller); } finally {
+    try { return await this.handleOne(i, msg, caller, channel); } finally {
       const n = (this.held.get(i.id) ?? 1) - 1;
       if (n <= 0) this.held.delete(i.id); else this.held.set(i.id, n);
     }
@@ -876,7 +869,49 @@ export class SharedIntegrations {
     try { return { ...rest, requestState: JSON.parse(own) }; } catch { return null; }
   }
 
-  private async handleOne(i: Integration, msg: Json, caller?: string): Promise<Json | null> {
+  /**
+   * One tool call for an older caller that can show a form question (MCP 2025-06-18, e.g. Codex). The call goes
+   * to the server in the new form (MCP 2026-07-28: the caller's capabilities in `_meta`). A question that comes back
+   * (`input_required`) goes to the caller as an `elicitation/create` request; its answer goes to the server with the
+   * server's own state, in the same call again. Dispatch never answers a question itself here: the caller's answer
+   * (the card in the thread, or the thread's own rule) goes as it is. A link question (url mode), any other request,
+   * a sign-in or a restart while the person decides: the call ends with an error and nothing is sent.
+   */
+  private async relayQuestions(i: Integration, c: Connection, mark: string, params: Json, ask: (p: Json) => Promise<Json | null>, who: { caller: string; callerId: unknown }): Promise<{ result?: Json; error?: Json } | { refuse: string }> {
+    const name = typeof params.name === 'string' ? params.name : '';
+    const meta = { ...(params._meta ?? {}), [VERSION_KEY]: '2026-07-28', [CAPS_KEY]: { elicitation: { form: {} } } };
+    let call: Json = { ...params, _meta: meta };
+    for (let round = 0; ; round++) {
+      const a = await c.request('tools/call', call, this.toolCallTimeoutMs, who);
+      if (a.result?.resultType !== 'input_required') return a;
+      if (round >= MAX_QUESTION_ROUNDS) {
+        c.note(`${c.safe(name)} asked ${who.caller} again after ${MAX_QUESTION_ROUNDS} answers: the call ended`);
+        return { refuse: `The ${i.name} server kept asking questions, so Dispatch ended the call. It did not finish. Do not report it as done.` };
+      }
+      const asked = a.result.inputRequests && typeof a.result.inputRequests === 'object' ? Object.entries(a.result.inputRequests as Json) : [];
+      if (!asked.length || asked.some(([, q]) => q?.method !== 'elicitation/create' || q.params?.mode === 'url')) {
+        c.note(`the server asked ${who.caller} something about ${c.safe(name)} that Dispatch cannot pass on: answered with an error`);
+        return { refuse: `The ${i.name} server asks for something this agent cannot show (a link or another request), so the call did not finish. Do not report it as done. Ask the person to do this step in the app.` };
+      }
+      c.note(`the server asked the person to confirm ${c.safe(name)}: passed on to ${who.caller}`);
+      const responses: Json = {};
+      for (const [k, q] of asked) {
+        const p = q.params ?? {};
+        const answer = await ask({ message: typeof p.message === 'string' ? p.message : '', requestedSchema: p.requestedSchema && typeof p.requestedSchema === 'object' ? p.requestedSchema : { type: 'object', properties: {} } });
+        if (!answer) return { refuse: `The question of the ${i.name} server got no answer, so the call did not finish. Do not report it as done.` };
+        const action = answer.action === 'accept' || answer.action === 'decline' ? answer.action : 'cancel';
+        responses[k] = action === 'accept' && answer.content && typeof answer.content === 'object' ? { action, content: answer.content } : { action };
+      }
+      // The answer belongs to the connection that asked: not after a restart or a sign-in (another account can be on it now).
+      if (this.conns.get(i.id) !== c || stateMark(c) !== mark || [...this.signIns].some((s) => s.url === i.url)) {
+        c.note(`${who.caller} answered a question of ${c.safe(name)} after the connection changed: not sent`);
+        return { refuse: `The ${i.name} integration changed, started again or had a sign-in after it asked this question, so Dispatch did not send the answer. The call did not finish. Do not report it as done. Call the tool again to get a new question.` };
+      }
+      call = { ...call, inputResponses: responses, ...(a.result.requestState !== undefined ? { requestState: a.result.requestState } : {}) };
+    }
+  }
+
+  private async handleOne(i: Integration, msg: Json, caller?: string, channel?: CallerChannel): Promise<Json | null> {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } };
     const id = msg.id;
     const method = typeof msg.method === 'string' ? msg.method : '';
@@ -888,6 +923,15 @@ export class SharedIntegrations {
 
     if (method === 'ping') return ok({});
     if (method === 'initialize') {
+      if (channel?.key) {
+        // An older client (Codex speaks 2025-06-18) says here, once, that it can show a form question.
+        const e = msg.params?.capabilities?.elicitation;
+        this.formCallers.delete(channel.key);
+        if (e && typeof e === 'object' && (e.form || !e.url)) {
+          this.formCallers.set(channel.key, true);
+          if (this.formCallers.size > 2000) this.formCallers.delete(this.formCallers.keys().next().value as string);
+        }
+      }
       const c = await this.ensure(i, this.deps.ensureWaitMs ?? 10_000);
       const asked = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : PROTOCOL;
       const proto = KNOWN_PROTOCOLS.has(asked) ? asked : PROTOCOL;
@@ -935,6 +979,15 @@ export class SharedIntegrations {
       if (!params) {
         c.note(`${who.caller} answered a question of ${c.safe(name)} that this connection did not ask, or during a sign-in: not sent`);
         return refuse(`The ${i.name} integration changed, started again or had a sign-in after it asked this question, so Dispatch did not send the answer. The call did not finish. Do not report it as done. Call the tool again to get a new question.`);
+      }
+      // An older caller that can show a form question (Codex): Dispatch asks the server in the new form for it, and
+      // passes each question on as the caller knows it (relayQuestions).
+      const relay = !caps && !!channel?.ask && !!channel.key && this.formCallers.has(channel.key);
+      if (relay) {
+        const a = await this.relayQuestions(i, c, mark, params, channel!.ask!, who);
+        if ('refuse' in a) return refuse(a.refuse);
+        if (a.result) { const { resultType: _rt, ...rest } = a.result; return ok(rest); }
+        return { jsonrpc: '2.0', id, error: a.error ?? { code: -32000, message: 'tools/call failed' } };
       }
       const a = await c.request('tools/call', params, this.toolCallTimeoutMs, who);
       // A confirmation question (MCP 2026-07-28) for a caller that did not say it can show one: some clients read it as an
