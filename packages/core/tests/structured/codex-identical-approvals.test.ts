@@ -225,6 +225,18 @@ describe.each(AGENTS)('approvals that fit more calls than wait (%s agent)', (whe
     expect(m.getEvents('t1')).toContainEqual(expect.objectContaining({ subtype: 'dispatch_notice', message: expect.stringContaining('saved no "Always allow" rule') }));
   });
 
+  it.each([['the arguments of both calls', 'same'], ['arguments of neither call', 'other']])('one request with no tool name and %s: the question is for no tool, names no call and saves no rule', async (_what, doc) => {
+    const t = await run([...a.begin, a.call('c1', 'chat_send_message'), a.call('c2', 'gmail_send_message'), a.vague(1, 'Allow this action?', { documentId: doc }), a.question(3, 'send_message')]);
+    await t.waiting(1);
+    t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().toolUseId).toBeUndefined();
+    expect(t.card().input.calls.map((c: any) => c.tool)).toEqual(['mcp__suite__chat_send_message', 'mcp__suite__gmail_send_message']);
+    expect(t.answer(t.card(), 'allow', true)).toBe(true);
+    await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+    expect(rules.list()).toEqual([]);
+  });
+
   // The second request names nothing, and one of the two calls it fits waits on the first: so it is for the other one.
   const deduced = [...a.begin, a.call('c1', 'gmail_send', 'd1'), a.call('c2', 'gmail_send', 'd2'), a.approval(1, 'gmail_send', 'd2'), a.vague(2, 'Allow this action?'),
     a.call('c3', 'chat_send', 'd3'), a.question(3, 'send')];
