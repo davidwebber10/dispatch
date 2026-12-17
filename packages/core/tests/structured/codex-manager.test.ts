@@ -348,8 +348,9 @@ describe("a server question with the bare tool name", () => {
     expect((await second)[0]).toMatchObject({ toolName: `mcp__suite__${tool}`, input: { documentId: 'd1' }, question: { tool } });
   });
 
-  // Codex's own approval names no item (codex-identical-approvals.test.ts): neither of the two counts as open.
-  it('two identical calls that wait on their own cards do not count: the card names the one that runs', async () => {
+  // Codex's own approval names no item, so two identical calls that both wait can pair with one item, and the other
+  // counts as open (also before the bare-name match). That call must not take the place of the one that runs.
+  it('a waiting call that counts as open by mistake is not named: the card names no tool', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await start({ escalate: true });
@@ -359,7 +360,8 @@ describe("a server question with the bare tool name", () => {
       // The question comes while both of those cards are open.
       await vi.waitFor(() => expect(log.mock.calls.some((c) => String(c[0]).includes('shown to the person'))).toBe(true));
       for (const n of [0, 1]) m.answerPermission('t1', cards[n].requestId, { behavior: 'deny', message: '' });
-      expect(cards[2]).toMatchObject({ toolName: 'mcp__suite__google_docs_update_doc', input: { documentId: 'd3' }, question: { tool: 'google_docs_update_doc' } });
+      expect(cards[2]).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+      expect(cards[2].input.calls.map((c: any) => c.tool)).toContain('mcp__suite__google_docs_update_doc');
     } finally { log.mockRestore(); }
   });
 });

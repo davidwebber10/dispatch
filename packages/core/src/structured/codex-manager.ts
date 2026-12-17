@@ -145,6 +145,9 @@ interface QueuedApproval {
   approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; askPerson?: boolean };
 }
 
+/** One MCP call of one agent: the ids of two agents may be the same. */
+const consentKey = (p: PendingPermission): string => `${p.agentId ?? ''}:${p.toolUseId}`;
+
 interface CodexSession {
   /** The app-server refused the service tier once: this session asks for none again (codex-fast.ts). */
   tierRefused?: boolean;
@@ -179,7 +182,7 @@ interface CodexSession {
   smart?: boolean;
   /** Every question of an MCP server shows its card, whatever the tool setting (Chat). */
   askServerQuestions?: boolean;
-  /** MCP calls (item ids) the person allowed through Codex's own approval: that yes also answers one Google form for the call. */
+  /** MCP calls (consentKey) the person allowed through Codex's own approval: that yes also answers one Google form for the call. */
   formConsent?: Set<string>;
   /** Reviewer denials nobody answered yet (the in-thread cards), with the raw notification for approveGuardianDeniedAction
    *  and the thread (main or sub-thread) whose action was denied. */
@@ -682,7 +685,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const { session, sub } = routed;
     // A sub-thread's request is translated by its own translator (its item cache) and runs through
     // the SAME membrane as the main thread's (subagents-v1): the policy, then the person or auto-allow.
-    const actions = (sub?.translator ?? session.translator).translate({ method, params, id }, this.waitingCalls(session));
+    const actions = (sub?.translator ?? session.translator).translate({ method, params, id }, this.waitingCalls(session, sub?.id));
     // A recognized approval yields exactly one approval action; anything else we can't answer.
     if (!actions.some((a) => a.kind === 'approval')) {
       // A server's own form that is no approval Dispatch can give (free text, or no call of it runs): answered
@@ -992,9 +995,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
-  /** The MCP calls (item ids) each Codex approval that still waits for the person may be for: they have not run, so no server's question is about them. */
-  private waitingCalls(session: CodexSession): string[][] {
-    return [session.pendingApproval, ...session.approvalQueue.map((q) => q.approval)].flatMap((a) => (a?.calls ? [a.calls] : []));
+  /** The MCP calls (item ids) each Codex approval of this agent that still waits for the person may be for. Another agent's calls are its own, also with the same ids. */
+  private waitingCalls(session: CodexSession, agentId?: string): string[][] {
+    return [{ pending: session.pending, approval: session.pendingApproval }, ...session.approvalQueue]
+      .flatMap((q) => (q.approval?.calls && q.pending?.agentId === agentId ? [q.approval.calls] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
@@ -1041,7 +1045,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // 2026-12-17, option 1). Otherwise the card. Never for a form.
     const q = action.pending.question;
     if (q && q.kind !== 'form' && !action.askPerson) {
-      const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(action.pending.toolUseId);
+      const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(consentKey(action.pending));
       const rule = consent ? null : questionRules()?.match(q.server, q.tool);
       if (consent || rule) {
         if (rule) questionRules()?.used(rule.id);
@@ -1123,7 +1127,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     sub?: SubThread,
   ): void {
     this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message }, action.pending));
-    const toolUseId = action.pending.toolUseId ?? action.calls?.[0];
+    const toolUseId = action.pending.toolUseId ?? action.calls?.[0] ?? action.pending.requestId;
     const push = (event: unknown) => this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
     if (opts.pairToolUse) {
       push({
@@ -1459,12 +1463,12 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (response === null) return false;
     const q = session.pending.question;
     if (q && decision.behavior === 'allow' && decision.always === true && q.kind !== 'form') {
-      if (q.tool || !session.pendingApproval.askPerson) questionRules()?.add(q.server, q.tool);
+      if (!session.pendingApproval.askPerson) questionRules()?.add(q.server, q.tool);
       else this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `Dispatch could not tell which tool ${q.server} asked about, so it allowed this once and saved no "Always allow" rule.` });
     }
     this.conn?.respond(session.pendingApproval.requestId, response);
     // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
-    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(session.pending.toolUseId);
+    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(consentKey(session.pending));
     this.logFormAnswer(session, session.pending, decision.behavior === 'allow', 'the person answered');
     const answered = session.pending;
     session.pending = null;

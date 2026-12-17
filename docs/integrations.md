@@ -164,11 +164,10 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   4. otherwise Dispatch does not know the tool. The card lists the open calls, and "Always allow" on it
      covers only questions of that server whose tool Dispatch does not know.
 
-  Codex's permission request does not name its call, so a request can fit several open calls. When as many requests
-  wait as there are such calls, none of those calls counts. With fewer requests any of them may have asked: all of
-  them count, for the policy too, and if they are calls of different tools, Dispatch does not know the tool. When the
-  tool depends on this, the person gets the card, no "Always allow" rule answers it, and with no known tool "Always
-  allow" saves no rule.
+  Codex's permission request does not name its call, so a request can fit several open calls. Dispatch does not guess
+  which of them waits: all of them count, for the policy too. When the tool depends on which of them waits, Dispatch
+  does not know the tool. The person then gets the card, no "Always allow" rule answers it, and "Always allow" on it
+  allows the call once and saves no rule.
 
   A tool with no open call is never the answer, also when the title names it. The policy, the card and an
   "Always allow" rule always use the open call's own name. These rules are the same for every server: a title

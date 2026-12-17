@@ -109,22 +109,25 @@ describe.each(CASES)('two identical Codex calls that wait ($where agent, $first 
   it.each([
     ['update_doc', 'update_doc', 'docs_update_doc'],
     ['send_message', 'gmail_send_message', 'chat_send_message'],
-  ])('"Always allow" on a question about %s, while two %s calls wait, is for %s', async (named, tool, running) => {
+  ])('"Always allow" on a question about %s, while two %s calls wait and %s runs, allows it once and saves no rule', async (named, tool, running) => {
     const t = await run([...twins(tool), a.call('c3', running, 'd3'), a.question(3, named), { answered: 3 }]);
     await t.waiting(2);
     for (const _ of [1, 2]) t.answer(t.card(), 'deny');
-    expect(t.card()).toMatchObject({ toolName: `mcp__suite__${running}`, input: { documentId: 'd3' }, question: { tool: running } });
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().toolUseId).toBeUndefined();
+    expect(t.card().input.calls.map((c: any) => c.tool)).toContain(`mcp__suite__${running}`);
     t.answer(t.card(), 'allow', true);
-    expect(rules.list()).toMatchObject([{ server: 'suite', tool: running }]);
+    await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+    expect(rules.list()).toEqual([]);
   });
 
-  it('the one that still waits does not count after the other ended', async () => {
+  it('the one that still waits may be either of them after the other ended: the question is for no tool', async () => {
     const t = await run([...twins('update_doc'), a.call('c3', 'docs_update_doc', 'd3'), { answered: 1 }, a.end(first, 'update_doc'), a.question(3, 'update_doc')]);
     await t.waiting(1);
     t.answer(t.card(), 'allow');
     await t.waiting(1);
     t.answer(t.card(), 'deny');
-    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__docs_update_doc', question: { tool: 'docs_update_doc' } });
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
   });
 
   it('the question of the one that runs stays when the other one is refused and ends', async () => {
@@ -138,7 +141,7 @@ describe.each(CASES)('two identical Codex calls that wait ($where agent, $first 
     expect(m.getPending('t1')).toBe(t.card());
   });
 
-  it('a rule gives no yes to a question that only the two waiting calls made certain', async () => {
+  it('a rule gives no yes to a question whose tool depends on which calls wait', async () => {
     rules.add('suite', 'chat_send_message');
     const t = await run([...twins('gmail_send_message'), a.call('c3', 'chat_send_message', 'd3'), a.question(3, 'send_message')]);
     await t.waiting(2);
@@ -294,15 +297,15 @@ describe.each(AGENTS)('an approval that carries no arguments (%s agent)', (where
     expect(t.card().input.calls.map((c: any) => c.input)).toEqual([{}, { documentId: 'd' }]);
   });
 
-  it('three approvals for three calls: all three wait, also when no approval alone shows it', async () => {
+  it('overlapping approvals: the question is not named after a call that waits, and saves no rule', async () => {
     const y = { documentId: 'y' };
     const t = await run([...a.begin, a.call('c0', 'gmail_send_message', {}), a.call('c1', 'gmail_send_message', y), a.call('c2', 'send_message', y),
       a.vague(1, ANY, y), a.vague(2, ANY, {}), a.vague(3, 'Allow the suite MCP server to run tool "gmail_send_message"?'), a.call('c3', 'chat_send_message', y), a.question(4, 'send_message')]);
     await t.waiting(3);
     for (const _ of [1, 2, 3]) t.answer(t.card(), 'deny');
-    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__chat_send_message', question: { tool: 'chat_send_message' } });
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
     t.answer(t.card(), 'allow', true);
-    expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'chat_send_message' }]);
+    expect(rules.list()).toEqual([]);
   });
 
   it.each([['the tool', READ, 'read'], ['no tool', ANY, 'write']])('names %s, and two calls fit: the yes answers no question, also when only the call with no arguments is left', async (_what, text, other) => {
@@ -343,5 +346,82 @@ describe.each([
     t.answer(t.card(), 'deny');
     t.answer(t.card(), 'allow', true);
     expect(rules.list()).toMatchObject([{ server, tool: null }]);
+  });
+});
+
+describe.each(AGENTS)('a late approval of an older turn (%s agent)', (where) => {
+  const a = agent(where);
+  const READ = 'Allow the suite MCP server to run tool "read"?';
+  const late = (id: number) => { const f = a.vague(id, READ, {}); return { ...f, params: { ...f.params, turnId: 'turn-old' } }; };
+
+  it.each([['two', ['r1', 'r2']], ['one', ['r1']]])('is not for the calls of the turn that runs: with %s live, the question is never named after the other tool', async (_n, reads) => {
+    const t = await run([...a.begin, ...reads.map((id) => a.call(id, 'read', {})), a.call('w', 'write', 'd'), ...reads.map((_, i) => late(i + 1)), a.question(3, 'something_else')]);
+    await t.waiting(reads.length);
+    for (const _ of reads) {
+      expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read', input: {} });
+      t.answer(t.card(), 'deny');
+    }
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().input.calls).toHaveLength(reads.length + 1);
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list().map((r) => r.tool)).not.toContain('write');
+  });
+
+  it('keeps its card when a call of the turn that runs ends', async () => {
+    const t = await run([...a.begin, a.call('r1', 'read', {}), late(1), late(2), a.end('r1', 'read')]);
+    await vi.waitFor(() => expect(t.ended).toEqual(['r1']), { timeout: 5000 });
+    const first = t.card();
+    expect(first).toMatchObject({ toolName: 'mcp__suite__read' });
+    expect(t.answer(first, 'deny')).toBe(true);
+    // A second answer to the first card never reaches the second one.
+    expect(t.answer(first, 'allow')).toBe(false);
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read' });
+  });
+
+  it('while an identical call of the stopped turn is still open, is for that one, and the new call still counts', async () => {
+    const old = (f: any) => ({ ...f, params: { ...f.params, turnId: 'turn-old' } });
+    const turn = (id: string) => ({ method: 'turn/started', params: { threadId: where === 'main' ? '$MAIN' : SUB, turn: { id, items: [], status: 'inProgress' } } });
+    const t = await run([...a.begin, turn('turn-old'), old(a.call('o1', 'read', {})), turn(where === 'main' ? 'turn-fake-1' : 'turn-sub-1'), a.call('r1', 'read', {}), a.call('w', 'write', 'd'), late(1), a.question(3, 'something_else')]);
+    await t.waiting(1);
+    expect(t.card()).toMatchObject({ requestId: 'o1', toolName: 'mcp__suite__read' });
+    t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().input.calls.map((c: any) => c.tool)).toEqual(['mcp__suite__read', 'mcp__suite__write']);
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list().map((r) => r.tool)).not.toContain('write');
+  });
+
+  it('that the policy refuses does not take away the card of another request', async () => {
+    const old = (f: any) => ({ ...f, params: { ...f.params, turnId: 'turn-old' } });
+    const main = where === 'main';
+    const toolPolicy = (_name: string, input: any) => (input?.documentId === 'd2' ? { allow: false, message: 'no' } : { allow: true });
+    const turn = (id: string) => ({ method: 'turn/started', params: { threadId: main ? '$MAIN' : SUB, turn: { id, items: [], status: 'inProgress' } } });
+    const t = await run([...a.begin, turn('turn-old'), old(a.call('o1', 'read', 'd1')), turn(main ? 'turn-fake-1' : 'turn-sub-1'), old(a.approval(1, 'read', 'd1')), old(a.approval(2, 'read', 'd2'))], { toolPolicy });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[2, 'decline']]), { timeout: 5000 });
+    expect(t.card()).toMatchObject({ input: { documentId: 'd1' } });
+    expect(m.getPending('t1')).toBe(t.card());
+  });
+});
+
+describe.each([['main', 'sub'], ['sub', 'main']] as const)('the same call id in two agents: %s waits, %s asks', (one, two) => {
+  const w = agent(one);
+  const q = agent(two);
+
+  it.each([['two calls', [w.call('B', 'read'), w.call('A', 'read')]], ['one call', [w.call('A', 'read')]]])('an approval that fits %s says nothing about the other agent', async (_n, calls) => {
+    const t = await run([...w.begin, ...q.begin, ...calls, w.approval(1, 'read'), q.call('A', 'read'), q.call('D', 'share'), q.question(3, 'something_else')]);
+    await t.waiting(1);
+    t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().input.calls).toHaveLength(2);
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list()).toMatchObject([{ server: 'suite', tool: null }]);
+  });
+
+  it("the person's yes to the call of one agent does not answer the question of the other", async () => {
+    const t = await run([...w.begin, ...q.begin, w.call('A', 'read'), w.approval(1, 'read'), { answered: 1 }, q.call('A', 'read'), q.question(3, 'read')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'A' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ question: { tool: 'read' } }));
+    expect(t.answers()).toEqual([[1, 'accept']]);
   });
 });
