@@ -365,12 +365,15 @@ it.each([
   expect(checked).toEqual(['mcp__suite__slides_update_presentation']);
 });
 
-it("a shared viewer's turn that may not use the real tool of a bare title gets a no", async () => {
-  m.viewerGate = (_id: string, name: string) => (name === 'mcp__suite__slides_update_presentation' ? 'not in this share' : null);
+it.each([
+  ['slides_update_presentation', 'DENY_ONCE'],
+  ['slides_read_slide_page', 'ALLOW_ONCE'],
+])("a shared viewer's turn is checked for the real tool of a bare title: it may not use %s -> %s", async (refused, choice) => {
+  m.viewerGate = (_id: string, name: string) => (name === `mcp__suite__${refused}` ? 'not in this share' : null);
   await ready({ escalate: false });
   const answer = elicited();
   m.sendMessage('t1', SLIDES);
-  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
 });
 
 it('a thread that asks, and Chat, show a card that names the real tool; "Always allow" keeps a rule of that one tool', async () => {

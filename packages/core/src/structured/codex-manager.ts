@@ -682,7 +682,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const { session, sub } = routed;
     // A sub-thread's request is translated by its own translator (its item cache) and runs through
     // the SAME membrane as the main thread's (subagents-v1): the policy, then the person or auto-allow.
-    const actions = (sub?.translator ?? session.translator).translate({ method, params, id });
+    const actions = (sub?.translator ?? session.translator).translate({ method, params, id }, this.waitingCalls(session));
     // A recognized approval yields exactly one approval action; anything else we can't answer.
     if (!actions.some((a) => a.kind === 'approval')) {
       // A server's own form that is no approval Dispatch can give (free text, or no call of it runs): answered
@@ -992,28 +992,21 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
+  /** The MCP calls (item ids) whose own Codex approval still waits for the person: they have not run, so no server's question is about them. */
+  private waitingCalls(session: CodexSession): Set<string> {
+    const waiting = new Set<string>();
+    const add = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.question && p.toolUseId) waiting.add(p.toolUseId); };
+    if (session.pendingApproval) add(session.pendingApproval.method, session.pending);
+    for (const q of session.approvalQueue) add(q.approval.method, q.pending);
+    return waiting;
+  }
+
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
    *  session's toolPolicy first (a deny answers the ServerRequest immediately — no pending, no
    *  human involvement, same as the Claude manager's can_use_tool deny path); otherwise surface
    *  a gated approval as a pending Need when supervised (or it's the always-surface
    *  AskUserQuestion analogue), else auto-approve it so an autonomous thread never blocks. */
   private handleApproval(session: CodexSession, action: Extract<TranslatedAction, { kind: 'approval' }>, sub?: SubThread): void {
-    // A server's question: a call whose own Codex approval still waits for the person has not run, so it
-    // cannot have sent the question. Those calls leave the policy's list.
-    if (action.pending.question && action.candidates?.length) {
-      const waiting = new Set<string>();
-      const native = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.question && p.toolUseId) waiting.add(p.toolUseId); };
-      if (session.pendingApproval) native(session.pendingApproval.method, session.pending);
-      for (const q of session.approvalQueue) native(q.approval.method, q.pending);
-      const calls = action.candidates.filter((c) => !waiting.has(c.id));
-      if (calls.length !== action.candidates.length) {
-        // The card shows only the calls the question can be about.
-        const one = calls.length === 1 ? calls[0] : null;
-        const { toolUseId: _gone, ...rest } = action.pending;
-        const pending: PendingPermission = { ...rest, input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {}, ...(one ? { toolUseId: one.id } : {}) };
-        action = { ...action, candidates: calls, pending };
-      }
-    }
     // A subagent's request names its subagent, so a view finds it (subagents-v1).
     if (sub) action = { ...action, pending: { ...action.pending, agentId: sub.id } };
     // A governed (coordinator) thread must NEVER be allowed to grant itself expanded sandbox

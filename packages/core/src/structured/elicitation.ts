@@ -78,7 +78,7 @@ const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
 /** A field title that asks to allow a named tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\b/i;
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]*[A-Za-z0-9_-])(?![A-Za-z0-9_-])/i;
 const MAX_MESSAGE = 2000;
 const MAX_FIELDS = 12;
 
@@ -276,7 +276,7 @@ export function mcpServerPrefix(name: unknown): string {
  * A server in front of other servers gives their tools a service prefix and passes their questions on as
  * they are: the call is `slides_update_presentation`, the title says `update_presentation`. So, with no
  * exact match, the title also names the one open tool that has exactly one word and "_" in front of that
- * name. One word only: `reply` is `gmail_reply`, never `drive_add_comment_reply`. Two such tools: null.
+ * name. One word only: `reply` fits `gmail_reply`, not `drive_add_comment_reply`. Two such tools: null.
  * This holds for any server: the title only picks one of that server's own open calls, and a server could
  * already name any of them exactly. The result is always the open call's own name, for the policy and the rules.
  */

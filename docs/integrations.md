@@ -142,27 +142,29 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - an "Always allow" rule of that server and tool (Settings, Integrations) answers "Allow once";
   - a thread that runs tools without asking answers "Allow once", but only when Dispatch knows which tool the
     question is about and its open calls are the same call. With two different open calls of that tool, or
-    with no known tool, the person gets the card;
+    with no known tool, the person gets the card. A Claude Code thread with smart approvals counts as such a
+    thread (its classifier already let the call run); a Codex thread with smart approvals shows the card;
   - every other thread, and every Chat turn, shows the card: Allow once, Always allow, Don't allow.
 
-  A question that asks for values always shows the card with its fields. A question Dispatch cannot draw (a
-  URL) is declined at once, with a notice in the thread. A card nobody answers in 30 minutes, or that is still
-  open when the turn ends, gets a no.
+  A question that asks for values is never answered with values nobody typed: unless the policy refuses the
+  tool, the card shows its fields. A question Dispatch cannot draw (a URL, more than 12 fields, or a field
+  that is not text, a number, a yes/no or one choice) is not shown, and the call may fail. A card nobody
+  answers in 30 minutes, or that is still open when its turn ends, gets a no.
 
   **Which call a question is about.** The question does not name its call, so Dispatch looks at the open calls
   of that server (a call whose own permission card is still open has not run, so it does not count):
   1. the title names a tool, and a call of exactly that tool is open: that tool;
   2. the title names a tool, and exactly one open tool has that name behind a one-word prefix: that tool. A
      server in front of several services names its tools `slides_update_presentation` or `docs_update_doc`,
-     but passes on Google's question, which says `update_presentation` or `update_doc`. `reply` means
-     `gmail_reply`, never `drive_add_comment_reply`. When two open tools fit, Dispatch cannot tell;
-  3. only one tool of that server is open: that tool;
+     but passes on Google's question, which says `update_presentation` or `update_doc`. `reply` fits
+     `gmail_reply`, not `drive_add_comment_reply`. When two open tools fit, Dispatch cannot tell;
+  3. only one tool of that server is open: that tool, whatever the title says;
   4. otherwise Dispatch does not know the tool. The card lists the open calls, and "Always allow" on it
      covers only questions of that server whose tool Dispatch does not know.
 
-  A title that names a tool with no open call is not trusted. The policy, the card and an "Always allow" rule
-  always use the open call's own name. These rules are the same for every server: a title can only pick one of
-  that server's own open calls.
+  A tool with no open call is never the answer, also when the title names it. The policy, the card and an
+  "Always allow" rule always use the open call's own name. These rules are the same for every server: a title
+  can only pick one of that server's own open calls.
 
   Dispatch never sends a server an "always" answer: "Always allow" is Dispatch's own rule. The log keeps only
   the question's structure, never its text. Each answer is a timestamped line in the daemon log. A

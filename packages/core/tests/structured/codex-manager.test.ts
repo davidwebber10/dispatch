@@ -327,4 +327,20 @@ describe("a server question with the bare tool name", () => {
     expect(m.answerPermission('t1', pending.requestId, { behavior: 'allow', always: true })).toBe(true);
     expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'slides_update_presentation' }]);
   });
+
+  it.each([
+    ['send_message gmail_send_message chat_send_message?', 'gmail_send_message'],
+    ['update_doc docs_update_doc update_doc?', 'docs_update_doc'],
+  ])('a call that still waits on its own permission card does not count (%s)', async (calls, tool) => {
+    await start({ escalate: true });
+    const first = waitForManagerEvent(m, 'permission', 't1');
+    m.sendMessage('t1', `gtitled suite ${calls}`);
+    const [own] = await first;
+    expect(own.question).toBeUndefined();
+    // The question comes while that card is still open.
+    await vi.waitFor(() => expect(m.hasWaitingPermission('t1')).toBe(true));
+    const second = waitForManagerEvent(m, 'permission', 't1');
+    m.answerPermission('t1', own.requestId, { behavior: 'deny', message: '' });
+    expect((await second)[0]).toMatchObject({ toolName: `mcp__suite__${tool}`, input: { documentId: 'd1' }, question: { tool } });
+  });
 });

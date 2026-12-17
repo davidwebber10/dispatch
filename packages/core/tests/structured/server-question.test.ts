@@ -81,6 +81,9 @@ it('a title with the bare name finds the open call whose name has one service pr
   // A title that names a tool with no open call is not trusted.
   expect(ask('trash_file', 'slides_update_presentation', 'slides_read_slide_page')).toBeNull();
   expect(ask('presentation', 'slides_update_presentation', 'slides_read_slide_page')).toBeNull();
+  // The whole name is read: a name that ends in "-" is not the name without it. A full stop is not part of it.
+  expect(ask('lookup-', 'docs_lookup-', 'slides_lookup')).toBe('docs_lookup-');
+  expect(ask('lookup.', 'docs_read', 'slides_lookup')).toBe('slides_lookup');
   // Not a part of a word, and not a call of another server.
   expect(ask('doc', 'mydoc', 'docs_read')).toBeNull();
   expect(questionTool({ requestedSchema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc?' } } } }, pre, ['mcp__other__docs_update_doc', 'mcp__suite__docs_read_doc'])).toBeNull();

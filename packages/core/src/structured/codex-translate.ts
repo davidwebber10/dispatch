@@ -229,10 +229,14 @@ export class CodexTranslator {
     return this.turnOpen && turn === this.currentTurn ? this.currentTurn : undefined;
   }
 
-  /** Translate one inbound Codex frame into Claude-shaped actions. Unknown/noise frames → []. */
-  translate(frame: CodexFrame): TranslatedAction[] {
+  /**
+   * Translate one inbound Codex frame into Claude-shaped actions. Unknown/noise frames → [].
+   * `waiting`: the MCP calls (item ids) whose own Codex approval still waits for the person. They have not
+   * run, so a server's question is never about them.
+   */
+  translate(frame: CodexFrame, waiting?: ReadonlySet<string>): TranslatedAction[] {
     if (frame.id !== undefined && APPROVAL_METHODS.has(frame.method)) {
-      return this.approval(frame.method as ApprovalMethod, frame.id, frame.params ?? {});
+      return this.approval(frame.method as ApprovalMethod, frame.id, frame.params ?? {}, waiting);
     }
     switch (frame.method) {
       case 'thread/started': return this.threadStarted(frame.params);
@@ -493,7 +497,7 @@ export class CodexTranslator {
     return [event, { kind: 'failed' }];
   }
 
-  private approval(method: ApprovalMethod, requestId: string | number, params: any): TranslatedAction[] {
+  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting?: ReadonlySet<string>): TranslatedAction[] {
     const itemId = typeof params?.itemId === 'string' ? params.itemId : String(requestId);
     const cached = this.itemDetails.get(itemId);
     let pending: PendingPermission;
@@ -530,7 +534,7 @@ export class CodexTranslator {
           const turn = this.liveTurn(params.turnId);
           const running = turn == null || !server ? [] : [...this.itemDetails.values()]
             .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
-              && this.itemTurn.get(it.id) === turn);
+              && !waiting?.has(it.id) && this.itemTurn.get(it.id) === turn);
           const prefix = `mcp__${server}__`;
           const tool = questionTool(params, prefix, running.map((it: any) => `${prefix}${it.tool}`));
           const built = server ? serverQuestion(params, server, tool) : null;

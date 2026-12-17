@@ -323,7 +323,7 @@ rl.on('line', (line) => {
     // `gnocall <server>`: Google's approval form with no call of that server running.
     const gnocallMatch = text.match(/^gnocall (\S+)$/i);
     // `gtitled <server> <tool in the title> <open tool> <open tool>…`: a form whose title names a tool, while those calls
-    // of that server run, each with its own arguments.
+    // of that server run, each with its own arguments. `<tool>?` is a call that still waits on Codex's own approval.
     const gtitledMatch = text.match(/^gtitled (\S+) (\S+) (.+)$/i);
     if (gwaitMatch) {
       const [, server, tool] = gwaitMatch;
@@ -361,8 +361,15 @@ rl.on('line', (line) => {
       send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
     } else if (gtitledMatch) {
       const [, server, named, open] = gtitledMatch;
-      const tools = open.split(' ');
+      const tools = open.split(' ').map((t) => t.replace('?', ''));
       tools.forEach((tool, i) => notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: `mcp-g${i + 1}`, server, tool, status: 'inProgress', arguments: { documentId: `d${i + 1}` } }, startedAtMs: 3 }));
+      open.split(' ').forEach((t, i) => {
+        if (!t.endsWith('?')) return;
+        const nativeId = serverReqId++;
+        pendingApprovalThreadIds.set(nativeId, tid);
+        pendingApprovalMeta.set(nativeId, { method: 'native', itemType: 'elicitation' });
+        send({ jsonrpc: '2.0', id: nativeId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: `d${i + 1}` }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tools[i]}"?`, requestedSchema: { type: 'object', properties: {} } } });
+      });
       const reqId = serverReqId++;
       pendingApprovalThreadIds.set(reqId, tid);
       pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool: tools[0] });
