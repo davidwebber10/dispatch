@@ -157,8 +157,9 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   1. the title names a tool, and a call of exactly that tool is open: that tool;
   2. the title names a tool, and exactly one open tool has that name behind a one-word prefix: that tool. A
      server in front of several services names its tools `slides_update_presentation` or `docs_update_doc`,
-     but passes on Google's question, which says `update_presentation` or `update_doc`. `reply` fits
-     `gmail_reply`, not `drive_add_comment_reply`. When two open tools fit, Dispatch cannot tell;
+     but passes on Google's question, which says `update_presentation` or `update_doc`. When two open tools
+     end with that name, Dispatch cannot tell, also when one prefix is longer (`reply` with `gmail_reply` and
+     `drive_add_comment_reply` open);
   3. only one tool of that server is open: that tool, whatever the title says;
   4. otherwise Dispatch does not know the tool. The card lists the open calls, and "Always allow" on it
      covers only questions of that server whose tool Dispatch does not know.

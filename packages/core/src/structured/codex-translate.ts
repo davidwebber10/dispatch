@@ -564,7 +564,10 @@ export class CodexTranslator {
         const ofServer = [...this.itemDetails.values()].reverse()
           .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && (live == null || this.itemTurn.get(it.id) === live));
         const pool = msgTool ? ofServer.filter((it: any) => it.tool === msgTool) : ofServer;
-        const item = pool.find((it: any) => stableJson(it.arguments ?? {}) === args) ?? pool[0];
+        // Two identical calls can wait together: a call that already waits on its own approval is the other one.
+        const exact = pool.filter((it: any) => stableJson(it.arguments ?? {}) === args);
+        const free = (list: any[]) => list.find((it: any) => !waiting?.has(it.id)) ?? list[0];
+        const item = free(exact) ?? free(pool);
         const tool = typeof item?.tool === 'string' ? item.tool : msgTool ?? 'unknown';
         const toolUseId = typeof item?.id === 'string' ? item.id : `mcp-approval-${requestId}`;
         pending = { requestId: toolUseId, toolName: `mcp__${server}__${tool}`, toolUseId, input: params._meta.tool_params ?? item?.arguments ?? {} };

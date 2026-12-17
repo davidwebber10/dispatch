@@ -280,7 +280,11 @@ describe("a server question with the bare tool name", () => {
   const SLIDES = 'gtitled suite update_presentation slides_update_presentation slides_read_slide_page';
   let log: string;
   beforeEach(() => { log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-question-')), 'log'); });
-  afterEach(() => { setQuestionRules(null); fs.rmSync(path.dirname(log), { recursive: true, force: true }); });
+  afterEach(() => {
+    setQuestionRules(null);
+    m.killAll(); // the fake still writes its log until it is gone
+    fs.rmSync(path.dirname(log), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const start = async (opts: any = {}) => {
     spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: log }, ...opts });
     await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
@@ -342,5 +346,31 @@ describe("a server question with the bare tool name", () => {
     const second = waitForManagerEvent(m, 'permission', 't1');
     m.answerPermission('t1', own.requestId, { behavior: 'deny', message: '' });
     expect((await second)[0]).toMatchObject({ toolName: `mcp__suite__${tool}`, input: { documentId: 'd1' }, question: { tool } });
+  });
+
+  // Two identical calls that both wait: each approval is for its own call, so neither of them counts.
+  it.each([
+    ['send_message gmail_send_message?? gmail_send_message?? chat_send_message', 'chat_send_message'],
+    ['update_doc update_doc?? update_doc?? docs_update_doc', 'docs_update_doc'],
+    ['update_doc docs_update_doc?? docs_update_doc?? google_docs_update_doc', 'google_docs_update_doc'],
+  ])('two identical calls that both wait on their own cards do not count (%s)', async (calls, tool) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    let saved: string | null = null;
+    const rules = new QuestionRules(() => saved, (v) => { saved = v; });
+    setQuestionRules(rules);
+    try {
+      await start({ escalate: true });
+      const cards: any[] = [];
+      m.on('permission', (_id, p) => cards.push(p));
+      m.sendMessage('t1', `gtitled suite ${calls}`);
+      // The question comes while both of those cards are open.
+      await vi.waitFor(() => expect(log.mock.calls.some((c) => String(c[0]).includes('shown to the person'))).toBe(true));
+      for (const n of [1, 2]) m.answerPermission('t1', cards[n - 1].requestId, { behavior: 'deny', message: '' });
+      expect(cards).toHaveLength(3);
+      expect(cards[0].requestId).not.toBe(cards[1].requestId);
+      expect(cards[2]).toMatchObject({ toolName: `mcp__suite__${tool}`, input: { documentId: 'd3' }, question: { tool } });
+      m.answerPermission('t1', cards[2].requestId, { behavior: 'allow', always: true });
+      expect(rules.list()).toMatchObject([{ server: 'suite', tool }]);
+    } finally { log.mockRestore(); }
   });
 });

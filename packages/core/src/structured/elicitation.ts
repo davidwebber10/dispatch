@@ -78,7 +78,7 @@ const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
 /** A field title that asks to allow a named tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]*[A-Za-z0-9_-])(?![A-Za-z0-9_-])/i;
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)/i;
 const MAX_MESSAGE = 2000;
 const MAX_FIELDS = 12;
 
@@ -275,19 +275,21 @@ export function mcpServerPrefix(name: unknown): string {
  *
  * A server in front of other servers gives their tools a service prefix and passes their questions on as
  * they are: the call is `slides_update_presentation`, the title says `update_presentation`. So, with no
- * exact match, the title also names the one open tool that has exactly one word and "_" in front of that
- * name. One word only: `reply` fits `gmail_reply`, not `drive_add_comment_reply`. Two such tools: null.
+ * exact match, the title also names the one open tool that ends with "_" and that name, when the prefix is
+ * one word. Two such tools: null, also when the prefix of one is longer (`reply` with `gmail_reply` and
+ * `drive_add_comment_reply` open).
  * This holds for any server: the title only picks one of that server's own open calls, and a server could
  * already name any of them exactly. The result is always the open call's own name, for the policy and the rules.
  */
 export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
   const tools = [...new Set(openNames)];
-  const named = titleTool(request);
-  if (named) {
-    if (tools.includes(`${prefix}${named}`)) return named;
-    const prefixed = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
-      .filter((t) => t.endsWith(`_${named}`) && /^[A-Za-z0-9-]+$/.test(t.slice(0, -named.length - 1)));
-    if (prefixed.length === 1) return prefixed[0];
+  const title = titleTool(request);
+  if (title) {
+    if (tools.includes(`${prefix}${title}`)) return title;
+    const named = title.replace(/\.+$/, ''); // the full stop of a sentence
+    if (named && tools.includes(`${prefix}${named}`)) return named;
+    const prefixed = named ? tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length)).filter((t) => t.endsWith(`_${named}`)) : [];
+    if (prefixed.length === 1 && /^[A-Za-z0-9-]+$/.test(prefixed[0].slice(0, -named.length - 1))) return prefixed[0];
   }
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
 }
