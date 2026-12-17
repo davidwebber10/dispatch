@@ -403,6 +403,61 @@ describe.each(AGENTS)('a late approval of an older turn (%s agent)', (where) => 
   });
 });
 
+describe.each(AGENTS)('a title that is the name of one open tool and the short name of another (%s agent)', (where) => {
+  const a = agent(where);
+  const both = [a.call('c1', 'send_message', 'd1'), a.call('c2', 'gmail_send_message', 'd2')];
+  const late = (() => { const f = a.approval(1, 'send_message', 'd1'); return { ...f, params: { ...f.params, turnId: 'turn-old' } }; })();
+
+  describe.each([['a late approval of an older turn waits', [late]], ['no approval waits', []]])('%s', (_what, waits) => {
+    const script = (title = 'send_message') => [...a.begin, ...both, ...waits, a.question(3, title)];
+
+    it('a policy that refuses either tool refuses the question, also with a rule', async () => {
+      rules.add('suite', 'send_message');
+      const t = await run(script(), { toolPolicy: (name: string) => (name === 'mcp__suite__gmail_send_message' ? { allow: false, message: 'no' } : { allow: true }) });
+      await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it.each([['the title', 'send_message'], ['a title with a full stop', 'send_message.']])('%s: the card names no tool, no rule answers it, and "Always allow" saves none', async (_t, title) => {
+      rules.add('suite', 'send_message');
+      rules.add('suite', null);
+      const t = await run(script(title));
+      await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+      await t.waiting(waits.length);
+      for (const _ of waits) t.answer(t.card(), 'deny');
+      expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+      expect(t.card().toolUseId).toBeUndefined();
+      expect(t.card().input.calls.map((c: any) => c.tool)).toEqual(['mcp__suite__send_message', 'mcp__suite__gmail_send_message']);
+      const before = rules.list().length;
+      t.answer(t.card(), 'allow', true);
+      await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+      expect(rules.list()).toHaveLength(before);
+    });
+
+    it('"Always allow" with no rule yet saves none', async () => {
+      const t = await run(script());
+      await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+      await t.waiting(waits.length);
+      for (const _ of waits) t.answer(t.card(), 'deny');
+      t.answer(t.card(), 'allow', true);
+      expect(rules.list()).toEqual([]);
+    });
+  });
+
+  it.each([['alone', []], ['with an unrelated tool', [a.call('c2', 'read_doc', 'd2')]]])('the tool %s is named as before, and its rule answers', async (_what, more) => {
+    const script = [...a.begin, a.call('c1', 'send_message', 'd1'), ...more, a.question(3, 'send_message')];
+    rules.add('suite', 'send_message');
+    const t = await run(script);
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+  });
+
+  it.each([['alone', []], ['with an unrelated tool', [a.call('c2', 'read_doc', 'd2')]]])('the tool %s: "Always allow" saves its rule as before', async (_what, more) => {
+    const t = await run([...a.begin, a.call('c1', 'send_message', 'd1'), ...more, a.question(3, 'send_message')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ question: { tool: 'send_message' } }), { timeout: 5000 });
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'send_message' }]);
+  });
+});
+
 describe.each([['main', 'sub'], ['sub', 'main']] as const)('the same call id in two agents: %s waits, %s asks', (one, two) => {
   const w = agent(one);
   const q = agent(two);

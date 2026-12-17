@@ -23,7 +23,7 @@ import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
 import { refusedModelMessage } from '../providers/catalog.js';
-import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson } from './elicitation.js';
+import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson, titleFitsTwo } from './elicitation.js';
 
 /** The ServerRequest approval methods this layer understands (spec mapping table). An
  *  `mcpServer/elicitation/request` is Codex's own MCP tool-call approval, or a server's question to the
@@ -88,7 +88,7 @@ export type TranslatedAction =
       exactItem?: boolean;
       /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
       calls?: string[];
-      /** A server's question about calls that Codex's approvals do not tell apart: the tool is not known, the person answers, and no rule answers it or is saved. */
+      /** A server's question about calls that its title or Codex's approvals do not tell apart: the tool is not known, the person answers, and no rule answers it or is saved. */
       askPerson?: boolean;
       form?: string;
     };
@@ -546,14 +546,16 @@ export class CodexTranslator {
           const may = open.filter((it: any) => !sure.has(it.id));
           const unclear = new Set(waiting.flat());
           const prefix = `mcp__${server}__`;
-          const toolOf = (items: any[]) => questionTool(params, prefix, items.map((it: any) => `${prefix}${it.tool}`));
+          const names = (items: any[]) => items.map((it: any) => `${prefix}${it.tool}`);
+          const toolOf = (items: any[]) => questionTool(params, prefix, names(items));
           // Which of the unclear calls wait is not known. The tool is known only when it is the same with all of them and
           // with none: then it is the same for any of them. (Calls of one tool need no check, one of them asks.)
           const named = toolOf(may);
-          const tool = new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
+          const twoFit = titleFitsTwo(params, prefix, names(may));
+          const tool = twoFit ? null : new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          const askPerson = !tool && may.some((it: any) => unclear.has(it.id));
+          const askPerson = twoFit || (!tool && may.some((it: any) => unclear.has(it.id)));
           const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
           pending = {

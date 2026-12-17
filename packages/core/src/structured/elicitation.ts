@@ -268,6 +268,26 @@ export function mcpServerPrefix(name: unknown): string {
   return typeof name === 'string' && name ? `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}__` : '';
 }
 
+/** The open tools a question's title can mean: the one with exactly that name, and each one that ends with it as a whole word, with what stands in front. */
+function titleMatches(request: unknown, prefix: string, tools: string[]): { exact?: string; ends: Array<{ tool: string; front?: string }> } {
+  const title = titleTool(request);
+  if (!title) return { ends: [] };
+  // A full stop at the end may be the sentence's or the name's own: both readings count.
+  const names = [title, title.replace(/\.+$/, '')].filter(Boolean);
+  return {
+    exact: names.find((n) => tools.includes(`${prefix}${n}`)),
+    ends: tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+      .map((tool) => ({ tool, front: names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f)) }))
+      .filter((e) => e.front),
+  };
+}
+
+/** The title is the name of one open tool and also the short name of another (`send_message` with `gmail_send_message` open): it does not tell which. */
+export function titleFitsTwo(request: unknown, prefix: string, openNames: string[]): boolean {
+  const { exact, ends } = titleMatches(request, prefix, openNames);
+  return !!exact && ends.length > 0;
+}
+
 /**
  * The tool a question is about, from the open calls of its server (full names, `mcp__<server>__<tool>`):
  * the open tool its field title names, else the one tool of all the calls, else null. Never from the
@@ -283,18 +303,9 @@ export function mcpServerPrefix(name: unknown): string {
  */
 export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
   const tools = [...new Set(openNames)];
-  const title = titleTool(request);
-  if (title) {
-    // A full stop at the end may be the sentence's or the name's own: both readings count.
-    const names = [title, title.replace(/\.+$/, '')].filter(Boolean);
-    const exact = names.find((n) => tools.includes(`${prefix}${n}`));
-    if (exact) return exact;
-    // Every open tool that ends with the name as a whole word, with what stands in front of it.
-    const ends = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
-      .map((tool) => ({ tool, front: names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f)) }))
-      .filter((e) => e.front);
-    if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
-  }
+  const { exact, ends } = titleMatches(request, prefix, tools);
+  if (exact) return exact;
+  if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
 }
 
