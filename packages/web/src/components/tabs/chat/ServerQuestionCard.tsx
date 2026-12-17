@@ -3,6 +3,7 @@ import { CaretRight, ShieldWarning } from '@phosphor-icons/react';
 import type { QuestionField, ServerQuestion } from '../../../api/types';
 import { Button } from '../../ui';
 import { fontVar } from '../../../lib/fontSize';
+import { Select } from '../../common/Select';
 
 /** The answer of a server's question card: allow (once or always, or a form's values) or no. */
 export interface ServerQuestionAnswer { decision: 'allow' | 'deny'; always?: boolean; content?: Record<string, unknown> }
@@ -109,10 +110,8 @@ function Field({ f, value, onChange }: { f: QuestionField; value: string | boole
     <label htmlFor={id} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: fontVar(12), color: 'var(--color-text-secondary)' }}>
       <span>{label}{f.required ? '' : ' (optional)'}</span>
       {f.choices ? (
-        <select id={id} style={fieldBox} value={String(value)} onChange={(e) => onChange(e.target.value)}>
-          {!f.required || value === '' ? <option value="">{f.required ? 'Choose…' : 'None'}</option> : null}
-          {f.choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-        </select>
+        <Select id={id} ariaLabel={label} value={String(value)} onChange={(v) => onChange(v)}
+          options={[...(!f.required || value === '' ? [{ value: '', label: f.required ? 'Choose…' : 'None' }] : []), ...f.choices.map((c) => ({ value: c.value, label: c.label }))]} />
       ) : (
         <input id={id} style={fieldBox} type={kind} value={String(value)} onChange={(e) => onChange(e.target.value)}
           {...(f.type === 'integer' ? { step: 1 } : {})} {...(f.minimum !== undefined ? { min: f.minimum } : {})}

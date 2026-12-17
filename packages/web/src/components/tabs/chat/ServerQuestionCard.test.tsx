@@ -54,15 +54,17 @@ describe('ServerQuestionCard', () => {
   it('a form shows its fields with Send / Decline; Send waits for the required fields and sends typed values', () => {
     const onAnswer = vi.fn();
     const form: ServerQuestion = { server: 'Atlassian', tool: 'createIssue', kind: 'form', message: 'Which project?', expiresAt: Date.now() + 60_000,
-      fields: [{ name: 'project', title: 'Project', type: 'string', required: true, choices: [{ value: 'DISP', label: 'DISP' }] }, { name: 'points', type: 'integer', required: false }, { name: 'urgent', type: 'boolean', required: false }] };
+      fields: [{ name: 'project', title: 'Project', type: 'string', required: true }, { name: 'points', type: 'integer', required: false }, { name: 'urgent', type: 'boolean', required: false }, { name: 'team', title: 'Team', type: 'string', required: false, default: 'web', choices: [{ value: 'web', label: 'Web' }, { value: 'core', label: 'Core' }] }] };
     render(<ServerQuestionCard question={form} busy={false} onAnswer={onAnswer} />);
     expect(screen.queryByText('Always allow')).toBeNull();
     expect(screen.getByText('Decline').closest('button')!.className).toContain('ui-btn--danger');
+    expect(document.querySelector('select')).toBeNull(); // a choice uses the app's own Select
+    expect(screen.getByText('Web')).toBeTruthy();
     expect((screen.getByText('Send').closest('button') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'DISP' } });
+    fireEvent.change(screen.getByLabelText(/Project/), { target: { value: 'DISP' } });
     fireEvent.change(screen.getByLabelText(/points/), { target: { value: '3' } });
     fireEvent.click(screen.getByText('Send'));
-    expect(onAnswer).toHaveBeenCalledWith({ decision: 'allow', content: { project: 'DISP', points: 3, urgent: false } });
+    expect(onAnswer).toHaveBeenCalledWith({ decision: 'allow', content: { project: 'DISP', points: 3, urgent: false, team: 'web' } });
     expect(formValues([{ name: 'a', type: 'string', required: false }], { a: '  ' })).toEqual({});
   });
 
