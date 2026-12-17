@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,7 +39,7 @@ describe('PluginWorkers', () => {
     te = new ThreadEvents({ broadcast: () => {} }, (id) => (id === 't1' ? { sessionId: 's1', harness: 'claude-code' } : null));
   });
   afterEach(async () => { await w?.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
-  const start = (opts: { backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number } = {}) => {
+  const start = (opts: { backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number; logWaitMs?: number } = {}) => {
     reg = new PluginRegistry(dir, { broadcast: () => {} }, '3.28.0', { keys, keyDir: path.join(tmp, 'keys') });
     reg.issueKeys();
     w = new PluginWorkers(reg, te, { logDir, runDir, api: 'http://127.0.0.1:1', backoffMs: () => 10, maxCrashes: 3, healthyMs: 60_000, ...opts });
@@ -129,6 +129,115 @@ describe('PluginWorkers', () => {
     fs.writeFileSync(path.join(dir, 'ghost', 'plugin.json'), JSON.stringify({ id: 'ghost', name: 'ghost', version: '1', worker: { command: process.execPath, args: ['worker.js'], env: { OUT: outFile('ghost') } } }));
     reg.setEnabled('ghost', true); ww.sync();
     await until(() => ww.stats('ghost')?.state === 'running');
+  });
+
+  /** Every log stream the workers open during a test, and (with `openNever`) a log file that never finishes opening. */
+  const watchLogStreams = (openNever = false) => {
+    const streams: fs.WriteStream[] = [];
+    const real = fs.createWriteStream;
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation(((file: string, o: object) => {
+      const s = real(file, openNever ? { ...o, fs: { open: () => {}, write: fs.write, close: fs.close } } as never : o);
+      streams.push(s);
+      return s;
+    }) as never);
+    return { streams, restore: () => spy.mockRestore() };
+  };
+
+  it('stop() waits for the log files: every stream is closed, so nothing creates a file in the log folder after it', async () => {
+    const logs = watchLogStreams();
+    try {
+      plugin('closer', [], {});
+      plugin('nocmd', [], { command: 'definitely-not-a-command-xyz' });
+      const ww = start();
+      expect(ww.stats('closer')?.state).toBe('running');
+      await ww.stop(); // at once: the files may not even be open yet, and the failed command has not reported its error
+      expect(logs.streams.length).toBeGreaterThan(0);
+      expect(logs.streams.map((s) => s.closed)).toEqual(logs.streams.map(() => true));
+      expect(ww.logTail('closer')).toContain('worker exited');
+    } finally { logs.restore(); }
+  });
+
+  it('stop() does not wait for a log file that never opens', async () => {
+    const logs = watchLogStreams(true);
+    try {
+      plugin('stuck', [], {});
+      const ww = start();
+      const t0 = Date.now();
+      await ww.stop();
+      expect(logs.streams.some((s) => !s.closed)).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(5000);
+    } finally { logs.restore(); }
+  });
+
+  it('stop() does not wait for a child of the worker that keeps the output open, and its later output opens no log file', async () => {
+    const logs = watchLogStreams();
+    try {
+      plugin('parent', [], {});
+      // The grandchild holds the worker's stdout for 4 s and writes to it all the time.
+      fs.writeFileSync(path.join(dir, 'parent', 'worker.js'), `
+        require('child_process').spawn(process.execPath, ['-e', "setInterval(() => console.log('late'), 20); setTimeout(() => process.exit(0), 4000)"], { stdio: ['ignore', 'inherit', 'ignore'] });
+        setInterval(() => {}, 1000);`);
+      const ww = start();
+      await until(() => ww.logTail('parent').includes('late'));
+      const t0 = Date.now();
+      await ww.stop();
+      expect(Date.now() - t0).toBeLessThan(3500);
+      const opened = logs.streams.length;
+      expect(logs.streams.every((s) => s.closed)).toBe(true);
+      await sleep(200);
+      expect(logs.streams).toHaveLength(opened);
+    } finally { logs.restore(); }
+  });
+
+  /**
+   * A plugin whose worker leaves a child behind that holds its output, so `close` comes after `exit`. The child says
+   * "ready", then writes "last words" and ends when the returned function makes its signal file.
+   */
+  const pluginWithLateOutput = (id: string, worker: string) => {
+    const signal = path.join(tmp, `${id}.signal`);
+    plugin(id, [], {});
+    fs.writeFileSync(path.join(dir, id, 'late.js'), `
+      console.log('ready'); setTimeout(() => process.exit(0), 15000);
+      setInterval(() => { if (require('fs').existsSync(${JSON.stringify(signal)})) { console.log('last words'); process.exit(0); } }, 10);`);
+    fs.writeFileSync(path.join(dir, id, 'worker.js'), `
+      require('child_process').spawn(process.execPath, ['late.js'], { stdio: ['ignore', 'inherit', 'ignore'] }); ${worker}`);
+    return () => fs.writeFileSync(signal, '');
+  };
+
+  it('stop() during the restart backoff still logs output that comes after the exit', async () => {
+    const speak = pluginWithLateOutput('crashed', 'process.exit(1);');
+    const ww = start({ backoffMs: () => 60_000, logWaitMs: 10_000 });
+    await until(() => ww.stats('crashed')?.state === 'backoff' && ww.logTail('crashed').includes('ready'));
+    const stopping = ww.stop();
+    await sleep(0);
+    speak();
+    await stopping;
+    expect(ww.logTail('crashed')).toContain('last words');
+  });
+
+  it('a second stop() during the first one does not cut the last output', async () => {
+    const speak = pluginWithLateOutput('twice', 'setInterval(() => {}, 1000);');
+    const ww = start({ logWaitMs: 10_000 });
+    await until(() => ww.logTail('twice').includes('ready'));
+    const first = ww.stop();
+    await until(() => ww.stats('twice')?.pid === null); // it exited; the first stop() waits for its output now
+    const second = ww.stop();
+    await sleep(0);
+    speak();
+    await Promise.all([first, second]);
+    expect(ww.logTail('twice')).toContain('last words');
+  });
+
+  it('stop() during a restart starts no new worker', async () => {
+    plugin('again', [], {});
+    const ww = start();
+    await until(() => lines('again').length > 0);
+    ww.restart('again');
+    await ww.stop();
+    const left = ww.stats('again')!.pid;
+    if (left) process.kill(left, 'SIGKILL'); // do not leave it behind when this fails
+    expect(left).toBeNull();
+    expect(ww.stats('again')).toMatchObject({ state: 'stopped' });
   });
 
   it('enable right after disable ends with the worker running', async () => {
