@@ -86,6 +86,11 @@ it('a title with the bare name finds the open call whose name has one service pr
   expect(ask('lookup-', 'docs_lookup-', 'slides_lookup')).toBe('docs_lookup-');
   expect(ask('lookup.', 'docs_read', 'slides_lookup')).toBe('slides_lookup');
   expect(ask('lookup.', 'lookup.', 'slides_lookup')).toBe('lookup.'); // unless an open tool has that exact name
+  expect(ask('lookup.', 'docs_lookup.', 'slides_lookup')).toBeNull(); // either reading fits a tool
+  expect(ask('lookup.', 'docs_lookup.', 'docs_read')).toBe('docs_lookup.');
+  // Another separator is no match, but it counts as a tool the title may mean. "untrash" is not "trash".
+  expect(ask('update_doc', 'docs-update_doc', 'slides_update_doc')).toBeNull();
+  expect(ask('trash_message', 'gmail_trash_message', 'gmail_untrash_message')).toBe('gmail_trash_message');
   // Not a part of a word, and not a call of another server.
   expect(ask('doc', 'mydoc', 'docs_read')).toBeNull();
   expect(questionTool({ requestedSchema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc?' } } } }, pre, ['mcp__other__docs_update_doc', 'mcp__suite__docs_read_doc'])).toBeNull();
