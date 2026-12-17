@@ -246,8 +246,6 @@ export class SharedIntegrations {
   private listeners = new Set<(name: string) => void>();
   /** The sign-ins that run now: until they end, no answer goes out on a row with the same address (openAnswer). */
   private signIns = new Set<{ url: string }>();
-  /** Per process and row name: the last question that went there (askedFrom), until the process ends (forget). */
-  private asked = new Map<string, Map<string, { url: string; key?: string }>>();
   /** Per row: the check in flight (check), so two at once make one probe. */
   private checks = new Map<string, Promise<IntegrationStatus | null>>();
   private readonly startTimeoutMs: number;
@@ -291,27 +289,6 @@ export class SharedIntegrations {
     c?.note(`${caller} closed its request (id ${ids.slice(0, 8).map((x) => c.safe(x)).join(', ')}) before the answer was sent`);
   }
 
-  /**
-   * The address of the row under this name that asked this process to confirm a call, or null (integrations/google-rows.ts).
-   * `id` is the thread, or the Chat or Talk process; `key` the handle of the thread's live key, which a restart replaces.
-   * Another process, or the same thread after a restart, may run its own server with the same name. One process keeps one server per name for its
-   * whole life, so there is no time limit: a form can arrive late, for example after the computer slept.
-   */
-  askedFrom(name: string, id: string | undefined, key?: string): string | null {
-    const q = id ? this.asked.get(id)?.get(name) : undefined;
-    // The row must still serve that name from that address: a question does not outlive its row.
-    return q && q.key === key && this.rowNamed(name)?.url === q.url ? q.url : null;
-  }
-
-  /** These answers leave for this process now (the route): a question in one of them counts from this moment (askedFrom). */
-  passedOn(i: Integration, to: { id: string; key?: string }, answers: Json[]): void {
-    if (!answers.some((a) => questionModes(a.result).length)) return;
-    const mine = this.asked.get(to.id) ?? new Map<string, { url: string; key?: string }>();
-    this.asked.set(to.id, mine.set(i.name, { url: i.url ?? '', key: to.key }));
-  }
-
-  /** The process ended: its questions no longer count. */
-  forget(id: string): void { this.asked.delete(id); }
 
   /**
    * A sign-in to this address started or ended: every row with it can have another account now, so their open questions

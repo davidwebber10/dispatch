@@ -6,7 +6,8 @@
  * Messages sent while a turn runs reach the process between tool calls. Thinking is
  * streamed to the UI and never logged. Nothing carries over between turns but the log.
  */
-import type { ContentBlock, IStructuredManager, PendingPermission, StructuredSpawnOpts } from '../structured/manager.js';
+import type { ContentBlock, IStructuredManager, PendingPermission, PermissionDecision, StructuredSpawnOpts } from '../structured/manager.js';
+import type { ServerQuestion } from '../structured/elicitation.js';
 import type { EndlessMessage, EndlessStore } from './store.js';
 import type { ViewKeeper } from './view-keeper.js';
 import type { Compactor } from './compactor.js';
@@ -72,9 +73,13 @@ const isReduced = (i: LoggedInput): boolean => !i.trusted || !!i.reduced;
 const rowsOf = (i: LoggedInput): number[] => Array.from({ length: Math.max(1, i.rows ?? 1) }, (_, k) => i.i + k);
 type Pending = { logged: false; input: UserInput; at?: number[] } | { logged: true; input: LoggedInput };
 export type TurnStatus = 'idle' | 'waiting' | 'running' | 'failed' | 'interrupted';
+/** A server's question open in a Chat turn, as the card sees it. */
+export interface ChatQuestion { requestId: string; toolName: string; input: unknown; question: ServerQuestion }
+
 export type EndlessEvent =
   | { type: 'endless:delta'; kind: 'text' | 'thinking'; text: string }
-  | { type: 'endless:turn'; status: TurnStatus; error?: string };
+  | { type: 'endless:turn'; status: TurnStatus; error?: string }
+  | { type: 'endless:question'; question: ChatQuestion | null };
 
 /**
  * How a turn ended. `stopped`: the owner pressed Stop (then `error` is absent). `error`: the turn failed.
@@ -107,6 +112,11 @@ export interface TurnDeps {
   readImage: (file: string) => ZoomImage | null;
   /** `meta` is for the usage ledger only; the Usage is what it always was. */
   onUsage?: (u: Usage, meta?: UsageMeta) => void;
+  /**
+   * An MCP server's question to the person is open in the running turn (structured/elicitation.ts), or
+   * none is any more (null). The person answers it on a card (answerQuestion()); every other card is refused.
+   */
+  onQuestion?: (q: ChatQuestion | null) => void;
   waitMs?: number;
   graceMs?: number;
   handoffCeilingMs?: number;
@@ -233,8 +243,25 @@ export class TurnRunner {
   private turnAlerts = false;
   /** The timing marks of the running turn (null between turns). */
   private marks: TimingMarks | null = null;
+  /** The server question in front of the person in the running turn (onQuestion). */
+  private openQuestion: { id: string; requestId: string } | null = null;
 
   constructor(private readonly d: TurnDeps) { this.m = d.manager; }
+
+  private setQuestion(open: { id: string; requestId: string } | null, q?: ChatQuestion): void {
+    this.openQuestion = open;
+    this.d.onQuestion?.(open && q ? q : null);
+  }
+
+  /** The person's answer to the open server question. False when it is gone or the answer does not fit. */
+  answerQuestion(requestId: string, decision: PermissionDecision): boolean {
+    const open = this.openQuestion;
+    if (!open || open.requestId !== requestId) return false;
+    if (!this.m.answerPermission(open.id, requestId, decision)) return false;
+    // The manager may put the next waiting card in front at once (onPermission sets it again).
+    if (this.openQuestion === open) this.setQuestion(null);
+    return true;
+  }
 
   private now(): number { return (this.d.now ?? performance.now.bind(performance))(); }
 
@@ -565,7 +592,10 @@ export class TurnRunner {
       m.off('exit', onExit);
       m.off('failed', onFailed);
       m.off('permission', onPermission);
+      m.off('resolved', onCleared);
+      m.off('permission-cleared', onCleared);
       if (this.afterHandOff === onHandOff) this.afterHandOff = null;
+      if (this.openQuestion?.id === id) this.setQuestion(null);
     };
     const finish = (error?: string) => {
       if (settled) return;
@@ -631,6 +661,11 @@ export class TurnRunner {
     const onFailed = (tid: string) => { if (tid === id && !sawResult) finish(startError ?? 'the turn process failed'); };
     const onPermission = (tid: string, p: PendingPermission) => {
       if (tid !== id || settled) return;
+      // A server's question goes to the person, on its card (owner decision 2026-12-17: "Card is fine").
+      if (p.question) {
+        this.setQuestion({ id, requestId: p.requestId }, { requestId: p.requestId, toolName: p.toolName, input: p.input, question: p.question });
+        return;
+      }
       try {
         m.answerPermission(id, p.requestId, { behavior: 'deny', message: 'Ask the user in your reply instead, then end your turn.' });
       } catch (err) {
@@ -640,7 +675,14 @@ export class TurnRunner {
     m.on('event', onEvent);
     m.on('exit', onExit);
     m.on('failed', onFailed);
+    // The card goes when the manager answered it by itself (no answer in time, the turn ended).
+    const onCleared = (tid: string) => {
+      if (tid !== id || !this.openQuestion || this.openQuestion.id !== id) return;
+      if (m.getPending(id)?.requestId !== this.openQuestion.requestId) this.setQuestion(null);
+    };
     m.on('permission', onPermission);
+    m.on('resolved', onCleared);
+    m.on('permission-cleared', onCleared);
     this.afterHandOff = onHandOff;
     return { ended, cancel: () => { if (!settled) { settled = true; detach(); } } };
   }

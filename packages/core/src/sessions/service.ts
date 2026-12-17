@@ -1144,7 +1144,7 @@ export class SessionService {
   answerPermission(
     terminalId: string,
     requestId: string,
-    opts: { decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string; canned?: QuestionCannedAction; logAs?: 'user' | 'coordinator' },
+    opts: { decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string; canned?: QuestionCannedAction; logAs?: 'user' | 'coordinator'; always?: boolean; content?: unknown },
   ): boolean { return this.questions.answerPermission(terminalId, requestId, opts); }
 
   answerQuestionInChat(terminalId: string, requestId: string, reply: string, imageCount = 0, from: 'user' | 'chat' = 'user'): 'delivered' | 'not-found' | 'unsupported' { return this.questions.answerQuestionInChat(terminalId, requestId, reply, imageCount, from); }

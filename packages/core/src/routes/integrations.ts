@@ -153,29 +153,22 @@ export function createIntegrationsRouter(integrations: IntegrationsService, shar
     const row = rowFor(req, res);
     if (!row || !shared) return;
     const body = req.body;
-    // Who asked: for the shared copy's log, the thread id (its first 8 characters) or the chat key; and the process a
-    // question goes to (askedFrom), a thread with the handle of its key, or the process a Chat key was made for.
+    // Who asked, for the shared copy's log: the thread id (its first 8 characters) or the chat key.
     let caller = 'unknown';
-    let to: { id: string; key?: string } | undefined;
     try {
       const p = principalOf(req);
       caller = p.kind === 'thread' ? `thread ${p.terminalId.slice(0, 8)}` : p.kind;
-      if (p.kind === 'thread') to = { id: p.terminalId, key: p.handle };
-      else if (p.kind === 'chat' && p.process) to = { id: p.process };
     } catch { /* stays unknown */ }
-    const leave = (answers: Record<string, any>[]): void => { if (to && !res.destroyed) shared.passedOn(row, to, answers); };
     const ids = (Array.isArray(body) ? body : [body]).map((m) => (m && typeof m === 'object' ? m.id : undefined)).filter((x) => x !== undefined && x !== null).slice(0, 8);
     // A caller that hangs up before its answer: the answer has nowhere to go. Say so in the log.
     res.on('close', () => { if (!res.writableFinished && ids.length) shared.noteClosed(row, caller, ids); });
     if (Array.isArray(body)) {
       if (body.length > MAX_BATCH) return void res.status(400).json({ error: 'batch_too_large', message: `At most ${MAX_BATCH} messages in one batch.` });
       const out = (await Promise.all(body.map((m) => shared.handle(row, m, caller)))).filter((x) => x !== null);
-      leave(out);
       return void (out.length ? res.json(out) : res.status(202).end());
     }
     const one = await shared.handle(row, body, caller);
     if (one === null) return void res.status(202).end();
-    leave([one]);
     res.json(one);
   });
   // Server-to-client: `notifications/tools/list_changed` when the row's tools change (it connected, signed in, or lost its sign-in).

@@ -64,7 +64,7 @@ export class ThreadQuestions {
   answerPermission(
     terminalId: string,
     requestId: string,
-    opts: { decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string; canned?: QuestionCannedAction; logAs?: 'user' | 'coordinator' },
+    opts: { decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string; canned?: QuestionCannedAction; logAs?: 'user' | 'coordinator'; always?: boolean; content?: unknown },
   ): boolean {
     const manager = this.structuredManagerForTerminal(terminalId);
     if (!manager) return false;
@@ -76,6 +76,13 @@ export class ThreadQuestions {
     // A subagent's request (agentId) must be named too, even alone: the request in front can change between
     // the person reading the card and the answer arriving (review N2).
     if (!requestId && (manager.hasWaitingPermission?.(terminalId) || (pending as { agentId?: unknown }).agentId)) return false;
+    // A server's question (structured/elicitation.ts): its own answer, with "Always allow" or a form's values.
+    if (pending.question) {
+      const rid = requestId || pending.requestId;
+      return opts.decision === 'allow'
+        ? manager.answerPermission(terminalId, rid, { behavior: 'allow', ...(opts.always ? { always: true } : {}), ...(opts.content !== undefined ? { content: opts.content } : {}) })
+        : manager.answerPermission(terminalId, rid, { behavior: 'deny', message: 'Denied' });
+    }
     if (opts.decision === 'allow') {
       const remappedAnswers = opts.answers ? this.remapAnswersToQuestionText(pending.questions, opts.answers) : undefined;
       const updatedInput = {

@@ -8,13 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
 import type { EventBroadcaster } from '../ws/events.js';
-import type { IStructuredManager } from '../structured/manager.js';
+import type { IStructuredManager, PermissionDecision } from '../structured/manager.js';
 import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
 import { EndlessStore, type EndlessMessage, type Page } from './store.js';
 import { ViewKeeper } from './view-keeper.js';
 import { Compactor } from './compactor.js';
-import { TurnRunner, type EndlessEvent, type TurnStatus, type SendDisposition, type TurnDone, type TurnPurpose } from './turn-runner.js';
+import { TurnRunner, type ChatQuestion, type EndlessEvent, type TurnStatus, type SendDisposition, type TurnDone, type TurnPurpose } from './turn-runner.js';
 import { appendLogged, type LogInput, type LogOptions } from './log.js';
 import { reportText, threadOrigin, recoveryOutcome, pendingQuestionText, type PendingPrompt } from './reports.js';
 import type { KeyRegistry } from '../auth/principals.js';
@@ -196,6 +196,8 @@ export class EndlessService {
   private readonly clientIds = new Map<string, number>();
   /** 'new' until start(); 'failed' if start() threw (the chat routes then answer 503). */
   private phase: 'new' | 'ready' | 'failed' = 'new';
+  /** The server question open in the running turn (turn-runner.ts onQuestion), or null. */
+  private question: ChatQuestion | null = null;
   private readonly usage: { turns: Usage[]; compactions: Usage[] } = { turns: [], compactions: [] };
   /** The Claude account each of Chat's processes started on (the newest PROCESS_ACCOUNTS_KEPT of them). */
   private readonly processAccounts = new Map<string, string>();
@@ -474,6 +476,7 @@ export class EndlessService {
       emit: (e) => this.emit(e),
       readImage,
       onUsage: (u, meta) => this.note('turns', u, meta),
+      onQuestion: (q) => { this.question = q; this.emit({ type: 'endless:question', question: q ? redactKeysDeep(q) : null }); },
       keys: () => this.keys,
       loginEnv,
       settings: () => {
@@ -1023,12 +1026,18 @@ export class EndlessService {
   /** A Claude login just changed: summaries that failed on the old login run again now. */
   retryCompaction(): void { if (!this.closed) this.compactor.retryFailed(); }
 
-  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] }; signedOut: SignedOutEntry[] } {
+  /** The person's answer to the server question open in Chat's turn (turn-runner.ts answerQuestion). */
+  answerQuestion(requestId: string, decision: PermissionDecision): boolean {
+    this.onOwnerAction?.();
+    return this.turns.answerQuestion(requestId, decision);
+  }
+
+  state(): { turn: { status: TurnStatus; error: string | null }; total: number; compactor: { unbuilt: number; merges: number; running: number }; usage: { turns: Usage[]; compactions: Usage[] }; signedOut: SignedOutEntry[]; question: ChatQuestion | null } {
     const live = this.turns.status;
     const saved = (this.store.getState('turn_status') ?? 'idle') as TurnStatus;
     const status: TurnStatus = live !== 'idle' ? live : saved === 'failed' || saved === 'interrupted' ? saved : 'idle';
     const error = status === 'failed' ? this.store.getState('turn_error') || null : null;
-    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] }, signedOut: this.signedOut.list() };
+    return { turn: { status, error }, total: this.store.count(), compactor: this.compactor.stats(), usage: { turns: [...this.usage.turns], compactions: [...this.usage.compactions] }, signedOut: this.signedOut.list(), question: this.question ? redactKeysDeep(this.question) : null };
   }
 
   private wirePage(p: Page): { messages: WireMessage[]; hasMore: boolean; hasMoreAfter: boolean } {

@@ -52,6 +52,7 @@ import { createServersRouter } from './routes/servers.js';
 import { createSecretsRouter } from './routes/secrets.js';
 import { createHarnessSettingsRouter } from './routes/harness-settings.js';
 import { createTelemetrySettingsRouter } from './routes/telemetry-settings.js';
+import { createServerQuestionsRouter } from './routes/server-questions.js';
 import { createInboxSettingsRouter } from './routes/inbox-settings.js';
 import { createDictationSettingsRouter, createCoordinatorSettingsRouter, createToolCallSettingsRouter } from './routes/shared-settings.js';
 import { fillerCleanupEnabled } from './settings/shared-settings.js';
@@ -301,6 +302,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   mount('/api/secrets', createSecretsRouter(d.secretsService, d.refreshPtyEnv));
   mount('/api/settings/harnesses', createHarnessSettingsRouter(d.db, d.secretsService, d.refreshPtyEnv, d.agyModels ? { agyModels: d.agyModels } : {}));
   mount('/api/settings/telemetry', createTelemetrySettingsRouter(d.db));
+  mount('/api/settings/server-questions', createServerQuestionsRouter());
   mount('/api/settings/inbox', createInboxSettingsRouter(d.db));
   mount('/api/settings/dictation', createDictationSettingsRouter(d.db));
   mount('/api/settings/coordinator', createCoordinatorSettingsRouter(d.db));
