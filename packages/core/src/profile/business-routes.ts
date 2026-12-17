@@ -368,6 +368,9 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   // A view choice (tool calls shown or hidden), not a setting of the workspace.
   'GET /api/settings/tool-calls': allow(),
   'PUT /api/settings/tool-calls': allow(),
+  // The "Always allow" answers to MCP server questions: the person's own list. Removing one only brings a card back.
+  'GET /api/settings/server-questions': allow(),
+  'DELETE /api/settings/server-questions/:id': allow(),
   'GET /api/settings/usage-limits': allow(),
   'PUT /api/settings/usage-limits': managed,
   'POST /api/transcribe': allow(), // voice input in the composer
@@ -500,6 +503,8 @@ export const BUSINESS_ROUTES: Readonly<Record<string, BusinessRow>> = {
   'GET /api/endless/messages': allow(),
   'POST /api/endless/stop': allow(),
   'POST /api/endless/send': chat,
+  // The answer to a server's question in Chat: part of a Chat turn.
+  'POST /api/endless/question': chat,
   'POST /api/endless/retry': chat,
   'POST /api/endless/signed-out/signed-in': chat,
   'POST /api/endless/signed-out/dismiss': chat,
