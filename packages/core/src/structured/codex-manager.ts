@@ -142,7 +142,7 @@ const FINISH_WAIT_MS = 10_000;
 /** A surfaced (or waiting) approval: the pending the person sees and the ServerRequest it answers. */
 interface QueuedApproval {
   pending: PendingPermission;
-  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[] };
+  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; askPerson?: boolean };
 }
 
 interface CodexSession {
@@ -195,7 +195,7 @@ interface CodexSession {
   escalate: boolean;
   pending: PendingPermission | null;
   /** The Codex ServerRequest a surfaced `pending` corresponds to (method + server req id). */
-  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[] } | null;
+  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; askPerson?: boolean } | null;
   threadId?: string;
   currentTurnId?: string;
   turnActive: boolean;
@@ -1061,7 +1061,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (session.escalate || action.alwaysSurface) {
       this.noteForm(session, action, 'shown to the person');
-      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}), ...(action.calls ? { calls: action.calls } : {}) } };
+      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}), ...(action.calls ? { calls: action.calls } : {}), ...(action.askPerson ? { askPerson: true } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
       // One request is in front of the person at a time; a second one (a subagent and the main agent
       // ask together) waits its turn and is surfaced when the first is answered.
@@ -1458,7 +1458,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // A form answer with wrong values: not sent, the card stays.
     if (response === null) return false;
     const q = session.pending.question;
-    if (q && decision.behavior === 'allow' && decision.always === true && q.kind !== 'form') questionRules()?.add(q.server, q.tool);
+    if (q && decision.behavior === 'allow' && decision.always === true && q.kind !== 'form') {
+      if (q.tool || !session.pendingApproval.askPerson) questionRules()?.add(q.server, q.tool);
+      else this.pushEvent(session, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message: `Dispatch could not tell which tool ${q.server} asked about, so it allowed this once and saved no "Always allow" rule.` });
+    }
     this.conn?.respond(session.pendingApproval.requestId, response);
     // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
     if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(session.pending.toolUseId);

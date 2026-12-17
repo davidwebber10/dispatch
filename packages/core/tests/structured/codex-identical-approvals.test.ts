@@ -47,6 +47,8 @@ function agent(where: 'main' | 'sub') {
     end: (id: string, tool: string, doc = 'same') => ({ method: 'item/completed', params: { ...at, item: item(id, tool, doc, 'completed') } }),
     /** Codex's own approval, as codex-cli 0.178.0 sends it: the tool and its arguments, no call id. */
     approval: (id: number, tool: string, doc = 'same') => ask(id, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: doc } }, message: `Allow the suite MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } }),
+    /** The same with a part left out: no arguments, or a message that names no tool. */
+    vague: (id: number, text: string, args?: object) => ask(id, { _meta: { codex_approval_kind: 'mcp_tool_call', ...(args ? { tool_params: args } : {}) }, message: text, requestedSchema: { type: 'object', properties: {} } }),
     question: (id: number, named: string) => ask(id, { _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${named} for this file?`, enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } }),
   };
 }
@@ -186,5 +188,63 @@ describe.each(AGENTS)('calls that Dispatch can tell apart (%s agent)', (where) =
     expect(t.card()).toMatchObject({ requestId: 'c1', toolUseId: 'c1' });
     t.answer(t.card(), 'allow');
     expect(t.card()).toMatchObject({ requestId: 'c2', toolUseId: 'c2' });
+  });
+});
+
+describe.each(AGENTS)('approvals that fit more calls than wait (%s agent)', (where) => {
+  const a = agent(where);
+  const RUN = 'Allow the suite MCP server to run tool "update_doc"?';
+  const three = [...a.begin, a.call('c1', 'update_doc', 'd1'), a.call('c2', 'update_doc', 'd2'), a.call('c3', 'update_doc', 'd3')];
+
+  it('the policy sees every call that may have asked, so a refused one is refused also with a rule', async () => {
+    rules.add('suite', 'update_doc');
+    const toolPolicy = (_name: string, input: any) => (input?.documentId === 'd2' ? { allow: false, message: 'no' } : { allow: true });
+    const t = await run([...three, a.vague(1, RUN), a.vague(2, RUN), a.question(3, 'update_doc')], { toolPolicy });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+  });
+
+  it('a guess does not make three calls look like one: no call is named, and the card lists them all', async () => {
+    const t = await run([...three, a.vague(1, RUN), a.vague(2, RUN), a.question(3, 'update_doc')]);
+    await t.waiting(2);
+    for (const _ of [1, 2]) t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ question: { tool: 'update_doc' } });
+    expect(t.card().input.calls.map((c: any) => c.input.documentId)).toEqual(['d1', 'd2', 'd3']);
+    expect(t.card().toolUseId).toBeUndefined();
+  });
+
+  it('different tools: the card names none, and "Always allow" saves no rule', async () => {
+    const say = 'Allow this action?';
+    const t = await run([...a.begin, a.call('c1', 'read_doc'), a.call('c2', 'update_doc'), a.call('c3', 'share_doc'),
+      a.vague(1, say, { documentId: 'same' }), a.vague(2, say, { documentId: 'same' }), a.question(3, 'something_else'), { answered: 3 }]);
+    await t.waiting(2);
+    for (const _ of [1, 2]) t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.answer(t.card(), 'allow', true)).toBe(true);
+    await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+    expect(rules.list()).toEqual([]);
+    expect(m.getEvents('t1')).toContainEqual(expect.objectContaining({ subtype: 'dispatch_notice', message: expect.stringContaining('saved no "Always allow" rule') }));
+  });
+
+  // The second request names nothing, and one of the two calls it fits waits on the first: so it is for the other one.
+  const deduced = [...a.begin, a.call('c1', 'gmail_send', 'd1'), a.call('c2', 'gmail_send', 'd2'), a.approval(1, 'gmail_send', 'd2'), a.vague(2, 'Allow this action?'),
+    a.call('c3', 'chat_send', 'd3'), a.question(3, 'send')];
+
+  it('no rule answers a question whose tool only such a deduction gives', async () => {
+    rules.add('suite', 'chat_send');
+    const t = await run(deduced);
+    await t.waiting(2);
+    expect(t.answers()).toEqual([]);
+  });
+
+  it('a refused call that only such a deduction leaves out still refuses the question', async () => {
+    const t = await run(deduced, { toolPolicy: (_name: string, input: any) => (input?.documentId === 'd1' ? { allow: false, message: 'no' } : { allow: true }) });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+  });
+
+  it.each([['share_doc', 'share_doc'], ['something_else', null]])('different tools: no rule answers a question that names %s', async (named, tool) => {
+    rules.add('suite', tool);
+    const t = await run([...a.begin, a.call('c1', 'read_doc'), a.call('c2', 'share_doc'), a.vague(1, 'Allow this action?', { documentId: 'same' }), a.question(3, named)]);
+    await t.waiting(1);
+    expect(t.answers()).toEqual([]);
   });
 });

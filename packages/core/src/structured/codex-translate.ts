@@ -88,7 +88,7 @@ export type TranslatedAction =
       exactItem?: boolean;
       /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
       calls?: string[];
-      /** A server's question whose tool is known only because a call that Dispatch guessed waits: the person answers, never a rule. */
+      /** A server's question about calls that Codex's approvals do not tell apart: the person answers, never a rule, and with no known tool no rule is saved. */
       askPerson?: boolean;
       form?: string;
     };
@@ -502,15 +502,17 @@ export class CodexTranslator {
   }
 
   /**
-   * One running call for each waiting approval: item id → whether it is a guess. Of two identical calls Dispatch
-   * cannot tell which one an approval is for, but it knows how many wait: the one that ended did not.
+   * The calls that surely wait for the person: item id → whether only the count says so. An approval can fit several
+   * calls (`calls`). When as many approvals wait as there are such calls, all of them wait. With fewer approvals one of
+   * the calls may run, and Dispatch cannot tell which, so none of them is here.
    */
   private waitingCalls(waiting: readonly string[][]): Map<string, boolean> {
     const out = new Map<string, boolean>();
-    for (const calls of [...waiting].sort((a, b) => a.length - b.length)) {
-      const id = calls.find((c) => this.itemDetails.get(c)?.status === 'inProgress' && !out.has(c));
-      if (id) out.set(id, calls.length > 1);
-    }
+    const left = waiting.map((calls) => calls.filter((id) => this.itemDetails.get(id)?.status === 'inProgress'));
+    left.forEach((calls, i) => {
+      if (left.filter((other) => other.length && other.every((id) => calls.includes(id))).length < calls.length) return;
+      for (const id of calls) if (out.get(id) !== false) out.set(id, waiting[i].length > 1);
+    });
     return out;
   }
 
@@ -554,14 +556,18 @@ export class CodexTranslator {
               && this.itemTurn.get(it.id) === turn);
           const waits = this.waitingCalls(waiting);
           const running = open.filter((it: any) => !waits.has(it.id));
-          // Of two identical calls, the one that waits is a guess: these are all the calls that may run.
-          const mayRun = open.filter((it: any) => waits.get(it.id) !== false);
+          // With the calls that only the count leaves out: no rule and no earlier yes answers because of the count.
+          const counted = open.filter((it: any) => waits.get(it.id) !== false);
+          // An approval that may be for calls of different tools: any of those may run, so the tool is not known.
+          const mixed = waiting.some((ids) => new Set(running.filter((it: any) => ids.includes(it.id)).map((it: any) => it.tool)).size > 1);
           const prefix = `mcp__${server}__`;
           const toolOf = (items: any[]) => questionTool(params, prefix, items.map((it: any) => `${prefix}${it.tool}`));
-          const tool = toolOf(running);
+          const tool = mixed ? null : toolOf(running);
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          const calls = (tool ? running.filter((it: any) => it.tool === tool) : running).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
+          const askPerson = mixed || toolOf(counted) !== tool || (!tool && waiting.some((ids) => ids.length > 1));
+          const callsOf = (items: any[], t: string | null): FormCall[] => items.filter((it: any) => !t || it.tool === t).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
+          const calls = callsOf(running, tool);
           const one = calls.length === 1 ? calls[0] : null;
           pending = {
             requestId: `form:${requestId}`, toolName: tool ? `${prefix}${tool}` : `${prefix}*`,
@@ -569,10 +575,10 @@ export class CodexTranslator {
             question: built.question, overlap: true,
             ...(built.approval ? { elicitation: built.approval } : {}),
             // The card goes when this call ends, so only a call that is surely the one.
-            ...(one && mayRun.filter((it: any) => !tool || it.tool === tool).length === 1 ? { toolUseId: one.id } : {}),
+            ...(one && callsOf(counted, tool).length === 1 ? { toolUseId: one.id } : {}),
           };
           autoApprove = { ...questionAnswer(built.question, built.approval, true, {}), _meta: null };
-          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, ...(toolOf(mayRun) !== tool ? { askPerson: true } : {}), form: formStructure(params) }];
+          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: callsOf(counted, askPerson ? null : tool), ...(askPerson ? { askPerson } : {}), form: formStructure(params) }];
         }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item; Codex's own message names the tool ('run tool "update_doc"'). Pair it
@@ -594,10 +600,12 @@ export class CodexTranslator {
         // own is not this one; with more than one left, Dispatch cannot tell. The card then has an id of its own and
         // names no call: the end of the other call would take it away while Codex still waits.
         const waits = this.waitingCalls(waiting);
-        const calls = (exact.length ? exact : pool).map((it: any) => it.id as string).filter((id) => waits.get(id) !== false);
-        const own = `mcp-approval-${requestId}`;
-        const id = calls.length === 1 ? calls[0] : own;
-        pending = { requestId: id, toolName: `mcp__${server}__${tool}`, ...(calls.length > 1 ? {} : { toolUseId: id }), input: params._meta.tool_params ?? item?.arguments ?? {} };
+        const fits = (exact.length ? exact : pool).map((it: any) => it.id as string);
+        const left = fits.filter((id) => waits.get(id) !== false);
+        const id = left.length === 1 ? left[0] : `mcp-approval-${requestId}`;
+        // The newest one that fits waits on another approval: keep them all, so that only the count decides (waitingCalls).
+        const calls = left.includes(item?.id) ? left : fits;
+        pending = { requestId: id, toolName: `mcp__${server}__${tool}`, ...(left.length > 1 ? {} : { toolUseId: id }), input: params._meta.tool_params ?? item?.arguments ?? {} };
         autoApprove = { action: 'accept', content: {}, _meta: null };
         // The person's yes to this approval may also answer the call's server question later, but only when the
         // request names exactly one running call (same server, tool, turn and arguments) and that call is the item.
