@@ -86,6 +86,10 @@ export type TranslatedAction =
       candidates?: FormCall[];
       /** Codex's own approval for exactly one running MCP call: the person's yes may answer that call's question. */
       exactItem?: boolean;
+      /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
+      calls?: string[];
+      /** A server's question whose tool is known only because a call that Dispatch guessed waits: the person answers, never a rule. */
+      askPerson?: boolean;
       form?: string;
     };
 
@@ -231,10 +235,10 @@ export class CodexTranslator {
 
   /**
    * Translate one inbound Codex frame into Claude-shaped actions. Unknown/noise frames → [].
-   * `waiting`: the MCP calls (item ids) whose own Codex approval still waits for the person. They have not
-   * run, so a server's question is never about them.
+   * `waiting`: the `calls` of each Codex approval that still waits for the person. Those calls have not run, so a
+   * server's question is never about them.
    */
-  translate(frame: CodexFrame, waiting?: ReadonlySet<string>): TranslatedAction[] {
+  translate(frame: CodexFrame, waiting: readonly string[][] = []): TranslatedAction[] {
     if (frame.id !== undefined && APPROVAL_METHODS.has(frame.method)) {
       return this.approval(frame.method as ApprovalMethod, frame.id, frame.params ?? {}, waiting);
     }
@@ -497,7 +501,20 @@ export class CodexTranslator {
     return [event, { kind: 'failed' }];
   }
 
-  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting?: ReadonlySet<string>): TranslatedAction[] {
+  /**
+   * One running call for each waiting approval: item id → whether it is a guess. Of two identical calls Dispatch
+   * cannot tell which one an approval is for, but it knows how many wait: the one that ended did not.
+   */
+  private waitingCalls(waiting: readonly string[][]): Map<string, boolean> {
+    const out = new Map<string, boolean>();
+    for (const calls of [...waiting].sort((a, b) => a.length - b.length)) {
+      const id = calls.find((c) => this.itemDetails.get(c)?.status === 'inProgress' && !out.has(c));
+      if (id) out.set(id, calls.length > 1);
+    }
+    return out;
+  }
+
+  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting: readonly string[][]): TranslatedAction[] {
     const itemId = typeof params?.itemId === 'string' ? params.itemId : String(requestId);
     const cached = this.itemDetails.get(itemId);
     let pending: PendingPermission;
@@ -532,11 +549,16 @@ export class CodexTranslator {
           // forever). turnId is `string | null` (codex-cli 0.172 schema): null means the turn that runs now.
           const server = typeof params?.serverName === 'string' ? params.serverName : '';
           const turn = this.liveTurn(params.turnId);
-          const running = turn == null || !server ? [] : [...this.itemDetails.values()]
+          const open = turn == null || !server ? [] : [...this.itemDetails.values()]
             .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
-              && !waiting?.has(it.id) && this.itemTurn.get(it.id) === turn);
+              && this.itemTurn.get(it.id) === turn);
+          const waits = this.waitingCalls(waiting);
+          const running = open.filter((it: any) => !waits.has(it.id));
+          // Of two identical calls, the one that waits is a guess: these are all the calls that may run.
+          const mayRun = open.filter((it: any) => waits.get(it.id) !== false);
           const prefix = `mcp__${server}__`;
-          const tool = questionTool(params, prefix, running.map((it: any) => `${prefix}${it.tool}`));
+          const toolOf = (items: any[]) => questionTool(params, prefix, items.map((it: any) => `${prefix}${it.tool}`));
+          const tool = toolOf(running);
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
           const calls = (tool ? running.filter((it: any) => it.tool === tool) : running).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
@@ -546,10 +568,11 @@ export class CodexTranslator {
             input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {},
             question: built.question, overlap: true,
             ...(built.approval ? { elicitation: built.approval } : {}),
-            ...(one ? { toolUseId: one.id } : {}),
+            // The card goes when this call ends, so only a call that is surely the one.
+            ...(one && mayRun.filter((it: any) => !tool || it.tool === tool).length === 1 ? { toolUseId: one.id } : {}),
           };
           autoApprove = { ...questionAnswer(built.question, built.approval, true, {}), _meta: null };
-          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, form: formStructure(params) }];
+          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, ...(toolOf(mayRun) !== tool ? { askPerson: true } : {}), form: formStructure(params) }];
         }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item; Codex's own message names the tool ('run tool "update_doc"'). Pair it
@@ -564,20 +587,28 @@ export class CodexTranslator {
         const ofServer = [...this.itemDetails.values()].reverse()
           .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && (live == null || this.itemTurn.get(it.id) === live));
         const pool = msgTool ? ofServer.filter((it: any) => it.tool === msgTool) : ofServer;
-        const item = pool.find((it: any) => stableJson(it.arguments ?? {}) === args) ?? pool[0];
+        const exact = pool.filter((it: any) => stableJson(it.arguments ?? {}) === args);
+        const item = exact[0] ?? pool[0];
         const tool = typeof item?.tool === 'string' ? item.tool : msgTool ?? 'unknown';
-        const toolUseId = typeof item?.id === 'string' ? item.id : `mcp-approval-${requestId}`;
-        pending = { requestId: toolUseId, toolName: `mcp__${server}__${tool}`, toolUseId, input: params._meta.tool_params ?? item?.arguments ?? {} };
+        // Two identical calls can run together, and each may ask first. A call that surely waits on an approval of its
+        // own is not this one; with more than one left, Dispatch cannot tell. The card then has an id of its own and
+        // names no call: the end of the other call would take it away while Codex still waits.
+        const waits = this.waitingCalls(waiting);
+        const calls = (exact.length ? exact : pool).map((it: any) => it.id as string).filter((id) => waits.get(id) !== false);
+        const own = `mcp-approval-${requestId}`;
+        const id = calls.length === 1 ? calls[0] : own;
+        pending = { requestId: id, toolName: `mcp__${server}__${tool}`, ...(calls.length > 1 ? {} : { toolUseId: id }), input: params._meta.tool_params ?? item?.arguments ?? {} };
         autoApprove = { action: 'accept', content: {}, _meta: null };
         // The person's yes to this approval may also answer the call's server question later, but only when the
         // request names exactly one running call (same server, tool, turn and arguments) and that call is the item.
+        let exactItem = false;
         if (item) {
           const turn = this.liveTurn(params.turnId);
           const same = turn == null ? [] : [...this.itemDetails.values()].filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.tool === tool && it.status === 'inProgress'
             && this.itemTurn.get(it.id) === turn && stableJson(it.arguments ?? {}) === args);
-          if (same.length === 1 && same[0].id === item.id) return [{ kind: 'approval', method, requestId, pending, alwaysSurface: false, autoApprove, exactItem: true }];
+          exactItem = same.length === 1 && same[0].id === pending.toolUseId;
         }
-        break;
+        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, ...(exactItem ? { exactItem } : {}) }];
       }
       case 'item/tool/requestUserInput': {
         // The AskUserQuestion analogue — ALWAYS surfaces (can't be auto-answered; needs a real

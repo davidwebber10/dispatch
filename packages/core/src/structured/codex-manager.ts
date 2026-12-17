@@ -142,7 +142,7 @@ const FINISH_WAIT_MS = 10_000;
 /** A surfaced (or waiting) approval: the pending the person sees and the ServerRequest it answers. */
 interface QueuedApproval {
   pending: PendingPermission;
-  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean };
+  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[] };
 }
 
 interface CodexSession {
@@ -195,7 +195,7 @@ interface CodexSession {
   escalate: boolean;
   pending: PendingPermission | null;
   /** The Codex ServerRequest a surfaced `pending` corresponds to (method + server req id). */
-  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean } | null;
+  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[] } | null;
   threadId?: string;
   currentTurnId?: string;
   turnActive: boolean;
@@ -992,13 +992,9 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
-  /** The MCP calls (item ids) whose own Codex approval still waits for the person: they have not run, so no server's question is about them. */
-  private waitingCalls(session: CodexSession): Set<string> {
-    const waiting = new Set<string>();
-    const add = (method: ApprovalMethod, p: PendingPermission | null) => { if (p && method === 'mcpServer/elicitation/request' && !p.question && p.toolUseId) waiting.add(p.toolUseId); };
-    if (session.pendingApproval) add(session.pendingApproval.method, session.pending);
-    for (const q of session.approvalQueue) add(q.approval.method, q.pending);
-    return waiting;
+  /** The MCP calls (item ids) each Codex approval that still waits for the person may be for: they have not run, so no server's question is about them. */
+  private waitingCalls(session: CodexSession): string[][] {
+    return [session.pendingApproval, ...session.approvalQueue.map((q) => q.approval)].flatMap((a) => (a?.calls ? [a.calls] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
@@ -1044,7 +1040,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // this server and tool exists, or when the thread's setting runs the tool without asking (owner decision
     // 2026-12-17, option 1). Otherwise the card. Never for a form.
     const q = action.pending.question;
-    if (q && q.kind !== 'form') {
+    if (q && q.kind !== 'form' && !action.askPerson) {
       const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(action.pending.toolUseId);
       const rule = consent ? null : questionRules()?.match(q.server, q.tool);
       if (consent || rule) {
@@ -1065,7 +1061,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (session.escalate || action.alwaysSurface) {
       this.noteForm(session, action, 'shown to the person');
-      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}) } };
+      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}), ...(action.calls ? { calls: action.calls } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
       // One request is in front of the person at a time; a second one (a subagent and the main agent
       // ask together) waits its turn and is surfaced when the first is answered.
@@ -1127,7 +1123,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     sub?: SubThread,
   ): void {
     this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message }, action.pending));
-    const toolUseId = action.pending.toolUseId;
+    const toolUseId = action.pending.toolUseId ?? action.calls?.[0];
     const push = (event: unknown) => this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
     if (opts.pairToolUse) {
       push({
@@ -1147,6 +1143,12 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     session.pending = q.pending;
     session.pendingApproval = q.approval;
     this.fire('permission', session.terminalId, q.pending);
+  }
+
+  /** The surfaced request is over. A chat drops its card when the call it names ends; a card that names no call is dropped here. */
+  private cardGone(session: CodexSession, card: PendingPermission): void {
+    this.fire('resolved', session.terminalId);
+    if (!card.toolUseId) this.fire('permission-cleared', session.terminalId);
   }
 
   /** The surfaced request was answered: its subagent works again, and the next waiting request (if any) is surfaced. */
@@ -1464,7 +1466,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const answered = session.pending;
     session.pending = null;
     session.pendingApproval = null;
-    this.fire('resolved', terminalId);
+    this.cardGone(session, answered);
     this.afterAnswer(session, answered);
     return true;
   }
@@ -1493,7 +1495,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       const answered = session.pending;
       session.pending = null;
       session.pendingApproval = null;
-      this.fire('resolved', terminalId);
+      this.cardGone(session, answered);
       this.afterAnswer(session, answered);
     }
     return true;
@@ -1595,9 +1597,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (session.pending && session.pending.agentId === agentId && session.pendingApproval) {
       this.conn?.respond(session.pendingApproval.requestId, buildApprovalResponse(session.pendingApproval.method, { behavior: 'deny', message: why }, session.pending));
       this.logFormAnswer(session, session.pending, false, logWhy);
+      const dropped = session.pending;
       session.pending = null;
       session.pendingApproval = null;
-      this.fire('resolved', session.terminalId);
+      this.cardGone(session, dropped);
       const next = session.approvalQueue.shift();
       if (next) this.surface(session, next);
     }

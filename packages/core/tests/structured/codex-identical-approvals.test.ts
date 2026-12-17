@@ -1,0 +1,190 @@
+// packages/core/tests/structured/codex-identical-approvals.test.ts
+//
+// Two identical MCP calls that both wait for the person. Codex's approval request names no call, so Dispatch cannot
+// tell which of the two a request is for, and Codex may send the requests in either order. What must hold: each card
+// stays until it is answered, and a server's question is never taken for one of the two waiting calls.
+// Driven through the real manager; the fake replays a script and waits for the answers.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CodexStructuredSessionManager } from '../../src/structured/codex-manager.js';
+import { QuestionRules, setQuestionRules } from '../../src/structured/question-rules.js';
+
+const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-codex-app-server.mjs');
+const SUB = 'sub-thread-1';
+
+let m: CodexStructuredSessionManager;
+let dir: string;
+let rules: QuestionRules;
+beforeEach(() => {
+  m = new CodexStructuredSessionManager();
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-identical-'));
+  let saved: string | null = null;
+  rules = new QuestionRules(() => saved, (v) => { saved = v; });
+  setQuestionRules(rules);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  setQuestionRules(null);
+  m.killAll(); // the fake still writes its log until it is gone
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+/** The frames of one agent: the main one, or a subagent with its own thread and turn. */
+function agent(where: 'main' | 'sub') {
+  const at = where === 'main' ? { threadId: '$MAIN', turnId: 'turn-fake-1' } : { threadId: SUB, turnId: 'turn-sub-1' };
+  const item = (id: string, tool: string, doc: string, status: string) => ({ type: 'mcpToolCall', id, server: 'suite', tool, status, arguments: { documentId: doc } });
+  const ask = (id: number, more: object) => ({ id, method: 'mcpServer/elicitation/request', params: { ...at, serverName: 'suite', mode: 'form', ...more } });
+  return {
+    begin: where === 'main' ? [] : [
+      { method: 'thread/started', params: { thread: { id: SUB, parentThreadId: '$MAIN', turns: [] } } },
+      { method: 'turn/started', params: { threadId: SUB, turn: { id: 'turn-sub-1', items: [], status: 'inProgress' } } },
+    ],
+    call: (id: string, tool: string, doc = 'same') => ({ method: 'item/started', params: { ...at, item: item(id, tool, doc, 'inProgress') } }),
+    end: (id: string, tool: string, doc = 'same') => ({ method: 'item/completed', params: { ...at, item: item(id, tool, doc, 'completed') } }),
+    /** Codex's own approval, as codex-cli 0.178.0 sends it: the tool and its arguments, no call id. */
+    approval: (id: number, tool: string, doc = 'same') => ask(id, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: doc } }, message: `Allow the suite MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } }),
+    question: (id: number, named: string) => ask(id, { _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${named} for this file?`, enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['approval_choice'] } }),
+  };
+}
+
+/** Runs a script in a thread that asks. `card()` is the card a chat shows (useChatSocket): the last one, gone when it is cleared or when a result has its call id. */
+async function run(script: object[], opts: object = {}) {
+  const file = path.join(dir, 'script.jsonl');
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(file, script.map((f) => JSON.stringify(f)).join('\n'));
+  let shown: any = null;
+  const ended: string[] = [];
+  m.on('permission', (_id, p) => { shown = p; });
+  m.on('permission-cleared', () => { shown = null; });
+  m.on('event', (_id, e: any) => {
+    const b = e?.type === 'user' && Array.isArray(e.message?.content) ? e.message.content[0] : null;
+    if (b?.type !== 'tool_result') return;
+    if (shown?.toolUseId === b.tool_use_id) shown = null;
+    ended.push(b.tool_use_id);
+  });
+  m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), env: { CODEX_FAKE_LOG: log }, escalate: true, ...opts });
+  m.sendMessage('t1', `replay-file ${file}`);
+  const answers = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((l) => l.response === 'replayed').map((l) => [l.id, l.result.action === 'accept' ? l.result.content.approval_choice ?? 'accept' : l.result.action]);
+  return {
+    card: () => shown, ended, answers,
+    waiting: (n: number) => vi.waitFor(() => expect((m as any).sessions.get('t1').approvalQueue).toHaveLength(n), { timeout: 5000 }),
+    answer: (card: any, behavior: 'allow' | 'deny', always = false) => m.answerPermission('t1', card.requestId, behavior === 'allow' ? { behavior, ...(always ? { always } : {}) } : { behavior, message: '' }),
+  };
+}
+
+const AGENTS = ['main', 'sub'] as const;
+const ORDERS = [['c1', 'c2'], ['c2', 'c1']] as const;
+const CASES = AGENTS.flatMap((where) => ORDERS.map(([first, second]) => ({ where, first, second })));
+
+describe.each(CASES)('two identical Codex calls that wait ($where agent, $first asks first)', ({ where, first, second }) => {
+  const a = agent(where);
+  const twins = (tool: string) => [...a.begin, a.call('c1', tool), a.call('c2', tool), a.approval(1, tool), a.approval(2, tool)];
+
+  it.each([['allow', 'deny'], ['deny', 'allow']] as const)('%s one, then %s the other: each answer is for its own card, and the second card stays', async (one, two) => {
+    const t = await run([...twins('update_doc'), { answered: 1 }, a.end(first, 'update_doc'), { answered: 2 }, a.end(second, 'update_doc')]);
+    await t.waiting(1);
+    const card1 = t.card();
+    expect(t.answer(card1, one)).toBe(true);
+    await vi.waitFor(() => expect(t.ended).toEqual([first]));
+    const card2 = t.card();
+    expect(card2).toMatchObject({ toolName: 'mcp__suite__update_doc', input: { documentId: 'same' } });
+    expect(m.getPending('t1')).toBe(card2);
+    // A second answer to the first card never reaches the second one.
+    expect(card2.requestId).not.toBe(card1.requestId);
+    expect(t.answer(card1, one)).toBe(false);
+    expect(t.card()).toBe(card2);
+    expect(t.answer(card2, two)).toBe(true);
+    expect(t.card()).toBeNull();
+    await vi.waitFor(() => expect(t.ended).toEqual([first, second]));
+    const word = { allow: 'accept', deny: 'decline' };
+    expect(t.answers()).toEqual([[1, word[one]], [2, word[two]]]);
+  });
+
+  it.each([
+    ['update_doc', 'update_doc', 'docs_update_doc'],
+    ['send_message', 'gmail_send_message', 'chat_send_message'],
+  ])('"Always allow" on a question about %s, while two %s calls wait, is for %s', async (named, tool, running) => {
+    const t = await run([...twins(tool), a.call('c3', running, 'd3'), a.question(3, named), { answered: 3 }]);
+    await t.waiting(2);
+    for (const _ of [1, 2]) t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: `mcp__suite__${running}`, input: { documentId: 'd3' }, question: { tool: running } });
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list()).toMatchObject([{ server: 'suite', tool: running }]);
+  });
+
+  it('the one that still waits does not count after the other ended', async () => {
+    const t = await run([...twins('update_doc'), a.call('c3', 'docs_update_doc', 'd3'), { answered: 1 }, a.end(first, 'update_doc'), a.question(3, 'update_doc')]);
+    await t.waiting(1);
+    t.answer(t.card(), 'allow');
+    await t.waiting(1);
+    t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__docs_update_doc', question: { tool: 'docs_update_doc' } });
+  });
+
+  it('the question of the one that runs stays when the other one is refused and ends', async () => {
+    const t = await run([...twins('update_doc'), { answered: 1 }, a.question(3, 'update_doc'), { answered: 2 }, a.end(second, 'update_doc')]);
+    await t.waiting(1);
+    t.answer(t.card(), 'allow');
+    await t.waiting(1);
+    t.answer(t.card(), 'deny');
+    await vi.waitFor(() => expect(t.ended).toEqual([second]));
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__update_doc', question: { tool: 'update_doc' } });
+    expect(m.getPending('t1')).toBe(t.card());
+  });
+
+  it('a rule gives no yes to a question that only the two waiting calls made certain', async () => {
+    rules.add('suite', 'chat_send_message');
+    const t = await run([...twins('gmail_send_message'), a.call('c3', 'chat_send_message', 'd3'), a.question(3, 'send_message')]);
+    await t.waiting(2);
+    expect(t.answers()).toEqual([]);
+  });
+
+  it("the person's yes to a call does not answer its question while two others wait", async () => {
+    const t = await run([...a.begin, a.call('c0', 'update_doc', 'd0'), a.approval(9, 'update_doc', 'd0'), { answered: 9 }, ...twins('update_doc').slice(a.begin.length), a.question(3, 'update_doc')]);
+    await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await t.waiting(2);
+    expect(t.answers()).toEqual([[9, 'accept']]);
+  });
+
+  it('a refused tool is still refused', async () => {
+    const toolPolicy = (name: string) => (name === 'mcp__suite__docs_update_doc' ? { allow: false, message: 'no' } : { allow: true });
+    const t = await run([...twins('update_doc'), a.call('c3', 'docs_update_doc', 'd3'), a.question(3, 'update_doc')], { toolPolicy });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    await t.waiting(1);
+  });
+
+  it('both cards go when the turn ends', async () => {
+    const turnEnd = { method: 'turn/completed', params: where === 'main' ? { threadId: '$MAIN', turn: { id: 'turn-fake-1', status: 'interrupted' } } : { threadId: SUB, turn: { id: 'turn-sub-1', status: 'interrupted' } } };
+    const t = await run([...twins('update_doc'), { wait: 50 }, turnEnd]);
+    await vi.waitFor(() => expect(t.answers()).toHaveLength(2), { timeout: 5000 });
+    expect(t.answers().map(([, w]) => w)).toEqual(['decline', 'decline']);
+    expect(m.getPending('t1')).toBeNull();
+    expect(t.card()).toBeNull();
+  });
+});
+
+describe.each(AGENTS)('calls that Dispatch can tell apart (%s agent)', (where) => {
+  const a = agent(where);
+
+  it('a single call keeps its own id on the card, and the card goes when the call ends', async () => {
+    const t = await run([...a.begin, a.call('c1', 'update_doc'), a.approval(1, 'update_doc'), { wait: 50 }, a.end('c1', 'update_doc')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'c1', toolUseId: 'c1' }), { timeout: 5000, interval: 5 });
+    await vi.waitFor(() => expect(t.ended).toEqual(['c1']));
+    expect(t.card()).toBeNull();
+  });
+
+  it('an identical call that starts while the first one waits is the second one', async () => {
+    rules.add('suite', 'docs_update_doc');
+    const t = await run([...a.begin, a.call('c1', 'update_doc'), a.approval(1, 'update_doc'), a.call('c2', 'update_doc'), a.approval(2, 'update_doc'), a.call('c3', 'docs_update_doc', 'd3'), a.question(3, 'update_doc')]);
+    // Both calls are known, so the rule answers the question as it did before.
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    expect(t.card()).toMatchObject({ requestId: 'c1', toolUseId: 'c1' });
+    t.answer(t.card(), 'allow');
+    expect(t.card()).toMatchObject({ requestId: 'c2', toolUseId: 'c2' });
+  });
+});
