@@ -383,7 +383,7 @@ export function AccountsSection() {
   const addTitle = adding ? `Add a ${PROVIDER_TITLE[adding]} account` : undefined;
   return (
     <div ref={nav.top}>
-      <SettingsPage intro="New threads, scheduled jobs, Chat and thread titles use the default account. You can pick another account for a thread or for Chat. Usage limits show every account.">
+      <SettingsPage intro="New threads, scheduled jobs, Chat and thread titles use the default account. You can pick another account for a thread or for Chat. A thread keeps the account it started on. Usage limits show every account.">
         {error && <div role="alert" style={errText}>{error}</div>}
         {keptNote && <div role="status" style={noteText}>{keptNote}</div>}
         {/* Hosted box only (renders nothing on a local daemon). */}

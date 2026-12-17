@@ -180,6 +180,7 @@ export function MobileApp() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--color-base)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
       {transport.confirmUi}
+      {transport.errorNotice}
       {project && <ProjectMenu project={project} open={projectMenu && level === 1 && !inSettings && !inPlugins && !leafTab} onClose={() => setProjectMenu(false)} onArchived={back} />}
       <Slot name="app.overlay" />
       <ThreadMenu at={threadMenu} onClose={() => setThreadMenu(null)} onBranched={(t) => openThread(t.id)}

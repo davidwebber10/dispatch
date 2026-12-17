@@ -106,6 +106,51 @@ describe('Sign in opens the existing flow for that account', () => {
     expect(useSignInRecovered.getState().at['claude:u2']).toBeGreaterThan(0); // the signed-out cards of that account hear it too
   });
 
+  describe('the sign-in of the CLI login lands in another account, so the CLI login stays signed out', () => {
+    const signIn = async (choice: string) => {
+      vi.spyOn(api, 'claudeLoginStart').mockResolvedValue({ status: 'awaiting_code', url: 'https://claude.ai/oauth', error: null } as never);
+      vi.spyOn(api, 'claudeLoginCode').mockResolvedValue({ status: 'complete', url: null, error: null, account: { id: 'new1', label: 'Dispatch login', isDefault: false } } as never);
+      vi.spyOn(api, 'accountsSetDefault').mockResolvedValue({} as never);
+      render(<ChatSignInPill />);
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      fireEvent.change(await screen.findByLabelText('Login code'), { target: { value: 'abc' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
+      fireEvent.click(await screen.findByRole('button', { name: choice }));
+      await waitFor(() => expect(useSignInRecovered.getState().at['claude:new1']).toBeGreaterThan(0));
+      expect(useSignInRecovered.getState().at['claude:cli']).toBeUndefined(); // no thread card of the CLI login may offer Retry
+    };
+
+    it.each(['Make default', 'Not now'])('%s, with stopped threads: no Restart on the login that is still signed out', async (choice) => {
+      useEndless.setState({ signedOut: [entry({ threads })] } as never);
+      await signIn(choice);
+      expect(await screen.findByText(/Signed in to “Dispatch login”\..*stay on “Ultra 1”.*Switch account/)).toBeInTheDocument();
+      expect(screen.getByTestId('chat-signin-pill')).toHaveTextContent('Ultra 1 is signed out');
+      expect(screen.queryByRole('button', { name: /Restart/ })).toBeNull();
+      expect(api.endlessSignedOutSignedIn).not.toHaveBeenCalled();
+    });
+
+    it('Chat\'s own turn, Make default: Chat follows the default, so the pill goes', async () => {
+      useEndless.setState({ signedOut: [entry({ chat: true })] } as never);
+      await signIn('Make default');
+      await waitFor(() => expect(screen.queryByTestId('chat-signin-pill')).toBeNull());
+    });
+
+    it('Chat\'s own turn, Make default, but Chat is switched to the login that is signed out: the pill stays and says so', async () => {
+      useEndless.setState({ signedOut: [entry({ chat: true })], settings: { model: null, effort: null, defaultModel: 'opus', accountId: 'cli' } } as never);
+      await signIn('Make default');
+      expect(await screen.findByText(/Chat still runs on “Ultra 1”\. Use “Switch account”/)).toBeInTheDocument();
+      expect(screen.getByTestId('chat-signin-pill')).toHaveTextContent('Ultra 1 is signed out');
+      expect(api.endlessSignedOutSignedIn).not.toHaveBeenCalled();
+      expect(useEndless.getState().settings?.accountId).toBe('cli'); // Chat is never moved by itself
+    });
+
+    it('Chat\'s own turn, Not now: Chat is still signed out, and the pill says so', async () => {
+      useEndless.setState({ signedOut: [entry({ chat: true })] } as never);
+      await signIn('Not now');
+      expect(screen.getByTestId('chat-signin-pill')).toHaveTextContent('Ultra 1 is signed out');
+    });
+  });
+
   it('an added Codex account: the device code for it', async () => {
     const codex = vi.spyOn(api, 'accountsCodexLogin').mockResolvedValue({ status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null } as never);
     vi.spyOn(api, 'accountsCodexLoginStatus').mockResolvedValue({ status: 'awaiting_user', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null } as never);

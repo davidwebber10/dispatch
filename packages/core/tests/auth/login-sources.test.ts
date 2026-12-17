@@ -65,6 +65,13 @@ describe('the login of a Claude process', () => {
     expect(src.accountOf({ accountId: 'removed-long-ago' })).toBe('cli');
     expect(src.overlay(src.accountOf({ accountId: team }))).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'tok-team' });
   });
+
+  it('a title: a Claude thread on its own account, another thread on the Claude default (its account is not a Claude one)', () => {
+    const { src, team } = install('token');
+    expect(src.accountForTitle('claude-code', { accountId: 'cli' })).toBe('cli');
+    expect(src.accountForTitle('codex', { accountId: 'cli' })).toBe(team); // `cli` is the Codex login
+    expect(src.accountForTitle(undefined, null)).toBe(team);
+  });
 });
 
 // Review of #189: the real checker, not a stand-in. A check that could not answer is 'unknown',

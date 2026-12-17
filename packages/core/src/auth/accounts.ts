@@ -21,6 +21,8 @@ import {
   ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, GROK_ACCOUNT_HOME, accountProviderOfType, isAccountProvider,
   type AccountProvider, type FolderAccountProvider,
 } from '../providers/account-providers.js';
+import { codexHomeHolds } from '../analytics/codex-locate.js';
+import type { AccountDirectory } from '../sessions/thread-account.js';
 import { refreshAgyAccountHome } from '../providers/agy-account-home.js';
 import { writeGrokAccountHome } from '../providers/grok-home.js';
 
@@ -98,6 +100,13 @@ export class AccountsStore {
 
   /** True when `accounts.json` was there at start: this install has run with accounts before. */
   private readonly hadStore: boolean;
+  /** The providers whose whole list is known. Not here: the list could not be read, so a missing account proves nothing. */
+  private readonly listed = new Set<AccountProvider>();
+  /**
+   * The providers with an account that could not be loaded: the file is there and cannot be read, or a row of it
+   * cannot be used. Not the opposite of `listed`: with no file, or no list for a provider, nothing failed to load.
+   */
+  private readonly uncertain = new Set<AccountProvider>();
 
   /**
    * `realHome`: the owner's home folder (defaults to os.homedir()). An Antigravity account's folder
@@ -128,7 +137,7 @@ export class AccountsStore {
       // Each `dir` is read as its resolved path (review A5): a trailing "/" or "/./" in a hand-edited row
       // must not make a check see one folder and a file call reach another (lstat of "x/" follows a link).
       const folders = (v: unknown): FolderAccount[] => (Array.isArray(v) ? v.filter((a: any) => a && typeof a.id === 'string' && typeof a.dir === 'string' && a.dir).map((a: FolderAccount) => ({ ...a, dir: path.resolve(a.dir) })) : []);
-      return {
+      const data: FileShape = {
         claude: Array.isArray(j?.claude) ? j.claude.filter((a: any) => a && typeof a.id === 'string' && typeof a.token === 'string' && (a.token !== '' || typeof a.configDir === 'string')) : [],
         codex: folders(j?.codex),
         grok: folders(j?.grok),
@@ -136,7 +145,16 @@ export class AccountsStore {
         defaults: j?.defaults && typeof j.defaults === 'object' ? j.defaults : {},
         ...(j?.cliLabels && typeof j.cliLabels === 'object' ? { cliLabels: j.cliLabels } : {}),
       };
-    } catch { return { claude: [], codex: [], grok: [], agy: [], defaults: {} }; }
+      // A row that could not be used is still an account: that list is not known as a whole.
+      for (const p of ACCOUNT_PROVIDERS) {
+        if (Array.isArray(j?.[p]) && j[p].length === data[p].length) this.listed.add(p);
+        else if (!j || typeof j !== 'object' || Array.isArray(j) || j[p] !== undefined) this.uncertain.add(p);
+      }
+      return data;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') for (const p of ACCOUNT_PROVIDERS) this.uncertain.add(p);
+      return { claude: [], codex: [], grok: [], agy: [], defaults: {} };
+    }
   }
 
   private save(): void {
@@ -145,6 +163,7 @@ export class AccountsStore {
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
     try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
     fs.renameSync(tmp, this.file);
+    if (!this.hadStore) for (const p of ACCOUNT_PROVIDERS) this.listed.add(p); // the first list of this install: all of it is ours
     this.changed();
   }
 
@@ -198,9 +217,30 @@ export class AccountsStore {
     return id === CLI_ACCOUNT_ID || this.listOf(provider).some((a) => a.id === id);
   }
 
+  /** True when an account is gone for certain: the list was read and does not hold it. */
+  removed(provider: AccountProvider, id: string): boolean {
+    return this.listed.has(provider) && !this.has(provider, id);
+  }
+
   defaultId(provider: AccountProvider): string {
     const d = this.data.defaults[provider];
     return d && this.has(provider, d) ? d : CLI_ACCOUNT_ID;
+  }
+
+  /** What the threads need to know about accounts, by thread type (sessions/thread-account.ts). */
+  directory(): AccountDirectory {
+    return {
+      has: (type, id) => { const p = accountProviderOfType(type); return p ? this.has(p, id) : false; },
+      removed: (type, id) => { const p = accountProviderOfType(type); return p ? this.removed(p, id) : false; },
+      defaultId: (type) => { const p = accountProviderOfType(type); return p ? this.defaultId(p) : CLI_ACCOUNT_ID; },
+      // Only Codex keeps its conversations in the folder of the login. The others share one place, or
+      // (Antigravity) have no file that Dispatch can match to a conversation.
+      holders: (type, conversationId) => {
+        if (accountProviderOfType(type) !== 'codex') return null;
+        const at = this.list('codex').map((a) => ({ id: a.id, holds: codexHomeHolds(this.codexHomeOrCli(a.id), conversationId) }));
+        return { holding: at.filter((a) => a.holds).map((a) => a.id), unread: at.filter((a) => a.holds === null).map((a) => a.id), listUncertain: this.uncertain.has('codex') };
+      },
+    };
   }
 
   setDefault(provider: AccountProvider, id: string): void {

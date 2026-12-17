@@ -38,6 +38,8 @@ export interface CompactResult {
 export interface AuthRequired {
   provider: 'claude' | 'codex' | 'grok' | 'opencode' | 'antigravity';
   accountId?: string;
+  /** Set by the page, never by the daemon: there was no auth_required event, so the account that failed is not known. */
+  accountUnknown?: true;
   reason: string;
   detail?: string;
   /** When the daemon saw the failure (epoch ms); a sign-in made after it already answers the card. */

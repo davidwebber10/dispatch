@@ -44,8 +44,11 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
   const [error, setError] = useState<string | null>(null);
   const isPretty = (tab.config as { transport?: string })?.transport === 'structured';
   // A harness whose Pretty threads share one process (Codex's app-server) has one login there: only cli.
-  const blocked = (id: string) => featuresOf(tab.type).sharedPrettyProcess && isPretty && id !== 'cli';
-  const target = picked && picked !== current?.id ? accounts.find((a) => a.id === picked) ?? null : null;
+  const oneLogin = featuresOf(tab.type).sharedPrettyProcess && isPretty;
+  const blocked = (id: string) => oneLogin && id !== 'cli';
+  // A thread with no saved account runs on the default of the moment: that one can be picked too, which saves it.
+  const unsaved = !!current && !current.pinned && !oneLogin;
+  const target = picked && (unsaved || picked !== current?.id) ? accounts.find((a) => a.id === picked) ?? null : null;
 
   const confirm = async () => {
     if (!target || busy) return;
@@ -63,9 +66,12 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
 
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', padding: isMobile ? '12px 12px' : '9px 10px', background: 'transparent', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', cursor: 'pointer', font: 'inherit' };
   // Never lead with the thread's name: a long one made the note read as one run-on sentence.
+  // With no saved account only the daemon knows whether the session is in the picked login (core thread-account.ts).
   const note = target
     ? !featuresOf(tab.type).accountSwitchResumes
-      ? `This thread restarts under “${target.label}” with a fresh ${harnessLabel(tab.type)} session. Its Dispatch history stays.`
+      ? unsaved
+        ? `This thread restarts under “${target.label}” and keeps its conversation, unless Dispatch finds that conversation on another login. Then it starts a new ${harnessLabel(tab.type)} session. Its Dispatch history stays.`
+        : `This thread restarts under “${target.label}” with a fresh ${harnessLabel(tab.type)} session. Its Dispatch history stays.`
       : `This thread restarts under “${target.label}” and resumes its session.`
     : null;
 
@@ -79,11 +85,13 @@ export function AccountSwitchModal({ tab, onClose }: { tab: Terminal; onClose: (
         ) : (
           <>
             <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
-              The {spec?.harnessTitle ?? tab.type} account this thread runs on. Pick another to restart the thread under it.
+              {unsaved
+                ? `This thread has no saved ${spec?.harnessTitle ?? tab.type} account, so a change of the default account can move it. Pick one to keep it there.`
+                : `The ${spec?.harnessTitle ?? tab.type} account this thread runs on. Pick another to restart the thread under it.`}
             </span>
             <div role="radiogroup" aria-label="Account" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {accounts.map((a) => {
-                const on = (picked ?? current?.id) === a.id;
+                const on = (picked ?? (unsaved ? null : current?.id)) === a.id;
                 const off = blocked(a.id);
                 return (
                   <button key={a.id} type="button" role="radio" aria-checked={on} disabled={off}

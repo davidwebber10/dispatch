@@ -336,7 +336,7 @@ export function renderTimeline(items: ConvItem[], onViewFile: ((p: string) => vo
       if (ext?.hideResult?.(it)) continue;               // ...or a surface hides it outright
       pushMach(id, frame([it], <div style={{ padding: '0 20px' }}><ToolResult item={it} /></div>), [it]);
       continue;
-    } else if (it.kind === 'result') node = it === loginItem && ext?.authCard ? ext.authCard : <ResultFooter item={it} login={it === loginItem} />;
+    } else if (it.kind === 'result') node = it === loginItem && ext?.authCard ? ext.authCard : <ResultFooter item={it} />;
     // A system-injected event (background-task completion) that arrived as a `user`-role
     // turn. Deliberately does NOT flushGroup() the way a real `user` turn does: it isn't a
     // new speaker, it's an interruption inside the assistant's own turn — the assistant

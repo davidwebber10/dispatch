@@ -495,6 +495,7 @@ describe('terminal routes', () => {
         transport: 'structured',
         role: 'agent',
         spawnDepth: 0,
+        accountId: 'cli', // saved when the thread started
         autoArchive: true,
         autoArchiveMs: 60_000,
       });
@@ -525,7 +526,7 @@ describe('terminal routes', () => {
         .send({ enabled: false })
         .expect(200);
 
-      expect(withoutTools(res.body.config)).toEqual({ transport: 'structured', spawnDepth: 0 });
+      expect(withoutTools(res.body.config)).toEqual({ transport: 'structured', spawnDepth: 0, accountId: 'cli' });
     });
 
     it('404s for an unknown terminal', async () => {
@@ -538,7 +539,7 @@ describe('terminal routes', () => {
 
   /** Multi-account (2026-11-06): move a thread to another signed-in account. */
   describe('PATCH /api/terminals/:terminalId/account', () => {
-    const directory = { has: (_type: string, id: string) => ['cli', 'work'].includes(id), defaultId: () => 'cli' };
+    const directory = { has: (_type: string, id: string) => ['cli', 'work'].includes(id), removed: () => false, defaultId: () => 'cli', holders: () => ({ holding: [], unread: [], listUncertain: false }) };
 
     it('pins config.accountId without clobbering the rest of the config', async () => {
       (app as any)._sessionService.setAccountDirectory(directory);
@@ -564,7 +565,7 @@ describe('terminal routes', () => {
 
     it('a Codex thread that changes account drops its resume handle (the session lives in the old login)', async () => {
       (app as any)._sessionService.setAccountDirectory(directory);
-      terminalsDb.create(db, { id: 'cx-acc', sessionId, type: 'codex', label: 'c', skipPermissions: true, externalId: 'old-session' });
+      terminalsDb.create(db, { id: 'cx-acc', sessionId, type: 'codex', label: 'c', skipPermissions: true, externalId: 'old-session', config: { accountId: 'cli' } });
       const res = await request(app).patch('/api/terminals/cx-acc/account').send({ accountId: 'work' }).expect(200);
       expect(res.body.externalId).toBeNull();
       expect(res.body.config.accountId).toBe('work');
