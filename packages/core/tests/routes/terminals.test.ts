@@ -539,7 +539,7 @@ describe('terminal routes', () => {
 
   /** Multi-account (2026-11-06): move a thread to another signed-in account. */
   describe('PATCH /api/terminals/:terminalId/account', () => {
-    const directory = { has: (_type: string, id: string) => ['cli', 'work'].includes(id), removed: () => false, defaultId: () => 'cli', holders: () => ({ holding: [], unread: [] }) };
+    const directory = { has: (_type: string, id: string) => ['cli', 'work'].includes(id), removed: () => false, defaultId: () => 'cli', holders: () => ({ holding: [], unread: [], listUncertain: false }) };
 
     it('pins config.accountId without clobbering the rest of the config', async () => {
       (app as any)._sessionService.setAccountDirectory(directory);

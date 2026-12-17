@@ -135,6 +135,15 @@ describe('Sign in opens the existing flow for that account', () => {
       await waitFor(() => expect(screen.queryByTestId('chat-signin-pill')).toBeNull());
     });
 
+    it('Chat\'s own turn, Make default, but Chat is switched to the login that is signed out: the pill stays and says so', async () => {
+      useEndless.setState({ signedOut: [entry({ chat: true })], settings: { model: null, effort: null, defaultModel: 'opus', accountId: 'cli' } } as never);
+      await signIn('Make default');
+      expect(await screen.findByText(/Chat still runs on “Ultra 1”\. Use “Switch account”/)).toBeInTheDocument();
+      expect(screen.getByTestId('chat-signin-pill')).toHaveTextContent('Ultra 1 is signed out');
+      expect(api.endlessSignedOutSignedIn).not.toHaveBeenCalled();
+      expect(useEndless.getState().settings?.accountId).toBe('cli'); // Chat is never moved by itself
+    });
+
     it('Chat\'s own turn, Not now: Chat is still signed out, and the pill says so', async () => {
       useEndless.setState({ signedOut: [entry({ chat: true })] } as never);
       await signIn('Not now');

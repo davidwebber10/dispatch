@@ -21,6 +21,8 @@ export interface ConversationHolders {
   holding: string[];
   /** The accounts whose login folder could not be read: they may hold it too. */
   unread: string[];
+  /** True when the accounts list is not known as a whole: an account that did not load can hold it too. */
+  listUncertain: boolean;
 }
 
 type Config = Record<string, any>;
@@ -42,16 +44,19 @@ export function knownAccount(type: string, config: Config, conversationId: strin
   const saved = savedAccount(type, config, directory);
   if (saved) return saved;
   const at = conversationId ? directory?.holders(type, conversationId) : null;
-  return at?.holding.length === 1 && !at.unread.length ? at.holding[0] : null;
+  return at?.holding.length === 1 && !at.unread.length && !at.listUncertain ? at.holding[0] : null;
 }
 
 /**
  * Whether a conversation stays on a thread that moves to `target`, for a harness whose conversations live in the
- * folder of one login. `known` is knownAccount's answer. When nothing says the account, the conversation stays
- * unless it is found in another login and not in this one: no conversation is dropped on a guess.
+ * folder of one login. `known` is knownAccount's answer.
+ *   - Not known: it stays unless it is found in another login and not in this one. Nothing is dropped on a guess.
+ *   - Known, and another is picked: it goes, unless its file is in the picked login and not found in the known one
+ *     (the person corrects an earlier choice). In both: it goes, because the copy there can be an older one.
  */
 export function conversationStays(type: string, conversationId: string, known: string | null, target: string, directory: AccountDirectory | undefined): boolean {
-  if (known) return known === target;
+  if (known === target) return true;
   const at = directory?.holders(type, conversationId);
+  if (known) return !!at?.holding.includes(target) && !at.holding.includes(known);
   return !at?.holding.length || at.holding.includes(target) || at.unread.includes(target);
 }

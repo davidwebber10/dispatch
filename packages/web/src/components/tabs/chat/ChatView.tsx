@@ -16,7 +16,7 @@ import { ThreadSubagentsPill, useThreadSubagents, listedAgents } from './ThreadS
 import { ChatBody, type ChatBodySource } from './ChatBody';
 import type { ConvItem } from '../../../api/types';
 import { api, type ContentBlock } from '../../../api/client';
-import { useStructuredChat } from './useStructuredChat';
+import { useStructuredChat, type AuthRequired } from './useStructuredChat';
 import { AskQuestionCard } from './AskQuestionCard';
 import { useDismissedNotices, type NoticeFilter } from '../../../stores/dismissedNotices';
 import { useTerminal } from '../../../stores/tabsSelectors';
@@ -60,9 +60,11 @@ export function ChatView({ terminalId }: { terminalId: string }) {
       if (it.kind === 'user' && it.source !== 'coordinator' && it.text) { send(it.text); return; }
     }
   }, [items, send]);
-  const authHidden = useMemo(() => (authRequired ? authProseToHide(items, loginItem) : new Set<ConvItem>()), [authRequired, items, loginItem]);
+  // A failed sign-in with no auth_required event (after a daemon restart): the failed turn itself says it, and the same card stands there.
+  const signedOut = useMemo<AuthRequired | null>(() => authRequired ?? (loginItem ? { provider: 'claude', reason: loginItem.text || 'Not signed in' } : null), [authRequired, loginItem]);
+  const authHidden = useMemo(() => (signedOut ? authProseToHide(items, loginItem) : new Set<ConvItem>()), [signedOut, items, loginItem]);
   // `retrySend` (W2-I): the Retry button of a bubble whose POST failed.
-  const signedOutExt = useMemo(() => (authRequired && tab ? { authCard: <SignedOutCard tab={tab} auth={authRequired} onRetry={retryLast} /> } : undefined), [authRequired, tab, retryLast]);
+  const signedOutExt = useMemo(() => (signedOut && tab ? { authCard: <SignedOutCard tab={tab} auth={signedOut} onRetry={retryLast} /> } : undefined), [signedOut, tab, retryLast]);
   const authExt = useMemo(() => ({ retrySend, turnRunning: busy, ...signedOutExt }), [retrySend, busy, signedOutExt]);
 
   // Advice is about THIS resume, so "not now" lives in component state rather than

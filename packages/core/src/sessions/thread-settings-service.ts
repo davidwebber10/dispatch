@@ -210,7 +210,7 @@ export class ThreadSettings {
   /**
    * Refuse Pretty for a thread whose conversation is not on the login that Pretty uses, for a harness whose Pretty
    * threads share one process (Codex: the CLI login). A thread whose login is not known is refused too: its
-   * conversation is in no login folder, in two, or a folder cannot be read. "Switch account" answers that, also
+   * conversation is in no login folder, in two, or a folder or the accounts list cannot be read. "Switch account" answers that, also
    * when the CLI login is the default, and it keeps the conversation.
    */
   private assertConversationInPretty(terminal: terminalsDb.TerminalRow): void {

@@ -9,7 +9,7 @@ import { useNavigation } from '../../stores/navigation';
 import { can } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { Modal } from '../common/Modal';
-import { ChatAccountSheet } from './ChatAccount';
+import { ChatAccountSheet, useChatAccount } from './ChatAccount';
 import type { SignedInAccount } from './ClaudeLogin';
 import { signInFlowOf, SignInFlowBody, noteSignedIn, openCliSignInThread } from '../tabs/chat/signInFlow';
 
@@ -30,6 +30,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
   const view = useAccounts((s) => s.view);
   useEffect(() => { if (entries.length && !view) void useAccounts.getState().load(); }, [entries.length, view]);
   const entry = [...entries].sort((a, b) => b.at - a.at)[0];
+  const chatAccount = useChatAccount();
   const [signingIn, setSigningIn] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -85,10 +86,12 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
     setSigningIn(false);
     if (account && account.id !== entry.accountId) {
       // The sign-in made or updated another account (a token cannot repair the CLI login). The stopped threads keep
-      // the account they run on, so a restart would fail again. Chat itself follows the default account.
+      // the account they run on, so a restart would fail again. Chat runs on the account it is switched to, else on
+      // the default: it works again only if that is the account that signed in. Chat is never switched from here.
+      const chatWorks = chatAccount.pinned ? chatAccount.pinned === account.id : account.isDefault;
       noteSignedIn(entry.provider, account.id);
       if (stopped) setLanded(`Signed in to “${account.label}”. ${stopped === 1 ? 'The stopped thread stays' : `The ${stopped} stopped threads stay`} on “${short}”. Open ${stopped === 1 ? 'it' : 'each one'} and use “Switch account” to move it.`);
-      else if (account.isDefault) void tellSignedIn(entry);
+      else if (chatWorks) void tellSignedIn(entry);
       else setLanded(`Signed in to “${account.label}”. Chat still runs on “${short}”. Use “Switch account” to change it.`);
       return;
     }

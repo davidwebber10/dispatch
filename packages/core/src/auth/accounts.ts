@@ -102,6 +102,11 @@ export class AccountsStore {
   private readonly hadStore: boolean;
   /** The providers whose whole list is known. Not here: the list could not be read, so a missing account proves nothing. */
   private readonly listed = new Set<AccountProvider>();
+  /**
+   * The providers with an account that could not be loaded: the file is there and cannot be read, or a row of it
+   * cannot be used. Not the opposite of `listed`: with no file, or no list for a provider, nothing failed to load.
+   */
+  private readonly uncertain = new Set<AccountProvider>();
 
   /**
    * `realHome`: the owner's home folder (defaults to os.homedir()). An Antigravity account's folder
@@ -141,9 +146,15 @@ export class AccountsStore {
         ...(j?.cliLabels && typeof j.cliLabels === 'object' ? { cliLabels: j.cliLabels } : {}),
       };
       // A row that could not be used is still an account: that list is not known as a whole.
-      for (const p of ACCOUNT_PROVIDERS) if (Array.isArray(j?.[p]) && j[p].length === data[p].length) this.listed.add(p);
+      for (const p of ACCOUNT_PROVIDERS) {
+        if (Array.isArray(j?.[p]) && j[p].length === data[p].length) this.listed.add(p);
+        else if (!j || typeof j !== 'object' || Array.isArray(j) || j[p] !== undefined) this.uncertain.add(p);
+      }
       return data;
-    } catch { return { claude: [], codex: [], grok: [], agy: [], defaults: {} }; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') for (const p of ACCOUNT_PROVIDERS) this.uncertain.add(p);
+      return { claude: [], codex: [], grok: [], agy: [], defaults: {} };
+    }
   }
 
   private save(): void {
@@ -227,7 +238,7 @@ export class AccountsStore {
       holders: (type, conversationId) => {
         if (accountProviderOfType(type) !== 'codex') return null;
         const at = this.list('codex').map((a) => ({ id: a.id, holds: codexHomeHolds(this.codexHomeOrCli(a.id), conversationId) }));
-        return { holding: at.filter((a) => a.holds).map((a) => a.id), unread: at.filter((a) => a.holds === null).map((a) => a.id) };
+        return { holding: at.filter((a) => a.holds).map((a) => a.id), unread: at.filter((a) => a.holds === null).map((a) => a.id), listUncertain: this.uncertain.has('codex') };
       },
     };
   }

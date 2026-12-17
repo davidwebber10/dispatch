@@ -116,7 +116,7 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
   it starts, until you pick one with **Switch account…**. A Branch of such a thread saves the default
   account that the branch starts on. A Codex thread switches to Pretty only when Dispatch can tell that
   its conversation is on the CLI login. If it cannot (no login folder has the conversation, two have it,
-  or a folder cannot be read), pick the CLI login with **Switch account…** first: the thread keeps its
+  or a folder or the accounts list cannot be read), pick the CLI login with **Switch account…** first: the thread keeps its
   conversation. When a Claude sign-in from a "signed out" card lands in another account than the one of
   the thread, the card offers one button that moves the thread to it. Other threads stay where they are.
   The first

@@ -112,7 +112,7 @@ describe('switchTransport — guards', () => {
 describe('switchTransport — a Codex thread on an added account', () => {
   beforeEach(() => {
     svc.registerStructuredManager('codex', structured);
-    svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => 'cli', holders: () => ({ holding: [], unread: [] }) });
+    svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => 'cli', holders: () => ({ holding: [], unread: [], listUncertain: false }) });
   });
 
   it('is refused for Pretty (409), and the CLI thread stays as it was', async () => {
@@ -129,7 +129,7 @@ describe('switchTransport — a Codex thread on an added account', () => {
     beforeEach(() => {
       codexHome = path.join(dir, 'codex-home');
       vi.stubEnv('CODEX_HOME', codexHome); // the CLI login's folder
-      svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => 'work', holders: (_type, id) => ({ holding: codexHomeHolds(codexHome, id) ? ['cli'] : [], unread: [] }) });
+      svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => 'work', holders: (_type, id) => ({ holding: codexHomeHolds(codexHome, id) ? ['cli'] : [], unread: [], listUncertain: false }) });
       seed('t1', { type: 'codex', config: {}, status: 'waiting', externalId: 'conv-1' });
     });
     afterEach(() => vi.unstubAllEnvs());
@@ -178,7 +178,7 @@ describe('switchTransport — a Codex thread on an added account', () => {
     ['a thread saved with an added account before the check', { accountId: 'work' }, 'cli'],
     ['a thread with no account while the default is an added one', {}, 'work'],
   ])('back to CLI mode, %s stays on the CLI login it ran on', async (_name, extra, def) => {
-    svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => def, holders: () => ({ holding: [], unread: [] }) });
+    svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => def, holders: () => ({ holding: [], unread: [], listUncertain: false }) });
     seed('t1', { type: 'codex', config: { transport: 'structured', ...extra }, status: 'waiting' });
     await svc.switchTransport('t1', 'pty');
     expect(cfg('t1').accountId).toBe('cli');

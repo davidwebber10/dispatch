@@ -77,6 +77,16 @@ function unreadable(home: string) {
   fs.writeFileSync(path.join(home, 'sessions'), 'not a folder');
 }
 
+/** Start again with this accounts.json; null: there is no file, as on a fresh install. */
+function useAccountsFile(text: string | null) {
+  const data = path.join(sandbox, 'data2');
+  fs.mkdirSync(data, { recursive: true });
+  if (text !== null) fs.writeFileSync(path.join(data, 'accounts.json'), text);
+  accounts = new AccountsStore(data, path.join(sandbox, 'home'));
+  svc.setAccountEnv((type, config) => accounts.threadEnv(type, config));
+  svc.setAccountDirectory(accounts.directory());
+}
+
 /** An older thread: it has a row and a conversation, and no saved account. */
 function older(id: string, type: string, config: Record<string, unknown> = {}, externalId: string | null = `conv-${id}`) {
   terminalsDb.create(db, { id, sessionId: 's1', type, label: id, workingDir: path.join(sandbox, 'proj'), externalId: externalId ?? undefined, config });
@@ -363,6 +373,32 @@ describe('"Switch account" and the conversation of a Codex thread', () => {
     expect(conversationOf('t1')).toBeNull();
   });
 
+  // The person corrects an earlier choice: the conversation was in the picked login all the time.
+  it.each([
+    ['the picked login holds it, the saved one does not', ['cli'], 'conv-t1'],
+    ['the picked login holds it, the folder of the saved one cannot be read', ['cli', '!work'], 'conv-t1'],
+    ['both hold it: the copy there can be an older one, so it is not resumed', ['cli', 'work'], null],
+    ['neither holds it', [], null],
+  ])('a saved account, and another is picked: %s', async (_n, where, kept) => {
+    if (where.includes('cli')) conversationIn(cliCodexHome, 'conv-t1');
+    if (where.includes('work')) conversationIn(work.dir, 'conv-t1');
+    if (where.includes('!work')) unreadable(work.dir);
+    older('t1', 'codex', { accountId: work.id });
+    await svc.switchAccount('t1', 'cli');
+    expect(conversationOf('t1')).toBe(kept);
+  });
+
+  it('a saved account whose row cannot be used: an unknown list is no proof that the picked login holds it', async () => {
+    useAccountsFile('{"claude":[],"codex":[{"id":"lost"}]}');
+    older('t1', 'codex', { accountId: 'lost' });
+    older('t2', 'codex', { accountId: 'lost' });
+    conversationIn(cliCodexHome, 'conv-t2');
+    await svc.switchAccount('t1', 'cli');
+    await svc.switchAccount('t2', 'cli');
+    expect(conversationOf('t1')).toBeNull();
+    expect(conversationOf('t2')).toBe('conv-t2'); // its file is there: that is the proof
+  });
+
   it('a Claude thread keeps its conversation, and restarts with it on the picked account', async () => {
     const t = svc.createTerminal('s1', 'claude-code', 'T', false, undefined, undefined, { transport: 'structured' });
     terminalsDb.updateExternalId(db, t.id, 'conv-c');
@@ -372,6 +408,41 @@ describe('"Switch account" and the conversation of a Codex thread', () => {
     expect(last.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('fake-token-1');
     expect(last.args).toEqual(expect.arrayContaining(['-r', 'conv-c']));
     expect(conversationOf(t.id)).toBe('conv-c');
+  });
+});
+
+describe('the accounts list is not known as a whole: an account that did not load can hold the conversation too', () => {
+  it.each([
+    ['a Codex row that cannot be used', '{"claude":[],"codex":[{"id":"lost"}]}'],
+    ['a Codex list that is not a list', '{"claude":[],"codex":{}}'],
+    ['a file that cannot be parsed', '{ not json'],
+    ['a file with no object in it', 'null'],
+  ])('%s: the thread opens on the default with nothing saved, and Pretty is refused first', async (_n, text) => {
+    useAccountsFile(text);
+    conversationIn(cliCodexHome, 'conv-t1');
+    older('t1', 'codex');
+    svc.relaunchTerminal('t1');
+    expect(pty.starts).toHaveLength(1);
+    expect(cfg('t1')).toEqual({});
+    await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/cannot tell which.*Switch account/) });
+    expect(pty.live.has('t1')).toBe(true);
+    await svc.switchAccount('t1', 'cli');
+    await svc.switchTransport('t1', 'structured');
+    expect(conversationOf('t1')).toBe('conv-t1');
+  });
+
+  it.each([
+    ['no accounts.json at all (a fresh install)', null],
+    ['a file of an older version, with no Codex list', '{"claude":[]}'],
+    ['a list with no added account', '{"claude":[],"codex":[]}'],
+  ])('%s: that is a whole list, so the CLI login is found, saved, and Pretty works', async (_n, text) => {
+    useAccountsFile(text);
+    conversationIn(cliCodexHome, 'conv-t1');
+    older('t1', 'codex');
+    svc.relaunchTerminal('t1');
+    expect(cfg('t1').accountId).toBe('cli');
+    await svc.switchTransport('t1', 'structured');
+    expect(conversationOf('t1')).toBe('conv-t1');
   });
 });
 
