@@ -27,7 +27,7 @@ import { useAccounts, prettyAccountBlock } from '../../stores/accounts';
  * The CLI ⇄ Pretty switch for one thread, shared by this control, the phone's thread menu and the
  * Pretty hint (2026-11-06). `applies` is false for a thread with no second mode. A thread that is
  * working can still switch: `request` asks first ("Stop this turn and restart in Pretty?") and then
- * switches with force; render `confirmUi` wherever `request` is used.
+ * switches with force; render `confirmUi` wherever `request` is used, and `errorNotice` (or `error`) so a failed switch says why.
  */
 export function useTransportSwitch(terminalId: string | null | undefined, given?: Terminal) {
   // The store's row when it has one (it updates live), else the row the caller holds.
@@ -77,10 +77,11 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
     return switchTo(target);
   }
   const name = (m: 'cli' | 'pretty') => (m === 'pretty' ? 'Pretty' : 'CLI');
-  // A refused switch of a CLI thread has no other place to say why (a Pretty thread shows `error` above its composer).
-  const confirmUi = error && current === 'cli' ? (
-    <ConfirmModal open notice title="Could not switch to Pretty" message={error} confirmLabel="OK" onConfirm={() => setError(null)} onCancel={() => setError(null)} />
-  ) : (
+  // Why the switch failed, for a control with no room of its own for it. The composer shows `error` in its own line instead.
+  const errorNotice = error ? (
+    <ConfirmModal open notice title={`Could not switch to ${name(current === 'cli' ? 'pretty' : 'cli')}`} message={error} confirmLabel="OK" onConfirm={() => setError(null)} onCancel={() => setError(null)} />
+  ) : null;
+  const confirmUi = (
     <ConfirmModal
       open={!!asking}
       title={asking ? `Switch to ${name(asking)} now?` : ''}
@@ -91,11 +92,11 @@ export function useTransportSwitch(terminalId: string | null | undefined, given?
       onCancel={() => setAsking(null)}
     />
   );
-  return { applies, tab, current, canSwitch, busy, tip, accountBlock, midTurn, switchTo, request, confirmUi, error, clearError: () => setError(null) };
+  return { applies, tab, current, canSwitch, busy, tip, accountBlock, midTurn, switchTo, request, confirmUi, errorNotice, error, clearError: () => setError(null) };
 }
 
 export function TransportToggle({ terminalId, floating = false }: { terminalId: string | null | undefined; floating?: boolean }) {
-  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi } = useTransportSwitch(terminalId);
+  const { applies, tab, current, canSwitch, busy, tip, request, confirmUi, errorNotice } = useTransportSwitch(terminalId);
   // The Pretty <-> CLI switch is a CLI feature (lib/profile.ts 'threads.cli'); the daemon refuses the switch too.
   if (!applies || !tab || !can('threads.cli')) return null;
 
@@ -105,6 +106,7 @@ export function TransportToggle({ terminalId, floating = false }: { terminalId: 
   return (
     <>
     {confirmUi}
+    {errorNotice}
     <div
       role="group"
       aria-label="Transport"

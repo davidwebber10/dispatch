@@ -1,3 +1,4 @@
+import type { AccountDirectory } from './thread-account.js';
 import type { UsageLimitService } from '../limits/service.js';
 import type { McpServerSpec } from '../mcp/injection.js';
 import type { ThreadKeys } from './thread-keys.js';
@@ -48,7 +49,7 @@ export interface SessionWiring {
   /** The per-thread account env (multi-account spec 2026-11-06): the thread's Claude token or Codex home. Set by the server wiring. */
   accountEnv?: (type: string, config: Record<string, unknown>) => Record<string, string>;
   /** The accounts a thread type can run on (multi-account): validates a switch, and names the default an unpinned thread uses. */
-  accountDirectory?: { has: (type: string, accountId: string) => boolean; defaultId: (type: string) => string };
+  accountDirectory?: AccountDirectory;
   /** Override for structured command (test seam: lets tests spawn fake-claude instead of real claude). */
   structuredCommandOverride?: { command: string; args: string[] };
   /**

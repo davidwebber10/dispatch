@@ -62,6 +62,26 @@ describe('TransportToggle', () => {
     } finally { useAccounts.setState({ view: null }); }
   });
 
+  it('a failed switch from Pretty to CLI shows its reason too', async () => {
+    seedTab({ type: 'claude-code', externalId: 'e1', config: { transport: 'structured' } });
+    vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('POST /api/terminals/t1/transport failed: 409 — A coordinator must stay on Pretty.'));
+    render(<TransportToggle terminalId="t1" />);
+    fireEvent.click(screen.getByRole('button', { name: /cli/i }));
+    const notice = await screen.findByRole('alertdialog', { name: 'Could not switch to CLI' });
+    expect(within(notice).getByText('A coordinator must stay on Pretty.')).toBeInTheDocument();
+  });
+
+  it('a switch that fails after "Stop and switch" shows its reason', async () => {
+    seedTab({ type: 'claude-code', externalId: 'e1', config: { transport: 'structured' } });
+    useThreadStatus.setState({ byTerminal: { t1: { threadStatus: 'working' } } });
+    vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('It did not stop.'));
+    render(<TransportToggle terminalId="t1" />);
+    fireEvent.click(screen.getByRole('button', { name: /cli/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop and switch' }));
+    const notice = await screen.findByRole('alertdialog', { name: 'Could not switch to CLI' });
+    expect(within(notice).getByText('It did not stop.')).toBeInTheDocument();
+  });
+
   it('switches a CLI thread to Pretty and reloads tabs', async () => {
     seedTab({ type: 'claude-code', externalId: 'e1', config: {} });
     const spy = vi.spyOn(api, 'switchTransport').mockResolvedValue({} as any);

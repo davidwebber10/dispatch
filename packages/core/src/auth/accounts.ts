@@ -21,6 +21,8 @@ import {
   ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, GROK_ACCOUNT_HOME, accountProviderOfType, isAccountProvider,
   type AccountProvider, type FolderAccountProvider,
 } from '../providers/account-providers.js';
+import { codexHomeHolds } from '../analytics/codex-locate.js';
+import type { AccountDirectory } from '../sessions/thread-account.js';
 import { refreshAgyAccountHome } from '../providers/agy-account-home.js';
 import { writeGrokAccountHome } from '../providers/grok-home.js';
 
@@ -201,6 +203,19 @@ export class AccountsStore {
   defaultId(provider: AccountProvider): string {
     const d = this.data.defaults[provider];
     return d && this.has(provider, d) ? d : CLI_ACCOUNT_ID;
+  }
+
+  /** What the threads need to know about accounts, by thread type (sessions/thread-account.ts). */
+  directory(): AccountDirectory {
+    return {
+      has: (type, id) => { const p = accountProviderOfType(type); return p ? this.has(p, id) : false; },
+      defaultId: (type) => { const p = accountProviderOfType(type); return p ? this.defaultId(p) : CLI_ACCOUNT_ID; },
+      // Only Codex keeps its conversations in the folder of the login. The others share one place, or
+      // (Antigravity) have no file that Dispatch can match to a conversation.
+      holders: (type, conversationId) => (accountProviderOfType(type) === 'codex'
+        ? this.list('codex').map((a) => a.id).filter((id) => codexHomeHolds(this.codexHomeOrCli(id), conversationId))
+        : null),
+    };
   }
 
   setDefault(provider: AccountProvider, id: string): void {

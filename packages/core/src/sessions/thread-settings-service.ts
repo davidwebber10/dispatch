@@ -10,7 +10,7 @@ import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
-import { findCodexRolloutPath } from './codex-sessions.js';
+import { knownAccount, savedAccount, type AccountDirectory } from './thread-account.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -48,7 +48,7 @@ export interface ThreadSettingsDeps {
   /** The CLI processes: a switch stops the process of the transport the thread leaves. */
   pty: Pick<PTYManager, 'isAlive' | 'kill' | 'on' | 'off'>;
   /** The accounts a thread type can run on. `undefined` when the daemon has no account store (a bare service). */
-  accountDirectory: () => { has: (type: string, accountId: string) => boolean; defaultId: (type: string) => string } | undefined;
+  accountDirectory: () => AccountDirectory | undefined;
   /** A pick the harness refused late was taken back: the web loads the threads of the project again. */
   onTerminalChanged: (sessionId: string) => void;
   /** The thread operations that a settings change uses. SessionService gives its own methods. */
@@ -163,10 +163,9 @@ export class ThreadSettings {
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === target) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
     // Checked before any teardown.
-    const { runsOn, next } = this.accountsOf(terminal, config);
-    if (target === 'structured') assertPrettyAccount(terminal.type, runsOn, 'Switch its account to the CLI login first.');
-    // The conversation is on the CLI login but the next start would use another account and not find it: save the login.
-    const pinCli = harnessFeatures(terminal.type).sharedPrettyProcess && runsOn === 'cli' && next !== 'cli';
+    if (target === 'structured') this.assertConversationInPretty(terminal);
+    // A Codex Pretty thread ran on the CLI login, whatever its row says. Save it: in CLI mode the row decides.
+    const pinCli = harnessFeatures(terminal.type).sharedPrettyProcess && this.accountOf(terminal) === 'cli' && savedAccount(config) !== 'cli';
 
     // Idle guard. Interrupt-then-switch a busy structured turn (preferred); reject a busy
     // PTY thread, whose in-flight turn we can't cleanly interrupt without losing work.
@@ -200,19 +199,26 @@ export class ThreadSettings {
     return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!);
   }
 
-  /**
-   * Two answers about a thread's account. `next`: the account it names, else today's default. `runsOn`: the
-   * account its conversation is on. They differ only for a harness whose Pretty threads share one process
-   * (Codex), whose conversations live in the folder of one login: a Pretty thread is on the CLI login, and a
-   * thread that names no account is on the CLI login when its conversation is there, whatever the default is now.
-   */
-  private accountsOf(terminal: terminalsDb.TerminalRow, config: Record<string, any>): { runsOn: string; next: string } {
-    const named: string | null = typeof config.accountId === 'string' && config.accountId ? config.accountId : null;
-    const next = named ?? this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
-    if (next === 'cli' || !harnessFeatures(terminal.type).sharedPrettyProcess) return { runsOn: next, next };
+  /** The account the conversation of a thread is on, or null when nothing says it (sessions/thread-account.ts). */
+  accountOf(terminal: terminalsDb.TerminalRow, conversationId: string | null = terminal.external_id): string | null {
+    let config: Record<string, any> = {};
+    try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     const pretty = config.transport === 'structured' && !!this.structuredManagerFor(terminal.type);
-    const onCli = pretty || (!named && !!terminal.external_id && !!findCodexRolloutPath(terminal.external_id));
-    return { runsOn: onCli ? 'cli' : next, next };
+    return knownAccount(terminal.type, config, conversationId, pretty, this.accountDirectory);
+  }
+
+  /**
+   * Refuse Pretty for a thread whose conversation is not on the login that Pretty uses, for a harness whose Pretty
+   * threads share one process (Codex: the CLI login). A thread whose login is not known is refused too, unless its
+   * conversation is in no login folder and the CLI login is the default: its next start would be there anyway.
+   */
+  private assertConversationInPretty(terminal: terminalsDb.TerminalRow): void {
+    if (!harnessFeatures(terminal.type).sharedPrettyProcess) return;
+    const account = this.accountOf(terminal);
+    if (account) return assertPrettyAccount(terminal.type, account, 'Switch its account to the CLI login first.');
+    const nowhere = !this.accountDirectory?.holders(terminal.type, terminal.external_id!)?.length;
+    if (nowhere && (this.accountDirectory?.defaultId(terminal.type) ?? 'cli') === 'cli') return;
+    throw transportError(409, `Dispatch cannot tell which ${harnessLabel(terminal.type)} account this conversation is on, and Pretty runs on the CLI login only. Use "Switch account" to choose the account first.`);
   }
 
   /**
@@ -238,7 +244,7 @@ export class ThreadSettings {
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
     if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
-    const previous = this.accountsOf(terminal, config).runsOn;
+    const previous = this.accountOf(terminal) ?? this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
 
     const alive = current === 'pty' ? this.ptyManager.isAlive(terminalId) : !!this.structuredManagerFor(terminal.type)?.isAlive(terminalId);
     if (alive && terminal.status === 'working') {

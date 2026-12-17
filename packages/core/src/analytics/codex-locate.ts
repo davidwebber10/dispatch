@@ -38,3 +38,17 @@ export function locateCodexTranscript(
 
   return inDir(roots.sessions ?? codexSessionsRoot()) ?? inDir(roots.archived ?? codexArchivedRoot());
 }
+
+/**
+ * Whether one Codex login holds a conversation: `home` is its CODEX_HOME. Codex compresses the file of an
+ * older conversation (`….jsonl.zst`) and can archive it; both still belong to that login. Reads names only.
+ */
+export function codexHomeHolds(home: string, externalId: string): boolean {
+  if (!home || !externalId) return false;
+  const ends = [`-${externalId}.jsonl`, `-${externalId}.jsonl.zst`];
+  return ['sessions', 'archived_sessions'].some((dir) => {
+    let names: string[];
+    try { names = fs.readdirSync(path.join(home, dir), { recursive: true }) as string[]; } catch { return false; }
+    return names.some((n) => { const b = path.basename(n); return b.startsWith('rollout-') && ends.some((e) => b.endsWith(e)); });
+  });
+}

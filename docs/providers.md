@@ -108,7 +108,12 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
 - **Switching accounts / re-auth** — Claude Code, Codex, Grok and Antigravity can each have more
   than one account in Dispatch. Add, rename, sign in again and remove accounts in
   **Settings › Accounts**. Pick the account of a new thread in the New Thread window (**Account**).
-  Move a running thread to another account with **Switch account…** in the thread menu. The first
+  A thread keeps the account it started on: a later change of the default account does not move it,
+  and **Branch** uses the account of the source thread. Move a thread to another account with
+  **Switch account…** in the thread menu. An older thread with no saved account is different: a Codex
+  thread starts on the login whose folder has its conversation, and that login is then saved. For the
+  other tools the conversation does not name a login, so the thread uses the default account each time
+  it starts, until you pick one with **Switch account…**. The first
   row of each tool is the CLI login: to change it, run `claude`, `codex`, `grok login` or `agy` in a
   normal terminal and sign in again. Dispatch uses the new login on the next thread it starts.
   An added Codex account works in CLI mode only: all Codex Pretty threads share one process, which

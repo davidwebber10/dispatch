@@ -984,7 +984,6 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   // Whether each bundled CLI can really sign in from a thread: runs its authCheck with the
   // thread spawn env (kept current by the refresh below), not this daemon's bare env.
   const toolsAuth = new ToolAuthProber({ base: toolsBase });
-  const providerOfType = (type: string): AccountProvider | null => accountProviderOfType(type);
   wireSessionService(sessionService, {
     onUserPrompt: (id, text, source) => { if (source === 'user') { threadAutoNamer.notifyPrompt(id, text); notePersonMessage(db, new Date()); } threadEvents.onPrompt(id, text, source); },
     onSpawned: (id, tools) => threadEvents.onSpawned(id, tools),
@@ -1001,10 +1000,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // `threadEnv` makes the account's files first (an Antigravity account's home folder, made again at
     // each start: spec 5.3), then gives its environment.
     accountEnv: (type, config) => ({ ...accounts.threadEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
-    accountDirectory: {
-      has: (type, id) => { const p = providerOfType(type); return p ? accounts.has(p, id) : false; },
-      defaultId: (type) => { const p = providerOfType(type); return p ? accounts.defaultId(p) : 'cli'; },
-    },
+    accountDirectory: accounts.directory(),
     secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: secretsService.getSystemPrompt() }),
     // OS's standing instruction (systemPrompt of /api/dispatch/connections) goes into every thread's
     // prompts the way the Doppler note does (Claude --append-system-prompt, Codex developerInstructions,

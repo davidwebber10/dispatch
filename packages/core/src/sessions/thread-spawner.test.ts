@@ -59,7 +59,7 @@ beforeEach(() => {
   injection = new SpawnInjection({ db, configStore, wiring, mcpConfigPath: path.join(tmp, 'data', 'mcp.json') });
   spawner = new ThreadSpawner({
     db, configStore, pty: pty as any, wiring, injection,
-    threads: { structuredManagerFor: (type) => (type === 'claude-code' ? (mgr as any) : undefined), codexEffortFor: () => undefined },
+    threads: { structuredManagerFor: (type) => (type === 'claude-code' ? (mgr as any) : undefined), codexEffortFor: () => undefined, onTerminalChanged: () => {} },
   });
 });
 afterEach(() => {
