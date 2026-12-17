@@ -41,6 +41,8 @@ const QUEUE_MAX = 500;
 export const QUEUE_MAX_BYTES = 4 * 1024 * 1024;
 const LINE_MAX_BYTES = 1024 * 1024;
 const STOP_GRACE_MS = 3000;
+/** stop() waits at most this long for the last output, and again for the log files to close. */
+const LOG_CLOSE_MS = 1000;
 /** A Unix socket path is short: 104 bytes on macOS, 108 on Linux (with the terminator). */
 export const SOCKET_PATH_MAX = 100;
 /**
@@ -106,6 +108,9 @@ export class PluginWorkers {
   private readonly healthyMs: number;
   private ticker: NodeJS.Timeout | null = null;
   private stopped = false;
+  /** The log files that are not closed yet, and the end of logging: after stop() nothing opens one. */
+  private readonly openLogs = new Set<fs.WriteStream>();
+  private logsEnded = false;
 
   constructor(private readonly registry: PluginRegistry, events: ThreadEvents, opts: { logDir: string; runDir: string; api: string | (() => string); backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number; tickMs?: number | null }) {
     this.logDir = path.join(opts.logDir, 'plugins');
@@ -198,11 +203,22 @@ export class PluginWorkers {
     }
   }
 
+  /**
+   * Ends every worker, then its log file: a stream opens and closes its file later, so without the wait a log file
+   * could still appear after stop(). Each wait has a limit: a grandchild that holds the output or a stuck disk
+   * never keeps the daemon from its end.
+   */
   async stop(): Promise<void> {
     this.stopped = true;
     this.unsubscribe(); this.untap();
     if (this.ticker) clearInterval(this.ticker);
-    await Promise.all([...this.workers.values()].map((w) => this.stopOne(w)));
+    const workers = [...this.workers.values()];
+    const output = workers.map((w) => (w.child ? emitted(w.child, 'close') : null)); // `exit` can come before the last output
+    await Promise.all(workers.map((w) => this.stopOne(w)));
+    await atMost(LOG_CLOSE_MS, Promise.all(output));
+    this.logsEnded = true;
+    for (const w of workers) this.closeLog(w);
+    await atMost(LOG_CLOSE_MS, Promise.all([...this.openLogs].map((log) => emitted(log, 'close'))));
   }
 
   // ── lifecycle ────────────────────────────────────────────────────────────────────────────
@@ -342,8 +358,11 @@ export class PluginWorkers {
     const file = this.logFile(w);
     try { w.logBytes = fs.statSync(file).size; } catch { w.logBytes = 0; }
     if (w.logBytes > LOG_MAX_BYTES) this.rotate(w);
-    w.log = fs.createWriteStream(file, { flags: 'a' });
-    w.log.on('error', () => { /* a full disk must not take the daemon down */ });
+    const log = fs.createWriteStream(file, { flags: 'a' });
+    log.on('error', () => { /* a full disk must not take the daemon down */ });
+    log.once('close', () => this.openLogs.delete(log));
+    this.openLogs.add(log);
+    w.log = log;
   }
 
   private rotate(w: Worker): void {
@@ -354,6 +373,7 @@ export class PluginWorkers {
   }
 
   private logChunk(w: Worker, chunk: Buffer): void {
+    if (this.logsEnded) return;
     if (!w.log) this.openLog(w);
     if (w.logBytes + chunk.length > LOG_MAX_BYTES) { this.rotate(w); this.openLog(w); }
     w.logBytes += chunk.length;
@@ -367,6 +387,14 @@ export class PluginWorkers {
 
 /** The child as an emitter: the typings of ChildProcess hide `on`/`once`. */
 const ee = (c: ChildProcess): NodeJS.EventEmitter => c as unknown as NodeJS.EventEmitter;
+
+const emitted = (e: ChildProcess | fs.WriteStream, event: string): Promise<void> => new Promise((resolve) => { (e as unknown as NodeJS.EventEmitter).once(event, () => resolve()); });
+/** Waits for `done`, but no longer than `ms`. The timer does not hold the process. */
+const atMost = (ms: number, done: Promise<unknown>): Promise<void> => new Promise((resolve) => {
+  const limit = setTimeout(resolve, ms);
+  limit.unref?.();
+  void done.then(() => { clearTimeout(limit); resolve(); });
+});
 
 const specs = new Map<string, CronSpec | null>();
 function specOf(cron: string): CronSpec | null {

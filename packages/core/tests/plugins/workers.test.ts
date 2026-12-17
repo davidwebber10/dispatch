@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -129,6 +129,64 @@ describe('PluginWorkers', () => {
     fs.writeFileSync(path.join(dir, 'ghost', 'plugin.json'), JSON.stringify({ id: 'ghost', name: 'ghost', version: '1', worker: { command: process.execPath, args: ['worker.js'], env: { OUT: outFile('ghost') } } }));
     reg.setEnabled('ghost', true); ww.sync();
     await until(() => ww.stats('ghost')?.state === 'running');
+  });
+
+  /** Every log stream the workers open during a test, and (with `openNever`) a log file that never finishes opening. */
+  const watchLogStreams = (openNever = false) => {
+    const streams: fs.WriteStream[] = [];
+    const real = fs.createWriteStream;
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation(((file: string, o: object) => {
+      const s = real(file, openNever ? { ...o, fs: { open: () => {}, write: fs.write, close: fs.close } } as never : o);
+      streams.push(s);
+      return s;
+    }) as never);
+    return { streams, restore: () => spy.mockRestore() };
+  };
+
+  it('stop() waits for the log files: every stream is closed, so nothing creates a file in the log folder after it', async () => {
+    const logs = watchLogStreams();
+    try {
+      plugin('closer', [], {});
+      plugin('nocmd', [], { command: 'definitely-not-a-command-xyz' });
+      const ww = start();
+      expect(ww.stats('closer')?.state).toBe('running');
+      await ww.stop(); // at once: the files may not even be open yet, and the failed command has not reported its error
+      expect(logs.streams.length).toBeGreaterThan(0);
+      expect(logs.streams.map((s) => s.closed)).toEqual(logs.streams.map(() => true));
+      expect(ww.logTail('closer')).toContain('worker exited');
+    } finally { logs.restore(); }
+  });
+
+  it('stop() does not wait for a log file that never opens', async () => {
+    const logs = watchLogStreams(true);
+    try {
+      plugin('stuck', [], {});
+      const ww = start();
+      const t0 = Date.now();
+      await ww.stop();
+      expect(logs.streams.some((s) => !s.closed)).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(5000);
+    } finally { logs.restore(); }
+  });
+
+  it('stop() does not wait for a child of the worker that keeps the output open, and its later output opens no log file', async () => {
+    const logs = watchLogStreams();
+    try {
+      plugin('parent', [], {});
+      // The grandchild holds the worker's stdout for 4 s and writes to it all the time.
+      fs.writeFileSync(path.join(dir, 'parent', 'worker.js'), `
+        require('child_process').spawn(process.execPath, ['-e', "setInterval(() => console.log('late'), 20); setTimeout(() => process.exit(0), 4000)"], { stdio: ['ignore', 'inherit', 'ignore'] });
+        setInterval(() => {}, 1000);`);
+      const ww = start();
+      await until(() => ww.logTail('parent').includes('late'));
+      const t0 = Date.now();
+      await ww.stop();
+      expect(Date.now() - t0).toBeLessThan(3500);
+      const opened = logs.streams.length;
+      expect(logs.streams.every((s) => s.closed)).toBe(true);
+      await sleep(200);
+      expect(logs.streams).toHaveLength(opened);
+    } finally { logs.restore(); }
   });
 
   it('enable right after disable ends with the worker running', async () => {

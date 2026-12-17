@@ -263,7 +263,13 @@ describe('HostConnection stops on a final refusal', () => {
   test('a 503 without a final code still retries', async () => {
     const server = http.createServer();
     let upgrades = 0;
-    server.on('upgrade', (_req, socket) => { upgrades++; socket.end('HTTP/1.1 503 No\r\nContent-Length: 0\r\n\r\n'); });
+    server.on('upgrade', (_req, socket) => {
+      upgrades++;
+      // This client never stops on its own: the cleanup closes it at any moment, also before it read this reply. That
+      // resets the connection, and an upgraded socket has no error listener of its own. Any other error still fails.
+      socket.on('error', (err: NodeJS.ErrnoException) => { if (err.code !== 'ECONNRESET') throw err; });
+      socket.end('HTTP/1.1 503 No\r\nContent-Length: 0\r\n\r\n');
+    });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     cleanups.push(() => server.close());
     const c = new HostConnection({ plainForTests: true,
