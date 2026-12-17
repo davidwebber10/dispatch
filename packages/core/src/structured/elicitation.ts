@@ -268,30 +268,6 @@ export function mcpServerPrefix(name: unknown): string {
   return typeof name === 'string' && name ? `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}__` : '';
 }
 
-/** The open tools a question's title can mean: each one with exactly that name (the first reading first), and each one that ends with it as a whole word, with what stands in front. `every`: also the readings between the title and the title without its full stops. */
-function titleMatches(request: unknown, prefix: string, tools: string[], every = false): { exact: string[]; ends: Array<{ tool: string; front?: string }> } {
-  const title = titleTool(request);
-  if (!title) return { exact: [], ends: [] };
-  // A full stop at the end may be the sentence's or the name's own: both readings count.
-  const stops = title.length - title.replace(/\.+$/, '').length;
-  const names = Array.from({ length: stops + 1 }, (_, n) => title.slice(0, title.length - n)).filter((name, n) => name && (every || n === 0 || n === stops));
-  return {
-    exact: names.filter((n) => tools.includes(`${prefix}${n}`)),
-    ends: tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
-      .map((tool) => ({ tool, front: names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f)) }))
-      .filter((e) => e.front),
-  };
-}
-
-/**
- * The title is the name of one open tool and also fits another: as its short name (`send_message` with `gmail_send_message`
- * open), or by the other reading of a full stop at the end (`send_message.` with `send_message` open). It does not tell which.
- */
-export function titleFitsTwo(request: unknown, prefix: string, openNames: string[]): boolean {
-  const { exact, ends } = titleMatches(request, prefix, openNames, true);
-  return exact.length > 0 && exact.length + ends.length > 1;
-}
-
 /**
  * The tool a question is about, from the open calls of its server (full names, `mcp__<server>__<tool>`):
  * the open tool its field title names, else the one tool of all the calls, else null. Never from the
@@ -307,10 +283,37 @@ export function titleFitsTwo(request: unknown, prefix: string, openNames: string
  */
 export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
   const tools = [...new Set(openNames)];
-  const { exact, ends } = titleMatches(request, prefix, tools);
-  if (exact.length) return exact[0];
-  if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
+  const title = titleTool(request);
+  if (title) {
+    // A full stop at the end may be the sentence's or the name's own: both readings count.
+    const names = [title, title.replace(/\.+$/, '')].filter(Boolean);
+    const exact = names.find((n) => tools.includes(`${prefix}${n}`));
+    if (exact) return exact;
+    // Every open tool that ends with the name as a whole word, with what stands in front of it.
+    const ends = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+      .map((tool) => ({ tool, front: frontOf(tool, names) }))
+      .filter((e) => e.front);
+    if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
+  }
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
+}
+
+/** What stands in front of the first of these names that the tool ends with as a whole word. */
+function frontOf(tool: string, names: string[]): string | undefined {
+  return names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f));
+}
+
+/**
+ * Whether the title also fits an open tool other than `tool`, the one questionTool() names: as its exact or its short
+ * name, with any number of the full stops at the end. Then the title does not tell which of them asks.
+ */
+export function titleFitsOther(request: unknown, prefix: string, openNames: string[], tool: string | null): boolean {
+  const title = titleTool(request);
+  if (!title || !tool) return false;
+  const stops = title.length - title.replace(/\.+$/, '').length;
+  const names = Array.from({ length: stops + 1 }, (_, n) => title.slice(0, title.length - n)).filter(Boolean);
+  return openNames.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+    .some((t) => t !== tool && (names.includes(t) || !!frontOf(t, names)));
 }
 
 /** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */

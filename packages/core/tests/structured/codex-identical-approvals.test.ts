@@ -462,6 +462,27 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
     });
   });
 
+  describe.each([['a late approval of an older turn waits', [{ ...late, params: { ...late.params, message: 'Allow the suite MCP server to run tool "chat_send_message"?' } }]], ['no approval waits', []]])('%s, and only a reading between the first and the last fits the other tool', (_what, waits) => {
+    const script = [...a.begin, a.call('c1', 'gmail_send_message.', 'd1'), a.call('c2', 'chat_send_message', 'd2'), ...waits, a.question(3, 'send_message..')];
+
+    it('a policy that refuses that tool refuses the question, also with a rule for the other', async () => {
+      rules.add('suite', 'chat_send_message');
+      const t = await run(script, { toolPolicy: (name: string) => (name === 'mcp__suite__gmail_send_message.' ? { allow: false, message: 'no' } : { allow: true }) });
+      await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('the card names no tool, no rule answers it, and "Always allow" saves none', async () => {
+      rules.add('suite', 'chat_send_message');
+      const t = await run(script);
+      await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+      await t.waiting(waits.length);
+      for (const _ of waits) t.answer(t.card(), 'deny');
+      expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+      t.answer(t.card(), 'allow', true);
+      expect(rules.list()).toHaveLength(1);
+    });
+  });
+
   it('a thread that runs tools without asking shows the card', async () => {
     const t = await run([...a.begin, ...both, a.question(3, 'send_message')], { escalate: false });
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
