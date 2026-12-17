@@ -401,6 +401,30 @@ it('an open Google call that Dispatch always sends to the person (its input has 
   expect(p.input.calls.map((c: any) => c.tool)).toEqual(['mcp__google-docs__update_doc', 'mcp__google-docs__add_quiz']);
 });
 
+it('a call with a questions list that the person answered runs, so the form check counts it: a policy that refuses it refuses the form', async () => {
+  for (const [opts, choice] of [
+    [{}, 'ALLOW_ONCE'],
+    [{ toolPolicy: (name: string) => (name === 'mcp__google-docs__add_quiz' ? { allow: false, message: 'no quiz' } : { allow: true }) }, 'DENY_ONCE'],
+  ] as [Record<string, unknown>, string][]) {
+    m.kill('t1');
+    m = new StructuredSessionManager();
+    logs.length = 0;
+    spawn(opts);
+    await waitForEvent((e) => e.type === 'system');
+    const asked = waitForPermission();
+    m.sendMessage('t1', 'DOCS_QUIZ_ASKED');
+    const q = await asked;
+    expect(q.toolName).toBe('mcp__google-docs__add_quiz');
+    let again = false;
+    m.on('permission', () => { again = true; });
+    const answer = elicited();
+    m.answerPermission('t1', q.requestId, { behavior: 'allow', updatedInput: q.input });
+    expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
+    expect(again).toBe(false);
+    if (choice === 'ALLOW_ONCE') expect(logs.some((l) => l.includes('3 calls of the server are open'))).toBe(true);
+  }
+});
+
 it('two open Google calls during an "Allow this" wait: the overlap card stays, also when the thread leaves smart approvals in that window', async () => {
   spawn({ approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } });
   await waitForEvent((e) => e.type === 'system');

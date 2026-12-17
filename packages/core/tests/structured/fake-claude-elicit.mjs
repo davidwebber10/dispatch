@@ -106,6 +106,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-q`, name: 'mcp__google-docs__add_quiz', input: { questions: [{ question: 'Which?' }] } }] }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: docsApproval });
+    } else if (text.includes('DOCS_QUIZ_ASKED')) {
+      // Two edits run; a third call has a `questions` list, so the person is asked about it. After the yes it
+      // runs too, and the server's form comes while all three calls are open.
+      const quiz = { questions: [{ question: 'Which?' }] };
+      send({ type: 'assistant', message: { role: 'assistant', content: [...['a', 'b'].map((s) => ({ type: 'tool_use', id: `${id}-${s}`, name: 'mcp__google-docs__update_doc', input: { documentId: s } })), { type: 'tool_use', id, name: 'mcp__google-docs__add_quiz', input: quiz }] }, parent_tool_use_id: null });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenRequest: docsApproval });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__google-docs__add_quiz', input: quiz, tool_use_id: id } });
     } else if (text.includes('SMART_BLOCK')) {
       // Auto mode refused a call: it becomes a blocked card the person can allow ("Allow this").
       send({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'blocked-1', tool_input: { command: 'make x' }, decision_reason_type: 'classifier', decision_reason: 'r', message: 'm' });

@@ -1070,7 +1070,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (requestId && s.pending.requestId !== requestId) return false;
     const rid = s.pending.requestId;
     const allowed = decision.behavior === 'allow';
-    if (allowed && !s.pending.questions && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
+    if (allowed && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
     const response = s.pending.elicitation
       ? approvalAnswer(s.pending.elicitation, allowed)
       : allowed
@@ -1147,10 +1147,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // A thread that runs tools without asking answers "allow once": it would allow each of these calls by
     // itself (none is refused, see above), so a card adds no protection (owner decision 2026-12-16). In any
     // other thread the person sees every open call on one card and decides (owner decision 2026-12-07). The
-    // card also stays while an open call has a questions list in its input: its can_use_tool, still to come,
-    // goes to the person in every thread. (Once the person answered it, it is no longer counted as open.)
+    // card also stays while an open call has a questions list in its input and the person has not answered it
+    // yet: its can_use_tool, still to come, goes to the person in every thread.
     if (google && open.length > 1) {
-      if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input))) {
+      if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input) && c.call.perm !== 'granted')) {
         this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (${open.length} calls of the server are open; the thread runs tools without asking)`);
         return;
       }
