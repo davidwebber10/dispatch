@@ -39,7 +39,7 @@ describe('PluginWorkers', () => {
     te = new ThreadEvents({ broadcast: () => {} }, (id) => (id === 't1' ? { sessionId: 's1', harness: 'claude-code' } : null));
   });
   afterEach(async () => { await w?.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
-  const start = (opts: { backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number } = {}) => {
+  const start = (opts: { backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number; logWaitMs?: number } = {}) => {
     reg = new PluginRegistry(dir, { broadcast: () => {} }, '3.28.0', { keys, keyDir: path.join(tmp, 'keys') });
     reg.issueKeys();
     w = new PluginWorkers(reg, te, { logDir, runDir, api: 'http://127.0.0.1:1', backoffMs: () => 10, maxCrashes: 3, healthyMs: 60_000, ...opts });
@@ -187,6 +187,57 @@ describe('PluginWorkers', () => {
       await sleep(200);
       expect(logs.streams).toHaveLength(opened);
     } finally { logs.restore(); }
+  });
+
+  /**
+   * A plugin whose worker leaves a child behind that holds its output, so `close` comes after `exit`. The child says
+   * "ready", then writes "last words" and ends when the returned function makes its signal file.
+   */
+  const pluginWithLateOutput = (id: string, worker: string) => {
+    const signal = path.join(tmp, `${id}.signal`);
+    plugin(id, [], {});
+    fs.writeFileSync(path.join(dir, id, 'late.js'), `
+      console.log('ready'); setTimeout(() => process.exit(0), 15000);
+      setInterval(() => { if (require('fs').existsSync(${JSON.stringify(signal)})) { console.log('last words'); process.exit(0); } }, 10);`);
+    fs.writeFileSync(path.join(dir, id, 'worker.js'), `
+      require('child_process').spawn(process.execPath, ['late.js'], { stdio: ['ignore', 'inherit', 'ignore'] }); ${worker}`);
+    return () => fs.writeFileSync(signal, '');
+  };
+
+  it('stop() during the restart backoff still logs output that comes after the exit', async () => {
+    const speak = pluginWithLateOutput('crashed', 'process.exit(1);');
+    const ww = start({ backoffMs: () => 60_000, logWaitMs: 10_000 });
+    await until(() => ww.stats('crashed')?.state === 'backoff' && ww.logTail('crashed').includes('ready'));
+    const stopping = ww.stop();
+    await sleep(0);
+    speak();
+    await stopping;
+    expect(ww.logTail('crashed')).toContain('last words');
+  });
+
+  it('a second stop() during the first one does not cut the last output', async () => {
+    const speak = pluginWithLateOutput('twice', 'setInterval(() => {}, 1000);');
+    const ww = start({ logWaitMs: 10_000 });
+    await until(() => ww.logTail('twice').includes('ready'));
+    const first = ww.stop();
+    await until(() => ww.stats('twice')?.pid === null); // it exited; the first stop() waits for its output now
+    const second = ww.stop();
+    await sleep(0);
+    speak();
+    await Promise.all([first, second]);
+    expect(ww.logTail('twice')).toContain('last words');
+  });
+
+  it('stop() during a restart starts no new worker', async () => {
+    plugin('again', [], {});
+    const ww = start();
+    await until(() => lines('again').length > 0);
+    ww.restart('again');
+    await ww.stop();
+    const left = ww.stats('again')!.pid;
+    if (left) process.kill(left, 'SIGKILL'); // do not leave it behind when this fails
+    expect(left).toBeNull();
+    expect(ww.stats('again')).toMatchObject({ state: 'stopped' });
   });
 
   it('enable right after disable ends with the worker running', async () => {

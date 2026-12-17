@@ -42,7 +42,7 @@ export const QUEUE_MAX_BYTES = 4 * 1024 * 1024;
 const LINE_MAX_BYTES = 1024 * 1024;
 const STOP_GRACE_MS = 3000;
 /** stop() waits at most this long for the last output, and again for the log files to close. */
-const LOG_CLOSE_MS = 1000;
+const LOG_WAIT_MS = 1000;
 /** A Unix socket path is short: 104 bytes on macOS, 108 on Linux (with the terminator). */
 export const SOCKET_PATH_MAX = 100;
 /**
@@ -111,14 +111,19 @@ export class PluginWorkers {
   /** The log files that are not closed yet, and the end of logging: after stop() nothing opens one. */
   private readonly openLogs = new Set<fs.WriteStream>();
   private logsEnded = false;
+  /** The children whose output is still open: it can end after `exit`, when the worker has already let go of its child. */
+  private readonly openOutputs = new Set<ChildProcess>();
+  private readonly logWaitMs: number;
+  private ending: Promise<void> | null = null;
 
-  constructor(private readonly registry: PluginRegistry, events: ThreadEvents, opts: { logDir: string; runDir: string; api: string | (() => string); backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number; tickMs?: number | null }) {
+  constructor(private readonly registry: PluginRegistry, events: ThreadEvents, opts: { logDir: string; runDir: string; api: string | (() => string); backoffMs?: (n: number) => number; maxCrashes?: number; healthyMs?: number; tickMs?: number | null; logWaitMs?: number }) {
     this.logDir = path.join(opts.logDir, 'plugins');
     this.runDir = opts.runDir;
     this.api = opts.api;
     this.backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF;
     this.maxCrashes = opts.maxCrashes ?? 10;
     this.healthyMs = opts.healthyMs ?? 60_000;
+    this.logWaitMs = opts.logWaitMs ?? LOG_WAIT_MS;
     this.unsubscribe = events.subscribe((e) => this.onThreadEvent(e));
     this.untap = registry.tapBroadcast((e) => this.onPluginEvent(e));
     if (opts.tickMs !== null) {
@@ -156,7 +161,7 @@ export class PluginWorkers {
     const w = this.workers.get(id);
     if (w) { w.crashes = 0; w.restarts = 0; if (w.timer) { clearTimeout(w.timer); w.timer = null; } }
     const wanted = (): PluginRow | null => { const row = this.registry.get(id); return row?.worker && row.enabled && !row.error && row.keyed ? row : null; };
-    if (w?.child?.pid) { w.stopping = true; ee(w.child).once('exit', () => { w.stopping = false; const row = wanted(); if (row) this.start(row); }); this.kill(w); return; }
+    if (w?.child?.pid) { w.stopping = true; ee(w.child).once('exit', () => { w.stopping = false; const row = this.stopped ? null : wanted(); if (row) this.start(row); }); this.kill(w); return; }
     const row = wanted();
     if (row) this.start(row);
   }
@@ -206,19 +211,20 @@ export class PluginWorkers {
   /**
    * Ends every worker, then its log file: a stream opens and closes its file later, so without the wait a log file
    * could still appear after stop(). Each wait has a limit: a grandchild that holds the output or a stuck disk
-   * never keeps the daemon from its end.
+   * never keeps the daemon from its end. Every call gets the one stop that runs.
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> { return this.ending ??= this.end(); }
+
+  private async end(): Promise<void> {
     this.stopped = true;
     this.unsubscribe(); this.untap();
     if (this.ticker) clearInterval(this.ticker);
     const workers = [...this.workers.values()];
-    const output = workers.map((w) => (w.child ? emitted(w.child, 'close') : null)); // `exit` can come before the last output
     await Promise.all(workers.map((w) => this.stopOne(w)));
-    await atMost(LOG_CLOSE_MS, Promise.all(output));
+    await atMost(this.logWaitMs, Promise.all([...this.openOutputs].map((child) => emitted(child, 'close'))));
     this.logsEnded = true;
     for (const w of workers) this.closeLog(w);
-    await atMost(LOG_CLOSE_MS, Promise.all([...this.openLogs].map((log) => emitted(log, 'close'))));
+    await atMost(this.logWaitMs, Promise.all([...this.openLogs].map((log) => emitted(log, 'close'))));
   }
 
   // ── lifecycle ────────────────────────────────────────────────────────────────────────────
@@ -248,6 +254,8 @@ export class PluginWorkers {
       this.onExit(w, null, null);
       return;
     }
+    this.openOutputs.add(child);
+    ee(child).once('close', () => this.openOutputs.delete(child));
     w.child = child; w.state = 'running'; w.startedAt = Date.now(); w.blocked = false;
     w.readPrompts = (row.permissions ?? []).includes('read:prompts');
     child.stdout?.on('data', (c: Buffer) => this.logChunk(w!, c));
