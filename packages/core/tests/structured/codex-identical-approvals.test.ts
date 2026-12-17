@@ -443,6 +443,46 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
     });
   });
 
+  describe.each([['a late approval of an older turn waits', [{ ...late, params: { ...late.params, message: 'Allow the suite MCP server to run tool "send_message."?' } }]], ['no approval waits', []]])('%s, and a title with a full stop is the exact name of two open tools', (_what, waits) => {
+    const script = [...a.begin, a.call('c1', 'send_message', 'd1'), a.call('c2', 'send_message.', 'd2'), ...waits, a.question(3, 'send_message.')];
+
+    it('a policy that refuses the one without the full stop refuses the question, also with a rule', async () => {
+      rules.add('suite', 'send_message.');
+      const t = await run(script, { toolPolicy: (name: string) => (name === 'mcp__suite__send_message' ? { allow: false, message: 'no' } : { allow: true }) });
+      await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('the card names no tool, and no rule answers it', async () => {
+      rules.add('suite', 'send_message.');
+      const t = await run(script);
+      await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+      await t.waiting(waits.length);
+      for (const _ of waits) t.answer(t.card(), 'deny');
+      expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    });
+  });
+
+  it('a thread that runs tools without asking shows the card', async () => {
+    const t = await run([...a.begin, ...both, a.question(3, 'send_message')], { escalate: false });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+    expect(t.answers()).toEqual([]);
+  });
+
+  it("the person's yes to the call of one of the two does not answer the question", async () => {
+    const t = await run([...a.begin, both[0], a.approval(1, 'send_message', 'd1'), { answered: 1 }, both[1], a.question(3, 'send_message')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'c1' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }));
+    expect(t.answers()).toEqual([[1, 'accept']]);
+  });
+
+  it.each([['send_message', 'd1', 'gmail_send_message'], ['gmail_send_message', 'd2', 'send_message']])('%s surely waits on its own card: the question is about the other one, and its rule answers', async (waits, doc, runs) => {
+    rules.add('suite', runs);
+    const t = await run([...a.begin, ...both, a.approval(1, waits, doc), a.question(3, 'send_message')]);
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    expect(t.card()).toMatchObject({ toolName: `mcp__suite__${waits}` });
+  });
+
   it.each([['alone', []], ['with an unrelated tool', [a.call('c2', 'read_doc', 'd2')]]])('the tool %s is named as before, and its rule answers', async (_what, more) => {
     const script = [...a.begin, a.call('c1', 'send_message', 'd1'), ...more, a.question(3, 'send_message')];
     rules.add('suite', 'send_message');
@@ -455,6 +495,69 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
     await vi.waitFor(() => expect(t.card()).toMatchObject({ question: { tool: 'send_message' } }), { timeout: 5000 });
     t.answer(t.card(), 'allow', true);
     expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'send_message' }]);
+  });
+});
+
+describe.each(AGENTS)('the reason of a policy refusal (%s agent)', (where) => {
+  const a = agent(where);
+  const RUN = 'Allow the suite MCP server to run tool "read"?';
+  const refuse = (bad: (input: any) => boolean) => ({ toolPolicy: (_name: string, input: any) => (bad(input) ? { allow: false, message: 'REFUSED' } : { allow: true }) });
+  /** What the chat shows per call id: the last result wins. */
+  const shown = () => {
+    const uses = new Map<string, any>(), results = new Map<string, any>();
+    for (const e of m.getEvents('t1') as any[]) for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+      if (b.type === 'tool_use') uses.set(b.id, b);
+      if (b.type === 'tool_result') results.set(b.tool_use_id, b.content);
+    }
+    return { uses, results };
+  };
+  const refusedIds = () => [...shown().results].filter(([, c]) => c === 'REFUSED').map(([id]) => id);
+
+  it('is not for a call with other arguments than the policy judged, whose own result stays', async () => {
+    const t = await run([...a.begin, a.call('Z', 'read', {}), a.call('N2', 'read', { a: 1 }), a.vague(1, RUN), { answered: 1 }, a.end('N2', 'read')], refuse((i) => i?.a === undefined));
+    await vi.waitFor(() => expect(t.ended).toContain('N2'), { timeout: 5000 });
+    expect(t.answers()).toEqual([[1, 'decline']]);
+    expect(refusedIds()).toEqual(['Z']);
+    expect(shown().uses.has('Z')).toBe(true);
+  });
+
+  it('that judged arguments no open call has is a row of its own, never a result without its call', async () => {
+    const t = await run([...a.begin, a.call('Z', 'read', { b: 1 }), a.call('N2', 'read', { a: 1 }), a.vague(1, RUN, { x: 1 }), { answered: 1 }, a.end('N2', 'read'), a.end('Z', 'read')], refuse((i) => i?.x === 1));
+    await vi.waitFor(() => expect(t.ended).toEqual(expect.arrayContaining(['N2', 'Z'])), { timeout: 5000 });
+    expect(t.answers()).toEqual([[1, 'decline']]);
+    expect(refusedIds()).toEqual(['mcp-approval-1']);
+    expect(shown().uses.get('mcp-approval-1')).toMatchObject({ name: 'mcp__suite__read', input: { x: 1 } });
+  });
+
+  it('does not take away the card of a question about the call', async () => {
+    const t = await run([...a.begin, a.call('N2', 'read', {}), a.question(3, 'read'), a.call('Z', 'read', {}), a.vague(1, RUN)], { toolPolicy: (() => { let n = 0; return () => (n++ ? { allow: false, message: 'REFUSED' } : { allow: true }); })() });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline']]), { timeout: 5000 });
+    expect(t.card()).toMatchObject({ requestId: 'form:3' });
+    expect(refusedIds()).toEqual(['Z']);
+  });
+
+  it('does not take away the card of a question about the newest of two identical calls', async () => {
+    let n = 0;
+    const t = await run([...a.begin, a.call('Z', 'read', {}), a.approval(9, 'read'), a.call('N2', 'read', {}), a.question(3, 'read'), { wait: 100 }, { answered: 9 }, a.vague(1, RUN)], { toolPolicy: () => (n++ > 1 ? { allow: false, message: 'REFUSED' } : { allow: true }) });
+    await t.waiting(1);
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.answers()).toEqual([[9, 'accept'], [1, 'decline']]), { timeout: 5000 });
+    expect(t.card()).toMatchObject({ requestId: 'form:3', toolUseId: 'N2' });
+    expect(refusedIds()).not.toContain('N2');
+  });
+
+  it('is for the newest of two identical calls, as before', async () => {
+    const t = await run([...a.begin, a.call('Z', 'read', {}), a.call('N2', 'read', {}), a.vague(1, RUN, {})], refuse(() => true));
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline']]), { timeout: 5000 });
+    expect(refusedIds()).toEqual(['N2']);
+  });
+
+  it('for a question about several calls is a row of its own', async () => {
+    const t = await run([...a.begin, a.call('Z', 'read', { a: 1 }), a.call('N2', 'read', { a: 2 }), a.question(3, 'read')], refuse(() => true));
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    const [id] = refusedIds();
+    expect(refusedIds()).toHaveLength(1);
+    expect(shown().uses.get(id)).toMatchObject({ name: 'mcp__suite__read' });
   });
 });
 

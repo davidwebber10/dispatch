@@ -1117,7 +1117,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
    * 'declined', no output), and the chat pairs results LAST-wins, so the reason is remembered and
    * re-applied to that completion too (see applyActions). `pairToolUse` emits the tool_use first
    * for a request with no tool item of its own (a permissions escalation), so the result is never
-   * an orphan row.
+   * an orphan row. So does a request whose call is not known, or whose call has a card that still waits (a
+   * result ends that card in a chat): its reason gets a row of its own, never the row of another call.
    */
   private declineWithReason(
     session: CodexSession,
@@ -1127,15 +1128,18 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     sub?: SubThread,
   ): void {
     this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message }, action.pending));
-    const toolUseId = action.pending.toolUseId ?? action.calls?.[0] ?? action.pending.requestId;
+    const own = `mcp-approval-${action.requestId}`;
+    const cards = new Set([session.pending, ...session.approvalQueue.map((q) => q.pending)].map((p) => p?.toolUseId));
+    const call = [action.pending.toolUseId, action.judged].find((id) => id && id !== own && !cards.has(id));
+    const toolUseId = call ?? own;
     const push = (event: unknown) => this.pushEvent(session, sub ? tagParent(event, sub.id) : event);
-    if (opts.pairToolUse) {
+    if (opts.pairToolUse || !call) {
       push({
         type: 'assistant',
         message: { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: action.pending.toolName, input: action.pending.input }] },
       });
     }
-    if (toolUseId) session.deniedReasons.set(toolUseId, message);
+    if (call) session.deniedReasons.set(call, message);
     push({
       type: 'user',
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: message, is_error: true }] },

@@ -1,7 +1,7 @@
 // The harness-neutral core of a server's question (structured/elicitation.ts) and its "Always allow"
 // rules (structured/question-rules.ts).
 import { it, expect } from 'vitest';
-import { formContent, plainText, questionAnswer, questionTool, serverQuestion } from '../../src/structured/elicitation.js';
+import { formContent, plainText, questionAnswer, questionTool, titleFitsTwo, serverQuestion } from '../../src/structured/elicitation.js';
 import { QuestionRules } from '../../src/structured/question-rules.js';
 
 const google = {
@@ -94,6 +94,20 @@ it('a title with the bare name finds the open call whose name has one service pr
   // Not a part of a word, and not a call of another server.
   expect(ask('doc', 'mydoc', 'docs_read')).toBeNull();
   expect(questionTool({ requestedSchema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc?' } } } }, pre, ['mcp__other__docs_update_doc', 'mcp__suite__docs_read_doc'])).toBeNull();
+});
+
+it('a title that fits two open tools: each reading of a full stop, and a longer name that ends with it', () => {
+  const fits = (named: string, ...open: string[]) => titleFitsTwo({ requestedSchema: { type: 'object', properties: { c: { type: 'string', title: `Allow this app to use ${named} for this file?` } } } }, 'mcp__suite__', open.map((t) => `mcp__suite__${t}`));
+  expect(fits('send_message', 'send_message')).toBe(false);
+  expect(fits('send_message', 'send_message', 'send_message', 'read_doc')).toBe(false);
+  expect(fits('send_message.', 'send_message', 'read_doc')).toBe(false);
+  expect(fits('send_message', 'send_message', 'gmail_send_message')).toBe(true);
+  expect(fits('send_message.', 'send_message', 'send_message.')).toBe(true);
+  // The name `send_message.` at the end of a sentence.
+  expect(fits('send_message..', 'send_message', 'send_message.')).toBe(true);
+  expect(fits('send_message..', 'send_message.', 'gmail_send_message')).toBe(true);
+  expect(fits('send_message..', 'send_message.', 'read_doc')).toBe(false);
+  expect(fits('send_message', 'gmail_send_message', 'chat_send_message')).toBe(false); // no exact name: questionTool gives null
 });
 
 it('a rule is one server and one tool; a no-tool rule covers only questions that name no tool; rules persist', () => {

@@ -88,6 +88,8 @@ export type TranslatedAction =
       exactItem?: boolean;
       /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
       calls?: string[];
+      /** Codex's own approval for an MCP call: the one of those calls with the tool and the arguments that the policy judges. */
+      judged?: string;
       /** A server's question about calls that its title or Codex's approvals do not tell apart: the tool is not known, the person answers, and no rule answers it or is saved. */
       askPerson?: boolean;
       form?: string;
@@ -594,9 +596,11 @@ export class CodexTranslator {
         const sure = sureWaits(waiting);
         const left = fits.filter((id) => !sure.has(id));
         const id = left.length === 1 ? left[0] : `mcp-approval-${requestId}`;
-        // The newest one that fits waits on another approval: keep them all (that one last), so that none of them is sure.
-        const calls = !left.length || left.includes(item?.id) ? left : [...left, ...fits.filter((id) => sure.has(id))];
+        // The newest one that fits waits on another approval: keep them all, so that none of them is sure.
+        const calls = !left.length || left.includes(item?.id) ? left : fits;
         pending = { requestId: id, toolName: `mcp__${server}__${tool}`, ...(left.length === 1 || !item ? { toolUseId: id } : {}), input: params._meta.tool_params ?? item?.arguments ?? {} };
+        const input = stableJson(pending.input);
+        const judged = left.find((id) => { const it: any = this.itemDetails.get(id); return it.tool === tool && stableJson(it.arguments ?? {}) === input; });
         autoApprove = { action: 'accept', content: {}, _meta: null };
         // The person's yes to this approval may also answer the call's server question later, but only when the
         // request names exactly one running call (same server, tool, turn and arguments) and that call is the item.
@@ -607,7 +611,7 @@ export class CodexTranslator {
             && this.itemTurn.get(it.id) === turn && stableJson(it.arguments ?? {}) === args);
           exactItem = same.length === 1 && same[0].id === pending.toolUseId;
         }
-        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, ...(exactItem ? { exactItem } : {}) }];
+        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, ...(judged ? { judged } : {}), ...(exactItem ? { exactItem } : {}) }];
       }
       case 'item/tool/requestUserInput': {
         // The AskUserQuestion analogue — ALWAYS surfaces (can't be auto-answered; needs a real
