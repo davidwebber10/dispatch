@@ -111,12 +111,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // form comes while it is open. DOCS_QUIZ_ASKED: two edits of the same server are open too. ACME_QUIZ: the
       // call and its form (the #208 wording) are of a server that is not Google. DOCS_QUIZ_DENIED: one edit is
       // open too, and its form comes right after the answer, also after a no (the question call has no result yet).
+      // DOCS_QUIZ_ASKED_LATE: the question call's own tool_use frame comes (again) after the answer, before the form.
       const acme = text.includes('ACME_QUIZ');
       const name = acme ? 'mcp__acme__lookup' : 'mcp__google-docs__add_quiz';
       const quiz = { questions: [{ question: 'Which?' }] };
       const edits = text.includes('DOCS_QUIZ_ASKED') ? ['a', 'b'] : text.includes('DOCS_QUIZ_DENIED') ? ['a'] : [];
+      const quizFrame = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: quiz }] }, parent_tool_use_id: null };
       send({ type: 'assistant', message: { role: 'assistant', content: [...edits.map((s) => ({ type: 'tool_use', id: `${id}-${s}`, name: 'mcp__google-docs__update_doc', input: { documentId: s } })), { type: 'tool_use', id, name, input: quiz }] }, parent_tool_use_id: null });
-      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenRequest: acme ? { ...approval('lookup'), mcp_server_name: 'acme' } : docsApproval, ...(text.includes('DOCS_QUIZ_DENIED') ? { formToolUseId: `${id}-a`, alsoOnDeny: true } : {}) });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenRequest: acme ? { ...approval('lookup'), mcp_server_name: 'acme' } : docsApproval, ...(text.includes('DOCS_QUIZ_DENIED') ? { formToolUseId: `${id}-a`, alsoOnDeny: true } : {}), ...(text.includes('_LATE') ? { frameFirst: quizFrame } : {}) });
       send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: name, input: quiz, tool_use_id: id } });
     } else if (text.includes('SMART_BLOCK')) {
       // Auto mode refused a call: it becomes a blocked card the person can allow ("Allow this").
@@ -233,6 +235,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         return;
       }
       waiting.set(w.then, { toolUseId: w.thenAgain ? w.toolUseId : (w.formToolUseId ?? w.toolUseId), ...(w.thenAgain ? { again: w.thenAgain } : {}), ...(w.noResult ? { noResult: true } : {}) });
+      if (w.frameFirst) send(w.frameFirst);
       send({ type: 'control_request', request_id: w.then, request: w.thenRequest ?? approval('search_threads') });
       return;
     }

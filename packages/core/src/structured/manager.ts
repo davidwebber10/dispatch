@@ -1238,7 +1238,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     for (const b of event.message.content) {
       if (event.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string' && b.name.startsWith('mcp__')) {
         const had = s.mcpOpen?.get(b.id);
-        (s.mcpOpen ??= new Map()).set(b.id, { ...had, name: b.name, input: b.input });
+        (s.mcpOpen ??= new Map()).set(b.id, { ...had, name: b.name, input: had?.answered ? had.input : b.input }); // an answered call runs with the answers
       } else if (event.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
         s.mcpOpen?.delete(b.tool_use_id);
       }

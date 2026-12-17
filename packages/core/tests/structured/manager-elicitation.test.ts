@@ -430,6 +430,11 @@ it('a call with a questions list that the person answered runs, so the form chec
   }
 });
 
+it('a tool_use frame of the question call that comes after the answer does not put the old input back', async () => {
+  await answerQuiz('DOCS_QUIZ_ASKED_LATE', { toolPolicy: (_name: string, input: any) => (input?.answers?.['Which?'] === 'the payroll one' ? { allow: false, message: 'no' } : { allow: true }) });
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
 it('a thread that asks: an answered question call is on the overlap card with the others, and alone it gets its own card', async () => {
   for (const [text, calls] of [['DOCS_QUIZ_ASKED', 3], ['DOCS_QUIZ_ALONE', undefined]] as const) {
     await answerQuiz(text, { escalate: true });
