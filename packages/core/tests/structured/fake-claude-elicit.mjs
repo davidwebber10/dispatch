@@ -106,13 +106,18 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-q`, name: 'mcp__google-docs__add_quiz', input: { questions: [{ question: 'Which?' }] } }] }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: id });
       send({ type: 'control_request', request_id: `el-${n}`, request: docsApproval });
-    } else if (text.includes('DOCS_QUIZ_ASKED')) {
-      // Two edits run; a third call has a `questions` list, so the person is asked about it. After the yes it
-      // runs too, and the server's form comes while all three calls are open.
+    } else if (text.includes('DOCS_QUIZ') || text.includes('ACME_QUIZ')) {
+      // A call has a `questions` list, so the person is asked about it. After the yes it runs, and the server's
+      // form comes while it is open. DOCS_QUIZ_ASKED: two edits of the same server are open too. ACME_QUIZ: the
+      // call and its form (the #208 wording) are of a server that is not Google. DOCS_QUIZ_DENIED: one edit is
+      // open too, and its form comes right after the answer, also after a no (the question call has no result yet).
+      const acme = text.includes('ACME_QUIZ');
+      const name = acme ? 'mcp__acme__lookup' : 'mcp__google-docs__add_quiz';
       const quiz = { questions: [{ question: 'Which?' }] };
-      send({ type: 'assistant', message: { role: 'assistant', content: [...['a', 'b'].map((s) => ({ type: 'tool_use', id: `${id}-${s}`, name: 'mcp__google-docs__update_doc', input: { documentId: s } })), { type: 'tool_use', id, name: 'mcp__google-docs__add_quiz', input: quiz }] }, parent_tool_use_id: null });
-      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenRequest: docsApproval });
-      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: 'mcp__google-docs__add_quiz', input: quiz, tool_use_id: id } });
+      const edits = text.includes('DOCS_QUIZ_ASKED') ? ['a', 'b'] : text.includes('DOCS_QUIZ_DENIED') ? ['a'] : [];
+      send({ type: 'assistant', message: { role: 'assistant', content: [...edits.map((s) => ({ type: 'tool_use', id: `${id}-${s}`, name: 'mcp__google-docs__update_doc', input: { documentId: s } })), { type: 'tool_use', id, name, input: quiz }] }, parent_tool_use_id: null });
+      waiting.set(`req-${n}`, { toolUseId: id, then: `el-${n}`, thenRequest: acme ? { ...approval('lookup'), mcp_server_name: 'acme' } : docsApproval, ...(text.includes('DOCS_QUIZ_DENIED') ? { formToolUseId: `${id}-a`, alsoOnDeny: true } : {}) });
+      send({ type: 'control_request', request_id: `req-${n}`, request: { subtype: 'can_use_tool', tool_name: name, input: quiz, tool_use_id: id } });
     } else if (text.includes('SMART_BLOCK')) {
       // Auto mode refused a call: it becomes a blocked card the person can allow ("Allow this").
       send({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'blocked-1', tool_input: { command: 'make x' }, decision_reason_type: 'classifier', decision_reason: 'r', message: 'm' });
@@ -223,7 +228,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (!w) return;
     waiting.delete(rid);
     if (w.then) {
-      if (m.response?.response?.behavior !== 'allow') {
+      if (m.response?.response?.behavior !== 'allow' && !w.alsoOnDeny) {
         send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: w.toolUseId, content: 'DENIED' }] }, parent_tool_use_id: null });
         return;
       }

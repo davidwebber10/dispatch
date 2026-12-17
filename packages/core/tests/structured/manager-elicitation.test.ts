@@ -401,27 +401,56 @@ it('an open Google call that Dispatch always sends to the person (its input has 
   expect(p.input.calls.map((c: any) => c.tool)).toEqual(['mcp__google-docs__update_doc', 'mcp__google-docs__add_quiz']);
 });
 
-it('a call with a questions list that the person answered runs, so the form check counts it: a policy that refuses it refuses the form', async () => {
+/** The person answers the question card of a call with a `questions` list, as the app does (the answers go into its input). */
+async function answerQuiz(text: string, opts: Record<string, unknown>, behavior: 'allow' | 'deny' = 'allow'): Promise<void> {
+  m.kill('t1');
+  m = new StructuredSessionManager();
+  logs.length = 0;
+  spawn(opts);
+  await waitForEvent((e) => e.type === 'system');
+  const asked = waitForPermission();
+  m.sendMessage('t1', text);
+  const q = await asked;
+  expect(q.questions).toHaveLength(1);
+  m.answerPermission('t1', q.requestId, behavior === 'deny' ? { behavior, message: 'no' } : { behavior, updatedInput: { ...q.input, answers: { 'Which?': 'the payroll one' } } });
+}
+
+it('a call with a questions list that the person answered runs, so the form check counts it, with the input it runs with', async () => {
+  const refuses = (hit: (name: string, input: any) => boolean) => ({ toolPolicy: (name: string, input: any) => (hit(name, input) ? { allow: false, message: 'no' } : { allow: true }) });
   for (const [opts, choice] of [
     [{}, 'ALLOW_ONCE'],
-    [{ toolPolicy: (name: string) => (name === 'mcp__google-docs__add_quiz' ? { allow: false, message: 'no quiz' } : { allow: true }) }, 'DENY_ONCE'],
+    [refuses((name) => name === 'mcp__google-docs__add_quiz'), 'DENY_ONCE'],
+    [refuses((_name, input) => input?.answers?.['Which?'] === 'the payroll one'), 'DENY_ONCE'], // only the answered input is refused
   ] as [Record<string, unknown>, string][]) {
-    m.kill('t1');
-    m = new StructuredSessionManager();
-    logs.length = 0;
-    spawn(opts);
-    await waitForEvent((e) => e.type === 'system');
-    const asked = waitForPermission();
-    m.sendMessage('t1', 'DOCS_QUIZ_ASKED');
-    const q = await asked;
-    expect(q.toolName).toBe('mcp__google-docs__add_quiz');
-    let again = false;
-    m.on('permission', () => { again = true; });
-    const answer = elicited();
-    m.answerPermission('t1', q.requestId, { behavior: 'allow', updatedInput: q.input });
-    expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
-    expect(again).toBe(false);
+    await answerQuiz('DOCS_QUIZ_ASKED', opts);
+    expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: choice } });
+    expect(m.getPending('t1')).toBeNull();
     if (choice === 'ALLOW_ONCE') expect(logs.some((l) => l.includes('3 calls of the server are open'))).toBe(true);
+    for (const l of logs) expect(l).not.toContain('payroll');
+  }
+});
+
+it('a thread that asks: an answered question call is on the overlap card with the others, and alone it gets its own card', async () => {
+  for (const [text, calls] of [['DOCS_QUIZ_ASKED', 3], ['DOCS_QUIZ_ALONE', undefined]] as const) {
+    await answerQuiz(text, { escalate: true });
+    const until = Date.now() + 3000;
+    while (!m.getPending('t1')?.elicitation && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    const p = m.getPending('t1');
+    expect(p?.elicitation).toMatchObject({ allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' });
+    expect(p?.input.calls?.length).toBe(calls);
+  }
+});
+
+it('a question call the person denied never runs, so it is not counted: the form of the other open call is answered as if it were alone', async () => {
+  await answerQuiz('DOCS_QUIZ_DENIED', { toolPolicy: (name: string) => (name === 'mcp__google-docs__add_quiz' ? { allow: false, message: 'no quiz' } : { allow: true }) }, 'deny');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(logs.some((l) => l.includes('mcp__google-docs__update_doc: answered ALLOW_ONCE (the thread runs tools without asking)'))).toBe(true);
+});
+
+it('a server that is not Google is not changed: the form of an answered question call gets "Don\'t allow", as before', async () => {
+  for (const opts of [{ escalate: true }, {}]) {
+    await answerQuiz('ACME_QUIZ', opts);
+    expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
   }
 });
 

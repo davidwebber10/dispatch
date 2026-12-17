@@ -151,6 +151,7 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
       by itself, so a card adds no protection (changed on 2026-12-16; before, every thread showed the
       card). One exception, in Claude Code threads: a call whose input has a `questions` list goes to
       the person in every thread, so the card stays while such a call is open and not yet asked about.
+      After the person answers it, it runs, so it counts as open like any other call, with its answers.
     - Any other thread (it asks first, has smart approvals, or waits for an "Allow this" call): the
       person gets one card that lists the open calls and picks "Allow once" or "Don't allow". Turning
       the thread autonomous does not answer a card that is already open. In a host's automation run,

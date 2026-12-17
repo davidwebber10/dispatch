@@ -126,8 +126,10 @@ interface Session {
    * approval form names only the tool, so it is matched to these. `perm`: its can_use_tool waits for an
    * answer, or was allowed (absent: none came, the CLI's own rules let it run); `allowed`: the person
    * allowed it (its form is not asked again); `formAnswered`: a form already used that consent.
+   * `answered`: the person answered its questions card (questionsOf()), so it runs although `perm` is still
+   * "waiting"; only a Google form counts it as open, and its input is then the one with the answers.
    */
-  mcpOpen?: Map<string, { name: string; input: unknown; perm?: 'waiting' | 'granted'; allowed?: boolean; formAnswered?: boolean }>;
+  mcpOpen?: Map<string, { name: string; input: unknown; perm?: 'waiting' | 'granted'; allowed?: boolean; formAnswered?: boolean; answered?: boolean }>;
   /**
    * The `source` of the turn most recently sent to this session, awaiting resolution to a
    * real transcript uuid once its `result` boundary fires (see the `result` handler below
@@ -704,7 +706,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         if (typeof r?.tool_name === 'string') session.lastToolUse = { name: r.tool_name, input: r?.input };
         if (typeof r?.tool_name === 'string' && r.tool_name.startsWith('mcp__') && typeof r?.tool_use_id === 'string') {
           const open = session.mcpOpen?.get(r.tool_use_id);
-          (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting' });
+          (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting', answered: undefined });
         }
         const questions = questionsOf(r?.input);
         // AskUserQuestion can't be auto-allowed — it needs a real `answers` map written back —
@@ -1070,7 +1072,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     if (requestId && s.pending.requestId !== requestId) return false;
     const rid = s.pending.requestId;
     const allowed = decision.behavior === 'allow';
-    if (allowed && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
+    if (allowed && !s.pending.questions && !s.pending.elicitation) this.markAllowed(s, s.pending.toolUseId, true);
+    if (allowed && s.pending.questions) {
+      const call = s.pending.toolUseId ? s.mcpOpen?.get(s.pending.toolUseId) : undefined;
+      if (call) Object.assign(call, { answered: true, input: decision.updatedInput ?? s.pending.input });
+    }
     const response = s.pending.elicitation
       ? approvalAnswer(s.pending.elicitation, allowed)
       : allowed
@@ -1121,9 +1127,10 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       return;
     }
     // The calls the form may be about: the open calls of that server (Google) or of the tool its title names
-    // (other servers). A call whose can_use_tool still waits has not run, so it cannot have sent the form.
+    // (other servers). A call whose can_use_tool still waits has not run, so it cannot have sent the form. A
+    // call whose questions card the person answered runs: a Google form may be about it.
     const open = [...(session.mcpOpen ?? new Map()).entries()]
-      .filter(([, c]) => c.perm !== 'waiting' && (named ? c.name === named : c.name.startsWith(prefix)))
+      .filter(([, c]) => (c.perm !== 'waiting' || (google && c.answered)) && (named ? c.name === named : c.name.startsWith(prefix)))
       .map(([id, c]) => ({ id, call: c, input: c.input }));
     const names = [...new Set(open.map((c) => c.call.name))];
     const toolName = named ?? (names.length === 1 ? names[0] : `${prefix}*`);
@@ -1150,7 +1157,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // card also stays while an open call has a questions list in its input and the person has not answered it
     // yet: its can_use_tool, still to come, goes to the person in every thread.
     if (google && open.length > 1) {
-      if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input) && c.call.perm !== 'granted')) {
+      if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input) && !c.call.answered)) {
         this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (${open.length} calls of the server are open; the thread runs tools without asking)`);
         return;
       }
