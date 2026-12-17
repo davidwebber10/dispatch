@@ -143,7 +143,8 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a thread that runs tools without asking answers "Allow once", but only when Dispatch knows which tool the
     question is about and its open calls are the same call. With two different open calls of that tool, or
     with no known tool, the person gets the card. A Claude Code thread with smart approvals counts as such a
-    thread (its classifier already let the call run); a Codex thread with smart approvals shows the card;
+    thread (its classifier already let the call run), except when its model has no auto mode or an "Allow this"
+    is waiting for its call. A Codex thread with smart approvals shows the card;
   - every other thread, and every Chat turn, shows the card: Allow once, Always allow, Don't allow.
 
   A question that asks for values is never answered with values nobody typed: unless the policy refuses the
