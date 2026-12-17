@@ -34,16 +34,16 @@ afterEach(() => {
 });
 
 /** The frames of one agent: the main one, or a subagent with its own thread and turn. */
-function agent(where: 'main' | 'sub') {
+function agent(where: 'main' | 'sub', server = 'suite') {
   const at = where === 'main' ? { threadId: '$MAIN', turnId: 'turn-fake-1' } : { threadId: SUB, turnId: 'turn-sub-1' };
-  const item = (id: string, tool: string, doc: string, status: string) => ({ type: 'mcpToolCall', id, server: 'suite', tool, status, arguments: { documentId: doc } });
-  const ask = (id: number, more: object) => ({ id, method: 'mcpServer/elicitation/request', params: { ...at, serverName: 'suite', mode: 'form', ...more } });
+  const item = (id: string, tool: string, doc: string | object, status: string) => ({ type: 'mcpToolCall', id, server, tool, status, arguments: typeof doc === 'string' ? { documentId: doc } : doc });
+  const ask = (id: number, more: object) => ({ id, method: 'mcpServer/elicitation/request', params: { ...at, serverName: server, mode: 'form', ...more } });
   return {
     begin: where === 'main' ? [] : [
       { method: 'thread/started', params: { thread: { id: SUB, parentThreadId: '$MAIN', turns: [] } } },
       { method: 'turn/started', params: { threadId: SUB, turn: { id: 'turn-sub-1', items: [], status: 'inProgress' } } },
     ],
-    call: (id: string, tool: string, doc = 'same') => ({ method: 'item/started', params: { ...at, item: item(id, tool, doc, 'inProgress') } }),
+    call: (id: string, tool: string, doc: string | object = 'same') => ({ method: 'item/started', params: { ...at, item: item(id, tool, doc, 'inProgress') } }),
     end: (id: string, tool: string, doc = 'same') => ({ method: 'item/completed', params: { ...at, item: item(id, tool, doc, 'completed') } }),
     /** Codex's own approval, as codex-cli 0.178.0 sends it: the tool and its arguments, no call id. */
     approval: (id: number, tool: string, doc = 'same') => ask(id, { _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: doc } }, message: `Allow the suite MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } }),
@@ -258,5 +258,90 @@ describe.each(AGENTS)('approvals that fit more calls than wait (%s agent)', (whe
     const t = await run([...a.begin, a.call('c1', 'read_doc'), a.call('c2', 'share_doc'), a.vague(1, 'Allow this action?', { documentId: 'same' }), a.question(3, named)]);
     await t.waiting(1);
     expect(t.answers()).toEqual([]);
+  });
+});
+
+describe.each(AGENTS)('an approval that carries no arguments (%s agent)', (where) => {
+  const a = agent(where);
+  const ANY = 'Allow this action?';
+  const READ = 'Allow the suite MCP server to run tool "read"?';
+  // The two requests may be for any two of the three calls, not for the two reads because those have no arguments.
+  const three = [...a.begin, a.call('r1', 'read', {}), a.call('r2', 'read', {}), a.call('w', 'write', 'd'), a.vague(1, ANY), a.vague(2, ANY), a.question(3, 'something_else')];
+
+  it('does not name the calls with no arguments: the question is for no tool and saves no rule', async () => {
+    const t = await run(three);
+    await t.waiting(2);
+    for (const _ of [1, 2]) t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+    expect(t.card().input.calls).toHaveLength(3);
+    expect(t.answer(t.card(), 'allow', true)).toBe(true);
+    expect(rules.list()).toEqual([]);
+  });
+
+  it('a policy that refuses one of the calls refuses the question', async () => {
+    const t = await run(three, { toolPolicy: (name: string) => (name === 'mcp__suite__write' ? { allow: false, message: 'no' } : { allow: true }) });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+  });
+
+  it('names the tool only: either call of that tool may be the one', async () => {
+    const t = await run([...a.begin, a.call('r1', 'read', {}), a.call('r2', 'read', 'd'), a.vague(1, READ), a.question(3, 'read')]);
+    await t.waiting(1);
+    expect(t.card()).toMatchObject({ requestId: 'mcp-approval-1', toolName: 'mcp__suite__read' });
+    expect(t.card().toolUseId).toBeUndefined();
+    t.answer(t.card(), 'allow');
+    expect(t.card()).toMatchObject({ question: { tool: 'read' } });
+    expect(t.card().toolUseId).toBeUndefined();
+    expect(t.card().input.calls.map((c: any) => c.input)).toEqual([{}, { documentId: 'd' }]);
+  });
+
+  it('three approvals for three calls: all three wait, also when no approval alone shows it', async () => {
+    const y = { documentId: 'y' };
+    const t = await run([...a.begin, a.call('c0', 'gmail_send_message', {}), a.call('c1', 'gmail_send_message', y), a.call('c2', 'send_message', y),
+      a.vague(1, ANY, y), a.vague(2, ANY, {}), a.vague(3, 'Allow the suite MCP server to run tool "gmail_send_message"?'), a.call('c3', 'chat_send_message', y), a.question(4, 'send_message')]);
+    await t.waiting(3);
+    for (const _ of [1, 2, 3]) t.answer(t.card(), 'deny');
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__chat_send_message', question: { tool: 'chat_send_message' } });
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'chat_send_message' }]);
+  });
+
+  it.each([['the tool', READ, 'read'], ['no tool', ANY, 'write']])('names %s, and two calls fit: the yes answers no question, also when only the call with no arguments is left', async (_what, text, other) => {
+    const t = await run([...a.begin, a.call('r2', other, 'd'), a.call('r1', 'read', {}), a.vague(1, text), { answered: 1 }, a.end('r2', other, 'd'), a.question(3, 'read')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'mcp-approval-1' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolUseId: 'r1', question: { tool: 'read' } }));
+    expect(t.answers()).toEqual([[1, 'accept']]);
+  });
+
+  it.each([['no arguments, and the call is the only one', undefined, []], ['explicit empty arguments', {}, [a.call('r2', 'read', 'd')]]])('%s: the call is known, and the yes answers its question too', async (_what, args, more) => {
+    const t = await run([...a.begin, ...more, a.call('r1', 'read', {}), a.vague(1, READ, args), { answered: 1 }, ...(more.length ? [a.end('r2', 'read', 'd')] : []), a.question(3, 'read')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'r1', toolUseId: 'r1' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'accept'], [3, 'ALLOW_ONCE']]));
+  });
+});
+
+describe.each([
+  ['another server, main agent', agent('main'), agent('main', 'other')],
+  ['another server, subagent', agent('sub'), agent('sub', 'other')],
+  ['the main agent, question in a subagent', agent('main'), agent('sub')],
+  ['a subagent, question in the main agent', agent('sub'), agent('main')],
+])('an approval that fits two calls of %s', (_what, vague, asks) => {
+  const server = asks.call('x', 'x').params.item.server;
+  const script = [...new Set([...vague.begin, ...asks.begin])].concat(vague.call('c1', 'update_doc'), vague.call('c2', 'update_doc'), vague.approval(1, 'update_doc'),
+    asks.call('c3', 'read_doc'), asks.call('c4', 'share_doc'), asks.question(3, 'something_else'));
+
+  it('does not stop the saved rule of the question', async () => {
+    rules.add(server, null);
+    const t = await run(script);
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+  });
+
+  it('does not stop "Always allow" on the question', async () => {
+    const t = await run(script);
+    await t.waiting(1);
+    t.answer(t.card(), 'deny');
+    t.answer(t.card(), 'allow', true);
+    expect(rules.list()).toMatchObject([{ server, tool: null }]);
   });
 });

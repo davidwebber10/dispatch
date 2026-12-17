@@ -508,12 +508,15 @@ export class CodexTranslator {
    */
   private waitingCalls(waiting: readonly string[][]): Map<string, boolean> {
     const out = new Map<string, boolean>();
-    const left = waiting.map((calls) => calls.filter((id) => this.itemDetails.get(id)?.status === 'inProgress'));
-    left.forEach((calls, i) => {
-      if (left.filter((other) => other.length && other.every((id) => calls.includes(id))).length < calls.length) return;
-      for (const id of calls) if (out.get(id) !== false) out.set(id, waiting[i].length > 1);
-    });
-    return out;
+    let left = waiting.map((calls) => calls.filter((id) => this.itemDetails.get(id)?.status === 'inProgress'));
+    for (;;) {
+      const within = (calls: string[]) => left.flatMap((other, i) => (other.length && other.every((id) => calls.includes(id)) ? [i] : []));
+      const full = left.find((calls) => calls.length && within(calls).length >= calls.length);
+      if (!full) return out;
+      for (const i of within(full)) for (const id of left[i]) if (out.get(id) !== false) out.set(id, waiting[i].length > 1);
+      // These calls are taken, so no other approval is for them: count again without them.
+      left = left.map((calls) => calls.filter((id) => !full.includes(id)));
+    }
   }
 
   private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting: readonly string[][]): TranslatedAction[] {
@@ -565,7 +568,7 @@ export class CodexTranslator {
           const tool = mixed ? null : toolOf(running);
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          const askPerson = mixed || toolOf(counted) !== tool || (!tool && waiting.some((ids) => ids.length > 1));
+          const askPerson = mixed || toolOf(counted) !== tool || (!tool && waiting.some((ids) => ids.length > 1 && open.some((it: any) => ids.includes(it.id))));
           const callsOf = (items: any[], t: string | null): FormCall[] => items.filter((it: any) => !t || it.tool === t).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const calls = callsOf(running, tool);
           const one = calls.length === 1 ? calls[0] : null;
@@ -600,7 +603,8 @@ export class CodexTranslator {
         // own is not this one; with more than one left, Dispatch cannot tell. The card then has an id of its own and
         // names no call: the end of the other call would take it away while Codex still waits.
         const waits = this.waitingCalls(waiting);
-        const fits = (exact.length ? exact : pool).map((it: any) => it.id as string);
+        // Arguments that are missing tell nothing: every call of the pool fits, the paired one first.
+        const fits = (params._meta.tool_params != null && exact.length ? exact : item ? [item, ...pool.filter((it: any) => it !== item)] : []).map((it: any) => it.id as string);
         const left = fits.filter((id) => waits.get(id) !== false);
         const id = left.length === 1 ? left[0] : `mcp-approval-${requestId}`;
         // The newest one that fits waits on another approval: keep them all, so that only the count decides (waitingCalls).
