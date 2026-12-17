@@ -2,10 +2,13 @@
 // Reuses the Claude structured-manager test patterns (a fake process, wait-for-event helpers)
 // against a fake `codex app-server` speaking real JSON-RPC 2.0 frames — proving the manager
 // spawns, streams Claude-shaped events, captures the ThreadId, and drives the approval membrane.
-import { it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexStructuredSessionManager } from '../../src/structured/codex-manager.js';
+import { QuestionRules, setQuestionRules } from '../../src/structured/question-rules.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-codex-app-server.mjs');
 const spawnFake = (m: CodexStructuredSessionManager, id: string, opts: any = {}) =>
@@ -269,4 +272,59 @@ it('lastFrameAt moves when a frame arrives', async () => {
   expect(m.lastFrameAt('t1')!).toBeGreaterThan(first);
   m.kill('t1');
   expect(m.lastFrameAt('t1')).toBeUndefined();
+});
+
+// A server's question whose title has the bare tool name, from a server that gives its tools a service prefix,
+// while another call of that server is open (structured/elicitation.ts questionTool). Same rules as Claude Code.
+describe("a server question with the bare tool name", () => {
+  const SLIDES = 'gtitled suite update_presentation slides_update_presentation slides_read_slide_page';
+  let log: string;
+  beforeEach(() => { log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-question-')), 'log'); });
+  afterEach(() => { setQuestionRules(null); fs.rmSync(path.dirname(log), { recursive: true, force: true }); });
+  const start = async (opts: any = {}) => {
+    spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: log }, ...opts });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  };
+  const answers = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.response === 'mcpServer/elicitation/request').map((l) => l.result);
+
+  it('no card in a thread that runs tools without asking', async () => {
+    await start();
+    let shown = false;
+    m.on('permission', () => { shown = true; });
+    const idle = waitForManagerEvent(m, 'idle', 't1');
+    m.sendMessage('t1', SLIDES);
+    await idle;
+    expect(shown).toBe(false);
+    expect(answers()).toEqual([{ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null }]);
+  });
+
+  it('the card stays when the bare name fits two open tools', async () => {
+    await start();
+    const permission = waitForManagerEvent(m, 'permission', 't1');
+    m.sendMessage('t1', 'gtitled suite send_message gmail_send_message chat_send_message');
+    expect((await permission)[0]).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+  });
+
+  it('a refused tool is refused', async () => {
+    const checked: string[] = [];
+    await start({ toolPolicy: (name: string) => { checked.push(name); return name === 'mcp__suite__slides_update_presentation' ? { allow: false, message: 'no' } : { allow: true }; } });
+    const idle = waitForManagerEvent(m, 'idle', 't1');
+    m.sendMessage('t1', SLIDES);
+    await idle;
+    expect(checked).toEqual(['mcp__suite__slides_update_presentation']);
+    expect(answers()).toEqual([{ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null }]);
+  });
+
+  it('a thread that asks gets a card that names the real tool; "Always allow" keeps a rule of that one tool', async () => {
+    let saved: string | null = null;
+    const rules = new QuestionRules(() => saved, (v) => { saved = v; });
+    setQuestionRules(rules);
+    await start({ escalate: true });
+    const permission = waitForManagerEvent(m, 'permission', 't1');
+    m.sendMessage('t1', SLIDES);
+    const [pending] = await permission;
+    expect(pending).toMatchObject({ toolName: 'mcp__suite__slides_update_presentation', input: { documentId: 'd1' }, question: { server: 'suite', tool: 'slides_update_presentation' } });
+    expect(m.answerPermission('t1', pending.requestId, { behavior: 'allow', always: true })).toBe(true);
+    expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'slides_update_presentation' }]);
+  });
 });

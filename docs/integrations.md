@@ -131,69 +131,50 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   requests other than `ping` and `roots/list` (the daemon declares no client capability), and resource
   subscriptions, prompt and resource change notices and log messages. A thread's `initialize` answer
   names only what is passed on, with the protocol version the shared session agreed with the server.
-- **Approval forms:** some servers ask before a call runs. Google's Gmail and Drive servers send
-  "Allow claude-code to use search_threads?" (Allow once, Always allow this tool, Don't allow) on some
-  calls, for example a Gmail search whose results hold items Google marks as external, or a Drive
-  trash. The form comes back inside the call's answer, so it reaches the thread through the shared
-  copy too. Claude Code passes it to Dispatch, and the call waits until Dispatch answers (before this,
-  it waited forever). Dispatch answers by the thread's own rule for tool calls:
-  - a thread that runs tools without asking, or one with smart approvals (its classifier already let
-    the call run), answers "Allow once";
-  - a call the person allowed in its permission card answers "Allow once", without a second card;
-  - a thread that asks before each call shows the form as a card (also a smart thread whose model has
-    no auto mode, and a smart thread during an "Allow this" wait);
-  - a tool the thread's policy refuses gets "Don't allow", also a tool a shared viewer's turn may not use;
-  - a Google form while two or more calls of that server are open: Dispatch never answers it, in any
-    thread. The person gets one card that lists the open calls and picks "Allow once" or "Don't allow".
-    Turning the thread autonomous does not answer that card. In a host's automation run, where nobody
-    watches, it gets "Don't allow", as every card there does. A call whose own permission card is still
-    open has not run, so it is not counted;
-  - two calls of the tool with different inputs at once from another server, in a thread that asks:
-    "Don't allow", since a card could not say which call it allows;
-  - a card still open when the turn ends gets "Don't allow" (Claude and Codex);
-  - a form for a tool with no call running gets "Don't allow". A call whose own permission card is
-    still open has not run, so it is not counted.
+- **Questions from a server:** some servers ask before a call runs, for example Google's "Allow this app to
+  use update_doc for this file?" on a shared doc. Any server may ask: Dispatch keeps no list of servers. The
+  question reaches the thread through the shared copy too, in Claude Code and in Codex, and the call waits
+  until Dispatch answers. For a plain approval (one choice with an "allow once" and a refusing value, or a
+  yes/no with no fields), in this order:
+  - a tool the thread's policy refuses, or that a shared viewer's turn may not use, gets "Don't allow". When
+    Dispatch does not know the tool, one refused open call of that server is enough;
+  - a call the person allowed on its own permission card gets "Allow once", without a second card;
+  - an "Always allow" rule of that server and tool (Settings, Integrations) answers "Allow once";
+  - a thread that runs tools without asking answers "Allow once", but only when Dispatch knows which tool the
+    question is about and its open calls are the same call. With two different open calls of that tool, or
+    with no known tool, the person gets the card;
+  - every other thread, and every Chat turn, shows the card: Allow once, Always allow, Don't allow.
 
-  Known limits: the form does not name its call, so Dispatch matches it to the open calls of its
-  server (Google) or its tool (other servers). A form whose call Dispatch never saw gets "Don't allow"
-  (the call fails, it does not hang). Claude Code may hold a second call of one tool until the first
-  ends; Dispatch cannot tell, so it counts that call as open and shows the card.
+  A question that asks for values always shows the card with its fields. A question Dispatch cannot draw (a
+  URL) is declined at once, with a notice in the thread. A card nobody answers in 30 minutes, or that is still
+  open when the turn ends, gets a no.
 
-  Google servers are matched by name, not by the form's words: the six Google rows (gmail,
-  google-drive, google-docs, google-sheets, google-calendar, google-chat) and the same six Google
-  connectors from claude.ai ("claude.ai Gmail", "claude.ai Google Drive", and so on). From these, any
-  form with one choice that has an "allow once" value and a refusing value is an approval, for example
-  Docs' "Allow this app to use update_doc for this file?" on a shared doc.
+  **Which call a question is about.** The question does not name its call, so Dispatch looks at the open calls
+  of that server (a call whose own permission card is still open has not run, so it does not count):
+  1. the title names a tool, and a call of exactly that tool is open: that tool;
+  2. the title names a tool, and exactly one open tool has that name behind a one-word prefix: that tool. A
+     server in front of several services names its tools `slides_update_presentation` or `docs_update_doc`,
+     but passes on Google's question, which says `update_presentation` or `update_doc`. `reply` means
+     `gmail_reply`, never `drive_add_comment_reply`. When two open tools fit, Dispatch cannot tell;
+  3. only one tool of that server is open: that tool;
+  4. otherwise Dispatch does not know the tool. The card lists the open calls, and "Always allow" on it
+     covers only questions of that server whose tool Dispatch does not know.
 
-  When the company's own Google Workspace server passes Google's questions on, its forms follow the same
-  rules. It is one row for all Google services, so two open calls of any of them (a Drive trash and a
-  Gmail search) already make the one card above, unless the thread's policy refuses one of them. The
-  name alone is not trusted: the form counts only when the shared copy has passed a question on
-  to the same running process, under that name, from the company's address (`integrations/google-rows.ts`, kept
-  as a digest because this repository is public). A row with that name and another address, a server with that name that a thread runs by
-  itself, and a per-thread copy (`DISPATCH_SHARED_INTEGRATIONS=0`) follow the rule for every other
-  server. A new address needs a new digest.
+  A title that names a tool with no open call is not trusted. The policy, the card and an "Always allow" rule
+  always use the open call's own name. These rules are the same for every server: a title can only pick one of
+  that server's own open calls.
+
+  Dispatch never sends a server an "always" answer: "Always allow" is Dispatch's own rule. The log keeps only
+  the question's structure, never its text. Each answer is a timestamped line in the daemon log. A
+  confirmation question for a call whose thread did not say it can show one is a tool error that says so,
+  never a blank result. A server that sends its own `elicitation/create` request to the shared copy still
+  gets "method not found" (a line in the row's log).
 
   An answer goes back only to the connection that asked. When the row was replaced or changed, its shared
   copy started again, or someone signed in to a row with the same address (such rows can share one account)
   while a card was open, Dispatch does not send the answer: the thread gets an error and must call the
   tool again, after the sign-in is complete. While the row is off, the call fails as any call to it does. This is true for every shared
   integration.
-
-  Codex threads follow the same rules, but no form reaches a Codex thread through the shared copy
-  today. Codex (checked with codex-cli 0.177.4) speaks the new question flow (MCP 2026-07-28) only
-  behind a flag that is under development and off, and Dispatch does not turn it on. Google then
-  refuses the call ("This action requires user confirmation, which this client does not support"): the
-  thread gets that error at once, and nothing hangs. Use a Claude Code thread for a call that needs a
-  confirmation.
-
-  Dispatch never picks "Always allow". From any other server, a form is an approval only when it is
-  exactly one required choice with an "allow once" value, a refusing value, and a title that names the
-  tool. Any other form is declined at once, with a notice in the thread. The log keeps only the form's
-  structure, never its text. Each answer is a timestamped line in the daemon log. A server that sends its own
-  `elicitation/create` request to the shared copy still gets "method not found" (a line in the row's log).
-  A confirmation question for a call whose thread did not say it can show one is a tool error that says so,
-  never a blank result.
 - **Its environment** is the daemon's, without the daemon's own credentials (the same rule as every
   process the daemon starts). A `${NAME}` that Doppler does not have falls back to that environment.
 

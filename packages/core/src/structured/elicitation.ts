@@ -270,13 +270,25 @@ export function mcpServerPrefix(name: unknown): string {
 
 /**
  * The tool a question is about, from the open calls of its server (full names, `mcp__<server>__<tool>`):
- * the tool its field title names when one of the calls is that tool, else the one tool of all the calls,
- * else null. Never from the message's text alone.
+ * the open tool its field title names, else the one tool of all the calls, else null. Never from the
+ * message's text alone: a title that names a tool with no open call is not trusted.
+ *
+ * A server in front of other servers gives their tools a service prefix and passes their questions on as
+ * they are: the call is `slides_update_presentation`, the title says `update_presentation`. So, with no
+ * exact match, the title also names the one open tool that has exactly one word and "_" in front of that
+ * name. One word only: `reply` is `gmail_reply`, never `drive_add_comment_reply`. Two such tools: null.
+ * This holds for any server: the title only picks one of that server's own open calls, and a server could
+ * already name any of them exactly. The result is always the open call's own name, for the policy and the rules.
  */
 export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
-  const named = titleTool(request);
-  if (named && openNames.includes(`${prefix}${named}`)) return named;
   const tools = [...new Set(openNames)];
+  const named = titleTool(request);
+  if (named) {
+    if (tools.includes(`${prefix}${named}`)) return named;
+    const prefixed = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+      .filter((t) => t.endsWith(`_${named}`) && /^[A-Za-z0-9-]+$/.test(t.slice(0, -named.length - 1)));
+    if (prefixed.length === 1) return prefixed[0];
+  }
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
 }
 

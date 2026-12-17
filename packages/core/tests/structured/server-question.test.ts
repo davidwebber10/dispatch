@@ -62,6 +62,30 @@ it('the tool comes from the open calls, never from the message alone', () => {
   expect(questionTool({}, pre, [])).toBeNull();
 });
 
+it('a title with the bare name finds the open call whose name has one service prefix in front (docs_update_doc for update_doc)', () => {
+  const pre = 'mcp__suite__';
+  const ask = (named: string, ...open: string[]) => questionTool(
+    { requestedSchema: { type: 'object', properties: { c: { type: 'string', title: `Allow this app to use ${named} for this file?` } } } },
+    pre, open.map((t) => pre + t),
+  );
+  expect(ask('update_presentation', 'slides_update_presentation', 'slides_read_slide_page')).toBe('slides_update_presentation');
+  expect(ask('update_presentation', 'slides_update_presentation', 'slides_update_presentation', 'docs_read_doc')).toBe('slides_update_presentation');
+  // The exact name wins.
+  expect(ask('update_doc', 'docs_update_doc', 'update_doc')).toBe('update_doc');
+  // Two open tools fit: Dispatch cannot tell.
+  expect(ask('send_message', 'gmail_send_message', 'chat_send_message')).toBeNull();
+  // The prefix is one word: "reply" is gmail_reply, never drive_add_comment_reply.
+  expect(ask('reply', 'gmail_reply', 'drive_add_comment_reply')).toBe('gmail_reply');
+  expect(ask('add_comment_reply', 'gmail_reply', 'drive_add_comment_reply')).toBe('drive_add_comment_reply');
+  expect(ask('reply', 'drive_add_comment_reply', 'docs_read_doc')).toBeNull();
+  // A title that names a tool with no open call is not trusted.
+  expect(ask('trash_file', 'slides_update_presentation', 'slides_read_slide_page')).toBeNull();
+  expect(ask('presentation', 'slides_update_presentation', 'slides_read_slide_page')).toBeNull();
+  // Not a part of a word, and not a call of another server.
+  expect(ask('doc', 'mydoc', 'docs_read')).toBeNull();
+  expect(questionTool({ requestedSchema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc?' } } } }, pre, ['mcp__other__docs_update_doc', 'mcp__suite__docs_read_doc'])).toBeNull();
+});
+
 it('a rule is one server and one tool; a no-tool rule covers only questions that name no tool; rules persist', () => {
   let saved: string | null = null;
   const r = new QuestionRules(() => saved, (v) => { saved = v; });

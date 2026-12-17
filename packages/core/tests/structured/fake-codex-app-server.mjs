@@ -322,6 +322,9 @@ rl.on('line', (line) => {
     const gnullMatch = text.match(/^gnull (\S+) (\S+)$/i);
     // `gnocall <server>`: Google's approval form with no call of that server running.
     const gnocallMatch = text.match(/^gnocall (\S+)$/i);
+    // `gtitled <server> <tool in the title> <open tool> <open tool>…`: a form whose title names a tool, while those calls
+    // of that server run, each with its own arguments.
+    const gtitledMatch = text.match(/^gtitled (\S+) (\S+) (.+)$/i);
     if (gwaitMatch) {
       const [, server, tool] = gwaitMatch;
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
@@ -356,6 +359,14 @@ rl.on('line', (line) => {
       pendingApprovalThreadIds.set(reqId, tid);
       pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'gnative', itemId: 'mcp-g1', server, tool });
       send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_description: 'd', tool_params: { documentId: 'd1' }, tool_params_display: [] }, message: `Allow the ${server} MCP server to run tool "${tool}"?`, requestedSchema: { type: 'object', properties: {} } } });
+    } else if (gtitledMatch) {
+      const [, server, named, open] = gtitledMatch;
+      const tools = open.split(' ');
+      tools.forEach((tool, i) => notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: `mcp-g${i + 1}`, server, tool, status: 'inProgress', arguments: { documentId: `d${i + 1}` } }, startedAtMs: 3 }));
+      const reqId = serverReqId++;
+      pendingApprovalThreadIds.set(reqId, tid);
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool: tools[0] });
+      send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', title: `Allow this app to use ${named} for this file?`, enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] } } });
     } else if (gnocallMatch) {
       const reqId = serverReqId++;
       pendingApprovalThreadIds.set(reqId, tid);
