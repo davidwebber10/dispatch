@@ -19,6 +19,7 @@ import { api } from '../../api/client';
 import { useChatAccount } from './ChatAccount';
 import { RunningPill } from './ChatThreads';
 import { ChatSignInPill } from './ChatSignInPill';
+import { ServerQuestionCard } from '../tabs/chat/ServerQuestionCard';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
@@ -547,8 +548,30 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
       {/* An account signed out for Chat (its own turn, or threads it started): sign in from here. At the
           bottom, right above the composer (owner, 2026-11-28). */}
       <ChatSignInPill mobile={mobile} />
+      {/* A question of an MCP server (elicitation) waits for the person: its card, right above the composer. */}
+      <ChatQuestionCard mobile={mobile} />
       <Composer mobile={mobile} />
     </div>
     </ImageViewerHost>
+  );
+}
+
+/** The open question of an MCP server in Chat (the same card as in a thread). Gone when it is answered or ends. */
+function ChatQuestionCard({ mobile }: { mobile: boolean }) {
+  const q = useEndless((s) => s.question);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setError(null); }, [q?.requestId]);
+  if (!q && !error) return null;
+  return (
+    <div data-testid="chat-server-question" style={{ flexShrink: 0, padding: mobile ? '8px 12px 0' : '10px 14px 0', display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 768, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
+      {q && <ServerQuestionCard key={q.requestId} question={q.question} input={q.input} busy={busy} onAnswer={(a) => {
+        setBusy(true); setError(null);
+        void useEndless.getState().answerQuestion(a)
+          .catch(() => setError('The answer did not reach the server. The question may have ended.'))
+          .finally(() => setBusy(false));
+      }} />}
+      {error && <span role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</span>}
+    </div>
   );
 }

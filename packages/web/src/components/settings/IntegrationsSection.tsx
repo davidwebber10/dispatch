@@ -14,6 +14,7 @@ import {
 import { useSubPage } from './subPageNav';
 import { Button } from '../ui';
 import { fontVar } from '../../lib/fontSize';
+import { ServerQuestionRules } from './ServerQuestionRules';
 import { AuthFields, SignInGroup, LocalCheckGroup, authFrom, emptyAuthDraft, secretNotRef, statusLine, type AuthDraft } from './IntegrationSignIn';
 import { IntegrationAddResult } from './IntegrationAddResult';
 
@@ -263,6 +264,7 @@ export function IntegrationsSection() {
         </SettingsGroup>
       )}
       {err && <div style={errText}>{err}</div>}
+      <ServerQuestionRules />
 
       <SettingsGroup title="Backup" footer={note || undefined}>
         <SettingsRow icon={DownloadSimple} label="Export" ariaLabel="Export integrations" hint="Save every integration to a JSON file." onClick={() => void doExport()} />
