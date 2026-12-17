@@ -73,6 +73,10 @@ beforeEach(() => {
   vi.spyOn(useTabs.getState(), 'loadTabs').mockResolvedValue(undefined as any);
 });
 
+const pickAccount = (label: RegExp) => {
+  fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
+  fireEvent.click(screen.getByRole('option', { name: label }));
+};
 const start = () => fireEvent.click(screen.getByRole('button', { name: /start new thread/i }));
 const lastInput = () => (api.createTerminal as any).mock.calls[0][1];
 
@@ -623,10 +627,6 @@ describe('NewThreadModal — uninstalled CLIs', () => {
  */
 describe('NewThreadModal accounts', () => {
   const cliOnly = { claude: [{ id: 'cli', label: 'CLI login', isCli: true, addedAt: null }], codex: [{ id: 'cli', label: 'CLI login', isCli: true, addedAt: null }], defaults: { claude: 'cli', codex: 'cli' } };
-  const pickAccount = (label: RegExp) => {
-    fireEvent.click(screen.getByRole('combobox', { name: 'Account' }));
-    fireEvent.click(screen.getByRole('option', { name: label }));
-  };
 
   // Review of #189: the machine's own Claude login gates a thread only when the thread will run on
   // it. An install whose default is a saved sign-in has a working account and no machine login.
@@ -824,6 +824,86 @@ describe('NewThreadModal accounts', () => {
 });
 
 /** Usage in the Account menu (spec 2026-12-08, section 5.5). */
+// Codex Pretty threads share one process, which runs on the CLI login (v3.21.0): an added account is for CLI mode only.
+describe('NewThreadModal: a Codex account and Pretty', () => {
+  const cli = { id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null };
+  const work = { id: 'cx-2', label: 'Work', isCli: false, addedAt: '2026-11-07', signedIn: true };
+  const accountsWith = (codexDefault: string) => ({ claude: [cli], codex: [cli, work], defaults: { claude: 'cli', codex: codexDefault } });
+  const prettySaved = { settings: { codex: { defaultMode: 'pretty' } }, catalog: {}, opencodeKey: { secret: 'OPENROUTER_API_KEY', present: true } };
+  let settingsBefore: any;
+  const openCodex = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex' }));
+    await screen.findByRole('combobox', { name: 'Account' });
+  };
+  beforeEach(() => {
+    (api.getAccounts as any).mockResolvedValue(accountsWith('cli'));
+    settingsBefore = (api.getHarnessSettings as any).getMockImplementation();
+    (api.getHarnessSettings as any).mockResolvedValue(prettySaved);
+  });
+  afterEach(() => {
+    (api.getHarnessSettings as any).mockImplementation(settingsBefore);
+    (api.getAccounts as any).mockRejectedValue(new Error('no accounts route'));
+  });
+
+  it('saved default Pretty + an added account: the thread starts in CLI mode on that account, and the window says so', async () => {
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await openCodex();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pretty mode' })).toHaveAttribute('aria-pressed', 'true'));
+    pickAccount(/Work/);
+    expect(screen.getByRole('button', { name: 'Pretty mode' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'CLI mode' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/Codex Pretty runs on the CLI login only/)).toBeInTheDocument();
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toEqual({ accountId: 'cx-2' });
+  });
+
+  it('Pretty picked by hand, then an added account: the same; back on the CLI login it is Pretty again', async () => {
+    (api.getHarnessSettings as any).mockResolvedValue({ ...prettySaved, settings: {} });
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await openCodex();
+    fireEvent.click(screen.getByRole('button', { name: 'Pretty mode' }));
+    pickAccount(/Work/);
+    expect(screen.getByRole('button', { name: 'CLI mode' })).toHaveAttribute('aria-pressed', 'true');
+    pickAccount(/CLI login/);
+    expect(screen.getByRole('button', { name: 'Pretty mode' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText(/Codex Pretty runs on the CLI login only/)).toBeNull();
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toEqual({ transport: 'structured', accountId: 'cli' });
+  });
+
+  it('the resume list is the CLI login\'s, so an added account does not offer it', async () => {
+    (api.recentCodexSessions as any).mockResolvedValue([{ id: 'x1', preview: 'earlier chat', mtime: Date.now(), messageCount: 3, truncated: false }]);
+    try {
+      render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+      await openCodex();
+      expect(await screen.findByRole('button', { name: /resume a recent Codex session/i })).toBeInTheDocument();
+      pickAccount(/Work/);
+      expect(screen.queryByRole('button', { name: /resume a recent/i })).toBeNull();
+    } finally { (api.recentCodexSessions as any).mockResolvedValue([]); }
+  });
+
+  it('an added account as the default: the thread starts in CLI mode on it', async () => {
+    (api.getAccounts as any).mockResolvedValue(accountsWith('cx-2'));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} />);
+    await openCodex();
+    start();
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toEqual({ accountId: 'cx-2' });
+  });
+
+  it('a handoff runs Pretty, so it takes the CLI login and pins it, also when the default is an added account', async () => {
+    (api.getAccounts as any).mockResolvedValue(accountsWith('cx-2'));
+    render(<NewThreadModal sessionId="s1" onClose={() => {}} onCreated={() => {}} handoff={{ id: 'src', sessionId: 's1', type: 'claude-code', label: 'Source', config: {} } as any} />);
+    await openCodex();
+    expect(screen.getByRole('combobox', { name: 'Account' })).toHaveTextContent('CLI login');
+    fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalled());
+    expect(lastInput().config).toMatchObject({ transport: 'structured', accountId: 'cli' });
+  });
+});
+
 describe('NewThreadModal account usage', () => {
   const NOW = Date.now(), H = 3_600_000;
   const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };

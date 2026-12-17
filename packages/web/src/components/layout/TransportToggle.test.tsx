@@ -4,6 +4,7 @@ import { TransportToggle } from './TransportToggle';
 import { useTabs } from '../../stores/tabs';
 import { useThreadStatus } from '../../stores/threadStatus';
 import { api } from '../../api/client';
+import { useAccounts } from '../../stores/accounts';
 
 function seedTab(tab: Record<string, unknown>) {
   useTabs.setState({ byProject: { s1: [{ id: 't1', sessionId: 's1', type: 'claude-code', config: {}, ...tab } as any] } });
@@ -27,6 +28,38 @@ describe('TransportToggle', () => {
     seedTab({ type: 'claude-code', externalId: null, config: {} }); // CLI thread, never ran
     render(<TransportToggle terminalId="t1" />);
     expect(screen.getByRole('button', { name: /pretty/i })).toBeDisabled();
+  });
+
+  it('a Codex CLI thread on an added account cannot go Pretty, and says why', () => {
+    const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+    useAccounts.setState({ view: { claude: [cli], codex: [cli, { id: 'cx2', label: 'Work', isCli: false, addedAt: 'x' }], defaults: { claude: 'cli', codex: 'cli' } } as any });
+    try {
+      seedTab({ type: 'codex', externalId: 'e1', config: { accountId: 'cx2' } });
+      const { unmount } = render(<TransportToggle terminalId="t1" />);
+      expect(screen.getByRole('button', { name: /pretty/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /pretty/i })).toHaveAttribute('title', expect.stringMatching(/CLI login only/));
+      unmount();
+      seedTab({ type: 'codex', externalId: 'e1', config: { accountId: 'cli' } });
+      render(<TransportToggle terminalId="t1" />);
+      expect(screen.getByRole('button', { name: /pretty/i })).toBeEnabled();
+    } finally { useAccounts.setState({ view: null }); }
+  });
+
+  it('a Codex thread with no saved account may try: the daemon knows its login, and a refusal is shown', async () => {
+    const cli = { id: 'cli', label: 'CLI login', isCli: true, addedAt: null };
+    useAccounts.setState({ view: { claude: [cli], codex: [cli, { id: 'cx2', label: 'Work', isCli: false, addedAt: 'x' }], defaults: { claude: 'cli', codex: 'cx2' } } as any });
+    try {
+      seedTab({ type: 'codex', externalId: 'e1', config: {} });
+      vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('POST /api/terminals/t1/transport failed: 409 — Runs on the CLI login only.'));
+      render(<TransportToggle terminalId="t1" />);
+      const pretty = screen.getByRole('button', { name: /pretty/i });
+      fireEvent.click(pretty);
+      const notice = await screen.findByRole('alertdialog', { name: 'Could not switch to Pretty' });
+      expect(within(notice).getByText('Runs on the CLI login only.')).toBeInTheDocument(); // the reason alone, no request text
+      expect(within(notice).queryByRole('button', { name: 'Cancel' })).toBeNull();
+      fireEvent.click(within(notice).getByRole('button', { name: 'OK' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    } finally { useAccounts.setState({ view: null }); }
   });
 
   it('switches a CLI thread to Pretty and reloads tabs', async () => {

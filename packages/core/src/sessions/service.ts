@@ -16,7 +16,7 @@ import { HarnessRegistry } from './harness-registry.js';
 import { ThreadFiles } from './thread-files.js';
 import { ThreadMessages } from './thread-messages.js';
 import { emptySessionWiring, type SessionWiring, type StatusContext } from './session-wiring.js';
-import { ThreadSettings, transportError } from './thread-settings-service.js';
+import { ThreadSettings, assertPrettyAccount, transportError } from './thread-settings-service.js';
 import { carryClaudeTranscript } from './move-transcript.js';
 import { redactKeysDeep } from '../auth/redact-keys.js';
 import { clientMessage } from '../http/client-message.js';
@@ -514,9 +514,15 @@ export class SessionService {
 
   private assertRoomForLiveThread(sessionId: string): void { return this.spawner.assertRoomForLiveThread(sessionId); }
 
+  /** A new Pretty thread on an account its harness cannot use in Pretty is refused, before a row exists. */
+  private assertPrettyAccountFor(type: string, config: Record<string, any> | undefined): void {
+    if (config?.transport === 'structured' && this.structuredManagerFor(type)) assertPrettyAccount(type, config.accountId, 'Start it in CLI mode, or on the CLI login.');
+  }
+
   createTerminal(sessionId: string, type: TerminalType, label?: string, skipPermissions?: boolean, workingDir?: string, externalId?: string, config?: Record<string, any>, origin?: ThreadOrigin | null): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
     if (!session) throw new Error('Session not found');
+    this.assertPrettyAccountFor(type, config);
     this.assertRoomForLiveThread(sessionId);
 
     const resolvedDir = workingDir
@@ -582,6 +588,7 @@ export class SessionService {
   createQueuedTerminal(sessionId: string, type: TerminalType, label: string | undefined, config: Record<string, any> | undefined, task: string): terminalsDb.Terminal {
     const session = sessionsDb.getById(this.db, sessionId);
     if (!session) throw new Error('Session not found');
+    this.assertPrettyAccountFor(type, config);
 
     const terminalId = uuid();
     const labelSource: 'user' | 'default' = label ? 'user' : 'default';

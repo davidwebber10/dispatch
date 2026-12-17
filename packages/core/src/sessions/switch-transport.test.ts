@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import os from 'os';
@@ -104,6 +104,101 @@ describe('switchTransport — guards', () => {
     await svc.switchTransport('t1', 'structured');
     expect(structured.spawns).toEqual([]); // nothing respawned
     expect(cfg('t1')).toEqual({ transport: 'structured', model: 'opus' });
+  });
+});
+
+// Codex Pretty threads share one process, which runs on the CLI login (an added account is for CLI mode only).
+describe('switchTransport — a Codex thread on an added account', () => {
+  beforeEach(() => {
+    svc.registerStructuredManager('codex', structured);
+    svc.setAccountDirectory({ has: () => true, defaultId: () => 'cli' });
+  });
+
+  it('is refused for Pretty (409), and the CLI thread stays as it was', async () => {
+    seed('t1', { type: 'codex', config: { accountId: 'work' }, status: 'waiting' });
+    await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/CLI login only/) });
+    expect(structured.spawns).toEqual([]);
+    expect(cfg('t1')).toEqual({ accountId: 'work' });
+  });
+
+  // A thread with no saved account (started before the second account, a branch, an automation): where its
+  // conversation is says which login it ran on. Today's default does not.
+  describe('a thread that names no account, with an added account as the default', () => {
+    let codexHome: string;
+    beforeEach(() => {
+      codexHome = path.join(dir, 'codex-home');
+      vi.stubEnv('CODEX_HOME', codexHome); // the CLI login's folder
+      svc.setAccountDirectory({ has: () => true, defaultId: () => 'work' });
+      seed('t1', { type: 'codex', config: {}, status: 'waiting', externalId: 'conv-1' });
+    });
+    afterEach(() => vi.unstubAllEnvs());
+    const conversationOnCliLogin = () => {
+      const day = path.join(codexHome, 'sessions', '2026', '12', '16');
+      fs.mkdirSync(day, { recursive: true });
+      fs.writeFileSync(path.join(day, 'rollout-2026-12-16T10-00-00-conv-1.jsonl'), '{}\n');
+    };
+
+    it('its conversation is on the CLI login: it switches, keeps the conversation, and the login is saved', async () => {
+      conversationOnCliLogin();
+      await svc.switchTransport('t1', 'structured');
+      expect(structured.spawns).toEqual(['t1']);
+      expect(cfg('t1')).toMatchObject({ transport: 'structured', accountId: 'cli' });
+      expect(terminalsDb.getById(db, 't1')!.external_id).toBe('conv-1');
+    });
+
+    it('its conversation is not on the CLI login: refused, and nothing changes', async () => {
+      await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409 });
+      expect(cfg('t1')).toEqual({});
+    });
+
+    it('its conversation is on the CLI login: a move to the CLI login keeps the conversation', async () => {
+      conversationOnCliLogin();
+      await svc.switchAccount('t1', 'cli');
+      expect(cfg('t1').accountId).toBe('cli');
+      expect(terminalsDb.getById(db, 't1')!.external_id).toBe('conv-1');
+    });
+  });
+
+  it('a Pretty thread saved with an added account keeps its conversation when it moves to the CLI login', async () => {
+    seed('t1', { type: 'codex', config: { transport: 'structured', accountId: 'work' }, status: 'waiting' });
+    await svc.switchAccount('t1', 'cli');
+    expect(cfg('t1').accountId).toBe('cli');
+    expect(terminalsDb.getById(db, 't1')!.external_id).toBe('ext-1');
+  });
+
+  it('on the CLI login it switches', async () => {
+    seed('t1', { type: 'codex', config: { accountId: 'cli' }, status: 'waiting' });
+    await svc.switchTransport('t1', 'structured');
+    expect(structured.spawns).toEqual(['t1']);
+  });
+
+  // The conversation is in the CLI login's folder, so the CLI must open it there to find it.
+  it.each([
+    ['a thread saved with an added account before the check', { accountId: 'work' }, 'cli'],
+    ['a thread with no account while the default is an added one', {}, 'work'],
+  ])('back to CLI mode, %s stays on the CLI login it ran on', async (_name, extra, def) => {
+    svc.setAccountDirectory({ has: () => true, defaultId: () => def });
+    seed('t1', { type: 'codex', config: { transport: 'structured', ...extra }, status: 'waiting' });
+    await svc.switchTransport('t1', 'pty');
+    expect(cfg('t1').accountId).toBe('cli');
+    expect(terminalsDb.getById(db, 't1')!.external_id).toBe('ext-1');
+  });
+
+  it('with Codex Pretty off on this server, the thread ran in the CLI on its account, so the account stays', async () => {
+    svc = new SessionService(db, pty as any, path.join(dir, 'mcp.json')); // no Codex manager
+    seed('t1', { type: 'codex', config: { transport: 'structured', accountId: 'work' }, status: 'waiting' });
+    await svc.switchTransport('t1', 'pty');
+    expect(cfg('t1')).toEqual({ accountId: 'work' });
+  });
+
+  it('a Claude thread keeps its account in both directions', async () => {
+    svc.setAccountDirectory({ has: () => true, defaultId: () => 'work' });
+    seed('t1', { config: { accountId: 'work' }, status: 'waiting' });
+    seed('t2', { config: { transport: 'structured', accountId: 'work' }, status: 'waiting' });
+    await svc.switchTransport('t1', 'structured');
+    await svc.switchTransport('t2', 'pty');
+    expect(cfg('t1')).toMatchObject({ transport: 'structured', accountId: 'work' });
+    expect(cfg('t2')).toEqual({ accountId: 'work' });
   });
 });
 

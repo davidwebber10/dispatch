@@ -116,12 +116,24 @@ describe('SignedOutCard', () => {
   it('Codex added account: Sign in runs the device-code flow for it', async () => {
     (api.accountsCodexLogin as any).mockResolvedValue({ status: 'pending', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null });
     (api.accountsCodexLoginStatus as any).mockResolvedValue({ status: 'pending', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', error: null });
-    const t = tab({ type: 'codex', config: { transport: 'structured', accountId: 'cx2' } });
+    const t = tab({ type: 'codex', config: { accountId: 'cx2' } });
     render(<SignedOutCard tab={t} auth={{ provider: 'codex', accountId: 'cx2', reason: 'The login was refused' }} onRetry={() => {}} />);
     expect(screen.getByText('Team is signed out')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(api.accountsCodexLogin).toHaveBeenCalledWith('cx2'));
     expect(await screen.findByText('ABCD-1234')).toBeInTheDocument();
+  });
+
+  // Codex Pretty runs on the CLI login only, so that login is the one that failed, whatever account the row names.
+  it('a Codex Pretty thread saved with an added account asks for the CLI login', async () => {
+    (api.createTerminal as any).mockResolvedValue({ id: 'signin-1' });
+    vi.spyOn(useUI.getState(), 'requestOpenTab').mockImplementation(() => {});
+    const t = tab({ type: 'codex', config: { transport: 'structured', accountId: 'cx2' } });
+    render(<SignedOutCard tab={t} auth={{ provider: 'codex', accountId: 'cli', reason: 'Not signed in' }} onRetry={() => {}} />);
+    expect(screen.getByText(/CLI login.* is signed out/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(api.createTerminal).toHaveBeenCalledWith('s1', { type: 'shell', label: 'Sign in — Codex', config: { signIn: 'codex' } }));
+    expect(api.accountsCodexLogin).not.toHaveBeenCalled();
   });
 
   it('Codex CLI login: Sign in opens the CLI sign-in thread (the existing path) and keeps Retry at hand', async () => {

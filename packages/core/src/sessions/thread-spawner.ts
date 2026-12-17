@@ -57,6 +57,7 @@ import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyL
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
 import { accountProviderOfType } from '../providers/account-providers.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -838,7 +839,8 @@ export class ThreadSpawner {
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
       // Named on a system/auth_required event, so the chat can say WHICH login is signed out.
-      accountId: accountProviderOfType(terminal.type) !== null
+      // A harness whose Pretty threads share one process runs them all on the CLI login (see `env` below).
+      accountId: harnessFeatures(terminal.type).sharedPrettyProcess ? 'cli' : accountProviderOfType(terminal.type) !== null
         ? (typeof config.accountId === 'string' && config.accountId ? config.accountId : this.wiring.accountDirectory?.defaultId(terminal.type) ?? 'cli')
         : undefined,
       // Codex delivers this via thread/start's `developerInstructions` (see codex-manager.ts) — the

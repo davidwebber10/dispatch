@@ -5,6 +5,7 @@ import type { ClaudeLoginService } from '../auth/claude-login.js';
 import type { CodexLoginService } from '../auth/codex-login.js';
 import type { AccountsStore } from '../auth/accounts.js';
 import { ACCOUNT_PROVIDERS, ACCOUNT_PROVIDER_SPECS, isAccountProvider, type AccountProvider } from '../providers/account-providers.js';
+import { harnessCapabilities } from '../providers/capabilities.js';
 import { clientMessage } from '../http/client-message.js';
 import { nextReadAfter, type UsageReadResult } from '../limits/claude-usage.js';
 import type { CodexSignOutResult } from '../auth/codex-signout.js';
@@ -179,7 +180,10 @@ export function createAccountsRouter(accounts: AccountsStore, claudeLogin: Claud
     // `claudeFullSignIn`: "Add account" can offer a sign-in that keeps the claude.ai connectors (a local install).
     // `addable`: the providers that offer "Add account…" (the provider table says which).
     const addable = ACCOUNT_PROVIDERS.filter(addableNow);
-    res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable });
+    // `prettyOnCliLogin`: the thread types whose Pretty threads share one process, on the CLI login (Codex). Not
+    // a type whose Pretty is off on this server: its saved Pretty threads run in the CLI, on the account they name.
+    const prettyOnCliLogin = harnessCapabilities().filter((h) => h.features.sharedPrettyProcess && h.modes.includes('pretty')).map((h) => h.type);
+    res.json({ ...v, claude, codex, grok, agy, claudeFullSignIn: claudeLogin.offersFolderLogin === true, addable, prettyOnCliLogin });
     for (const id of toCheck) agyCheckLater(id);
   });
 

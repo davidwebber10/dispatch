@@ -11,13 +11,15 @@ import { fontVar } from '../../lib/fontSize';
  * and focus goes back to the control that opened it.
  */
 export function ConfirmModal({
-  open, title, message, confirmLabel = 'Confirm', danger = false, onConfirm, onCancel, children,
+  open, title, message, confirmLabel = 'Confirm', danger = false, notice = false, onConfirm, onCancel, children,
 }: {
   open: boolean;
   title: string;
   message: string;
   confirmLabel?: string;
   danger?: boolean;
+  /** Something to read, not to decide: one button, no Cancel. */
+  notice?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   /** Extra content under the message, e.g. an option the confirm applies. */
@@ -34,7 +36,7 @@ export function ConfirmModal({
         <div id={titleId} style={{ padding: '18px 20px 6px', fontSize: fontVar(16), fontWeight: 600 }}>{title}</div>
         <div id={messageId} style={{ padding: '0 20px 18px', fontSize: fontVar(13), color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>{message}{children}</div>
         <div className="ui-dialog-actions" style={{ padding: '12px 20px', borderTop: '1px solid var(--color-hover)' }}>
-          <Button variant="secondary" size="md" onClick={onCancel}>Cancel</Button>
+          {!notice && <Button variant="secondary" size="md" onClick={onCancel}>Cancel</Button>}
           <Button variant={danger ? 'danger' : 'primary'} size="md" onClick={onConfirm}>{confirmLabel}</Button>
         </div>
       </div>

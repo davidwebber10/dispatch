@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { api } from '../api/client';
 import { hostCopy } from '../lib/hostCopy';
 import { HARNESSES } from '../lib/harnesses';
+import { featuresOf, harnessLabel } from '../lib/harnessFeatures';
 import type { Account, AccountsView, AccountProvider, Terminal, UsageAccessState } from '../api/types';
 
 /**
@@ -43,6 +44,21 @@ export function canAddAccount(view: AccountsView | null, p: AccountProvider): bo
   return view.addable?.includes(p) ?? (p === 'claude' || p === 'codex');
 }
 
+/** A Pretty thread of a harness whose Pretty threads share one process, which has one login: the CLI's own (Codex). */
+function prettyOnCliLogin(view: AccountsView, tab: Pick<Terminal, 'type' | 'config'>): boolean {
+  return tab.config?.transport === 'structured' && (view.prettyOnCliLogin?.includes(tab.type) ?? featuresOf(tab.type).sharedPrettyProcess);
+}
+
+/**
+ * Why a CLI-mode thread cannot switch to Pretty on the account it names, or null when it can. The daemon refuses the
+ * switch too. A thread that names no account may try: only the daemon knows which login its conversation is on.
+ */
+export function prettyAccountBlock(view: AccountsView | null, tab: Pick<Terminal, 'type' | 'config'> | null | undefined): string | null {
+  if (!tab || !featuresOf(tab.type).sharedPrettyProcess) return null;
+  const account = threadAccount(view, tab);
+  return account && account.id !== 'cli' && tab.config?.accountId === account.id ? `${harnessLabel(tab.type)} Pretty runs on the CLI login only. Switch the account to the CLI login first.` : null;
+}
+
 /**
  * Which account a thread runs on: the pinned one, else the harness default (an unpinned thread
  * takes the default at spawn time). Null when the thread has no accounts or the list is not loaded.
@@ -55,9 +71,11 @@ export function threadAccount(view: AccountsView | null, tab: Pick<Terminal, 'ty
   const list = view[provider];
   if (!list) return null;
   const pinned = typeof tab.config?.accountId === 'string' ? (tab.config.accountId as string) : null;
-  const id = pinned && list.some((a) => a.id === pinned) ? pinned : view.defaults[provider] ?? 'cli';
+  const byDefault = view.defaults[provider] ?? 'cli';
+  // Pretty threads that share one process (Codex) run on the CLI login, whatever account the row names.
+  const id = prettyOnCliLogin(view, tab) ? 'cli' : pinned && list.some((a) => a.id === pinned) ? pinned : byDefault;
   const account = list.find((a) => a.id === id);
-  return { id, label: account?.label ?? id, pinned: pinned === id };
+  return { id, label: account?.label ?? id, pinned: pinned === id || id !== byDefault };
 }
 
 /** The short name shown beside a thread: "Work", or "CLI login" for the CLI's own login. */

@@ -111,6 +111,8 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
   Move a running thread to another account with **Switch account…** in the thread menu. The first
   row of each tool is the CLI login: to change it, run `claude`, `codex`, `grok login` or `agy` in a
   normal terminal and sign in again. Dispatch uses the new login on the next thread it starts.
+  An added Codex account works in CLI mode only: all Codex Pretty threads share one process, which
+  runs on the CLI login. Dispatch refuses a Codex Pretty thread on an added account.
   Grok and Antigravity accounts are built but not yet tested with a second login (see
   [More than one Grok account](#more-than-one-grok-account) and
   [More than one Google account](#more-than-one-google-account)).
