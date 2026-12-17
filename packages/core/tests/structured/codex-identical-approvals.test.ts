@@ -483,6 +483,41 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
     });
   });
 
+  describe.each([['a late approval of an older turn waits', [{ ...late, params: { ...late.params, message: 'Allow the suite MCP server to run tool "gmail_send_message."?' } }]], ['no approval waits', []]])('%s, and a title that names no tool fits two open tools', (_what, waits) => {
+    const script = [...a.begin, a.call('c1', 'send_message.', 'd1'), a.call('c2', 'gmail_send_message.', 'd2'), ...waits, a.question(3, 'send_message..')];
+
+    it('a policy that refuses one of them refuses the question', async () => {
+      const t = await run(script, { toolPolicy: (name: string) => (name === 'mcp__suite__gmail_send_message.' ? { allow: false, message: 'no' } : { allow: true }) });
+      // The late approval names the refused tool, so the policy refuses it too.
+      await vi.waitFor(() => expect(t.answers()).toEqual([...waits.map(() => [1, 'decline']), [3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('a rule for questions with no known tool does not answer it: the person gets the card, and "Always allow" saves no rule', async () => {
+      rules.add('suite', null);
+      const t = await run(script);
+      await vi.waitFor(() => expect(t.card()).toBeTruthy(), { timeout: 5000 });
+      await t.waiting(waits.length);
+      for (const _ of waits) t.answer(t.card(), 'deny');
+      expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
+      expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
+      t.answer(t.card(), 'allow', true);
+      await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+      expect(rules.list()).toHaveLength(1);
+    });
+  });
+
+  it.each([['one call', ['c1']], ['two calls of that tool', ['c1', 'c2']]])('the same title with %s of one tool open: its rule answers, with no card', async (_what, ids) => {
+    rules.add('suite', 'send_message.');
+    const t = await run([...a.begin, ...ids.map((id) => a.call(id, 'send_message.', 'd1')), a.question(3, 'send_message..')]);
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+  });
+
+  it('a title that fits no open tool: the rule for questions with no known tool answers it, as before', async () => {
+    rules.add('suite', null);
+    const t = await run([...a.begin, a.call('c1', 'read_doc', 'd1'), a.call('c2', 'share_doc', 'd2'), a.question(3, 'send_message..')]);
+    await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+  });
+
   it('a thread that runs tools without asking shows the card', async () => {
     const t = await run([...a.begin, ...both, a.question(3, 'send_message')], { escalate: false });
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });

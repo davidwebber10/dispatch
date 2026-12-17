@@ -123,7 +123,7 @@ describe('a Codex question whose title can mean more than one open tool', () => 
     expect(ask(named, ...open).tool).toBe(tool);
   });
 
-  it('is for a tool only when no other open tool fits the title in any way (every pair of names, every title)', () => {
+  it('is for a tool only when no other open tool fits the title in any way, and asks the person when two do (every pair of names, every title)', () => {
     const stops = ['', '.', '..', '...'];
     const tools = ['send_message', 'gmail_send_message', 'chat_send_message', 'google_gmail_send_message', 'read_doc'].flatMap((n) => stops.map((s) => n + s));
     const titles = ['send_message', 'gmail_send_message', 'google_gmail_send_message'].flatMap((n) => stops.map((s) => n + s));
@@ -132,9 +132,10 @@ describe('a Codex question whose title can mean more than one open tool', () => 
     const seen = { named: 0, unclear: 0, none: 0 };
     for (const title of titles) for (const one of tools) for (const two of tools) {
       const usual = questionTool(form(title), pre, [pre + one, pre + two]);
-      const other = [one, two].find((t) => t !== usual && fits(t, title));
+      // Two different tools fit, or the named one and another: the title does not tell which.
+      const unclear = new Set([usual, ...[one, two].filter((t) => fits(t, title))].filter(Boolean)).size > 1;
       const what = `${title} with ${one} and ${two}`;
-      if (usual && other) {
+      if (unclear) {
         expect(ask(title, one, two), what).toEqual({ tool: null, person: true, policy: [one, two] });
         seen.unclear++;
       } else {

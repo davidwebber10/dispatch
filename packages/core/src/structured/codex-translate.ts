@@ -23,7 +23,7 @@ import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
 import { refusedModelMessage } from '../providers/catalog.js';
-import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson, titleFitsOther } from './elicitation.js';
+import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson, titleFits } from './elicitation.js';
 
 /** The ServerRequest approval methods this layer understands (spec mapping table). An
  *  `mcpServer/elicitation/request` is Codex's own MCP tool-call approval, or a server's question to the
@@ -553,7 +553,7 @@ export class CodexTranslator {
           // Which of the unclear calls wait is not known. The tool is known only when it is the same with all of them and
           // with none: then it is the same for any of them. (Calls of one tool need no check, one of them asks.)
           const named = toolOf(may);
-          const fitsOther = titleFitsOther(params, prefix, names(may), named);
+          const fitsOther = new Set([named, ...titleFits(params, prefix, names(may))].filter(Boolean)).size > 1;
           const tool = fitsOther ? null : new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];

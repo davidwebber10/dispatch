@@ -169,9 +169,10 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   does not know the tool. The person then gets the card, no "Always allow" rule answers it, and "Always allow" on it
   allows the call once and saves no rule.
 
-  In a Codex thread the same is true when the title names one open tool but also fits another: as its exact or its short
-  name, with any number of the full stops at the end left off (`send_message` with `gmail_send_message` open, or
-  `send_message..` with `gmail_send_message.` and `chat_send_message` open). A server in front of several services may mean either.
+  In a Codex thread the same is true when the title fits two or more open tools, also when it names none of them: as
+  the exact or the short name, with any number of the full stops at the end left off (`send_message` with
+  `gmail_send_message` open, `reply` with `gmail_reply` and `drive_add_comment_reply` open, or `send_message..` with
+  `send_message.` and `gmail_send_message.` open). A server in front of several services may mean any of them.
 
   A tool with no open call is never the answer, also when the title names it. The policy, the card and an
   "Always allow" rule always use the open call's own name. These rules are the same for every server: a title

@@ -304,16 +304,16 @@ function frontOf(tool: string, names: string[]): string | undefined {
 }
 
 /**
- * Whether the title also fits an open tool other than `tool`, the one questionTool() names: as its exact or its short
- * name, with any number of the full stops at the end. Then the title does not tell which of them asks.
+ * Every open tool the title fits, as its exact or its short name, with any number of the full stops at the end left off.
+ * Two of them, or one and the tool questionTool() names, and the title does not tell which one asks.
  */
-export function titleFitsOther(request: unknown, prefix: string, openNames: string[], tool: string | null): boolean {
+export function titleFits(request: unknown, prefix: string, openNames: string[]): string[] {
   const title = titleTool(request);
-  if (!title || !tool) return false;
+  if (!title) return [];
   const stops = title.length - title.replace(/\.+$/, '').length;
   const names = Array.from({ length: stops + 1 }, (_, n) => title.slice(0, title.length - n)).filter(Boolean);
-  return openNames.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
-    .some((t) => t !== tool && (names.includes(t) || !!frontOf(t, names)));
+  return [...new Set(openNames)].filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+    .filter((t) => names.includes(t) || !!frontOf(t, names));
 }
 
 /** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */
