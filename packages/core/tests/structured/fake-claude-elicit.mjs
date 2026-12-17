@@ -100,6 +100,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: names.map((tool, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__${tool}`, input: { id: `d${i + 1}` } })) }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: `${id}-0` });
       send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: server } });
+    } else if (text.includes('DOCS_QUESTION_CALL')) {
+      // Two calls of the Docs server; the second one's input has a `questions` list and no can_use_tool yet
+      // (Dispatch always sends a request of that shape to the person).
+      send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__google-docs__update_doc', input: { documentId: 'd1' } }, { type: 'tool_use', id: `${id}-q`, name: 'mcp__google-docs__add_quiz', input: { questions: [{ question: 'Which?' }] } }] }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: id });
+      send({ type: 'control_request', request_id: `el-${n}`, request: docsApproval });
+    } else if (text.includes('SMART_BLOCK')) {
+      // Auto mode refused a call: it becomes a blocked card the person can allow ("Allow this").
+      send({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'blocked-1', tool_input: { command: 'make x' }, decision_reason_type: 'classifier', decision_reason: 'r', message: 'm' });
+      send({ type: 'result', subtype: 'success', is_error: false, result: 'blocked', session_id: 's1' });
     } else if (text.includes('CONNECTOR_FORM ')) {
       // "CONNECTOR_FORM <server>|<tool>": the Docs form, in words Dispatch has never seen, from that server
       // (for example a claude.ai connector, "claude.ai Google Docs"), about a running call of its tool.
@@ -198,6 +208,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     }
     return;
   }
+  // Dispatch's own control requests (a permission mode change): accepted at once, as the CLI does.
+  if (m.type === 'control_request') { send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } }); return; }
   if (m.type === 'control_response') {
     const rid = m.response?.request_id;
     const w = waiting.get(rid);

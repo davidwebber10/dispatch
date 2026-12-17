@@ -311,7 +311,7 @@ rl.on('line', (line) => {
     // call, as Google's Docs server sent it on 2026-12-03. `gtext <server> <tool>`: a free-text form instead.
     // `tform <server> <tool>`: the form with the #208 title ("Allow claude-code to use <tool>?").
     // `ttwo <server> <tool>`: the #208 title, with a second call of the tool on another document.
-    const gformMatch = text.match(/^(gform|gtext|gtwo|gstale|tform|ttwo) (\S+) (\S+)$/i);
+    const gformMatch = text.match(/^(gform|gtext|gtwo|gboth|gstale|tform|ttwo) (\S+) (\S+)$/i);
     // `gwait <server> <tool>`: call A (d1) runs; call B (d2) waits on Codex's own approval; then A's server sends its form.
     const gwaitMatch = text.match(/^gwait (\S+) (\S+)$/i);
     // `gnative <server> <tool>`: Codex's own approval for the call first, then (on accept) Google's form.
@@ -367,8 +367,8 @@ rl.on('line', (line) => {
       // gstale: a call of an earlier turn that never ended (an interrupt) is still "inProgress".
       if (kind === 'gstale') notify('item/started', { threadId: tid, turnId: 'turn-old', item: { type: 'mcpToolCall', id: 'mcp-old', server, tool, status: 'inProgress', arguments: { documentId: 'dOld' } }, startedAtMs: 1 });
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g1', server, tool, status: 'inProgress', arguments: { documentId: 'd1' } }, startedAtMs: 3 });
-      // gtwo: a second call of the same tool on another document, in the same turn.
-      if (kind === 'gtwo' || kind === 'ttwo') notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
+      // gtwo: a second call of the same tool on another document, in the same turn. gboth: the same, and each call gets a form.
+      if (kind === 'gtwo' || kind === 'gboth' || kind === 'ttwo') notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
       const reqId = serverReqId++;
       pendingApprovalThreadIds.set(reqId, tid);
       pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
@@ -377,6 +377,12 @@ rl.on('line', (line) => {
         ? { type: 'object', properties: { approval_choice: { type: 'string', title, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
         : { type: 'object', properties: { reason: { type: 'string', title: 'Why?' } }, required: ['reason'] };
       send({ jsonrpc: '2.0', id: reqId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
+      if (kind === 'gboth') {
+        const secondId = serverReqId++;
+        pendingApprovalThreadIds.set(secondId, tid);
+        pendingApprovalMeta.set(secondId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g2', server, tool });
+        send({ jsonrpc: '2.0', id: secondId, method: 'mcpServer/elicitation/request', params: { threadId: tid, turnId: TURN, serverName: server, mode: 'form', _meta: null, message: 'You are about to update the document "Plan".', requestedSchema } });
+      }
     } else if (mcpMatch) {
       const [, server, tool] = mcpMatch;
       notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-1', server, tool, status: 'inProgress', arguments: {} }, startedAtMs: 3 });

@@ -44,8 +44,9 @@ export interface PendingPermission {
   /** An MCP server's approval form for this tool call (structured/elicitation.ts): the answer is the form's allow or deny value. */
   elicitation?: ApprovalForm;
   /**
-   * The form may be about two or more open calls of its server (input.calls lists them). Only the person
-   * answers it: never auto-answered, also not when the thread turns autonomous (owner decision 2026-12-07).
+   * The form may be about two or more open calls of its server (input.calls lists them). Shown only in a
+   * thread that does not run tools without asking (owner decision 2026-12-16). Only the person answers the
+   * card: it also stays when the thread turns autonomous (owner decision 2026-12-07).
    */
   overlap?: true;
 }
@@ -547,6 +548,11 @@ const CONVERSATION_LOST = /No conversation found with session ID: (\S+)/;
  */
 const WAKE_TOOLS = new Set(['ScheduleWakeup', 'CronCreate']);
 
+/** The `questions` list of a tool request's input: a request that has one is a question for the person, in every thread. */
+function questionsOf(input: any): any[] | undefined {
+  return Array.isArray(input?.questions) ? input.questions : undefined;
+}
+
 /**
  * A short "why it's dormant" label built from the wake tool's own input. ScheduleWakeup
  * always carries a human-written `reason` (required by its schema); CronCreate has no
@@ -699,7 +705,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           const open = session.mcpOpen?.get(r.tool_use_id);
           (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting' });
         }
-        const questions = Array.isArray(r?.input?.questions) ? r.input.questions : undefined;
+        const questions = questionsOf(r?.input);
         // AskUserQuestion can't be auto-allowed — it needs a real `answers` map written back —
         // so it ALWAYS surfaces as pending, even on an otherwise-autonomous thread. (For an
         // agent the service then routes that pending UP to its coordinator rather than to the
@@ -735,7 +741,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
             response: { subtype: 'success', request_id: event.request_id, response: { behavior: 'allow', updatedInput: r?.input } },
           });
           void this.endAllowOnce(terminalId, session);
-        } else if (session.escalate || isAsk || session.smart || session.allowOnce) {
+        } else if (isAsk || !this.runsWithoutAsking(session)) {
           // Smart approvals: auto mode let the routine calls run without asking, so EVERY request
           // that still arrives is one the classifier or an `ask` rule wants a person for.
           // Do NOT auto-allow. Capture the pending decision and surface it so it can be
@@ -1087,8 +1093,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
    *
    * Which form is an approval: from a Google row or claude.ai Google connector (googleServer()), any form
    * whose one field is a choice with "allow once" and a refusing value, whatever its wording; it is about
-   * the open call of that server. With two or more open calls of that server, the form is never answered
-   * by Dispatch: the person gets one card that lists them. From any other server, only one whose title
+   * the open call of that server. With two or more open calls of that server, a thread that runs tools
+   * without asking answers "allow once" (it would allow each of them by itself); in any other thread the
+   * person gets one card that lists them. From any other server, only one whose title
    * asks to allow a named tool (#208). Any other form is declined at once, with a notice in the thread:
    * Dispatch cannot fill it in, and an unanswered one holds the call forever. The log holds the form's
    * structure, never its text.
@@ -1135,10 +1142,16 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       this.answerForm(terminalId, rid, approvalAnswer(form, false), `${toolName}: answered ${form.deny} (${viewerDeny ? "a shared viewer's turn may not use this tool" : "the thread's policy refuses this tool"})`);
       return;
     }
-    // A Google form with two or more open calls of its server: the form does not say which call it is about,
-    // so Dispatch never answers it. The person sees every open call on one card and decides (owner decision
-    // 2026-12-07). In every thread, also one that runs tools without asking.
+    // A Google form with two or more open calls of its server: the form does not say which call it is about.
+    // A thread that runs tools without asking answers "allow once": it would allow each of these calls by
+    // itself (none is refused, see above), so a card adds no protection (owner decision 2026-12-16). In any
+    // other thread the person sees every open call on one card and decides (owner decision 2026-12-07). So
+    // does a call whose input has a questions list: its can_use_tool goes to the person in every thread.
     if (google && open.length > 1) {
+      if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input))) {
+        this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (${open.length} calls of the server are open; the thread runs tools without asking)`);
+        return;
+      }
       const owners = new Set(open.map((c) => session.toolOwner?.get(c.id)));
       const agentId = this.agentOfRequest(session, r) ?? (owners.size === 1 ? [...owners][0] : undefined);
       const pending: PendingPermission = { requestId: rid, toolName, input: { calls: open.map((c) => ({ tool: c.call.name, input: c.input })) }, elicitation: form, overlap: true, ...(agentId ? { agentId } : {}) };
@@ -1182,6 +1195,11 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       return;
     }
     this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (the thread runs tools without asking)`);
+  }
+
+  /** True when the thread allows a tool request by itself: it does not ask first, has no smart approvals, and no "Allow this" call is awaited. */
+  private runsWithoutAsking(s: Session): boolean {
+    return !s.escalate && !s.smart && !s.allowOnce;
   }
 
   /** Show a form's card, or queue it behind the card in front of the person. */

@@ -143,11 +143,18 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   - a thread that asks before each call shows the form as a card (also a smart thread whose model has
     no auto mode, and a smart thread during an "Allow this" wait);
   - a tool the thread's policy refuses gets "Don't allow", also a tool a shared viewer's turn may not use;
-  - a Google form while two or more calls of that server are open: Dispatch never answers it, in any
-    thread. The person gets one card that lists the open calls and picks "Allow once" or "Don't allow".
-    Turning the thread autonomous does not answer that card. In a host's automation run, where nobody
-    watches, it gets "Don't allow", as every card there does. A call whose own permission card is still
-    open has not run, so it is not counted;
+  - a Google form while two or more calls of that server are open: the form does not say which call it
+    is about, so the rules below cover every open call. A call whose own permission card is still open
+    has not run, so it is not counted.
+    - If the thread's policy or a shared viewer's turn refuses any of them: "Don't allow".
+    - A thread that runs tools without asking answers "Allow once". It would allow each of those calls
+      by itself, so a card adds no protection (changed on 2026-12-16; before, every thread showed the
+      card). One exception: a call whose input has a `questions` list always goes to the person, so the
+      card stays.
+    - Any other thread (it asks first, has smart approvals, or waits for an "Allow this" call): the
+      person gets one card that lists the open calls and picks "Allow once" or "Don't allow". Turning
+      the thread autonomous does not answer a card that is already open. In a host's automation run,
+      where nobody watches, the card gets "Don't allow", as every card there does;
   - two calls of the tool with different inputs at once from another server, in a thread that asks:
     "Don't allow", since a card could not say which call it allows;
   - a card still open when the turn ends gets "Don't allow" (Claude and Codex);
@@ -157,7 +164,7 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   Known limits: the form does not name its call, so Dispatch matches it to the open calls of its
   server (Google) or its tool (other servers). A form whose call Dispatch never saw gets "Don't allow"
   (the call fails, it does not hang). Claude Code may hold a second call of one tool until the first
-  ends; Dispatch cannot tell, so it counts that call as open and shows the card.
+  ends; Dispatch cannot tell, so it counts that call as open.
 
   Google servers are matched by name, not by the form's words: the six Google rows (gmail,
   google-drive, google-docs, google-sheets, google-calendar, google-chat) and the same six Google
@@ -167,7 +174,7 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
 
   When the company's own Google Workspace server passes Google's questions on, its forms follow the same
   rules. It is one row for all Google services, so two open calls of any of them (a Drive trash and a
-  Gmail search) already make the one card above, unless the thread's policy refuses one of them. The
+  Gmail search) already count as two open calls for the rule above. The
   name alone is not trusted: the form counts only when the shared copy has passed a question on
   to the same running process, under that name, from the company's address (`integrations/google-rows.ts`, kept
   as a digest because this repository is public). A row with that name and another address, a server with that name that a thread runs by

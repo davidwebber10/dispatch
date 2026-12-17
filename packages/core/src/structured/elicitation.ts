@@ -23,8 +23,10 @@
  * "Accept any approval prompt from the Google connections, whatever the wording"). A form whose one
  * field is a choice with an "allow once" value and a refusing value is a tool approval
  * (googleApprovalForm()), answered by the thread's own permission rule for the one open call of that
- * server. With two or more open calls of that server, only the person answers it, on one card that
- * lists them (owner decision 2026-12-07). Dispatch never picks an "always" value.
+ * server. With two or more open calls of that server, the policy checks every one of them. If it refuses
+ * none, a thread that runs tools without asking answers "allow once", because it would allow each call by
+ * itself (owner decision 2026-12-16). In any other thread only the person answers it, on one card that
+ * lists the calls (owner decision 2026-12-07). Dispatch never picks an "always" value.
  *
  * Any other server keeps the #208 rule: a tool approval only when the field title asks to allow the tool
  * (approvalForm()). Any form that is not an approval asks for data Dispatch cannot fill in, so it is

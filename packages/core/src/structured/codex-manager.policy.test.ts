@@ -398,7 +398,8 @@ it("the company Google server's form follows the Google rules in a Codex thread;
     const asks = await run({ escalate: true }, `gform ${server} drive_trash_file`);
     expect(asks.result).toEqual(once);
     expect(asks.cards).toEqual([expect.objectContaining({ toolName: `mcp__${server}__drive_trash_file`, elicitation: expect.objectContaining({ allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' }) })]);
-    const two = await run({}, `gtwo ${server} drive_trash_file`);
+    expect(await run({}, `gtwo ${server} drive_trash_file`)).toEqual({ cards: [], result: once });
+    const two = await run({ escalate: true }, `gtwo ${server} drive_trash_file`);
     expect(two.result).toEqual(once);
     expect(two.cards).toEqual([expect.objectContaining({ overlap: true, input: { calls: [expect.anything(), expect.anything()] } })]);
     setGoogleRowCheck(() => false);
@@ -415,8 +416,30 @@ it('a Google form with two running calls of the tool: the policy checks both, so
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
 });
 
-it('a Google form with two open calls is never auto-answered: in every thread the person picks on one card that lists both', async () => {
-  for (const opts of [{ escalate: true }, {}, { approvals: 'smart' as const }]) {
+// Owner decision 2026-12-16: the thread would approve each of the open calls by itself, so a card adds no protection.
+it('Google forms with two open calls in a thread that runs tools without asking: each is answered ALLOW_ONCE, no card, and the log says that several calls were open', async () => {
+  const logs: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+  try {
+    const logPath = makeFakeLogPath();
+    spawnFake(m, 't1', { env: { CODEX_FAKE_LOG: logPath } });
+    await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+    let surfaced = false;
+    m.on('permission', () => { surfaced = true; });
+    m.sendMessage('t1', 'gboth google-docs update_doc'); // two calls, one form each
+    const answers = () => readFakeLog(logPath).filter((e: any) => e.response === 'mcpServer/elicitation/request');
+    const until = Date.now() + 5000;
+    while (answers().length < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    const once = { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' }, _meta: null };
+    expect(answers().map((e: any) => e.result)).toEqual([once, once]);
+    expect(surfaced).toBe(false);
+    expect(logs.some((l) => l.includes('mcp__google-docs__update_doc (form, 1 field (string choice of 4, required)): answered ALLOW_ONCE (2 calls of the server are open; the thread runs tools without asking)'))).toBe(true);
+    for (const l of logs) { expect(l).not.toContain('Plan'); expect(l).not.toContain('this file'); expect(l).not.toContain('ALWAYS'); }
+  } finally { spy.mockRestore(); }
+});
+
+it('a Google form with two open calls in a thread that asks or has smart approvals: the person picks on one card that lists both', async () => {
+  for (const opts of [{ escalate: true }, { approvals: 'smart' as const }]) {
     m.kill('t1');
     const logPath = makeFakeLogPath();
     spawnFake(m, 't1', { ...opts, env: { CODEX_FAKE_LOG: logPath } });

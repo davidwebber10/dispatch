@@ -1052,8 +1052,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         return;
       }
     }
-    // A Google form that may be about two or more open calls: only the person answers it, on one card that
-    // lists them, in every thread (owner decision 2026-12-07).
+    // A Google form that may be about two or more open calls: in a thread that asks first or has smart
+    // approvals, only the person answers it, on one card that lists them (owner decision 2026-12-07). A thread
+    // that runs tools without asking would approve each of them by itself (the policy checked every one
+    // above), so it answers "allow once" (owner decision 2026-12-16).
     const overlap = !!action.pending.elicitation && !!action.pending.overlap;
     if (action.pending.elicitation && session.escalate && !action.alwaysSurface && !overlap) {
       // A smart thread's reviewer already let the call run, as Claude's classifier does (the policy checked
@@ -1072,7 +1074,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         return;
       }
     }
-    if (session.escalate || action.alwaysSurface || overlap) {
+    if (session.escalate || action.alwaysSurface) {
       this.noteForm(session, action, overlap ? `shown to the person (${action.candidates?.length ?? 2} calls of the server are open and the form does not say which one it is about)` : 'shown to the person');
       const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
@@ -1081,7 +1083,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       if (session.pending) { session.approvalQueue.push(queued); return; }
       this.surface(session, queued);
     } else {
-      this.noteForm(session, action, `answered ${action.pending.elicitation?.allow} (the thread runs tools without asking)`);
+      this.noteForm(session, action, `answered ${action.pending.elicitation?.allow} (${overlap ? `${action.candidates?.length ?? 2} calls of the server are open; ` : ''}the thread runs tools without asking)`);
       this.conn?.respond(action.requestId, action.autoApprove);
     }
   }

@@ -150,7 +150,7 @@ it('a Google form with two open calls is checked against every one of them: the 
   await waitForEvent((e) => e.type === 'system');
   const card = waitForPermission();
   m.sendMessage('t1', 'DOCS_TWO_TOOLS');
-  // Two open calls: the overlap card lists both, and only the person answers it.
+  // Two open calls in a thread that asks: the overlap card lists both, and only the person answers it.
   const p = await card;
   expect(p).toMatchObject({ toolName: 'mcp__google-docs__*', overlap: true, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
   expect(p.input.calls).toEqual([{ tool: 'mcp__google-docs__get_doc', input: { documentId: 'd1' } }, { tool: 'mcp__google-docs__update_doc', input: { documentId: 'd2' } }]);
@@ -248,9 +248,16 @@ it("the company Google server's form in a thread that asks is a card for its cal
   }
 });
 
-it('two open calls of the company Google server, also of two Google services: one card that lists both, in every thread', async () => {
+it('two open calls of the company Google server, also of two Google services: "Allow once" in a thread that runs tools without asking, one card that lists both in a thread that asks', async () => {
   setGoogleRowCheck((name, thread) => name === COMPANY && thread === 't1');
-  for (const opts of [{}, { escalate: true }]) {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', `CONNECTOR_TWO ${COMPANY}|drive_trash_file|gmail_trash_thread`);
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(surfaced).toBe(false);
+  for (const opts of [{ escalate: true }, { approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } }]) {
     m.kill('t1');
     m = new StructuredSessionManager();
     spawn(opts);
@@ -349,8 +356,65 @@ it('consent covers one call only: a later call with the same input that the pers
   expect(await card).toMatchObject({ toolName: 'mcp__gmail__search_threads', elicitation: { allow: 'ALLOW_ONCE' } });
 });
 
-it('two open Google calls: the form is never auto-answered, in any thread; the person picks on one card that lists both', async () => {
-  for (const opts of [{ escalate: true }, {}, { approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } }]) {
+// Owner decision 2026-12-16: the thread would approve each of the open calls by itself, so a card adds no protection.
+it('two open Google calls in a thread that runs tools without asking: answered "Allow once", no card, and the log says that several calls were open', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS'); // a read and an edit; the form offers two "always" values as well
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(surfaced).toBe(false);
+  expect(m.getPending('t1')).toBeNull();
+  expect(logs.some((l) => l.includes('mcp__google-docs__*: answered ALLOW_ONCE (2 calls of the server are open; the thread runs tools without asking)'))).toBe(true);
+  for (const l of logs) { expect(l).not.toContain('get_doc'); expect(l).not.toContain('Go ahead'); expect(l).not.toContain('ALWAYS'); }
+});
+
+it('two forms in a row for two open Google calls are both answered in a thread that runs tools without asking', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  let surfaced = false;
+  m.on('permission', () => { surfaced = true; });
+  m.sendMessage('t1', 'TWO_FORMS');
+  for (const id of ['tu-1', 'tu-1-t']) {
+    const ev = await waitForEvent((e) => e.type === 'user' && e.message.content[0]?.tool_use_id === id);
+    expect(ev.message.content[0].content).toBe('ELICITED:{"action":"accept","content":{"approval_choice":"ALLOW_ONCE"}}');
+  }
+  expect(surfaced).toBe(false);
+});
+
+it("two open Google calls in a shared viewer's turn: one call the share's gate refuses refuses the form", async () => {
+  m.viewerGate = (_tid, tool) => (tool === 'mcp__google-docs__update_doc' ? 'A shared viewer may not use this tool.' : null);
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'DOCS_TWO_TOOLS');
+  expect(await elicited()).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+});
+
+it('an open Google call that Dispatch always sends to the person (its input has a questions list) keeps the overlap card, also in a thread that runs tools without asking', async () => {
+  spawn();
+  await waitForEvent((e) => e.type === 'system');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'DOCS_QUESTION_CALL');
+  const p = await card;
+  expect(p).toMatchObject({ toolName: 'mcp__google-docs__*', overlap: true });
+  expect(p.input.calls.map((c: any) => c.tool)).toEqual(['mcp__google-docs__update_doc', 'mcp__google-docs__add_quiz']);
+});
+
+it('two open Google calls during an "Allow this" wait: the overlap card stays, also when the thread leaves smart approvals in that window', async () => {
+  spawn({ approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } });
+  await waitForEvent((e) => e.type === 'system');
+  m.sendMessage('t1', 'SMART_BLOCK');
+  await waitForEvent((e) => e.type === 'result' && e.result === 'blocked');
+  expect(await m.resolveBlocked('t1', 'blocked-1', 'allow')).toBe(true);
+  await m.setApprovals('t1', 'auto');
+  const card = waitForPermission();
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect(await card).toMatchObject({ overlap: true, elicitation: { allow: 'ALLOW_ONCE', deny: 'DENY_ONCE' } });
+});
+
+it('two open Google calls in a thread that asks or has smart approvals: the person picks on one card that lists both', async () => {
+  for (const opts of [{ escalate: true }, { approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } }]) {
     m.kill('t1');
     m = new StructuredSessionManager();
     spawn(opts);

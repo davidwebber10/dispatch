@@ -99,7 +99,8 @@ export interface FormCall { id: string; toolName: string; input: unknown }
 
 /**
  * The card for a server's approval form, from the open calls it may be about. A Google form with two or
- * more of them is an overlap card that lists them: only the person answers it (owner decision 2026-12-07).
+ * more of them is an overlap card that lists them: only the person answers it (owner decision 2026-12-07),
+ * except in a thread that runs tools without asking, which shows no card (owner decision 2026-12-16).
  * Any other form names its one call (the first). `ambiguous`: another server's form with two different
  * calls of its tool (#208): a card could not say which one it allows.
  */
