@@ -471,6 +471,38 @@ it('an overlap card stays when the thread turns autonomous: only the person answ
   expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
 });
 
+it('an overlap card that waits behind another card stays too when the thread turns autonomous', async () => {
+  const logPath = makeFakeLogPath();
+  spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gboth google-docs update_doc');
+  const [first] = await perm;
+  const until = Date.now() + 3000;
+  while (!m.hasWaitingPermission('t1') && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  m.setEscalate('t1', false);
+  expect(m.hasWaitingPermission('t1')).toBe(true);
+  const next = waitForManagerEvent(m, 'permission', 't1');
+  m.answerPermission('t1', first.requestId, { behavior: 'allow' });
+  const [second] = await next;
+  expect(second).toMatchObject({ overlap: true });
+  expect(second.requestId).not.toBe(first.requestId);
+  m.answerPermission('t1', second.requestId, { behavior: 'deny', message: 'no' });
+  const resp = await waitForLogEntry(logPath, (e) => e.response === 'mcpServer/elicitation/request' && e.result?.content?.approval_choice === 'DENY_ONCE');
+  expect(resp.result).toEqual({ action: 'accept', content: { approval_choice: 'DENY_ONCE' }, _meta: null });
+});
+
+// The autonomy dial clears only the "ask first" flag; the smart setting stays on (both reviews of #235).
+it('a smart-approvals thread keeps the overlap card after its autonomy is set to autonomous', async () => {
+  spawnFake(m, 't1', { approvals: 'smart', env: { CODEX_FAKE_LOG: makeFakeLogPath() } });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  m.setEscalate('t1', false);
+  const perm = waitForManagerEvent(m, 'permission', 't1');
+  m.sendMessage('t1', 'gtwo google-docs update_doc');
+  const [pending] = await perm;
+  expect(pending).toMatchObject({ overlap: true });
+});
+
 it("a form card still open when the main agent's turn ends (an interrupt) is refused and dropped, never left in front of the next request", async () => {
   const logPath = makeFakeLogPath();
   spawnFake(m, 't1', { escalate: true, env: { CODEX_FAKE_LOG: logPath } });

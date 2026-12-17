@@ -44,9 +44,10 @@ export interface PendingPermission {
   /** An MCP server's approval form for this tool call (structured/elicitation.ts): the answer is the form's allow or deny value. */
   elicitation?: ApprovalForm;
   /**
-   * The form may be about two or more open calls of its server (input.calls lists them). Shown only in a
-   * thread that does not run tools without asking (owner decision 2026-12-16). Only the person answers the
-   * card: it also stays when the thread turns autonomous (owner decision 2026-12-07).
+   * The form may be about two or more open calls of its server (input.calls lists them). A thread
+   * that runs tools without asking shows no such card (owner decision 2026-12-16; one exception, see
+   * onElicitation()). Only the person answers the card: it also stays when the thread turns autonomous
+   * (owner decision 2026-12-07).
    */
   overlap?: true;
 }
@@ -1145,8 +1146,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // A Google form with two or more open calls of its server: the form does not say which call it is about.
     // A thread that runs tools without asking answers "allow once": it would allow each of these calls by
     // itself (none is refused, see above), so a card adds no protection (owner decision 2026-12-16). In any
-    // other thread the person sees every open call on one card and decides (owner decision 2026-12-07). So
-    // does a call whose input has a questions list: its can_use_tool goes to the person in every thread.
+    // other thread the person sees every open call on one card and decides (owner decision 2026-12-07). The
+    // card also stays while an open call has a questions list in its input: its can_use_tool, still to come,
+    // goes to the person in every thread. (Once the person answered it, it is no longer counted as open.)
     if (google && open.length > 1) {
       if (this.runsWithoutAsking(session) && !open.some((c) => questionsOf(c.input))) {
         this.answerForm(terminalId, rid, approvalAnswer(form, true), `${toolName}: answered ${form.allow} (${open.length} calls of the server are open; the thread runs tools without asking)`);

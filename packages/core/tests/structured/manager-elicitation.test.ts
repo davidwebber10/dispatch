@@ -446,6 +446,33 @@ it('an overlap card is not answered when the thread turns autonomous: only the p
   expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
 });
 
+it('an overlap card that waits behind another card is not answered when the thread turns autonomous either', async () => {
+  spawn({ escalate: true });
+  await waitForEvent((e) => e.type === 'system');
+  const first = waitForPermission();
+  m.sendMessage('t1', 'TWO_FORMS');
+  await first;
+  const until = Date.now() + 3000;
+  while (!m.hasWaitingPermission('t1') && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  m.setEscalate('t1', false);
+  expect(m.hasWaitingPermission('t1')).toBe(true);
+  const second = waitForPermission();
+  m.answerPermission('t1', 'el-1', { behavior: 'allow' });
+  expect(await second).toMatchObject({ requestId: 'el-1-t', overlap: true });
+  const answer = waitForEvent((e) => e.type === 'user' && e.message.content[0]?.tool_use_id === 'tu-1-t');
+  m.answerPermission('t1', 'el-1-t', { behavior: 'deny' });
+  expect(JSON.stringify(await answer)).toContain('DENY_ONCE');
+});
+
+it('a smart-approvals thread keeps the overlap card after its autonomy is set to autonomous: the smart setting stays on', async () => {
+  spawn({ approvals: 'smart', env: { FAKE_PERMISSION_MODE: 'auto' } });
+  await waitForEvent((e) => e.type === 'system');
+  m.setEscalate('t1', false);
+  const card = waitForPermission();
+  m.sendMessage('t1', 'PARALLEL_ELICIT');
+  expect(await card).toMatchObject({ overlap: true });
+});
+
 it('an input-sensitive policy sees every call the form can be about: one refused call refuses the form', async () => {
   spawn({ toolPolicy: (_n: string, input: any) => (input?.query === 'from:b' ? { allow: false, message: 'not b' } : { allow: true }) });
   await waitForEvent((e) => e.type === 'system');

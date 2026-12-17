@@ -149,8 +149,8 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
     - If the thread's policy or a shared viewer's turn refuses any of them: "Don't allow".
     - A thread that runs tools without asking answers "Allow once". It would allow each of those calls
       by itself, so a card adds no protection (changed on 2026-12-16; before, every thread showed the
-      card). One exception: a call whose input has a `questions` list always goes to the person, so the
-      card stays.
+      card). One exception, in Claude Code threads: a call whose input has a `questions` list goes to
+      the person in every thread, so the card stays while such a call is open and not yet asked about.
     - Any other thread (it asks first, has smart approvals, or waits for an "Allow this" call): the
       person gets one card that lists the open calls and picks "Allow once" or "Don't allow". Turning
       the thread autonomous does not answer a card that is already open. In a host's automation run,
@@ -187,7 +187,7 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   tool again, after the sign-in is complete. While the row is off, the call fails as any call to it does. This is true for every shared
   integration.
 
-  Codex threads follow the same rules, but no form reaches a Codex thread through the shared copy
+  Codex threads follow the same rules (without the `questions` exception), but no form reaches a Codex thread through the shared copy
   today. Codex (checked with codex-cli 0.177.4) speaks the new question flow (MCP 2026-07-28) only
   behind a flag that is under development and off, and Dispatch does not turn it on. Google then
   refuses the call ("This action requires user confirmation, which this client does not support"): the

@@ -137,6 +137,7 @@ rl.on('line', (line) => {
         // An MCP tool-call approval (elicitation) was answered → the tool runs only on accept.
         const accepted = msg.result?.action === 'accept';
         notify('item/completed', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: meta.itemId, server: meta.server, tool: meta.tool, status: accepted ? 'completed' : 'failed', arguments: {}, result: accepted ? { content: [{ type: 'text', text: 'pong' }] } : null, error: accepted ? null : { message: 'user rejected MCP tool call' } }, completedAtMs: 4 });
+        if (meta.turnGoesOn) return; // another request of this turn still waits for its answer
         break;
       }
       case 'elicitation':
@@ -371,7 +372,7 @@ rl.on('line', (line) => {
       if (kind === 'gtwo' || kind === 'gboth' || kind === 'ttwo') notify('item/started', { threadId: tid, turnId: TURN, item: { type: 'mcpToolCall', id: 'mcp-g2', server, tool, status: 'inProgress', arguments: { documentId: 'd2' } }, startedAtMs: 3 });
       const reqId = serverReqId++;
       pendingApprovalThreadIds.set(reqId, tid);
-      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool });
+      pendingApprovalMeta.set(reqId, { method: 'mcpServer/elicitation/request', itemType: 'mcpToolCall', itemId: 'mcp-g1', server, tool, turnGoesOn: kind === 'gboth' });
       const title = kind === 'tform' || kind === 'ttwo' ? `Allow claude-code to use ${tool}?` : `Allow this app to use ${tool} for this file?`;
       const requestedSchema = kind !== 'gtext'
         ? { type: 'object', properties: { approval_choice: { type: 'string', title, enum: ['ALLOW_ONCE', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } }, required: ['approval_choice'] }
