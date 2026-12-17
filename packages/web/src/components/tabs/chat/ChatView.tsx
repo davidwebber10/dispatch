@@ -60,9 +60,11 @@ export function ChatView({ terminalId }: { terminalId: string }) {
       if (it.kind === 'user' && it.source !== 'coordinator' && it.text) { send(it.text); return; }
     }
   }, [items, send]);
-  // A failed sign-in with no auth_required event (after a daemon restart): the failed turn itself says it, and the same card stands there.
-  const signedOut = useMemo<AuthRequired | null>(() => authRequired ?? (loginItem ? { provider: 'claude', reason: loginItem.text || 'Not signed in' } : null), [authRequired, loginItem]);
-  const authHidden = useMemo(() => (signedOut ? authProseToHide(items, loginItem) : new Set<ConvItem>()), [signedOut, items, loginItem]);
+  // A failed sign-in with no auth_required event (after a daemon restart): the failed turn itself says it.
+  // It does not say which account failed, and the thread can run on another one by now, so the card is told that.
+  const signedOut = useMemo<AuthRequired | null>(() => authRequired ?? (loginItem ? { provider: 'claude', accountUnknown: true, reason: loginItem.text || 'Not signed in' } : null), [authRequired, loginItem]);
+  // Without the event, only the line that the card repeats word for word is left out.
+  const authHidden = useMemo(() => new Set<ConvItem>([...authProseToHide(items, loginItem)].filter((it) => authRequired || it.text === loginItem?.text)), [authRequired, items, loginItem]);
   // `retrySend` (W2-I): the Retry button of a bubble whose POST failed.
   const signedOutExt = useMemo(() => (signedOut && tab ? { authCard: <SignedOutCard tab={tab} auth={signedOut} onRetry={retryLast} /> } : undefined), [signedOut, tab, retryLast]);
   const authExt = useMemo(() => ({ retrySend, turnRunning: busy, ...signedOutExt }), [retrySend, busy, signedOutExt]);

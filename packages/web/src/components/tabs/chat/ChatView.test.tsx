@@ -992,7 +992,13 @@ describe('a signed-out Claude thread in Pretty', () => {
     useTabs.setState({ byProject: { s1: [{ id: 'tb', sessionId: 's1', type: 'claude-code', label: 'T', pid: 1, externalId: 'e', workingDir: null, status: 'waiting', createdAt: '', config: { transport: 'structured', accountId: 'cli' }, archivedAt: null, sortOrder: 0 }] } } as any);
     render(<ChatView terminalId="tb" />);
     act(() => cbs.onEvent({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }));
+    const say = (id: string, text: string) => act(() => cbs.onEvent({ type: 'assistant', parent_tool_use_id: null, message: { id, role: 'assistant', content: [{ type: 'text', text }] } }));
+    say('m1', 'The jira server answered 401.');
+    say('m2', 'Not logged in · Please run /login');
     act(() => cbs.onEvent({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' }));
+    expect(await screen.findByText('The last turn failed on the login')).toBeInTheDocument(); // no account is blamed
+    expect(screen.getByText('Not logged in · Please run /login')).toBeInTheDocument(); // once: on the card
+    expect(screen.getByText('The jira server answered 401.')).toBeInTheDocument(); // the agent's own words stay
     const button = async (name: string) => (await screen.findByText(name)).closest('button')!; // the paint-settle gate keeps the scroller hidden at first
     fireEvent.click(await button('Sign in'));
     fireEvent.change(await screen.findByLabelText('Login code'), { target: { value: 'abc' } });
@@ -1038,6 +1044,9 @@ describe('a signed-out Claude thread in Pretty', () => {
     expect(loginItemFor('codex', [failed])).toBeNull();
     expect(loginItemFor('claude-code', [failed, ok])).toBeNull();
     expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'the process exited (1)' }])).toBeNull();
+    // A 401 or an OAuth word of something else is not the Claude login: the error line stays.
+    expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'Error: MCP server jira returned 401' }])).toBeNull();
+    expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'The oauth callback at /login timed out' }])).toBeNull();
   });
 });
 

@@ -35,6 +35,10 @@ import { CliAppSignIn } from '../../setup/LazyCliSetup';
  * an account of its own. This thread keeps its saved account, so Retry would fail again. The card then offers one
  * button that moves this thread, and Retry comes after the move. It never moves a thread by itself.
  *
+ * `auth.accountUnknown` (no event from the daemon, after its restart): the last turn failed on a login, and nobody
+ * knows which one. The thread's account can be a good one by now, so the card names no account as signed out,
+ * always shows the error itself, and offers Retry from the start.
+ *
  * Retry is a button, not automatic: the failed message may have half-run, an added account's new
  * token is saved a moment after the flow reports done, and a CLI sign-in finishes in another thread
  * Dispatch cannot see end. The card goes away when a turn succeeds (useStructuredChat).
@@ -77,7 +81,9 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   // Settings, also while this card was not on screen). A frame without a failure time (an older daemon)
   // counts from the moment this card appeared.
   const mountedAt = useRef(Date.now());
-  const key = signInKey(auth.provider, auth.accountId);
+  // The account this card is about. With no known failed account: the thread's own, and none until the list is here.
+  const aboutId = auth.accountId ?? (auth.accountUnknown ? current?.id : undefined);
+  const key = auth.accountUnknown && !aboutId ? '' : signInKey(auth.provider, aboutId);
   const recoveredAt = useSignInRecovered((s) => s.at[key]);
   const recovered = recoveredAt !== undefined && recoveredAt > (auth.at ?? mountedAt.current);
 
@@ -129,6 +135,7 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const ghost: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6, height: isMobile ? 40 : 32, padding: '0 14px', background: 'transparent', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', font: 'inherit', fontSize: fontVar(13), cursor: 'pointer' };
   const switchBtn = provider && <button type="button" onClick={() => setSwitching(true)} style={ghost}><UserSwitch size={14} weight="bold" />Switch account</button>;
   const retryBtn = <button type="button" onClick={onRetry} style={solid}><ArrowClockwise size={14} weight="bold" />Retry</button>;
+  const retryGhost = <button type="button" onClick={onRetry} style={ghost}><ArrowClockwise size={14} weight="bold" />Retry</button>;
 
   let body: React.ReactNode;
   if (moved) {
@@ -142,12 +149,13 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     body = (
       <>
         <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
-          Signed in to “{landed.label}”. This thread still runs on “{current?.label ?? who}”, which is signed out. Move it first, then retry. It keeps its conversation.
+          Signed in to “{landed.label}”. This thread still runs on “{current?.label ?? who}”{auth.accountUnknown ? '. Move it to use the new sign-in.' : ', which is signed out. Move it first, then retry.'} It keeps its conversation.
         </span>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" disabled={moving} onClick={() => void moveTo(landed)} style={{ ...solid, height: 'auto', minHeight: solid.height, padding: '6px 14px', textAlign: 'left', opacity: moving ? 0.6 : 1 }}>
             <UserSwitch size={14} weight="bold" style={{ flexShrink: 0 }} />{moving ? 'Moving…' : `Move this thread to “${landed.label}”`}
           </button>
+          {auth.accountUnknown && retryGhost}
           {switchBtn}
         </div>
       </>
@@ -161,13 +169,18 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     );
   } else if (waitingForList) {
     // The account of the thread is not known yet: no sign-in control until the list is here (Review A1).
-    body = <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Loading accounts…</span>;
+    body = (
+      <>
+        <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>Loading accounts…</span>
+        {auth.accountUnknown && <div>{retryBtn}</div>}
+      </>
+    );
   } else if (inAppSignIn && cli) {
     // A CLI that signs in inside the app (lib/harnesses.ts IN_APP_SIGN_IN: Antigravity), with a link and a code: no sign-in thread.
     // An added account signs in with its own routes (its HOME; plan 2026-12-08 Task 14), the CLI login as before.
     body = (
       <>
-        <CliAppSignIn key={addedAccount?.id ?? 'cli'} provider={cliName!} label={harnessLabel} {...(addedAccount ? { accountId: addedAccount.id } : {})} onDone={() => { useSignInRecovered.getState().mark(auth.provider, auth.accountId); setPhase('signed-in'); }} />
+        <CliAppSignIn key={addedAccount?.id ?? 'cli'} provider={cliName!} label={harnessLabel} {...(addedAccount ? { accountId: addedAccount.id } : {})} onDone={() => { useSignInRecovered.getState().mark(auth.provider, aboutId); setPhase('signed-in'); }} />
         <div>{retryBtn}</div>
       </>
     );
@@ -183,7 +196,7 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   } else if (phase === 'signing-in' && flow !== 'cli-thread') {
     const done = (account?: SignedInAccount) => {
       // The account that signed in hears it, so a card of the login that is still signed out never says "Signed in".
-      noteSignedIn(auth.provider, account?.id ?? auth.accountId);
+      noteSignedIn(auth.provider, account?.id ?? aboutId);
       setLanded(account ?? null);
       setPhase('signed-in');
     };
@@ -191,19 +204,23 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   } else {
     body = (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button type="button" onClick={() => void signIn()} style={solid}><SignIn size={14} weight="bold" />{plain ? 'Connect' : 'Sign in'}</button>
+        {auth.accountUnknown && retryBtn}
+        <button type="button" onClick={() => void signIn()} style={auth.accountUnknown ? ghost : solid}><SignIn size={14} weight="bold" />{plain ? 'Connect' : 'Sign in'}</button>
         {switchBtn}
       </div>
     );
   }
 
+  const title = auth.accountUnknown
+    ? (plain ? 'The last message failed on the sign-in.' : 'The last turn failed on the login')
+    : (plain ? `${who} is not connected.` : `${who} is signed out`);
   return (
-    <div role="group" aria-label="Signed out" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: isMobile ? 14 : 12, border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-lg)', background: 'var(--color-elevated)', maxWidth: 520 }}>
+    <div role="group" aria-label={auth.accountUnknown ? 'Sign-in problem' : 'Signed out'} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: isMobile ? 14 : 12, border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-lg)', background: 'var(--color-elevated)', maxWidth: 520 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
         <WarningCircle size={18} weight="fill" color="var(--color-status-yellow)" style={{ flexShrink: 0, marginTop: 1 }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <span style={{ fontSize: fontVar(isMobile ? 15 : 14), fontWeight: 600, color: 'var(--color-text-primary)' }}>{plain ? `${who} is not connected.` : `${who} is signed out`}</span>
-          {(!plain || cli) && <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>{auth.reason}</span>}
+          <span style={{ fontSize: fontVar(isMobile ? 15 : 14), fontWeight: 600, color: 'var(--color-text-primary)' }}>{title}</span>
+          {(!plain || cli || auth.accountUnknown) && <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)', overflowWrap: 'anywhere' }}>{auth.reason}</span>}
         </div>
       </div>
       {body}
