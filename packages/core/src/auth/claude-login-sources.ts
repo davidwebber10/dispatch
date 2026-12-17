@@ -1,5 +1,6 @@
 import type { AccountsStore } from './accounts.js';
 import { childEnv } from '../platform/inherited-env.js';
+import { accountProviderOfType } from '../providers/account-providers.js';
 import { detectProvider } from '../setup/detect.js';
 
 /**
@@ -17,6 +18,11 @@ import { detectProvider } from '../setup/detect.js';
 export interface ClaudeLoginSources {
   /** The account a thread runs on: its own when that account still exists, else the default. */
   accountOf(config: Record<string, unknown> | null | undefined): string;
+  /**
+   * The Claude account that names a thread: its own for a Claude thread. The account of another thread type is not a
+   * Claude one, though its id can look like it (`cli` is the first account of every harness): the default then.
+   */
+  accountForTitle(type: string | undefined, config: Record<string, unknown> | null | undefined): string;
   /** The login of an account as environment variables. No id: the default Claude account. */
   overlay(accountId?: string | null): Record<string, string>;
   /** The whole environment of a one-shot `claude` call (a title, a probe): the daemon's, the base, then the overlay. */
@@ -28,11 +34,13 @@ type SignInAccounts = Pick<AccountsStore, 'defaultId' | 'has' | 'claudeConfigDir
 
 export function claudeLoginSources(accounts: Accounts, base: () => Record<string, string>): ClaudeLoginSources {
   const overlay = (accountId?: string | null): Record<string, string> => accounts.spawnEnv('claude-code', accountId ? { accountId } : {});
+  const accountOf = (config: Record<string, unknown> | null | undefined): string => {
+    const wanted = typeof config?.accountId === 'string' && config.accountId ? config.accountId : accounts.defaultId('claude');
+    return accounts.has('claude', wanted) ? wanted : accounts.defaultId('claude');
+  };
   return {
-    accountOf: (config) => {
-      const wanted = typeof config?.accountId === 'string' && config.accountId ? config.accountId : accounts.defaultId('claude');
-      return accounts.has('claude', wanted) ? wanted : accounts.defaultId('claude');
-    },
+    accountOf,
+    accountForTitle: (type, config) => accountOf(type && accountProviderOfType(type) === 'claude' ? config : null),
     overlay,
     processEnv: (accountId) => childEnv(base(), overlay(accountId)),
   };

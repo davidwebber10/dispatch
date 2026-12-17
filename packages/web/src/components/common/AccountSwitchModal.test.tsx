@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AccountSwitchModal } from './AccountSwitchModal';
 import { ThreadMenu } from '../sidebar/ThreadMenu';
@@ -39,10 +39,10 @@ beforeEach(() => {
 describe('AccountSwitchModal', () => {
   it('lists the harness accounts, marks the current one, and switches on confirm', async () => {
     const onClose = vi.fn();
-    render(<AccountSwitchModal tab={tab()} onClose={onClose} />);
+    render(<AccountSwitchModal tab={tab({ config: { accountId: 'cli' } })} onClose={onClose} />);
     const cli = await screen.findByRole('radio', { name: /CLI login/ });
     expect(cli).toHaveAttribute('aria-checked', 'true');
-    expect(cli).toHaveTextContent('current (the default)');
+    expect(cli).toHaveTextContent('current');
     const go = screen.getByRole('button', { name: 'Switch and restart' });
     expect(go).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: /Work/ }));
@@ -54,7 +54,7 @@ describe('AccountSwitchModal', () => {
 
   it('a working thread switches with force and says the turn stops; a Codex thread is told its session is fresh', async () => {
     useThreadStatus.setState({ byTerminal: { t1: { threadStatus: 'working' } } } as any);
-    render(<AccountSwitchModal tab={tab({ type: 'codex' })} onClose={() => {}} />);
+    render(<AccountSwitchModal tab={tab({ type: 'codex', config: { accountId: 'cli' } })} onClose={() => {}} />);
     fireEvent.click(await screen.findByRole('radio', { name: /Work/ }));
     expect(screen.getByRole('note')).toHaveTextContent('stops its turn');
     expect(screen.getByRole('note')).toHaveTextContent('fresh Codex session');
@@ -64,10 +64,43 @@ describe('AccountSwitchModal', () => {
 
   it('a Grok thread lists its accounts and resumes its session under another', async () => {
     (api.getAccounts as any).mockResolvedValue({ ...view, grok: [{ id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null }, { id: 'g2', label: 'Second', isCli: false, addedAt: '2026-12-08' }], defaults: { ...view.defaults, grok: 'cli' } });
-    render(<AccountSwitchModal tab={tab({ type: 'grok' })} onClose={() => {}} />);
+    render(<AccountSwitchModal tab={tab({ type: 'grok', config: { accountId: 'cli' } })} onClose={() => {}} />);
     expect(await screen.findByRole('radio', { name: /CLI login/ })).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(screen.getByRole('radio', { name: /Second/ }));
     expect(screen.getByRole('note')).toHaveTextContent('This thread restarts under “Second” and resumes its session.');
+  });
+
+  // PR 236: the advice of a refused switch to Pretty is "Switch account"; here is where the person follows it.
+  describe.each([['desktop', false], ['phone', true]])('a thread with no saved account, on %s', (_n, phone) => {
+    beforeEach(() => { vi.stubGlobal('innerWidth', phone ? 390 : 1400); vi.stubGlobal('matchMedia', (q: string) => ({ matches: phone, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })); });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('the default can be picked, and the note does not promise a fresh Codex session', async () => {
+      render(<AccountSwitchModal tab={tab({ type: 'codex' })} onClose={() => {}} />);
+      const cli = await screen.findByRole('radio', { name: /CLI login/ });
+      expect(cli).toHaveAttribute('aria-checked', 'false'); // nothing is picked for this thread yet
+      expect(cli).toHaveTextContent('current (the default)');
+      expect(screen.getByText(/has no saved Codex account/)).toBeInTheDocument();
+      const go = screen.getByRole('button', { name: 'Switch and restart' });
+      expect(go).toBeDisabled();
+      fireEvent.click(cli);
+      expect(cli).toHaveAttribute('aria-checked', 'true');
+      expect(screen.getByRole('note')).toHaveTextContent('keeps its conversation');
+      expect(screen.getByRole('note')).not.toHaveTextContent(/with a fresh Codex session/);
+      fireEvent.click(go);
+      await waitFor(() => expect(api.switchAccount).toHaveBeenCalledWith('t1', 'cli', undefined));
+    });
+  });
+
+  it('a saved account: the same one cannot be picked again, and another Codex login says its session is fresh', async () => {
+    render(<AccountSwitchModal tab={tab({ type: 'codex', config: { accountId: 'cli' } })} onClose={() => {}} />);
+    const cli = await screen.findByRole('radio', { name: /CLI login/ });
+    expect(cli).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(cli);
+    expect(screen.getByRole('button', { name: 'Switch and restart' })).toBeDisabled();
+    expect(screen.queryByText(/has no saved Codex account/)).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /Work/ }));
+    expect(screen.getByRole('note')).toHaveTextContent('with a fresh Codex session');
   });
 
   it('a thread type with no accounts says so', async () => {

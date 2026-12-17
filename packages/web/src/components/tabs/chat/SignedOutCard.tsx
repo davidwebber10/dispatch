@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, SignIn, UserSwitch, WarningCircle } from '@phosphor-icons/react';
 import type { Account, Terminal } from '../../../api/types';
+import { api } from '../../../api/client';
+import { useTabs } from '../../../stores/tabs';
+import type { SignedInAccount } from '../../endless/ClaudeLogin';
 import { useAccounts, accountProviderOf, threadAccount } from '../../../stores/accounts';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { AccountSwitchModal } from '../../common/AccountSwitchModal';
@@ -27,6 +30,10 @@ import { CliAppSignIn } from '../../setup/LazyCliSetup';
  *   Codex CLI login, Grok, OpenCode → the CLI's own sign-in thread ("Sign in — <Harness>", lib/cliSignIn)
  *   Grok, an added account → that account's sign-in thread ("Sign in — Grok (<name>)", its GROK_AUTH_PATH)
  * Switch account opens the existing AccountSwitchModal (each harness whose account list the daemon sends).
+ *
+ * A Claude sign-in can land in ANOTHER account: a `setup-token` sign-in cannot repair the CLI login, so it makes
+ * an account of its own. This thread keeps its saved account, so Retry would fail again. The card then offers one
+ * button that moves this thread, and Retry comes after the move. It never moves a thread by itself.
  *
  * Retry is a button, not automatic: the failed message may have half-run, an added account's new
  * token is saved a moment after the flow reports done, and a CLI sign-in finishes in another thread
@@ -62,6 +69,9 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
   const moved = !!(provider && auth.accountId && current && current.id !== auth.accountId) && !(stale && !staleChecked);
   const [phase, setPhase] = useState<Phase>('idle');
   const [switching, setSwitching] = useState(false);
+  // The account the sign-in landed in, when that is not the account this thread runs on.
+  const [landed, setLanded] = useState<SignedInAccount | null>(null);
+  const [moving, setMoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A sign-in of this account finished after the failure the card shows (here, in another thread, or in
   // Settings, also while this card was not on screen). A frame without a failure time (an older daemon)
@@ -103,8 +113,21 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
     }
   };
 
+  const moveTo = async (account: SignedInAccount) => {
+    if (moving) return;
+    setMoving(true);
+    setError(null);
+    try {
+      await api.switchAccount(tab.id, account.id);
+      await useTabs.getState().loadTabs(tab.sessionId); // the thread's new account: the card then offers Retry
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not move this thread.');
+    } finally { setMoving(false); }
+  };
+
   const solid: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6, height: isMobile ? 40 : 32, padding: '0 14px', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-md)', color: 'var(--color-on-accent)', font: 'inherit', fontSize: fontVar(13), fontWeight: 600, cursor: 'pointer' };
   const ghost: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6, height: isMobile ? 40 : 32, padding: '0 14px', background: 'transparent', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', font: 'inherit', fontSize: fontVar(13), cursor: 'pointer' };
+  const switchBtn = provider && <button type="button" onClick={() => setSwitching(true)} style={ghost}><UserSwitch size={14} weight="bold" />Switch account</button>;
   const retryBtn = <button type="button" onClick={onRetry} style={solid}><ArrowClockwise size={14} weight="bold" />Retry</button>;
 
   let body: React.ReactNode;
@@ -113,6 +136,20 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
       <>
         <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>This thread now runs on {current!.label}. Retry sends your last message again.</span>
         <div>{retryBtn}</div>
+      </>
+    );
+  } else if (landed && landed.id !== (current?.id ?? auth.accountId ?? 'cli')) {
+    body = (
+      <>
+        <span style={{ fontSize: fontVar(13), color: 'var(--color-text-secondary)' }}>
+          Signed in to “{landed.label}”. This thread still runs on “{current?.label ?? who}”, which is signed out. Move it first, then retry. It keeps its conversation.
+        </span>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" disabled={moving} onClick={() => void moveTo(landed)} style={{ ...solid, height: 'auto', minHeight: solid.height, padding: '6px 14px', textAlign: 'left', opacity: moving ? 0.6 : 1 }}>
+            <UserSwitch size={14} weight="bold" style={{ flexShrink: 0 }} />{moving ? 'Moving…' : `Move this thread to “${landed.label}”`}
+          </button>
+          {switchBtn}
+        </div>
       </>
     );
   } else if (phase === 'signed-in' || (recovered && phase === 'idle')) {
@@ -144,13 +181,18 @@ export function SignedOutCard({ tab, auth, onRetry }: { tab: Terminal; auth: Aut
       </>
     );
   } else if (phase === 'signing-in' && flow !== 'cli-thread') {
-    const done = () => { noteSignedIn(auth.provider, auth.accountId); setPhase('signed-in'); };
+    const done = (account?: SignedInAccount) => {
+      // The account that signed in hears it, so a card of the login that is still signed out never says "Signed in".
+      noteSignedIn(auth.provider, account?.id ?? auth.accountId);
+      setLanded(account ?? null);
+      setPhase('signed-in');
+    };
     body = <SignInFlowBody flow={flow} account={addedAccount ?? signedOut} onDone={done} onCancel={() => setPhase('idle')} />;
   } else {
     body = (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button type="button" onClick={() => void signIn()} style={solid}><SignIn size={14} weight="bold" />{plain ? 'Connect' : 'Sign in'}</button>
-        {provider && <button type="button" onClick={() => setSwitching(true)} style={ghost}><UserSwitch size={14} weight="bold" />Switch account</button>}
+        {switchBtn}
       </div>
     );
   }

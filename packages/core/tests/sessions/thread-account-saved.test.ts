@@ -9,6 +9,7 @@ import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
 import { SessionService } from '../../src/sessions/service.js';
 import { AccountsStore } from '../../src/auth/accounts.js';
+import { clearAccount } from '../../src/sessions/thread-config.js';
 import type { IStructuredManager } from '../../src/structured/manager.js';
 
 // A thread saves the account it starts on, so a later change of the default account cannot move it
@@ -31,10 +32,14 @@ class FakePty extends EventEmitter {
 
 class FakeStructured extends EventEmitter {
   starts: Start[] = [];
+  fail = false;
+  unanswered: { content: string; source?: string }[] = [];
+  takeUnanswered() { const u = this.unanswered; this.unanswered = []; return u; }
   live = new Set<string>();
   setDefaultEnv() {}
   isAlive(id: string) { return this.live.has(id); }
   spawn(id: string, o: { args: string[]; env?: Record<string, string>; accountId?: string }) {
+    if (this.fail) throw new Error('no such command');
     this.starts.push({ id, args: o.args, env: o.env ?? {}, accountId: o.accountId }); this.live.add(id); return 200;
   }
   kill(id: string) { if (this.live.delete(id)) this.emit('exit', id, 0); }
@@ -63,6 +68,13 @@ function conversationIn(home: string, id: string, o: { zst?: boolean; archived?:
   const day = o.archived ? path.join(home, 'archived_sessions') : path.join(home, 'sessions', '2026', '12', '16');
   fs.mkdirSync(day, { recursive: true });
   fs.writeFileSync(path.join(day, `rollout-2026-12-16T10-00-00-${id}.jsonl${o.zst ? '.zst' : ''}`), '{}\n');
+}
+
+/** A login folder whose conversations cannot be listed. */
+function unreadable(home: string) {
+  fs.rmSync(path.join(home, 'sessions'), { recursive: true, force: true });
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions'), 'not a folder');
 }
 
 /** An older thread: it has a row and a conversation, and no saved account. */
@@ -267,6 +279,148 @@ describe('Branch uses the account of the source thread', () => {
   });
 });
 
+describe('an older Claude thread whose account is not known', () => {
+  it('Branch works: the branch saves the default that it runs on, and the source stays as it was', () => {
+    const second = accounts.addClaude({ token: 'fake-token-1', label: 'Second' });
+    accounts.setDefault('claude', second.id);
+    older('src', 'claude-code');
+    const b = svc.branchTerminal('src');
+    expect(b.config).toMatchObject({ branchFrom: 'conv-src', accountId: second.id });
+    expect(pty.starts[0].env.CLAUDE_CODE_OAUTH_TOKEN).toBe('fake-token-1');
+    expect(cfg('src')).toEqual({});
+    expect(conversationOf('src')).toBe('conv-src');
+  });
+
+  it('it keeps starting on the default of the moment, with its conversation, and nothing is saved', () => {
+    older('t1', 'claude-code', { transport: 'structured' });
+    svc.ensureStructuredAlive('t1');
+    claude.live.clear();
+    const second = accounts.addClaude({ token: 'fake-token-1', label: 'Second' });
+    accounts.setDefault('claude', second.id);
+    svc.ensureStructuredAlive('t1');
+    expect(claude.starts.map((x) => x.env.CLAUDE_CODE_OAUTH_TOKEN)).toEqual(['', 'fake-token-1']);
+    expect(claude.starts[1].args).toContain('conv-t1');
+    expect(cfg('t1').accountId).toBeUndefined();
+  });
+
+  it('its conversation is gone, so it starts a new one: the account of that start is saved', () => {
+    svc.setStructuredCommandOverride(null as any);
+    older('t1', 'claude-code', { transport: 'structured' });
+    svc.ensureStructuredAlive('t1');
+    expect(claude.starts[0].args).not.toContain('conv-t1');
+    expect(cfg('t1').accountId).toBe('cli');
+    expect(cfg('t1').lostConversation).toMatchObject({ externalId: 'conv-t1' });
+  });
+
+  it('its conversation is gone and the start fails: no account is saved', () => {
+    svc.setStructuredCommandOverride(null as any);
+    older('t1', 'claude-code', { transport: 'structured' });
+    claude.fail = true;
+    expect(svc.ensureStructuredAlive('t1')).toBe(false);
+    expect(cfg('t1').accountId).toBeUndefined();
+  });
+
+  it('Claude refuses the resume, so a new one starts: the account of that start is saved', () => {
+    older('t1', 'claude-code', { transport: 'structured' });
+    svc.ensureStructuredAlive('t1');
+    expect(cfg('t1').accountId).toBeUndefined();
+    claude.unanswered = [{ content: 'go on', source: 'user' }];
+    claude.emit('conversation-lost', 't1', 'conv-t1');
+    claude.live.delete('t1');
+    claude.emit('exit', 't1', 1, 'No conversation found with session ID: conv-t1');
+    expect(claude.starts).toHaveLength(2);
+    expect(cfg('t1').accountId).toBe('cli');
+  });
+});
+
+describe('"Switch account" and the conversation of a Codex thread', () => {
+  // [conversation is in, the default, the pick, the conversation is kept]. `x` is an added account that never holds it.
+  it.each([
+    ['cli,work', 'cli', 'cli', true], ['cli,work', 'cli', 'work', true], ['cli,work', 'work', 'cli', true], ['cli,work', 'work', 'work', true],
+    ['cli,work', 'cli', 'x', false],
+    ['cli', 'cli', 'cli', true], ['cli', 'work', 'cli', true], ['cli', 'cli', 'work', false], ['cli', 'work', 'work', false],
+    ['work', 'cli', 'work', true], ['work', 'work', 'cli', false], ['work', 'cli', 'cli', false],
+    ['', 'cli', 'cli', true], ['', 'cli', 'work', true], ['', 'work', 'cli', true], ['', 'work', 'work', true],
+    ['!work', 'cli', 'cli', true], ['!work', 'cli', 'work', true], ['!work', 'work', 'cli', true], ['!work', 'work', 'work', true],
+    ['cli,!work', 'work', 'cli', true], ['cli,!work', 'cli', 'work', true], ['cli,!work', 'cli', 'x', false],
+  ])('no saved account, in [%s], default %s, pick %s: kept = %s', async (where, def, pick, kept) => {
+    const x = accounts.addFolderAccount('codex', 'X');
+    const id = (n: string) => (n === 'work' ? work.id : n === 'x' ? x.id : 'cli');
+    for (const w of where.split(',').filter(Boolean)) {
+      if (w === '!work') unreadable(work.dir);
+      else conversationIn(w === 'cli' ? cliCodexHome : work.dir, 'conv-t1');
+    }
+    accounts.setDefault('codex', id(def));
+    older('t1', 'codex');
+    await svc.switchAccount('t1', id(pick));
+    expect(cfg('t1').accountId).toBe(id(pick));
+    expect(conversationOf('t1')).toBe(kept ? 'conv-t1' : null);
+  });
+
+  it('a saved account, and another one is picked: the new login starts a new conversation, as before', async () => {
+    older('t1', 'codex', { accountId: 'cli' });
+    await svc.switchAccount('t1', work.id);
+    expect(conversationOf('t1')).toBeNull();
+  });
+
+  it('a Claude thread keeps its conversation, and restarts with it on the picked account', async () => {
+    const t = svc.createTerminal('s1', 'claude-code', 'T', false, undefined, undefined, { transport: 'structured' });
+    terminalsDb.updateExternalId(db, t.id, 'conv-c');
+    const made = accounts.addClaude({ token: 'fake-token-1', label: 'Dispatch login' });
+    await svc.switchAccount(t.id, made.id);
+    const last = claude.starts.at(-1)!;
+    expect(last.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('fake-token-1');
+    expect(last.args).toEqual(expect.arrayContaining(['-r', 'conv-c']));
+    expect(conversationOf(t.id)).toBe('conv-c');
+  });
+});
+
+describe('an account that was removed', () => {
+  it('is cleared on every thread of it, archived ones too; the count is the live ones', () => {
+    older('live', 'codex', { accountId: work.id });
+    older('old', 'codex', { accountId: work.id });
+    older('claude', 'claude-code', { accountId: work.id }); // the same id at another provider
+    terminalsDb.archive(db, 'old');
+    accounts.remove('codex', work.id);
+    expect(clearAccount(db, 'codex', work.id)).toBe(1);
+    expect(cfg('live').accountId).toBeUndefined();
+    expect(cfg('old').accountId).toBeUndefined();
+    expect(cfg('claude').accountId).toBe(work.id);
+  });
+
+  it('still saved on a thread: it counts as no saved account, and Branch does not copy it', () => {
+    older('t1', 'claude-code', { accountId: 'gone' }, null);
+    older('src', 'claude-code', { accountId: 'gone' });
+    older('x1', 'codex', { accountId: 'gone' });
+    conversationIn(work.dir, 'conv-x1');
+    svc.relaunchTerminal('t1');
+    svc.relaunchTerminal('src');
+    svc.relaunchTerminal('x1');
+    expect(cfg('t1').accountId).toBe('cli'); // a new conversation, on the default
+    expect(cfg('x1').accountId).toBe(work.id); // the login its conversation is on
+    expect(pty.starts).toHaveLength(3);
+    expect(svc.branchTerminal('src').config).toMatchObject({ accountId: 'cli' });
+  });
+
+  it.each([
+    ['is broken', (f: string) => fs.writeFileSync(f, '{ not json')],
+    ['has no list for the provider', (f: string) => fs.writeFileSync(f, '{"codex":[]}')],
+    ['has a row that cannot be used', (f: string) => fs.writeFileSync(f, '{"claude":[{"id":"mine"}]}')],
+    ['is missing', (f: string) => fs.rmSync(f, { force: true })],
+  ])('the accounts list %s: the account is not "removed", and the thread keeps it', (_n, spoil) => {
+    accounts.addClaude({ token: 'fake-token-1', label: 'Second' });
+    spoil(path.join(sandbox, 'data', 'accounts.json'));
+    const reread = new AccountsStore(path.join(sandbox, 'data'), path.join(sandbox, 'home'));
+    svc.setAccountEnv((type, config) => reread.threadEnv(type, config));
+    svc.setAccountDirectory(reread.directory());
+    older('t1', 'claude-code', { accountId: 'mine' }, null);
+    svc.relaunchTerminal('t1');
+    expect(cfg('t1').accountId).toBe('mine');
+    older('src', 'claude-code', { accountId: 'mine' });
+    expect(svc.branchTerminal('src').config).toMatchObject({ accountId: 'mine' });
+  });
+});
+
 describe('an older Codex thread with no saved account, switched to Pretty', () => {
   it.each([
     ['plain', {}], ['compressed', { zst: true }], ['archived', { zst: true, archived: true }],
@@ -295,6 +449,45 @@ describe('an older Codex thread with no saved account, switched to Pretty', () =
     older('t1', 'codex');
     await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/cannot tell which/) });
     expect(cfg('t1')).toEqual({});
+  });
+
+  it('in no login: refused, though the CLI login is the default, and nothing changes; "Switch account" answers it', async () => {
+    older('t1', 'codex');
+    await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/cannot tell which/) });
+    expect(cfg('t1')).toEqual({});
+    await svc.switchAccount('t1', 'cli');
+    await svc.switchTransport('t1', 'structured');
+    expect(cfg('t1')).toMatchObject({ transport: 'structured', accountId: 'cli' });
+    expect(conversationOf('t1')).toBe('conv-t1');
+  });
+
+  it('with no added Codex account: still refused without the file, and "Switch account" to the only login answers it', async () => {
+    accounts.remove('codex', work.id);
+    older('t1', 'codex');
+    await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Switch account/) });
+    await svc.switchAccount('t1', 'cli');
+    await svc.switchTransport('t1', 'structured');
+    expect(conversationOf('t1')).toBe('conv-t1');
+  });
+
+  it('a login folder cannot be read: refused before anything stops, also when the CLI login holds the conversation', async () => {
+    conversationIn(cliCodexHome, 'conv-t1');
+    unreadable(work.dir);
+    older('t1', 'codex');
+    svc.relaunchTerminal('t1');
+    await expect(svc.switchTransport('t1', 'structured')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/cannot tell which.*Switch account/) });
+    expect(pty.live.has('t1')).toBe(true); // refused before the CLI was stopped
+    expect(cfg('t1')).toEqual({});
+    expect(conversationOf('t1')).toBe('conv-t1');
+  });
+
+  it('a new thread saved its account, so it switches after its first message, though no file is there yet', async () => {
+    const t = svc.createTerminal('s1', 'codex', 'T');
+    await expect(svc.switchTransport(t.id, 'structured')).rejects.toMatchObject({ message: expect.stringMatching(/no session yet/) }); // the older rule, for every harness
+    terminalsDb.updateExternalId(db, t.id, 'conv-new');
+    await svc.switchTransport(t.id, 'structured');
+    expect(cfg(t.id)).toMatchObject({ transport: 'structured', accountId: 'cli' });
+    expect(conversationOf(t.id)).toBe('conv-new');
   });
 
   it('a move to the login its conversation is on keeps the conversation', async () => {

@@ -42,13 +42,21 @@ export function locateCodexTranscript(
 /**
  * Whether one Codex login holds a conversation: `home` is its CODEX_HOME. Codex compresses the file of an
  * older conversation (`….jsonl.zst`) and can archive it; both still belong to that login. Reads names only.
+ * Null: a folder is there and could not be read, so nobody can say. A folder that is not there holds nothing.
  */
-export function codexHomeHolds(home: string, externalId: string): boolean {
+export function codexHomeHolds(home: string, externalId: string): boolean | null {
   if (!home || !externalId) return false;
   const ends = [`-${externalId}.jsonl`, `-${externalId}.jsonl.zst`];
-  return ['sessions', 'archived_sessions'].some((dir) => {
+  let unread = false;
+  for (const name of ['sessions', 'archived_sessions']) {
+    const dir = path.join(home, name);
     let names: string[];
-    try { names = fs.readdirSync(path.join(home, dir), { recursive: true }) as string[]; } catch { return false; }
-    return names.some((n) => { const b = path.basename(n); return b.startsWith('rollout-') && ends.some((e) => b.endsWith(e)); });
-  });
+    try { names = fs.readdirSync(dir, { recursive: true }) as string[]; } catch (err) {
+      // A day folder that went away during the walk is an unread folder, not an empty one.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT' || fs.existsSync(dir)) unread = true;
+      continue;
+    }
+    if (names.some((n) => { const b = path.basename(n); return b.startsWith('rollout-') && ends.some((e) => b.endsWith(e)); })) return true;
+  }
+  return unread ? null : false;
 }

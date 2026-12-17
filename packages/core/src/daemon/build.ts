@@ -530,9 +530,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const threadAutoNamer = new ThreadAutoNamer(db, broadcaster, network
     ? {
       getApiKey: resolveOpenRouterKey,
-      // A title is made on the Claude account of its thread (owner decision 2, spec 2026-11-23).
+      // A title is made on the Claude account of its thread (owner decision 2, spec 2026-11-23); on the default
+      // Claude account for a thread of another harness, whose account is not a Claude one.
       cliTitle: (text, terminalId) => firstTitle([claudeTitleGenerator(titleCliDeps), codexTitleGenerator(titleCliDeps)])(
-        text, { accountId: claudeLogins.accountOf(threadConfig(terminalId)) }),
+        text, { accountId: claudeLogins.accountForTitle(terminalsDb.getById(db, terminalId)?.type, threadConfig(terminalId)) }),
     }
     : {});
 

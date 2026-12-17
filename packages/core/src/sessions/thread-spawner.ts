@@ -328,18 +328,22 @@ export class ThreadSpawner {
    * The account to save on a thread that starts now and has none saved, or null. It goes into `config` (the working
    * copy of the start) at once, so the process runs on the account that saveAccount writes once it is alive.
    *   - A fact says it: the login its Codex conversation is on, or the CLI login of a Codex Pretty thread.
-   *   - The thread starts a new conversation: today's default, which is the account it starts on.
-   *   - An older conversation that no fact places: null. The start takes today's default, as before, and the
-   *     thread stays without a saved account: its true one is not known.
+   *   - The thread starts a new conversation: today's default, which is the account it starts on. A Branch of a
+   *     Claude thread whose own account is not known is such a thread; nothing is written on its source.
+   *   - An older conversation that no fact places (every older Claude thread): null. The thread still starts, on
+   *     today's default, as it always did, and nothing is saved. A refusal would lock the person out of it, and a
+   *     saved default would be a guess. Known limit: a later change of the default moves such a thread.
+   * `lost`: the saved conversation is gone, so this start makes a new one.
    */
-  private accountAtStart(terminal: terminalsDb.TerminalRow, config: Record<string, any>, pretty: boolean): string | null {
+  private accountAtStart(terminal: terminalsDb.TerminalRow, config: Record<string, any>, pretty: boolean, lost = false): string | null {
     const provider = accountProviderOfType(terminal.type);
     const directory = this.wiring.accountDirectory;
     // A company-model thread runs on the company's login, not on an account.
-    if (!provider || !directory || savedAccount(config) || isCompanyClaudeThread(terminal.type, config)) return null;
+    if (!provider || !directory || savedAccount(terminal.type, config, directory) || isCompanyClaudeThread(terminal.type, config)) return null;
     // The first start of a branch continues the conversation of its source.
-    const conversation = terminal.external_id ?? (typeof config.branchFrom === 'string' ? config.branchFrom : null);
-    const isNew = !terminal.external_id && (!conversation || ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch);
+    const own = lost ? null : terminal.external_id;
+    const conversation = own ?? (typeof config.branchFrom === 'string' ? config.branchFrom : null);
+    const isNew = !own && (!conversation || ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch);
     const account = knownAccount(terminal.type, config, conversation, pretty, directory) ?? (isNew ? directory.defaultId(terminal.type) : null);
     if (account) config.accountId = account;
     return account;
@@ -603,8 +607,9 @@ export class ThreadSpawner {
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).
     const sk = this.mintSpawnKey(terminal.id, 'thread', { codexPretty: terminal.type === 'codex' });
     try {
-      const account = this.accountAtStart(terminal, config, true);
-      this.spawnStructuredKeyed(terminal, config, workDir, manager, sk);
+      const lost = terminal.type === 'claude-code' && !!terminal.external_id && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, terminal.external_id);
+      const account = this.accountAtStart(terminal, config, true, lost);
+      this.spawnStructuredKeyed(terminal, config, workDir, manager, sk, lost);
       this.saveAccount(terminal, account);
     } catch (err) {
       if (sk) this.wiring.threadKeys?.spawnFailed(sk.handle);
@@ -618,6 +623,7 @@ export class ThreadSpawner {
     workDir: string,
     manager: import('../structured/manager.js').IStructuredManager,
     sk: SpawnKey | null,
+    conversationGone: boolean,
   ): void {
     const provider = getProvider(terminal.type);
     // Same secrets/integrations/tools-awareness MCP wiring as a fresh PTY spawn.
@@ -670,7 +676,7 @@ export class ThreadSpawner {
     // Start a new conversation instead, tell the person, and give it a recap from Dispatch's journal.
     let lostNotice: string | undefined;
     let recap: string | null = null;
-    if (terminal.type === 'claude-code' && resumeSessionId && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, resumeSessionId)) {
+    if (conversationGone && resumeSessionId) {
       const lostId = resumeSessionId;
       resumeSessionId = undefined;
       lostNotice = presentAsHost(host, CONVERSATION_LOST_NOTICE);

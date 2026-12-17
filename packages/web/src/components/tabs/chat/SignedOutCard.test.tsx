@@ -20,6 +20,8 @@ vi.mock('../../../api/client', () => ({
     accountsCodexLoginCancel: vi.fn(),
     createTerminal: vi.fn(),
     switchAccount: vi.fn(),
+    accountsSetDefault: vi.fn(),
+    claudeAuthStatus: vi.fn().mockResolvedValue({ session: null }),
     cliSignInStart: vi.fn(),
     cliSignInStatus: vi.fn(),
     cliSignInCode: vi.fn(),
@@ -111,6 +113,77 @@ describe('SignedOutCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(api.claudeLoginStart).toHaveBeenCalled());
     expect(api.accountsClaudeLogin).not.toHaveBeenCalled();
+  });
+
+  // PR 236: a thread saves its account, so a sign-in that lands in another account does not repair it.
+  describe('the sign-in lands in another account than the thread\'s own', () => {
+    const made = { id: 'new1', label: 'Dispatch login, Dec 16' };
+    const withNew = (def: string) => ({ ...view, claude: [...view.claude, { ...made, isCli: false, addedAt: '2026-12-16' }], defaults: { ...view.defaults, claude: def } });
+    const onCli = (config: Record<string, unknown> = { transport: 'structured', accountId: 'cli' }) => tab({ config });
+    const CLI = { provider: 'claude' as const, accountId: 'cli', reason: 'Not signed in', at: Date.now() - 60_000 };
+
+    async function signInWith(account: { id: string; label: string; isDefault: boolean }) {
+      (api.claudeLoginStart as any).mockResolvedValue({ status: 'awaiting_code', url: 'https://claude.ai/oauth', error: null });
+      (api.claudeLoginCode as any).mockResolvedValue({ status: 'complete', url: null, error: null, account });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      fireEvent.change(await screen.findByLabelText('Login code'), { target: { value: 'abc' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Submit code' }));
+    }
+
+    it.each([['Make default', 'new1'], ['Not now', 'cli']])('%s: no Retry yet; one button moves this thread, then Retry', async (choice, def) => {
+      (api.accountsSetDefault as any).mockResolvedValue({});
+      const onRetry = vi.fn();
+      const { rerender } = render(<SignedOutCard tab={onCli()} auth={CLI} onRetry={onRetry} />);
+      await signInWith({ ...made, isDefault: false });
+      (api.getAccounts as any).mockResolvedValue(withNew(def));
+      fireEvent.click(await screen.findByRole('button', { name: choice }));
+      const move = await screen.findByRole('button', { name: 'Move this thread to “Dispatch login, Dec 16”' });
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      expect(screen.queryByText(/Retry sends your last message again/)).toBeNull();
+      expect(screen.getByText(/This thread still runs on “CLI login \(this computer\)”/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument();
+      expect(api.switchAccount).not.toHaveBeenCalled(); // never moved silently
+      expect(Object.keys(useSignInRecovered.getState().at)).toEqual(['claude:new1']); // the cards of the CLI login stay signed out
+
+      (api.switchAccount as any).mockResolvedValue({});
+      fireEvent.click(move);
+      await waitFor(() => expect(api.switchAccount).toHaveBeenCalledWith('t1', 'new1'));
+      expect(api.switchAccount).toHaveBeenCalledTimes(1);
+      rerender(<SignedOutCard tab={onCli({ transport: 'structured', accountId: 'new1' })} auth={CLI} onRetry={onRetry} />);
+      expect(await screen.findByText(/This thread now runs on Dispatch login, Dec 16\. Retry/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('the default account got the new token (it exists already): the same offer', async () => {
+      render(<SignedOutCard tab={onCli()} auth={CLI} onRetry={() => {}} />);
+      await signInWith({ id: 'work', label: 'Work', isDefault: true });
+      expect(await screen.findByRole('button', { name: 'Move this thread to “Work”' })).toBeInTheDocument();
+    });
+
+    it('a move that fails says why and can be tried again', async () => {
+      render(<SignedOutCard tab={onCli()} auth={CLI} onRetry={() => {}} />);
+      await signInWith({ id: 'work', label: 'Work', isDefault: true });
+      (api.switchAccount as any).mockRejectedValueOnce(new Error('This thread is busy'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Move this thread to “Work”' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('This thread is busy');
+      expect(screen.getByRole('button', { name: 'Move this thread to “Work”' })).toBeEnabled();
+    });
+
+    it('a thread with no saved account that follows the new default needs no move', async () => {
+      (api.accountsSetDefault as any).mockResolvedValue({});
+      render(<SignedOutCard tab={onCli({ transport: 'structured' })} auth={CLI} onRetry={() => {}} />);
+      await signInWith({ ...made, isDefault: false });
+      (api.getAccounts as any).mockResolvedValue(withNew('new1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Make default' }));
+      expect(await screen.findByText(/This thread now runs on Dispatch login, Dec 16\. Retry/)).toBeInTheDocument();
+    });
+
+    it('the sign-in repaired the account of the thread: Retry, as before', async () => {
+      render(<SignedOutCard tab={onCli()} auth={CLI} onRetry={() => {}} />);
+      await signInWith({ id: 'cli', label: 'CLI login (this computer)', isDefault: true });
+      expect(await screen.findByText(/Signed in\. Retry sends your last message again/)).toBeInTheDocument();
+    });
   });
 
   it('Codex added account: Sign in runs the device-code flow for it', async () => {

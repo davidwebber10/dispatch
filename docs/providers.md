@@ -113,7 +113,13 @@ the TUI inline with terminal scrollback for easier navigation on mobile.
   **Switch account…** in the thread menu. An older thread with no saved account is different: a Codex
   thread starts on the login whose folder has its conversation, and that login is then saved. For the
   other tools the conversation does not name a login, so the thread uses the default account each time
-  it starts, until you pick one with **Switch account…**. The first
+  it starts, until you pick one with **Switch account…**. A Branch of such a thread saves the default
+  account that the branch starts on. A Codex thread switches to Pretty only when Dispatch can tell that
+  its conversation is on the CLI login. If it cannot (no login folder has the conversation, two have it,
+  or a folder cannot be read), pick the CLI login with **Switch account…** first: the thread keeps its
+  conversation. When a Claude sign-in from a "signed out" card lands in another account than the one of
+  the thread, the card offers one button that moves the thread to it. Other threads stay where they are.
+  The first
   row of each tool is the CLI login: to change it, run `claude`, `codex`, `grok login` or `agy` in a
   normal terminal and sign in again. Dispatch uses the new login on the next thread it starts.
   An added Codex account works in CLI mode only: all Codex Pretty threads share one process, which

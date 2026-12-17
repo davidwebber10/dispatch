@@ -720,7 +720,8 @@ export class SessionService {
       throw e;
     }
 
-    // The account of the source, not today's default. Null: nothing says it, and then this does not guess.
+    // The account of the source, not today's default. Null: nothing says it. Nothing is written on the source then;
+    // a Claude branch still works: it is a new thread, so it saves the default that it starts on (accountAtStart).
     const account = this.settings.accountOf(source, sourceSessionId);
 
     const terminalId = uuid();

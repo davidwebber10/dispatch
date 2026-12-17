@@ -10,7 +10,7 @@ import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
 import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
-import { knownAccount, savedAccount, type AccountDirectory } from './thread-account.js';
+import { conversationStays, knownAccount, type AccountDirectory } from './thread-account.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -165,7 +165,7 @@ export class ThreadSettings {
     // Checked before any teardown.
     if (target === 'structured') this.assertConversationInPretty(terminal);
     // A Codex Pretty thread ran on the CLI login, whatever its row says. Save it: in CLI mode the row decides.
-    const pinCli = harnessFeatures(terminal.type).sharedPrettyProcess && this.accountOf(terminal) === 'cli' && savedAccount(config) !== 'cli';
+    const pinCli = harnessFeatures(terminal.type).sharedPrettyProcess && this.accountOf(terminal) === 'cli' && config.accountId !== 'cli';
 
     // Idle guard. Interrupt-then-switch a busy structured turn (preferred); reject a busy
     // PTY thread, whose in-flight turn we can't cleanly interrupt without losing work.
@@ -209,15 +209,15 @@ export class ThreadSettings {
 
   /**
    * Refuse Pretty for a thread whose conversation is not on the login that Pretty uses, for a harness whose Pretty
-   * threads share one process (Codex: the CLI login). A thread whose login is not known is refused too, unless its
-   * conversation is in no login folder and the CLI login is the default: its next start would be there anyway.
+   * threads share one process (Codex: the CLI login). A thread whose login is not known is refused too: its
+   * conversation is in no login folder, in two, or a folder cannot be read. "Switch account" answers that, also
+   * when the CLI login is the default, and it keeps the conversation.
    */
   private assertConversationInPretty(terminal: terminalsDb.TerminalRow): void {
     if (!harnessFeatures(terminal.type).sharedPrettyProcess) return;
+    if (!this.accountDirectory) return; // no accounts here (a bare service)
     const account = this.accountOf(terminal);
     if (account) return assertPrettyAccount(terminal.type, account, 'Switch its account to the CLI login first.');
-    const nowhere = !this.accountDirectory?.holders(terminal.type, terminal.external_id!)?.length;
-    if (nowhere && (this.accountDirectory?.defaultId(terminal.type) ?? 'cli') === 'cli') return;
     throw transportError(409, `Dispatch cannot tell which ${harnessLabel(terminal.type)} account this conversation is on, and Pretty runs on the CLI login only. Use "Switch account" to choose the account first.`);
   }
 
@@ -228,7 +228,8 @@ export class ThreadSettings {
    * the only place an account acts, so a stopped or queued thread just takes the new pin.
    * A Codex login's sessions live in its own folder, so a Codex thread that changes account
    * cannot resume its session: its resume handle is dropped and the next spawn starts fresh
-   * (the Dispatch history stays). A Codex Pretty thread runs on the shared app-server, which
+   * (the Dispatch history stays). When the account of the thread is not known, the handle is dropped
+   * only if the session is found in another login (conversationStays). A Codex Pretty thread runs on the shared app-server, which
    * has one login, so it may only run as `cli`.
    */
   async switchAccount(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<terminalsDb.Terminal> {
@@ -244,7 +245,7 @@ export class ThreadSettings {
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
     if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
-    const previous = this.accountOf(terminal) ?? this.accountDirectory?.defaultId(terminal.type) ?? 'cli';
+    const known = this.accountOf(terminal);
 
     const alive = current === 'pty' ? this.ptyManager.isAlive(terminalId) : !!this.structuredManagerFor(terminal.type)?.isAlive(terminalId);
     if (alive && terminal.status === 'working') {
@@ -259,7 +260,8 @@ export class ThreadSettings {
 
     // Only `accountId` is written (the config read at the top is older than the awaits above).
     this.configStore.patch(terminalId, { accountId });
-    if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && previous !== accountId && terminal.external_id) terminalsDb.updateExternalId(this.db, terminalId, null);
+    if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && terminal.external_id
+      && !conversationStays(terminal.type, terminal.external_id, known, accountId, this.accountDirectory)) terminalsDb.updateExternalId(this.db, terminalId, null);
 
     if (alive) {
       terminalsDb.updatePid(this.db, terminalId, null);
