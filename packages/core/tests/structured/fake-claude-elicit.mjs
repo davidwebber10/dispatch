@@ -100,6 +100,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ type: 'assistant', message: { role: 'assistant', content: names.map((tool, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__${tool}`, input: { id: `d${i + 1}` } })) }, parent_tool_use_id: null });
       waiting.set(`el-${n}`, { toolUseId: `${id}-0` });
       send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: server } });
+    } else if (text.includes('TITLED_CALLS ')) {
+      // "TITLED_CALLS <server>|<tool in the title>|<open tool>|<open tool>…": a form whose title names a tool, while
+      // those calls of that server run, each with its own input. A server that passes another server's question on
+      // gives its tools a service prefix (slides_update_presentation), but the title has the bare name.
+      const [server, named, ...names] = text.slice(text.indexOf('TITLED_CALLS ') + 'TITLED_CALLS '.length).split(/["\\]/)[0].split('|');
+      send({ type: 'assistant', message: { role: 'assistant', content: names.map((tool, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: `mcp__${server}__${tool}`, input: { id: `d${i + 1}` } })) }, parent_tool_use_id: null });
+      waiting.set(`el-${n}`, { toolUseId: `${id}-0` });
+      send({ type: 'control_request', request_id: `el-${n}`, request: { ...docsApproval, mcp_server_name: server, requested_schema: { ...docsApproval.requested_schema, properties: { approval_choice: { ...docsApproval.requested_schema.properties.approval_choice, title: `Allow this app to use ${named} for this file?` } } } } });
     } else if (text.includes('CONNECTOR_FORM ')) {
       // "CONNECTOR_FORM <server>|<tool>": the Docs form, in words Dispatch has never seen, from that server
       // (for example a claude.ai connector, "claude.ai Google Docs"), about a running call of its tool.

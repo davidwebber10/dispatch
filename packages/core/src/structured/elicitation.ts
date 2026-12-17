@@ -78,7 +78,7 @@ const ALLOW_ONCE = /^(allow|approve)[_ -]?once$/i;
 /** "Deny", "Deny once", "Don't allow", "Reject". */
 const DENY = /^(deny|reject|refuse|decline|don'?t[_ -]?allow|do[_ -]not[_ -]allow)([_ -]?once)?$/i;
 /** A field title that asks to allow a named tool: "Allow claude-code to use search_threads?". */
-const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)\b/i;
+const TOOL_TITLE = /^\s*allow\s+\S+(?:\s+\S+)?\s+to\s+use\s+([A-Za-z0-9_.-]+)/i;
 const MAX_MESSAGE = 2000;
 const MAX_FIELDS = 12;
 
@@ -270,13 +270,31 @@ export function mcpServerPrefix(name: unknown): string {
 
 /**
  * The tool a question is about, from the open calls of its server (full names, `mcp__<server>__<tool>`):
- * the tool its field title names when one of the calls is that tool, else the one tool of all the calls,
- * else null. Never from the message's text alone.
+ * the open tool its field title names, else the one tool of all the calls, else null. Never from the
+ * message's text alone: a title that names a tool with no open call is not trusted.
+ *
+ * A server in front of other servers gives their tools a service prefix and passes their questions on as
+ * they are: the call is `slides_update_presentation`, the title says `update_presentation`. So, with no
+ * exact match, the title also names the one open tool that ends with that name, when one word and "_" stand
+ * in front of it. Two open tools that end with the name: null, whatever stands in front (`reply` with
+ * `gmail_reply` and `drive_add_comment_reply` open). So the match never picks one of several candidates.
+ * This holds for any server: the title only picks one of that server's own open calls, and a server could
+ * already name any of them exactly. The result is always the open call's own name, for the policy and the rules.
  */
 export function questionTool(request: unknown, prefix: string, openNames: string[]): string | null {
-  const named = titleTool(request);
-  if (named && openNames.includes(`${prefix}${named}`)) return named;
   const tools = [...new Set(openNames)];
+  const title = titleTool(request);
+  if (title) {
+    // A full stop at the end may be the sentence's or the name's own: both readings count.
+    const names = [title, title.replace(/\.+$/, '')].filter(Boolean);
+    const exact = names.find((n) => tools.includes(`${prefix}${n}`));
+    if (exact) return exact;
+    // Every open tool that ends with the name as a whole word, with what stands in front of it.
+    const ends = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+      .map((tool) => ({ tool, front: names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f)) }))
+      .filter((e) => e.front);
+    if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
+  }
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
 }
 

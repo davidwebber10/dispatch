@@ -324,3 +324,73 @@ it('the log holds the structure of a question, never its text', async () => {
   expect(all).not.toContain('Pay plan');
   expect(all).not.toContain('pat@example.com');
 });
+
+// A server in front of others (one row for all the Google services) gives its tools a service prefix, but the
+// question's title has the bare name.
+const SLIDES = 'TITLED_CALLS suite|update_presentation|slides_update_presentation|slides_read_slide_page';
+
+it('a title with the bare tool name is matched to its open call: no card in a thread that runs tools without asking, also with another call open', async () => {
+  await ready({ escalate: false });
+  let shown = false;
+  m.on('permission', () => { shown = true; });
+  const answer = elicited();
+  m.sendMessage('t1', SLIDES);
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(shown).toBe(false);
+  expect(logs.some((l) => l.includes("mcp__suite__slides_update_presentation: answered ALLOW_ONCE (the thread's setting"))).toBe(true);
+});
+
+it.each([
+  ['the bare name fits two open tools', 'suite|send_message|gmail_send_message|chat_send_message', null],
+  ['the title names a tool with no open call', 'suite|trash_file|slides_update_presentation|slides_read_slide_page', null],
+  ['two calls of the named tool have different inputs', 'suite|update_presentation|slides_update_presentation|slides_update_presentation', 'slides_update_presentation'],
+])('the card stays when %s, also in a thread that runs tools without asking', async (_why, calls, tool) => {
+  await ready({ escalate: false });
+  const p = waitForPermission();
+  m.sendMessage('t1', `TITLED_CALLS ${calls}`);
+  const pending = await p;
+  expect(pending.question).toMatchObject({ server: 'suite', tool });
+  expect(pending.input.calls).toHaveLength(2);
+});
+
+it.each([
+  ['slides_update_presentation', 'DENY_ONCE'],
+  ['slides_read_slide_page', 'ALLOW_ONCE'],
+])('the policy checks the real tool of a bare title: it refuses %s -> %s', async (refused, choice) => {
+  const checked: string[] = [];
+  await ready({ escalate: false, toolPolicy: (name: string) => { checked.push(name); return name === `mcp__suite__${refused}` ? { allow: false, message: 'no' } : { allow: true }; } });
+  const answer = elicited();
+  m.sendMessage('t1', SLIDES);
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
+  expect(checked).toEqual(['mcp__suite__slides_update_presentation']);
+});
+
+it.each([
+  ['slides_update_presentation', 'DENY_ONCE'],
+  ['slides_read_slide_page', 'ALLOW_ONCE'],
+])("a shared viewer's turn is checked for the real tool of a bare title: it may not use %s -> %s", async (refused, choice) => {
+  m.viewerGate = (_id: string, name: string) => (name === `mcp__suite__${refused}` ? 'not in this share' : null);
+  await ready({ escalate: false });
+  const answer = elicited();
+  m.sendMessage('t1', SLIDES);
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: choice } });
+});
+
+it('a thread that asks, and Chat, show a card that names the real tool; "Always allow" keeps a rule of that one tool', async () => {
+  await ready({ escalate: false, askServerQuestions: true });
+  const p = waitForPermission();
+  m.sendMessage('t1', SLIDES);
+  const pending = await p;
+  expect(pending).toMatchObject({ toolName: 'mcp__suite__slides_update_presentation', input: { id: 'd1' }, question: { server: 'suite', tool: 'slides_update_presentation', kind: 'approval' } });
+  const answer = elicited();
+  m.answerPermission('t1', pending.requestId, { behavior: 'allow', always: true });
+  expect(await answer).toEqual({ action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  expect(rules.list()).toMatchObject([{ server: 'suite', tool: 'slides_update_presentation' }]);
+});
+
+it('a supervised thread shows the card that names the real tool', async () => {
+  await ready();
+  const p = waitForPermission();
+  m.sendMessage('t1', SLIDES);
+  expect((await p).question.tool).toBe('slides_update_presentation');
+});
