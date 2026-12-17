@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
-import type { Account } from '../../api/types';
+import type { Account, ClaudeLoginSession } from '../../api/types';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 
 /** A turn error that a new Claude login fixes (expired OAuth, no login, a bad key). */
@@ -30,8 +30,11 @@ const btn: React.CSSProperties = { flexShrink: 0, padding: '5px 12px', borderRad
  * The daemon keeps the token and gives it to Chat and to every Claude thread; `onDone`
  * then retries the failed turn.
  */
+export type SignedInAccount = NonNullable<ClaudeLoginSession['account']>;
+
 export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to Claude', autoStart = false, offerSaved = false }: {
-  onDone: () => void; start?: () => Promise<{ id?: string; url: string | null; error: string | null }>; buttonLabel?: string;
+  /** `account`: where the sign-in landed, when the daemon says it. It can be another account than the one that failed. */
+  onDone: (account?: SignedInAccount) => void; start?: () => Promise<{ id?: string; url: string | null; error: string | null }>; buttonLabel?: string;
   /** Start at once (the caller's own button already asked to sign in). */ autoStart?: boolean;
   /**
    * Offer a saved sign-in that the install already has, when the default account is the login of the
@@ -43,7 +46,7 @@ export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to
   const [phase, setPhase] = useState<'idle' | 'starting' | 'code' | 'sending' | 'ask'>('idle');
   // The generic card only (no `start` of its own): where the sign-in lands, and the account it made.
   const [landsIn, setLandsIn] = useState<{ kind: 'new' | 'existing'; label: string } | null>(null);
-  const [made, setMade] = useState<{ id: string; label: string } | null>(null);
+  const [made, setMade] = useState<SignedInAccount | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   // The saved sign-ins to offer (`offerSaved`). Empty until the daemon answered, and when it could not.
   const [savedLogins, setSavedLogins] = useState<Account[]>([]);
@@ -64,9 +67,9 @@ export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to
    * before the default changes (one source for the Claude login, spec 2026-11-23): an update or a
    * sign-in never moves new threads to another login by itself.
    */
-  const finish = (session: { account?: { id: string; label: string; isDefault: boolean } } | null | undefined) => {
+  const finish = (session: { account?: SignedInAccount } | null | undefined) => {
     if (!startFlow && session?.account && !session.account.isDefault) { setMade(session.account); setPhase('ask'); return; }
-    onDone();
+    onDone(session?.account);
   };
   const [url, setUrl] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -152,7 +155,7 @@ export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to
     catch { setSavedError('Could not change the default. You can set it in Settings, Accounts.'); return; }
     // A sign-in that waits for a code is not needed any more. Its end must not stop the retry.
     if (phase === 'code' || phase === 'sending') await api.claudeLoginCancel().catch(() => { /* it ends by itself */ });
-    onDone();
+    onDone({ id: a.id, label: a.label, isDefault: true });
   };
   const savedOffer = savedLogins.length > 0 && phase !== 'ask' ? (
     <div data-testid="claude-login-use-saved" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>
@@ -169,7 +172,7 @@ export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to
   if (phase === 'ask' && made) {
     const makeDefault = async () => {
       setAskError(null);
-      try { await api.accountsSetDefault('claude', made.id); onDone(); }
+      try { await api.accountsSetDefault('claude', made.id); onDone({ ...made, isDefault: true }); }
       catch { setAskError('Could not change the default. You can set it in Settings, Accounts.'); }
     };
     return (
@@ -180,7 +183,7 @@ export function ClaudeLogin({ onDone, start: startFlow, buttonLabel = 'Log in to
         </span>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" onClick={() => void makeDefault()} style={btn}>Make default</button>
-          <button type="button" onClick={() => onDone()} style={btn}>Not now</button>
+          <button type="button" onClick={() => onDone(made)} style={btn}>Not now</button>
         </div>
         {askError && <span style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{askError}</span>}
       </div>

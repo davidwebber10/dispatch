@@ -56,7 +56,8 @@ import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } fro
 import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyLoginDecision } from '../os/company-login-gate.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
-import { accountProviderOfType } from '../providers/account-providers.js';
+import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
+import { knownAccount, savedAccount } from './thread-account.js';
 import { harnessFeatures } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
@@ -146,6 +147,8 @@ export interface ThreadSpawnerDeps {
     structuredManagerFor(type: string): IStructuredManager | undefined;
     /** The effort a Codex thread starts with, checked against the efforts of its model. */
     codexEffortFor(config: Record<string, any>, model?: string): string | undefined;
+    /** The saved account of an older thread is new: the web loads the threads of the project again. */
+    onTerminalChanged(sessionId: string): void;
   };
 }
 
@@ -321,6 +324,39 @@ export class ThreadSpawner {
     }
   }
 
+  /**
+   * The account to save on a thread that starts now and has none saved, or null. It goes into `config` (the working
+   * copy of the start) at once, so the process runs on the account that saveAccount writes once it is alive.
+   *   - A fact says it: the login its Codex conversation is on, or the CLI login of a Codex Pretty thread.
+   *   - The thread starts a new conversation: today's default, which is the account it starts on. A Branch of a
+   *     Claude thread whose own account is not known is such a thread; nothing is written on its source.
+   *   - An older conversation that no fact places (every older Claude thread): null. The thread still starts, on
+   *     today's default, as it always did, and nothing is saved. A refusal would lock the person out of it, and a
+   *     saved default would be a guess. Known limit: a later change of the default moves such a thread.
+   * `lost`: the saved conversation is gone, so this start makes a new one.
+   */
+  private accountAtStart(terminal: terminalsDb.TerminalRow, config: Record<string, any>, pretty: boolean, lost = false): string | null {
+    const provider = accountProviderOfType(terminal.type);
+    const directory = this.wiring.accountDirectory;
+    // A company-model thread runs on the company's login, not on an account.
+    if (!provider || !directory || savedAccount(terminal.type, config, directory) || isCompanyClaudeThread(terminal.type, config)) return null;
+    // The first start of a branch continues the conversation of its source.
+    const own = lost ? null : terminal.external_id;
+    const conversation = own ?? (typeof config.branchFrom === 'string' ? config.branchFrom : null);
+    const isNew = !own && (!conversation || ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch);
+    const account = knownAccount(terminal.type, config, conversation, pretty, directory) ?? (isNew ? directory.defaultId(terminal.type) : null);
+    if (account) config.accountId = account;
+    return account;
+  }
+
+  /** Save what accountAtStart answered, after the process started: a later change of the default cannot move the thread. */
+  private saveAccount(terminal: terminalsDb.TerminalRow, account: string | null): void {
+    if (!account) return;
+    this.configStore.patch(terminal.id, { accountId: account });
+    // An older thread: the windows that show it have its row without the account.
+    if (terminal.external_id) { try { this.deps.threads.onTerminalChanged(terminal.session_id); } catch { /* a listener's own problem */ } }
+  }
+
   private spawnTerminalKeyed(terminalId: string, sk: SpawnKey | null): void {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw new Error('Terminal not found');
@@ -352,6 +388,8 @@ export class ThreadSpawner {
     let grokHomeDir: string | undefined;
     /** The account overlay, when it was read before the start (a CLI Grok thread needs it for its home). */
     let ptyAccountEnv: Record<string, string> | undefined;
+    /** The account to save once the process runs (accountAtStart). */
+    let account: string | null = null;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
     let launchModel: string | undefined;
     /** Variables of a headless run, each used only when nothing else sets it. */
@@ -408,6 +446,7 @@ export class ThreadSpawner {
         const d = companyLoginGate()?.decision();
         if (d && d.state !== 'ready') throw new Error(d.state === 'refused' ? d.reason : COMPANY_NOT_READY);
       }
+      account = this.accountAtStart(terminal, config, false);
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
@@ -471,6 +510,7 @@ export class ThreadSpawner {
     boxLog('thread.start', { thread: terminalId, harness: terminal.type, transport: 'pty', resume: !!terminal.external_id, model: launchModel ?? null });
     if (sk) this.wiring.threadKeys?.bindPty(terminalId, pid, sk.handle);
     terminalsDb.updatePid(this.db, terminalId, pid);
+    this.saveAccount(terminal, account);
     // AFTER the spawn, never before: a stored id for a process that failed to start would
     // send the next relaunch chasing a conversation that never existed.
     if (assignedSessionId) terminalsDb.updateExternalId(this.db, terminalId, assignedSessionId);
@@ -567,7 +607,10 @@ export class ThreadSpawner {
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).
     const sk = this.mintSpawnKey(terminal.id, 'thread', { codexPretty: terminal.type === 'codex' });
     try {
-      this.spawnStructuredKeyed(terminal, config, workDir, manager, sk);
+      const lost = terminal.type === 'claude-code' && !!terminal.external_id && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, terminal.external_id);
+      const account = this.accountAtStart(terminal, config, true, lost);
+      this.spawnStructuredKeyed(terminal, config, workDir, manager, sk, lost);
+      this.saveAccount(terminal, account);
     } catch (err) {
       if (sk) this.wiring.threadKeys?.spawnFailed(sk.handle);
       throw err;
@@ -580,6 +623,7 @@ export class ThreadSpawner {
     workDir: string,
     manager: import('../structured/manager.js').IStructuredManager,
     sk: SpawnKey | null,
+    conversationGone: boolean,
   ): void {
     const provider = getProvider(terminal.type);
     // Same secrets/integrations/tools-awareness MCP wiring as a fresh PTY spawn.
@@ -632,7 +676,7 @@ export class ThreadSpawner {
     // Start a new conversation instead, tell the person, and give it a recap from Dispatch's journal.
     let lostNotice: string | undefined;
     let recap: string | null = null;
-    if (terminal.type === 'claude-code' && resumeSessionId && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, resumeSessionId)) {
+    if (conversationGone && resumeSessionId) {
       const lostId = resumeSessionId;
       resumeSessionId = undefined;
       lostNotice = presentAsHost(host, CONVERSATION_LOST_NOTICE);

@@ -9,7 +9,8 @@ import { useNavigation } from '../../stores/navigation';
 import { can } from '../../lib/profile';
 import { fontVar } from '../../lib/fontSize';
 import { Modal } from '../common/Modal';
-import { ChatAccountSheet } from './ChatAccount';
+import { ChatAccountSheet, useChatAccount } from './ChatAccount';
+import type { SignedInAccount } from './ClaudeLogin';
 import { signInFlowOf, SignInFlowBody, noteSignedIn, openCliSignInThread } from '../tabs/chat/signInFlow';
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -29,10 +30,13 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
   const view = useAccounts((s) => s.view);
   useEffect(() => { if (entries.length && !view) void useAccounts.getState().load(); }, [entries.length, view]);
   const entry = [...entries].sort((a, b) => b.at - a.at)[0];
+  const chatAccount = useChatAccount();
   const [signingIn, setSigningIn] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A sign-in that landed in another account than the one that is signed out: what to do next.
+  const [landed, setLanded] = useState<string | null>(null);
   const [hidden, setHidden] = useState<string | null>(null);
   const key = entry ? signInKey(entry.provider, entry.accountId) : '';
   const recoveredAt = useSignInRecovered((s) => (key ? s.at[key] : undefined));
@@ -48,7 +52,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
     void tellSignedIn(entry);
   }, [entry, key, recoveredAt]);
 
-  useEffect(() => { setError(null); }, [key, entry?.signedOut]);
+  useEffect(() => { setError(null); setLanded(null); }, [key, entry?.signedOut]);
 
   if (!entry || hidden === `${key}@${entry.at}`) return null;
 
@@ -78,8 +82,19 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
     catch (err) { setError(errorText(err) || 'Could not start the sign-in.'); }
   };
 
-  const done = () => {
+  const done = (account?: SignedInAccount) => {
     setSigningIn(false);
+    if (account && account.id !== entry.accountId) {
+      // The sign-in made or updated another account (a token cannot repair the CLI login). The stopped threads keep
+      // the account they run on, so a restart would fail again. Chat runs on the account it is switched to, else on
+      // the default: it works again only if that is the account that signed in. Chat is never switched from here.
+      const chatWorks = chatAccount.pinned ? chatAccount.pinned === account.id : account.isDefault;
+      noteSignedIn(entry.provider, account.id);
+      if (stopped) setLanded(`Signed in to “${account.label}”. ${stopped === 1 ? 'The stopped thread stays' : `The ${stopped} stopped threads stay`} on “${short}”. Open ${stopped === 1 ? 'it' : 'each one'} and use “Switch account” to move it.`);
+      else if (chatWorks) void tellSignedIn(entry);
+      else setLanded(`Signed in to “${account.label}”. Chat still runs on “${short}”. Use “Switch account” to change it.`);
+      return;
+    }
     noteSignedIn(entry.provider, entry.accountId); // also answers the "signed out" cards of that account
     told.current = `${key}@${useSignInRecovered.getState().at[key]}`;
     void tellSignedIn(entry);
@@ -138,6 +153,7 @@ export function ChatSignInPill({ mobile = false }: { mobile?: boolean }) {
         )}
         <button type="button" aria-label="Dismiss" title="Dismiss" onClick={dismiss} style={close}><X size={14} weight="bold" /></button>
       </div>
+      {landed && <span role="status" style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)', textAlign: 'center' }}>{landed}</span>}
       {error && <span role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)', textAlign: 'center' }}>{error}</span>}
       {signingIn && flow !== 'cli-thread' && (
         <Modal open sheet={mobile} title={`Sign in to ${who}`} onClose={() => setSigningIn(false)} maxWidth={440}>

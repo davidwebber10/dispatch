@@ -125,6 +125,19 @@ describe('MobileApp thread header (2026-11-06, option C)', () => {
     expect(screen.getByRole('button', { name: /Switch to Pretty/ })).toBeInTheDocument();
   });
 
+  it.each([
+    ['Pretty to CLI', { transport: 'structured' }, /Switch to CLI/, 'Could not switch to CLI'],
+    ['CLI to Pretty', {}, /Switch to Pretty/, 'Could not switch to Pretty'],
+  ])('a failed switch from %s shows its reason, after the menu closed', async (_n, config, button, title) => {
+    vi.spyOn(api, 'switchTransport').mockRejectedValue(new Error('POST /api/terminals/t1/transport failed: 409 — The reason.'));
+    seedThreadAt('/p/s1/t/t1', { type: 'claude-code', externalId: 'e1', config } as any);
+    vi.spyOn(api, 'listTerminals').mockImplementation(async () => [seeded] as any);
+    render(<MobileApp />);
+    openMenu();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    expect((await screen.findByRole('alertdialog', { name: title })).textContent).toContain('The reason.');
+  });
+
   it('a shell thread has no mode to switch', () => {
     seedThreadAt('/p/s1/t/t1', { type: 'shell', externalId: 'e1', config: {} });
     render(<MobileApp />);

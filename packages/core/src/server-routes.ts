@@ -69,7 +69,7 @@ import type { AgyLogin } from './auth/agy-login.js';
 import type { AgyModelSource } from './providers/agy-models.js';
 import { ACCOUNT_PROVIDER_SPECS, type AccountProvider } from './providers/account-providers.js';
 import * as terminalsDb from './db/terminals.js';
-import { ThreadConfigStore } from './sessions/thread-config.js';
+import { clearAccount } from './sessions/thread-config.js';
 import { readClaudeToken, fetchClaudeProfile } from './limits/claude-usage.js';
 import { createStateRouter } from './routes/state.js';
 import { createIntegrationsRouter } from './routes/integrations.js';
@@ -341,12 +341,7 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
       },
       threads: {
         pinnedTo: (provider, accountId) => terminalsDb.listPinnedToAccount(d.db, typeOf(provider), accountId).map((t) => ({ id: t.id, label: t.label, sessionId: t.session_id })),
-        unpin: (provider, accountId) => {
-          const rows = terminalsDb.listPinnedToAccount(d.db, typeOf(provider), accountId);
-          const store = new ThreadConfigStore(d.db);
-          for (const t of rows) store.patch(t.id, { accountId: null });
-          return rows.length;
-        },
+        unpin: (provider, accountId) => clearAccount(d.db, typeOf(provider), accountId),
       },
       ...(d.agyLogin && d.agyEnv ? { agyLogin: d.agyLogin, agyEnv: d.agyEnv } : {}),
       ...(d.agySignedIn ? { agySignedIn: d.agySignedIn } : {}),

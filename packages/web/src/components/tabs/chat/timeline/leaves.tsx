@@ -4,7 +4,6 @@ import { Sparkle, Brain, CaretRight, CheckCircle, WarningCircle, ArrowBendDownRi
 import { voiceLineText } from '../../../voice/voiceText';
 import type { ConvItem } from '../../../../api/types';
 import { friendlyModelName } from '../../../../lib/modelName';
-import { ClaudeLogin } from '../../../endless/ClaudeLogin';
 import { useDispatchName } from '../../../../stores/settings';
 import { InsightText } from '../../../InsightText';
 import type { LedgerChips } from '../../../../lib/ledgerRefs';
@@ -394,14 +393,7 @@ export const Thinking = memo(function Thinking({ id, text }: { id?: string; text
   );
 });
 
-/** Under a turn that failed on the Claude login: log the daemon in, then the user sends again. */
-function ResultLogin() {
-  const [done, setDone] = useState(false);
-  if (done) return <div style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Logged in. Send your message again.</div>;
-  return <ClaudeLogin onDone={() => setDone(true)} />;
-}
-
-export const ResultFooter = memo(function ResultFooter({ item, login = false }: { item: ConvItem; login?: boolean }) {
+export const ResultFooter = memo(function ResultFooter({ item }: { item: ConvItem }) {
   const parts: string[] = [];
   if (typeof item.costUsd === 'number') parts.push(`$${item.costUsd.toFixed(item.costUsd < 0.01 ? 4 : 2)}`);
   const tok = (item.tokensIn ?? 0) + (item.tokensOut ?? 0);
@@ -410,12 +402,9 @@ export const ResultFooter = memo(function ResultFooter({ item, login = false }: 
   if (item.turns) parts.push(`${item.turns} turn${item.turns !== 1 ? 's' : ''}`);
   if (item.isError) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-status-red)', font: `400 ${fontVar(12)} var(--font-sans)` }}>
-          <WarningCircle size={14} weight="fill" /> {item.text || 'Turn ended with an error'}
-          {parts.length > 0 && <span style={{ opacity: 0.7 }}> · {parts.join(' · ')}</span>}
-        </div>
-        {login && <ResultLogin />}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-status-red)', font: `400 ${fontVar(12)} var(--font-sans)` }}>
+        <WarningCircle size={14} weight="fill" /> {item.text || 'Turn ended with an error'}
+        {parts.length > 0 && <span style={{ opacity: 0.7 }}> · {parts.join(' · ')}</span>}
       </div>
     );
   }

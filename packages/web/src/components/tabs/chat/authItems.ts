@@ -1,5 +1,5 @@
 import type { ConvItem } from '../../../api/types';
-import { isClaudeAuthError } from '../../../lib/claudeAuthError';
+import { isClaudeAuthError, isClaudeLoginFailure } from '../../../lib/claudeAuthError';
 
 // The items a signed-out agent login touches (moved from ChatView.tsx, one renderer 2026-12-02): the owner's
 // ChatView and the share viewer page both draw a sign-in notice in place of the failed result and drop the
@@ -9,14 +9,14 @@ import { isClaudeAuthError } from '../../../lib/claudeAuthError';
 /**
  * The failed turn a sign-in fixes: the LAST result, when it is an error and the daemon said the
  * login is signed out (`authRequired`, any harness), or — for a Claude thread whose history has
- * no such event (older turns, REST pages) — its text reads like a login error.
+ * no such event (older turns, REST pages) — its text is a login failure by the daemon's own rule.
  */
 export function loginItemFor(type: string | undefined, items: ConvItem[], authRequired = false): ConvItem | null {
   if (type !== 'claude-code' && !authRequired) return null;
   for (let k = items.length - 1; k >= 0; k--) {
     const it = items[k];
     if (it.kind !== 'result') continue;
-    return it.isError && (authRequired || isClaudeAuthError(it.text ?? '')) ? it : null;
+    return it.isError && (authRequired || isClaudeLoginFailure(it.text ?? '')) ? it : null;
   }
   return null;
 }

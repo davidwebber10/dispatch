@@ -942,23 +942,19 @@ describe('ChatView — the active model in Pretty', () => {
   });
 });
 
-describe('Log in to Claude in a Pretty thread', () => {
+describe('a signed-out Claude thread in Pretty', () => {
   const failed: ConvItem = { kind: 'result', isError: true, text: 'Failed to authenticate: OAuth session expired and could not be refreshed' };
   const renderWith = (items: ConvItem[], loginItem: ConvItem | null) => render(
     <MessageScroller.Provider><MessageScroller.Root><MessageScroller.Viewport><MessageScroller.Content>
-      {renderTimeline(items, () => {}, new Set(), undefined, loginItem)}
+      {renderTimeline(items, () => {}, new Set(), undefined, loginItem, undefined, { authCard: <div>CARD</div> })}
     </MessageScroller.Content></MessageScroller.Viewport></MessageScroller.Root></MessageScroller.Provider>,
   );
 
-  it('the latest failed result of a Claude thread offers Log in to Claude', () => {
-    renderWith([{ kind: 'user', text: 'hi' }, failed], failed);
-    expect(screen.getByRole('button', { name: 'Log in to Claude' })).toBeInTheDocument();
-  });
-
-  it('an older failed result, or none marked, offers nothing', () => {
+  it('the card stands only at the latest failed result; an older one keeps its error line', () => {
     const older: ConvItem = { ...failed };
     renderWith([older, { kind: 'user', text: 'again' }, failed], failed);
-    expect(screen.getAllByRole('button', { name: 'Log in to Claude' })).toHaveLength(1);
+    expect(screen.getAllByText('CARD')).toHaveLength(1);
+    expect(screen.getAllByText(/OAuth session expired/)).toHaveLength(1);
   });
 
   it('with a signed-out card, the card replaces the raw error line', () => {
@@ -969,13 +965,47 @@ describe('Log in to Claude in a Pretty thread', () => {
     );
     expect(screen.getByText('CARD')).toBeInTheDocument();
     expect(screen.queryByText(/OAuth session expired/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Log in to Claude' })).toBeNull();
   });
 
   it('a daemon auth_required marks the last error of ANY harness; nothing once a turn succeeded', () => {
     const codexErr: ConvItem = { kind: 'result', isError: true, text: 'unexpected status 401 Unauthorized' };
     expect(loginItemFor('codex', [codexErr], true)).toBe(codexErr);
     expect(loginItemFor('grok', [codexErr, { kind: 'result', isError: false }], true)).toBeNull();
+  });
+
+  // After a daemon restart the page has the failed turn and no auth_required event. The same card stands there, so
+  // a sign-in that lands in another account than the thread's offers the move and never promises a send that fails.
+  it.each(['Make default', 'Not now'])('with no auth_required event, sign-in to another account, %s: the card offers the move, not "send again"', async (choice) => {
+    let cbs: any;
+    vi.spyOn(sock, 'openStructuredSocket').mockImplementation((o: any) => { cbs = o; return { close: () => {} } as any; });
+    const { api } = await import('../../../api/client');
+    const { useTabs } = await import('../../../stores/tabs');
+    const { useAccounts } = await import('../../../stores/accounts');
+    const cli = { id: 'cli', label: 'CLI login (this computer)', isCli: true, addedAt: null };
+    const made = { id: 'new1', label: 'Dispatch login' };
+    const view = { claude: [cli], codex: [], defaults: { claude: 'cli', codex: 'cli' } };
+    useAccounts.setState({ view } as any);
+    vi.spyOn(api, 'getAccounts').mockResolvedValue({ ...view, claude: [cli, { ...made, isCli: false, addedAt: '2026-12-16' }], defaults: { claude: choice === 'Make default' ? 'new1' : 'cli', codex: 'cli' } } as any);
+    vi.spyOn(api, 'claudeLoginStart').mockResolvedValue({ id: 'a1', status: 'awaiting_code', url: 'https://claude.ai/oauth', error: null } as any);
+    vi.spyOn(api, 'claudeLoginCode').mockResolvedValue({ id: 'a1', status: 'complete', url: null, error: null, account: { ...made, isDefault: false } } as any);
+    vi.spyOn(api, 'accountsSetDefault').mockResolvedValue({} as any);
+    useTabs.setState({ byProject: { s1: [{ id: 'tb', sessionId: 's1', type: 'claude-code', label: 'T', pid: 1, externalId: 'e', workingDir: null, status: 'waiting', createdAt: '', config: { transport: 'structured', accountId: 'cli' }, archivedAt: null, sortOrder: 0 }] } } as any);
+    render(<ChatView terminalId="tb" />);
+    act(() => cbs.onEvent({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }));
+    const say = (id: string, text: string) => act(() => cbs.onEvent({ type: 'assistant', parent_tool_use_id: null, message: { id, role: 'assistant', content: [{ type: 'text', text }] } }));
+    say('m1', 'The jira server answered 401.');
+    say('m2', 'Not logged in · Please run /login');
+    act(() => cbs.onEvent({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' }));
+    expect(await screen.findByText('The last turn failed on the login')).toBeInTheDocument(); // no account is blamed
+    expect(screen.getByText('Not logged in · Please run /login')).toBeInTheDocument(); // once: on the card
+    expect(screen.getByText('The jira server answered 401.')).toBeInTheDocument(); // the agent's own words stay
+    const button = async (name: string) => (await screen.findByText(name)).closest('button')!; // the paint-settle gate keeps the scroller hidden at first
+    fireEvent.click(await button('Sign in'));
+    fireEvent.change(await screen.findByLabelText('Login code'), { target: { value: 'abc' } });
+    fireEvent.click(await button('Submit code'));
+    fireEvent.click(await button(choice));
+    expect(await screen.findByText('Move this thread to “Dispatch login”')).toBeInTheDocument();
+    expect(screen.queryByText(/Send your message again|Retry sends/)).toBeNull();
   });
 
   it('ChatView draws the signed-out card from a live system/auth_required event', async () => {
@@ -1014,6 +1044,9 @@ describe('Log in to Claude in a Pretty thread', () => {
     expect(loginItemFor('codex', [failed])).toBeNull();
     expect(loginItemFor('claude-code', [failed, ok])).toBeNull();
     expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'the process exited (1)' }])).toBeNull();
+    // A 401 or an OAuth word of something else is not the Claude login: the error line stays.
+    expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'Error: MCP server jira returned 401' }])).toBeNull();
+    expect(loginItemFor('claude-code', [{ kind: 'result', isError: true, text: 'The oauth callback at /login timed out' }])).toBeNull();
   });
 });
 

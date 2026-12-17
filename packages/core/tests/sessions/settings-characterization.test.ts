@@ -133,13 +133,13 @@ describe('SessionService thread settings (characterization)', () => {
     expect(await refusal(svc.switchAccount('missing', 'a'))).toEqual({ status: 404, message: 'Terminal not found' });
     expect(await refusal(svc.switchAccount('oc', 'a'))).toEqual({ status: 409, message: 'This thread type has no accounts' });
     expect(await refusal(svc.switchAccount('t', ''))).toEqual({ status: 400, message: 'accountId is required' });
-    svc.setAccountDirectory({ has: () => false, defaultId: () => 'cli' });
+    svc.setAccountDirectory({ has: () => false, removed: () => false, defaultId: () => 'cli', holders: () => null });
     expect(await refusal(svc.switchAccount('t', 'nope'))).toEqual({ status: 404, message: 'Unknown account' });
   });
 
   it('a Grok thread takes an account switch: an account the directory does not know is refused', async () => {
     terminalsDb.create(db, { id: 'gk', sessionId: 's1', type: 'grok', label: 'gk' });
-    svc.setAccountDirectory({ has: (_type, id) => id === 'cli', defaultId: () => 'cli' });
+    svc.setAccountDirectory({ has: (_type, id) => id === 'cli', removed: () => false, defaultId: () => 'cli', holders: () => null });
     expect(await refusal(svc.switchAccount('gk', 'nope'))).toEqual({ status: 404, message: 'Unknown account' });
   });
 

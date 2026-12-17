@@ -2,7 +2,7 @@ import type { Account, ProviderName } from '../../../api/types';
 import { api } from '../../../api/client';
 import { useAccounts } from '../../../stores/accounts';
 import { useUI } from '../../../stores/ui';
-import { ClaudeLogin } from '../../endless/ClaudeLogin';
+import { ClaudeLogin, type SignedInAccount } from '../../endless/ClaudeLogin';
 import { CodexLogin } from '../../settings/CodexLogin';
 import { startCliSignIn } from '../../../lib/cliSignIn';
 import { HARNESSES } from '../../../lib/harnesses';
@@ -35,10 +35,11 @@ export function signInFlowOf(type: string, account: Account | undefined): SignIn
 export function SignInFlowBody({ flow, account, onDone, onCancel }: {
   flow: Exclude<SignInFlow, 'cli-thread'>;
   account: Account | undefined;
-  onDone: () => void;
+  /** `account`: where a Claude sign-in landed, when the daemon says it. It can be another account than `account` above. */
+  onDone: (account?: SignedInAccount) => void;
   onCancel: () => void;
 }) {
-  if (flow === 'codex-account') return <CodexLogin accountId={account && !account.isCli ? account.id : 'cli'} onDone={onDone} onCancel={onCancel} />;
+  if (flow === 'codex-account') return <CodexLogin accountId={account && !account.isCli ? account.id : 'cli'} onDone={() => onDone()} onCancel={onCancel} />;
   if (flow === 'claude-account') return <ClaudeLogin autoStart start={() => api.accountsClaudeLogin(account!.label, account!.id)} onDone={onDone} buttonLabel="Sign in" />;
   return <ClaudeLogin autoStart onDone={onDone} buttonLabel="Sign in" />;
 }

@@ -244,3 +244,14 @@ export function reportsStatus(config: Record<string, unknown> | null | undefined
   return str(config.role) || str(config.agentType) || str(config.spawnedBy) || str(config.roleRun)
     || config.origin === 'endless' || config.runner === true;
 }
+
+/**
+ * An account was removed: take it off every thread of its type, archived ones too, so a restored thread or a
+ * Branch of one does not bring it back. Returns the number of live threads, which is what the delete notice says.
+ */
+export function clearAccount(db: Database.Database, type: string, accountId: string): number {
+  const rows = terminalsDb.listPinnedToAccount(db, type, accountId, { archived: true });
+  const store = new ThreadConfigStore(db);
+  for (const t of rows) store.patch(t.id, { accountId: null });
+  return rows.filter((t) => !t.archived_at).length;
+}

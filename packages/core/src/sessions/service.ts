@@ -1,3 +1,4 @@
+import type { AccountDirectory } from './thread-account.js';
 import { expandHome, hostedProjectDir } from './project-dir.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { StatusService } from '../status/service.js';
@@ -150,7 +151,7 @@ export class SessionService {
     for (const prompt of input.feed(data)) this.noteUserPrompt(terminalId, prompt);
   }
   setAccountEnv(fn: (type: string, config: Record<string, unknown>) => Record<string, string>): void { this.wiring.accountEnv = fn; }
-  setAccountDirectory(d: { has: (type: string, accountId: string) => boolean; defaultId: (type: string) => string }): void { this.wiring.accountDirectory = d; }
+  setAccountDirectory(d: AccountDirectory): void { this.wiring.accountDirectory = d; }
   /** The service's clock. Tests replace it to pin times (message log, interim recap timer). */
   clock: () => number = () => Date.now();
   /** The structured manager of each harness and their events (sessions/harness-registry.ts). */
@@ -227,6 +228,7 @@ export class SessionService {
       threads: {
         structuredManagerFor: (type) => this.structuredManagerFor(type),
         codexEffortFor: (config, model) => this.codexEffortFor(config, model),
+        onTerminalChanged: (sessionId) => this.onTerminalChanged?.(sessionId),
       },
     });
     this.questions = new ThreadQuestions({
@@ -718,6 +720,10 @@ export class SessionService {
       throw e;
     }
 
+    // The account of the source, not today's default. Null: nothing says it. Nothing is written on the source then;
+    // a Claude branch still works: it is a new thread, so it saves the default that it starts on (accountAtStart).
+    const account = this.settings.accountOf(source, sourceSessionId);
+
     const terminalId = uuid();
     terminalsDb.create(this.db, {
       id: terminalId,
@@ -729,7 +735,7 @@ export class SessionService {
       labelSource: 'user',
       skipPermissions: true,
       workingDir: dir,
-      config: { branchFrom: sourceSessionId },
+      config: { branchFrom: sourceSessionId, ...(account ? { accountId: account } : {}) },
     });
     try {
       this.spawnTerminal(terminalId);

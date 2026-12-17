@@ -242,7 +242,7 @@ describe('Codex accounts and the shared Pretty process', () => {
   it('Pretty on the CLI login starts, pinned or not, and names the CLI login as its account', () => {
     const m = withCodexPretty();
     const c = accounts.addFolderAccount('codex', 'Work');
-    svc.setAccountDirectory({ has: () => true, defaultId: () => c.id }); // the added account is the default
+    svc.setAccountDirectory({ has: () => true, removed: () => false, defaultId: () => c.id, holders: () => ({ holding: [], unread: [], listUncertain: false }) }); // the added account is the default
     svc.createTerminal('s1', 'codex', 'C', false, undefined, undefined, { ...structuredCfg, accountId: 'cli' });
     svc.createTerminal('s1', 'codex', 'C2', false, undefined, undefined, structuredCfg);
     expect(m.calls.map((x) => x.accountId)).toEqual(['cli', 'cli']);

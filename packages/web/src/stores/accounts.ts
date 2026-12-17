@@ -60,8 +60,8 @@ export function prettyAccountBlock(view: AccountsView | null, tab: Pick<Terminal
 }
 
 /**
- * Which account a thread runs on: the pinned one, else the harness default (an unpinned thread
- * takes the default at spawn time). Null when the thread has no accounts or the list is not loaded.
+ * Which account a thread runs on: the saved one (a thread saves the account it starts on), else the
+ * harness default (an older thread with no saved account takes it each time it starts). Null when the thread has no accounts or the list is not loaded.
  */
 export function threadAccount(view: AccountsView | null, tab: Pick<Terminal, 'type' | 'config'> | null | undefined): { id: string; label: string; pinned: boolean } | null {
   if (!view || !tab) return null;

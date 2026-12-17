@@ -26,7 +26,7 @@ export function CliPrettyHint({ tab, reserveRight }: { tab: Terminal; reserveRig
   const dismissed = !useSettings((s) => s.showPrettyHint);
   const isMobile = useIsMobile();
   // The shared switch (layout/TransportToggle): mid-turn it asks first, then stops the turn and switches.
-  const { canSwitch, tip, request, confirmUi } = useTransportSwitch(tab.id, tab);
+  const { canSwitch, tip, request, confirmUi, errorNotice } = useTransportSwitch(tab.id, tab);
 
   if (dismissed) return null;
 
@@ -37,6 +37,7 @@ export function CliPrettyHint({ tab, reserveRight }: { tab: Terminal; reserveRig
   return (
     <>
     {confirmUi}
+    {errorNotice}
     <div
       data-testid="cli-pretty-hint"
       style={{
