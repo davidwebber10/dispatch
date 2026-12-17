@@ -1,7 +1,7 @@
 import { isBoxDownAnswer, leaveFor, noteBoxDown, routerConflictTarget } from '../lib/boxRestart';
 import type { harnessCapabilities } from '../../../core/src/providers/capabilities';
 import { apiPath, BASE } from '../lib/basePath';
-import type { AccountsView, AccountThread, AccountProvider, ClaudeLoginSession as ClaudeLoginSessionT, CodexLoginSession, PluginRow, PluginDoc, PluginDocMeta, WorkerStats, Marketplace, CatalogEntry, PluginUpdate, MarketVersion, SkillRow } from './types';
+import type { AccountsView, AccountThread, AccountProvider, ClaudeLoginSession as ClaudeLoginSessionT, CodexLoginSession, PluginRow, PluginDoc, PluginDocMeta, WorkerStats, Marketplace, CatalogEntry, PluginUpdate, MarketVersion, SkillRow, QuestionRule } from './types';
 import { reloadForSignIn } from '../lib/signInReload';
 import type { Session, Terminal, Provider, FileEntry, GitStatus, AuthRequest, SessionStats, InboxUpload, AgentSchedule, AgentRun, CreateScheduleInput, RunStep, AgentOverview, DopplerStatus, DopplerTokenScope, DopplerSecret, DopplerProject, DopplerConfig, Conversation, SearchMatch, SetupState, ProviderStatus, TailscaleStatus, HarnessSettingsResponse, CcRecentSession, CodexRecentSession, Integration, AddIntegrationInput, IntegrationsExport, IntegrationAuth, IntegrationStatus, ToolsResponse, PendingPermission, UpdateState, ProviderName, InstallResult, InstallProgress, CliSignInSession, AnalyticsRange, AnalyticsMetric, AnalyticsGroupBy, AnalyticsDimension, AnalyticsSummary, AnalyticsPoint, AnalyticsTopRow, AnalyticsRecords, AnalyticsTracking, ControlPlaneAnalytics, OverviewAnalytics, OpencodeModel, OpencodeCatalogEntry, LedgerCard, LedgerSource } from './types';
 import type { SpinnerVerbs, SpinnerSet, ChatSettings, ThreadDiagnostics } from './types';
@@ -254,6 +254,12 @@ export const api = {
   /** `id`: the attempt the screen shows, so a code from a stale screen reaches no other sign-in. */
   claudeLoginCode: (code: string, id?: string) => req<ClaudeLoginSession>('/api/claude-auth/login/code', { method: 'POST', body: body({ code, ...(id ? { id } : {}) }) }),
   endlessState: () => req<EndlessState>('/api/endless/state'),
+  /** Answer a server's question in Chat (core routes/endless.ts). 404: the question is gone, or the values do not fit the form. */
+  endlessAnswerQuestion: (payload: { requestId: string; decision: 'allow' | 'deny'; always?: boolean; content?: Record<string, unknown> }) =>
+    req<void>('/api/endless/question', { method: 'POST', body: body(payload) }),
+  /** The "Always allow" rules of server questions (Settings). */
+  serverQuestionRules: () => req<{ rules: QuestionRule[] }>('/api/settings/server-questions'),
+  removeServerQuestionRule: (id: string) => req<void>(`/api/settings/server-questions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** Chat's sign-in pill: a sign-in flow of the page finished for this account. */
   endlessSignedOutSignedIn: (provider: 'claude' | 'codex', accountId: string) =>
     req<{ signedOut: EndlessSignedOutEntry[] }>('/api/endless/signed-out/signed-in', { method: 'POST', body: body({ provider, accountId }) }),
@@ -346,6 +352,8 @@ export const api = {
   answerPermission: (terminalId: string, payload: {
     requestId?: string; decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string;
     reply?: string; imageCount?: number; canned?: 'discuss' | 'dismiss';
+    /** A server's question: "Always allow" (with allow), or a form's values. */
+    always?: boolean; content?: Record<string, unknown>;
   }) =>
     req<void>(`/api/terminals/${terminalId}/permission`, { method: 'POST', body: body(payload) }),
   // Approvals of a chat thread (core os/approvals-routes.ts): auto / ask / smart, the blocked-action cards.

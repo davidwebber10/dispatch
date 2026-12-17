@@ -24,7 +24,7 @@ import { isHostedBox } from '../os/hosted-mode.js';
 import { mcpStartupTimeoutMs } from '../providers/claude-code.js';
 import { failedInitServers, mcpFailures, forbiddenInitTools, initServerNames, unexpectedInitMcpTools, unexpectedServers, unexpectedServersNotice, NO_SERVER_LIST_NOTICE } from '../os/hosted-mcp-policy.js';
 import { SubagentTracker, stripAgentIdLine, resultText, RUNNING_STATES, relayToSubagentText, type SubagentInfo, type SubagentState, type StopAgentResult, type SubagentSupport } from './shared/subagents.js';
-import { answerWord, formStructure, mcpServerPrefix, questionAnswer, questionTimeoutMs, questionTool, serverQuestion, type ApprovalForm, type ServerQuestion } from './elicitation.js';
+import { answerWord, formStructure, mcpServerPrefix, questionAnswer, questionTimeoutMs, questionTool, serverQuestion, stableJson, type ApprovalForm, type ServerQuestion } from './elicitation.js';
 import { questionRules } from './question-rules.js';
 import { StructuredEmitter, type AnyStructuredListener, type StructuredListener, type StructuredManagerEventName, type StructuredManagerEvents } from './shared/events.js';
 
@@ -163,6 +163,8 @@ interface Session {
   smart?: boolean;
   /** Smart was asked for but the CLI runs another mode (the model has no auto mode): escalate instead. */
   smartFallback?: boolean;
+  /** Every question of an MCP server shows its card, whatever the tool setting (Chat). */
+  askServerQuestions?: boolean;
   /** Smart was switched on live: the init frame reflects the spawn flags, so only `status` frames count. */
   smartLive?: boolean;
   /** A live switch to smart is waiting for the CLI's answer: mode reports before it are stale. */
@@ -238,6 +240,9 @@ export interface StructuredSpawnOpts {
   /** `company`: the thread runs on a company model through the daemon's relay (os/company-model.ts). Shown on the `system/model` frame. */
   modelSource?: 'company' | 'subscription';
   escalate?: boolean;
+  /** Show the card for every question of an MCP server, also when the tool setting runs the tool without
+   *  asking (Chat: its turns allow every tool, but a server's own question goes to the person). */
+  askServerQuestions?: boolean;
   /** Optional per-session tool policy consulted before auto-allow; a deny is written straight
    *  back to the CLI with the policy's message (no pending, no human involvement). */
   toolPolicy?: (toolName: string, input: unknown) => { allow: true } | { allow: false; message: string };
@@ -627,7 +632,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
     let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
-    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
+    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', askServerQuestions: opts.askServerQuestions === true, blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
     // subagents-v1: each state change of a subagent is one frame in the thread. The CLI wakes its main
     // agent by itself when a background agent ends; the release delay gives that turn time to start.
     session.subagents = new SubagentTracker('claude-code', {
@@ -1152,6 +1157,17 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       if (rule) {
         questionRules()?.used(rule.id);
         this.answerForm(terminalId, rid, questionAnswer(question, approval, true)!, `${toolName}: answered ${word(true)} (an "Always allow" rule of this server and tool)`);
+        return;
+      }
+      // The thread's own tool setting already runs this call without asking (as in 4.26.4, now for any
+      // server): its yes answers the server's yes/no question too. Smart approvals count as a yes, because
+      // the classifier already let the call run. Only for a question that names one known call: with no
+      // tool, or two different open calls, the card shows. A form never gets an answer that nobody typed.
+      const smartRuns = session.smart && !session.smartFallback;
+      const asks = (session.escalate && !smartRuns) || !!session.allowOnce || !!session.askServerQuestions;
+      const distinct = new Set(calls.map((c) => stableJson({ name: c.call.name, input: c.input })));
+      if (!asks && tool && calls.length > 0 && distinct.size === 1) {
+        this.answerForm(terminalId, rid, questionAnswer(question, approval, true)!, `${toolName}: answered ${word(true)} (the thread's setting runs this tool without asking)`);
         return;
       }
     }

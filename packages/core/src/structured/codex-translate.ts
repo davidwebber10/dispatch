@@ -163,7 +163,7 @@ const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hoo
  * instance and feeds it every inbound frame for that thread.
  */
 export class CodexTranslator {
-  /** `thread`: the Dispatch thread this one translates for; a form of the company's Google server counts per thread (googleServer()). */
+  /** `thread`: the Dispatch thread this one translates for. */
   constructor(private readonly thread?: string) {}
   private messageStarted = false; // stream_event message_start emitted for the current turn
   private nextBlockIndex = 0; // next Anthropic content-block index within the current turn

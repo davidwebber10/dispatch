@@ -27,7 +27,7 @@ import type {
 } from './manager.js';
 import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
-import { answerWord, formStructure } from './elicitation.js';
+import { answerWord, formStructure, stableJson } from './elicitation.js';
 import { questionRules } from './question-rules.js';
 import { childEnv } from '../platform/inherited-env.js';
 import { randomUUID } from 'node:crypto';
@@ -177,6 +177,8 @@ interface CodexSession {
   lastMainEnd?: 'normal' | 'other';
   /** Smart approvals (os/approvals.ts): on-request + workspace-write + the auto_review reviewer. */
   smart?: boolean;
+  /** Every question of an MCP server shows its card, whatever the tool setting (Chat). */
+  askServerQuestions?: boolean;
   /** MCP calls (item ids) the person allowed through Codex's own approval: that yes also answers one Google form for the call. */
   formConsent?: Set<string>;
   /** Reviewer denials nobody answered yet (the in-thread cards), with the raw notification for approveGuardianDeniedAction
@@ -344,6 +346,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // Smart: a request that reaches Dispatch is one the reviewer handed to the person (high risk): surface it.
       escalate: (opts.escalate ?? false) || opts.approvals === 'smart',
       smart: opts.approvals === 'smart' && !opts.toolPolicy,
+      askServerQuestions: opts.askServerQuestions === true,
       blocked: [],
       pending: null,
       pendingApproval: null,
@@ -1043,10 +1046,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         return;
       }
     }
-    // A server's question (structured/elicitation.ts): a card in every thread, also an autonomous one
-    // (owner decision 2026-12-17). Dispatch answers yes by itself only when the person allowed exactly this
-    // call on Codex's own approval (one consent, one question), or an "Always allow" rule of this server and
-    // tool exists. Never for a form.
+    // A server's question (structured/elicitation.ts). Dispatch answers yes by itself when the person allowed
+    // exactly this call on Codex's own approval (one consent, one question), when an "Always allow" rule of
+    // this server and tool exists, or when the thread's setting runs the tool without asking (owner decision
+    // 2026-12-17, option 1). Otherwise the card. Never for a form.
     const q = action.pending.question;
     if (q && q.kind !== 'form') {
       const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(action.pending.toolUseId);
@@ -1054,6 +1057,15 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       if (consent || rule) {
         if (rule) questionRules()?.used(rule.id);
         this.noteForm(session, action, `answered ${answerWord(q, action.pending.elicitation, true)} (${consent ? 'the person allowed this call' : 'an "Always allow" rule of this server and tool'})`);
+        this.conn?.respond(action.requestId, action.autoApprove);
+        return;
+      }
+      // The thread's own tool setting runs this call without asking (as in 4.26.4, now for any server): its
+      // yes answers the server's yes/no question too. Only for a question about one known call; a form never.
+      const calls = action.candidates ?? [];
+      const distinct = new Set(calls.map((c) => stableJson({ name: c.toolName, input: c.input })));
+      if (!session.escalate && !session.askServerQuestions && q.tool && calls.length > 0 && distinct.size === 1) {
+        this.noteForm(session, action, `answered ${answerWord(q, action.pending.elicitation, true)} (the thread's setting runs this tool without asking)`);
         this.conn?.respond(action.requestId, action.autoApprove);
         return;
       }

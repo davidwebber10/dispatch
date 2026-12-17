@@ -470,12 +470,14 @@ export class TurnRunner {
       const settings = d.settings?.() ?? {};
       if (this.onCodex) {
         // Codex: the key rides the thread config (the app-server env is shared); Codex runs on its CLI login.
-        this.m.spawn(id, d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, fast: settings.fast, systemPrompt: d.systemPrompt() }));
+        this.m.spawn(id, { ...d.codex!.spawn({ reportTurn: this.turnReduced, key: minted?.key ?? null, model: settings.model, effort: settings.effort, fast: settings.fast, systemPrompt: d.systemPrompt() }), askServerQuestions: true });
       } else {
         this.m.spawn(id, {
           command: d.command ?? 'claude',
           args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced, fast: settings.fast })],
           workDir: d.chatDir,
+          // Chat's turns run every tool, but a server's own question always goes to the person.
+          askServerQuestions: true,
           // The login of Chat's account (its own, else the default one), read at each turn.
           env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
         });

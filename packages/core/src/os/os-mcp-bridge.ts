@@ -81,7 +81,11 @@ export function isLocalHttp(url: string): boolean {
   } catch { return false; }
 }
 
-export function httpPost(url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string }> {
+/**
+ * `onEvent`: an answer that comes as an event stream (a shared integration passes a server's question on to the
+ * CLI this way, then the call's answer) gives each message to it as it arrives, and `streamed` is true.
+ */
+export function httpPost(url: string, headers: Record<string, string>, body: string, onEvent?: (m: unknown) => void): Promise<{ status: number; text: string; streamed?: boolean }> {
   return new Promise((resolve, reject) => {
     // Plain HTTP to this machine only: never send the thread key to another scheme or host.
     if (!isLocalHttp(url)) {
@@ -90,6 +94,14 @@ export function httpPost(url: string, headers: Record<string, string>, body: str
     }
     const u = new URL(url);
     const req = http.request(u, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
+      if (onEvent && /text\/event-stream/i.test(String(res.headers['content-type'] ?? ''))) {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => { const got = takeSseMessages(buf + c); buf = got.rest; for (const m of got.messages) onEvent(m); });
+        res.on('end', () => { const got = takeSseMessages(buf + '\n\n'); for (const m of got.messages) onEvent(m); resolve({ status: res.statusCode ?? 0, text: '', streamed: true }); });
+        res.on('error', reject);
+        return;
+      }
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
@@ -169,9 +181,14 @@ export function createBridge(opts: BridgeOptions) {
     }
   }
 
-  async function post(msg: Json): Promise<{ status: number; body: any }> {
+  async function post(msg: Json): Promise<{ status: number; body: any; streamed?: boolean }> {
     if (!destinationOk) throw new Error('the integration route is plain HTTP on this machine only');
-    if (intg && !opts.fetchImpl) return parsed(await httpPost(url, { 'content-type': 'application/json', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) }, JSON.stringify(msg)));
+    if (intg && !opts.fetchImpl) {
+      const r = await httpPost(url, { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) }, JSON.stringify(msg), send);
+      // Every message of a stream went to the CLI as it came (a question first, the answer last).
+      if (r.streamed) return { status: r.status, body: null, streamed: true };
+      return parsed(r);
+    }
     const res = await doFetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(headers(url) ?? {}) },
@@ -208,12 +225,13 @@ export function createBridge(opts: BridgeOptions) {
   async function handle(msg: Json): Promise<void> {
     const isRequest = msg && msg.id !== undefined && msg.id !== null && typeof msg.method === 'string';
     if (msg?.method === 'initialize' && typeof msg.params?.protocolVersion === 'string') protocolVersion = msg.params.protocolVersion;
-    let r: { status: number; body: any };
+    let r: { status: number; body: any; streamed?: boolean };
     try {
       r = await post(msg);
     } catch (err) {
       r = { status: 502, body: { message: `The Dispatch daemon did not answer: ${(err as Error)?.message ?? err}` } };
     }
+    if (r.streamed && r.status < 300) return;
     if (r.status < 300) {
       const out = answers(r.body);
       for (const a of out) send(a);

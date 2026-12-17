@@ -4,6 +4,7 @@ import { api, type BlockedAction } from '../../../api/client';
 import type { PendingPermission } from '../../../api/types';
 import { Button } from '../../ui';
 import { fontVar } from '../../../lib/fontSize';
+import { ServerQuestionCard, type ServerQuestionAnswer } from './ServerQuestionCard';
 
 /** A plain title for what a thread wants to do (mirrors core os/approvals.ts approvalTitle). */
 export function approvalTitle(toolName: string): string {
@@ -47,7 +48,8 @@ function Detail({ text }: { text: string }) {
  * scrolling: a gated tool the thread is waiting on (Allow once / Deny), and each action the harness
  * blocked by itself in smart approvals (Allow this / Keep blocked, with the classifier's or reviewer's
  * reason). The state is read again from the daemon on open, on reconnect and after each new event, so a
- * reload never loses a card. A question (AskUserQuestion) keeps its own card in the timeline.
+ * reload never loses a card. A question (AskUserQuestion) keeps its own card in the timeline. A question
+ * of an MCP server (elicitation) shows here as its own card (ServerQuestionCard).
  */
 export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId: string; pending: PendingPermission | null; refreshKey: unknown }) {
   const [blocked, setBlocked] = useState<BlockedAction[]>([]);
@@ -62,12 +64,20 @@ export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId:
   useEffect(() => { load(); }, [load, refreshKey]);
 
   const p = pending ?? fetchedPending;
-  const gated = p && !p.questions?.length ? p : null;
+  const asked = p?.question ? p : null;
+  const gated = p && !p.questions?.length && !p.question ? p : null;
 
   const answer = async (decision: 'allow' | 'deny') => {
     if (!gated) return;
     setBusy(gated.requestId); setError(null);
     try { await api.answerPermission(terminalId, { requestId: gated.requestId, decision, ...(decision === 'deny' ? { message: 'The person denied this. Do not try it again; ask them what to do instead.' } : {}) }); setFetchedPending(null); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); load(); }
+    finally { setBusy(null); }
+  };
+  const reply = async (a: ServerQuestionAnswer) => {
+    if (!asked) return;
+    setBusy(asked.requestId); setError(null);
+    try { await api.answerPermission(terminalId, { requestId: asked.requestId, ...a }); setFetchedPending(null); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); load(); }
     finally { setBusy(null); }
   };
@@ -78,9 +88,10 @@ export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId:
     finally { setBusy(null); }
   };
 
-  if (!gated && blocked.length === 0) return null;
+  if (!gated && !asked && blocked.length === 0) return null;
   return (
     <div data-testid="approval-cards" style={{ flexShrink: 0, padding: '10px 14px 0', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 768, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
+      {asked?.question && <ServerQuestionCard key={asked.requestId} question={asked.question} input={asked.input} busy={busy !== null} onAnswer={(a) => void reply(a)} />}
       {gated && (
         <div role="alert" data-testid="approval-pending" style={card}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>
