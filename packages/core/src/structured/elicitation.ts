@@ -291,11 +291,29 @@ export function questionTool(request: unknown, prefix: string, openNames: string
     if (exact) return exact;
     // Every open tool that ends with the name as a whole word, with what stands in front of it.
     const ends = tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
-      .map((tool) => ({ tool, front: names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f)) }))
+      .map((tool) => ({ tool, front: frontOf(tool, names) }))
       .filter((e) => e.front);
     if (ends.length === 1 && /^[A-Za-z0-9-]+_$/.test(ends[0].front!)) return ends[0].tool;
   }
   return tools.length === 1 && tools[0].startsWith(prefix) ? tools[0].slice(prefix.length) : null;
+}
+
+/** What stands in front of the first of these names that the tool ends with as a whole word. */
+function frontOf(tool: string, names: string[]): string | undefined {
+  return names.map((n) => (tool.endsWith(n) ? tool.slice(0, -n.length) : '')).find((f) => /[^A-Za-z0-9]$/.test(f));
+}
+
+/**
+ * Every open tool the title fits, as its exact or its short name, with any number of the full stops at the end left off.
+ * Two of them, or one and the tool questionTool() names, and the title does not tell which one asks.
+ */
+export function titleFits(request: unknown, prefix: string, openNames: string[]): string[] {
+  const title = titleTool(request);
+  if (!title) return [];
+  const stops = title.length - title.replace(/\.+$/, '').length;
+  const names = Array.from({ length: stops + 1 }, (_, n) => title.slice(0, title.length - n)).filter(Boolean);
+  return [...new Set(openNames)].filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length))
+    .filter((t) => names.includes(t) || !!frontOf(t, names));
 }
 
 /** The JSON Schema type names; any other value is shown as "other" (it may be the person's text). */

@@ -19,9 +19,9 @@ const logRequest = (method, params) => {
   if (!logPath) return;
   fs.appendFileSync(logPath, JSON.stringify({ method, params }) + '\n');
 };
-const logResponse = (method, result) => {
+const logResponse = (method, result, id) => {
   if (!logPath) return;
-  fs.appendFileSync(logPath, JSON.stringify({ response: method, result }) + '\n');
+  fs.appendFileSync(logPath, JSON.stringify({ response: method, result, id }) + '\n');
 };
 
 const THREAD = 'thread-fake-1';
@@ -40,7 +40,8 @@ const pendingApprovalMeta = new Map();
 //   approval — asks an MCP tool approval (elicitation) on the SUB-thread, then ends on the answer;
 //   slow     — starts its turn and waits (a turn/interrupt ends it `interrupted`).
 // `replay-file <path>`: each line of the JSON-lines file is a notification `{method, params}`; the
-// string `$MAIN` in it becomes the main thread id. A line `{"wait": <ms>}` pauses.
+// string `$MAIN` in it becomes the main thread id. A line `{"wait": <ms>}` pauses. A line with an `id` is a
+// server request; `{"answered": <id>}` pauses until the client answered it (nothing else follows an answer).
 const SUB = 'sub-thread-1';
 const SUB_TURN = 'turn-sub-1';
 const AGENT_PATH = '/root/review_the_files';
@@ -75,11 +76,20 @@ function endSubTurn(text) {
   notify('item/completed', { threadId: SUB, turnId: SUB_TURN, item: { type: 'agentMessage', id: 'msg-sub-2', text, phase: 'final_answer', memoryCitation: null } });
   notify('turn/completed', { threadId: SUB, turn: { id: SUB_TURN, items: [], itemsView: 'notLoaded', status: 'completed', durationMs: 40 } });
 }
+const replayAnswers = new Map(); // id of a replayed request → { done: promise, resolve }
 async function replayFile(tid, file) {
   for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
     const f = JSON.parse(line.replaceAll('$MAIN', tid));
     if (f._note) continue;
     if (f.wait) { await new Promise((r) => setTimeout(r, f.wait)); continue; }
+    if (f.answered !== undefined) { await replayAnswers.get(f.answered).done; continue; }
+    if (f.id !== undefined) {
+      let resolve;
+      const done = new Promise((r) => { resolve = r; });
+      replayAnswers.set(f.id, { done, resolve });
+      send({ jsonrpc: '2.0', ...f });
+      continue;
+    }
     notify(f.method, f.params);
   }
 }
@@ -93,6 +103,8 @@ rl.on('line', (line) => {
 
   // A response to a ServerRequest WE sent (the approval decision) — echoes our id.
   if (msg.id !== undefined && msg.method === undefined && (msg.result !== undefined || msg.error !== undefined)) {
+    const replayed = replayAnswers.get(msg.id);
+    if (replayed) { logResponse('replayed', msg.result ?? { error: msg.error }, msg.id); replayed.resolve(); return; }
     // Echo back whichever threadId the approval request was sent against (its OWN
     // session.threadId, e.g. the resumeId after a thread/resume) rather than always the
     // hardcoded THREAD constant — a resumed session's notifications must route back to it,

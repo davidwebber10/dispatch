@@ -1,6 +1,7 @@
 // The harness-neutral core of a server's question (structured/elicitation.ts) and its "Always allow"
 // rules (structured/question-rules.ts).
-import { it, expect } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { CodexTranslator } from '../../src/structured/codex-translate.js';
 import { formContent, plainText, questionAnswer, questionTool, serverQuestion } from '../../src/structured/elicitation.js';
 import { QuestionRules } from '../../src/structured/question-rules.js';
 
@@ -94,6 +95,56 @@ it('a title with the bare name finds the open call whose name has one service pr
   // Not a part of a word, and not a call of another server.
   expect(ask('doc', 'mydoc', 'docs_read')).toBeNull();
   expect(questionTool({ requestedSchema: { type: 'object', properties: { c: { title: 'Allow this app to use update_doc?' } } } }, pre, ['mcp__other__docs_update_doc', 'mcp__suite__docs_read_doc'])).toBeNull();
+});
+
+describe('a Codex question whose title can mean more than one open tool', () => {
+  const pre = 'mcp__suite__';
+  const form = (named: string) => ({ requestedSchema: { type: 'object', properties: { c: { type: 'string', title: `Allow this app to use ${named} for this file?`, enum: ['ALLOW_ONCE', 'DENY_ONCE'] } }, required: ['c'] } });
+  /** What Dispatch makes of the question while these tools run in the live turn. */
+  const ask = (named: string, ...open: string[]) => {
+    const t = new CodexTranslator('t1');
+    t.translate({ method: 'turn/started', params: { turn: { id: 'T' } } });
+    open.forEach((tool, i) => t.translate({ method: 'item/started', params: { turnId: 'T', item: { type: 'mcpToolCall', id: `c${i}`, server: 'suite', tool, status: 'inProgress', arguments: {} } } }));
+    const a: any = t.translate({ id: 1, method: 'mcpServer/elicitation/request', params: { turnId: 'T', serverName: 'suite', mode: 'form', message: 'x', ...form(named) } })[0];
+    return { tool: a.pending.question.tool, person: !!a.askPerson, policy: a.candidates.map((c: any) => c.toolName.slice(pre.length)) };
+  };
+
+  it.each([
+    ['send_message', ['send_message'], 'send_message'],
+    ['send_message', ['send_message', 'send_message', 'read_doc'], 'send_message'],
+    ['send_message.', ['send_message', 'read_doc'], 'send_message'],
+    ['send_message', ['gmail_send_message', 'read_doc'], 'gmail_send_message'],
+    ['send_message..', ['send_message.', 'read_doc'], null], // questionTool does not read it
+    ['send_message', ['send_message', 'gmail_send_message'], null],
+    ['send_message.', ['send_message', 'send_message.'], null],
+    ['send_message..', ['send_message', 'send_message.'], null],
+    ['send_message..', ['gmail_send_message.', 'chat_send_message'], null],
+  ])('%s with %j open: %s', (named, open, tool) => {
+    expect(ask(named, ...open).tool).toBe(tool);
+  });
+
+  it('is for a tool only when no other open tool fits the title in any way, and asks the person when two do (every pair of names, every title)', () => {
+    const stops = ['', '.', '..', '...'];
+    const tools = ['send_message', 'gmail_send_message', 'chat_send_message', 'google_gmail_send_message', 'read_doc'].flatMap((n) => stops.map((s) => n + s));
+    const titles = ['send_message', 'gmail_send_message', 'google_gmail_send_message'].flatMap((n) => stops.map((s) => n + s));
+    // The rule in its plainest form: take 0 or more full stops from the title; the tool is that name, or ends with it after a "_".
+    const fits = (tool: string, title: string) => { for (let t = title; ; t = t.slice(0, -1)) { if (tool === t || tool.endsWith(`_${t}`)) return true; if (!t.endsWith('.')) return false; } };
+    const seen = { named: 0, unclear: 0, none: 0 };
+    for (const title of titles) for (const one of tools) for (const two of tools) {
+      const usual = questionTool(form(title), pre, [pre + one, pre + two]);
+      // Two different tools fit, or the named one and another: the title does not tell which.
+      const unclear = new Set([usual, ...[one, two].filter((t) => fits(t, title))].filter(Boolean)).size > 1;
+      const what = `${title} with ${one} and ${two}`;
+      if (unclear) {
+        expect(ask(title, one, two), what).toEqual({ tool: null, person: true, policy: [one, two] });
+        seen.unclear++;
+      } else {
+        expect(ask(title, one, two), what).toEqual({ tool: usual, person: false, policy: usual ? [one, two].filter((t) => t === usual) : [one, two] });
+        usual ? seen.named++ : seen.none++;
+      }
+    }
+    expect(Math.min(seen.named, seen.unclear, seen.none)).toBeGreaterThan(100);
+  });
 });
 
 it('a rule is one server and one tool; a no-tool rule covers only questions that name no tool; rules persist', () => {

@@ -19,11 +19,12 @@
 // whole `assistant` tool_use + `user` tool_result pairs (the streaming reducer appends any
 // tool it never saw start), and each turn ends with a synthetic `result` footer + 'idle'.
 
+import { randomUUID } from 'node:crypto';
 import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
 import { refusedModelMessage } from '../providers/catalog.js';
-import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson } from './elicitation.js';
+import { formStructure, questionAnswer, questionTool, serverQuestion, stableJson, titleFits } from './elicitation.js';
 
 /** The ServerRequest approval methods this layer understands (spec mapping table). An
  *  `mcpServer/elicitation/request` is Codex's own MCP tool-call approval, or a server's question to the
@@ -86,6 +87,14 @@ export type TranslatedAction =
       candidates?: FormCall[];
       /** Codex's own approval for exactly one running MCP call: the person's yes may answer that call's question. */
       exactItem?: boolean;
+      /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
+      calls?: string[];
+      /** The turn of those calls: an item ID can come back in a later turn as another call. */
+      turn?: unknown;
+      /** Codex's own approval for an MCP call: the one of those calls with the tool and the arguments that the policy judges. */
+      judged?: string;
+      /** A server's question about calls that its title or Codex's approvals do not tell apart: the tool is not known, the person answers, and no rule answers it or is saved. */
+      askPerson?: boolean;
       form?: string;
     };
 
@@ -156,6 +165,20 @@ function itemIsError(item: any): boolean {
 /** Item types handled as prose (streamed as stream_events) or synthesized elsewhere — NOT
  *  rendered as tool_use/tool_result pairs. */
 const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hookPrompt', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
+
+/**
+ * A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, and their turn. Stale: its
+ * turn or a call with one of its IDs started again, or its call ended. A frame that came twice looks the same as an ID
+ * that came back, so what it waits for is not known. While an agent has one, no approval of that agent takes a call out
+ * of the running ones, and Dispatch answers no question with yes: the policy may refuse it, else the person is asked.
+ */
+export type WaitingApproval = { calls: readonly string[]; turn?: unknown; stale?: boolean };
+
+/** The calls (item ids) of this turn that each waiting approval may be for. An item ID can come back in a later turn as another call. */
+const callsIn = (waiting: readonly WaitingApproval[], turn: unknown): string[][] => waiting.map((w) => (w.turn === turn ? [...w.calls] : []));
+
+/** The calls (item ids) of this turn that surely wait: an approval that fits one call is for that call. */
+const sureWaits = (waiting: readonly WaitingApproval[], turn: unknown): Set<string> => new Set(callsIn(waiting, turn).flatMap((calls) => (calls.length === 1 ? calls : [])));
 
 /**
  * Stateful per-thread translator. One instance per Codex terminal (the streaming block
@@ -231,10 +254,10 @@ export class CodexTranslator {
 
   /**
    * Translate one inbound Codex frame into Claude-shaped actions. Unknown/noise frames → [].
-   * `waiting`: the MCP calls (item ids) whose own Codex approval still waits for the person. They have not
-   * run, so a server's question is never about them.
+   * `waiting`: the `calls` of each Codex approval of this agent that still waits for the person. An approval with one
+   * call is for that call: it has not run, so a server's question is never about it. With more, any of them may wait.
    */
-  translate(frame: CodexFrame, waiting?: ReadonlySet<string>): TranslatedAction[] {
+  translate(frame: CodexFrame, waiting: readonly WaitingApproval[] = []): TranslatedAction[] {
     if (frame.id !== undefined && APPROVAL_METHODS.has(frame.method)) {
       return this.approval(frame.method as ApprovalMethod, frame.id, frame.params ?? {}, waiting);
     }
@@ -497,7 +520,7 @@ export class CodexTranslator {
     return [event, { kind: 'failed' }];
   }
 
-  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting?: ReadonlySet<string>): TranslatedAction[] {
+  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting: readonly WaitingApproval[]): TranslatedAction[] {
     const itemId = typeof params?.itemId === 'string' ? params.itemId : String(requestId);
     const cached = this.itemDetails.get(itemId);
     let pending: PendingPermission;
@@ -532,24 +555,41 @@ export class CodexTranslator {
           // forever). turnId is `string | null` (codex-cli 0.172 schema): null means the turn that runs now.
           const server = typeof params?.serverName === 'string' ? params.serverName : '';
           const turn = this.liveTurn(params.turnId);
-          const running = turn == null || !server ? [] : [...this.itemDetails.values()]
-            .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
-              && !waiting?.has(it.id) && this.itemTurn.get(it.id) === turn);
+          const running = turn == null ? [] : [...this.itemDetails.values()]
+            .filter((it: any) => it?.type === 'mcpToolCall' && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string' && this.itemTurn.get(it.id) === turn);
+          const open = running.filter((it: any) => server && it.server === server);
+          const stale = waiting.some((w) => w.stale);
+          const sure = stale ? new Set<string>() : sureWaits(waiting, turn);
+          const may = open.filter((it: any) => !sure.has(it.id));
+          const unclear = new Set(callsIn(waiting, turn).flat());
           const prefix = `mcp__${server}__`;
-          const tool = questionTool(params, prefix, running.map((it: any) => `${prefix}${it.tool}`));
+          const names = (items: any[]) => items.map((it: any) => `${prefix}${it.tool}`);
+          const toolOf = (items: any[]) => questionTool(params, prefix, names(items));
+          // Which of the unclear calls wait is not known. The tool is known only when it is the same with all of them and
+          // with none: then it is the same for any of them. (Calls of one tool need no check, one of them asks.)
+          const named = toolOf(may);
+          const fitsOther = new Set([named, ...titleFits(params, prefix, names(may))].filter(Boolean)).size > 1;
+          const tool = fitsOther ? null : new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          const calls = (tool ? running.filter((it: any) => it.tool === tool) : running).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
+          // An approval that fits no running call of this turn (one of an older turn, or of a call Dispatch did not see)
+          // may still be for one of them, or for the call that had its ID before. Nothing tells which, so as with a stale
+          // one the person is asked. The policy still checks the same calls.
+          const live = new Set(running.map((it: any) => it.id));
+          const untied = waiting.some((w) => w.turn !== turn || !w.calls.some((id) => live.has(id)));
+          const askPerson = stale || untied || fitsOther || (!tool && may.some((it: any) => unclear.has(it.id)));
+          const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
+          // The card's own ID, never the request's: a new app-server after a crash counts its requests from 1 again.
           pending = {
-            requestId: `form:${requestId}`, toolName: tool ? `${prefix}${tool}` : `${prefix}*`,
+            requestId: `form:${randomUUID()}`, toolName: tool ? `${prefix}${tool}` : `${prefix}*`,
             input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {},
             question: built.question, overlap: true,
             ...(built.approval ? { elicitation: built.approval } : {}),
             ...(one ? { toolUseId: one.id } : {}),
           };
           autoApprove = { ...questionAnswer(built.question, built.approval, true, {}), _meta: null };
-          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, form: formStructure(params) }];
+          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, turn, ...(askPerson ? { askPerson } : {}), form: formStructure(params) }];
         }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item; Codex's own message names the tool ('run tool "update_doc"'). Pair it
@@ -564,20 +604,41 @@ export class CodexTranslator {
         const ofServer = [...this.itemDetails.values()].reverse()
           .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && (live == null || this.itemTurn.get(it.id) === live));
         const pool = msgTool ? ofServer.filter((it: any) => it.tool === msgTool) : ofServer;
-        const item = pool.find((it: any) => stableJson(it.arguments ?? {}) === args) ?? pool[0];
+        const exact = pool.filter((it: any) => stableJson(it.arguments ?? {}) === args);
+        const item = exact[0] ?? pool[0];
         const tool = typeof item?.tool === 'string' ? item.tool : msgTool ?? 'unknown';
-        const toolUseId = typeof item?.id === 'string' ? item.id : `mcp-approval-${requestId}`;
-        pending = { requestId: toolUseId, toolName: `mcp__${server}__${tool}`, toolUseId, input: params._meta.tool_params ?? item?.arguments ?? {} };
+        // Arguments that are missing tell nothing: every call of the pool fits. A late approval of another turn is for
+        // no call of the turn that runs.
+        const fits = (params._meta.tool_params != null && exact.length ? exact : pool).map((it: any) => it.id as string)
+          .filter((id) => params.turnId == null || this.itemTurn.get(id) === params.turnId);
+        // Two identical calls can run together, and each may ask first. A call that surely waits on an approval of its
+        // own is not this one; with more than one left, Dispatch cannot tell. The card then has an id of its own and
+        // names no call: the end of the other call would take it away while Codex still waits. While a stale approval
+        // waits, no call is surely taken, so each one that fits is kept; a call that has a card already gets no second one.
+        const callsTurn = params.turnId ?? this.currentTurn;
+        const sure = sureWaits(waiting, callsTurn);
+        const left = waiting.some((w) => w.stale) ? fits : fits.filter((id) => !sure.has(id));
+        const one = left.length === 1 && !sure.has(left[0]);
+        // The card answers this request: an ID of its own, never the call's (a call of a later turn can have it too) and
+        // never the request's (a new app-server after a crash counts its requests from 1 again).
+        const own = `mcp-approval-${randomUUID()}`;
+        const id = one ? left[0] : own;
+        // The newest one that fits waits on another approval: keep them all, so that none of them is sure.
+        const calls = !left.length || left.includes(item?.id) ? left : fits;
+        pending = { requestId: own, toolName: `mcp__${server}__${tool}`, ...(one || !item ? { toolUseId: id } : {}), input: params._meta.tool_params ?? item?.arguments ?? {} };
+        const input = stableJson(pending.input);
+        const judged = left.find((id) => { const it: any = this.itemDetails.get(id); return it.tool === tool && stableJson(it.arguments ?? {}) === input; });
         autoApprove = { action: 'accept', content: {}, _meta: null };
         // The person's yes to this approval may also answer the call's server question later, but only when the
         // request names exactly one running call (same server, tool, turn and arguments) and that call is the item.
+        let exactItem = false;
         if (item) {
           const turn = this.liveTurn(params.turnId);
           const same = turn == null ? [] : [...this.itemDetails.values()].filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.tool === tool && it.status === 'inProgress'
             && this.itemTurn.get(it.id) === turn && stableJson(it.arguments ?? {}) === args);
-          if (same.length === 1 && same[0].id === item.id) return [{ kind: 'approval', method, requestId, pending, alwaysSurface: false, autoApprove, exactItem: true }];
+          exactItem = same.length === 1 && same[0].id === pending.toolUseId;
         }
-        break;
+        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, turn: callsTurn, ...(judged ? { judged } : {}), ...(exactItem ? { exactItem } : {}) }];
       }
       case 'item/tool/requestUserInput': {
         // The AskUserQuestion analogue — ALWAYS surfaces (can't be auto-answered; needs a real

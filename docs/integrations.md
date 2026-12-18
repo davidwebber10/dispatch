@@ -164,6 +164,28 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   4. otherwise Dispatch does not know the tool. The card lists the open calls, and "Always allow" on it
      covers only questions of that server whose tool Dispatch does not know.
 
+  Codex's permission request does not name its call, so a request can fit several open calls. Dispatch does not guess
+  which of them waits: all of them count, for the policy too. When the tool depends on which of them waits, Dispatch
+  does not know the tool. The person then gets the card, no "Always allow" rule answers it, and "Always allow" on it
+  allows the call once and saves no rule. A request waits only for calls of its own turn.
+
+  Sometimes Dispatch does not know what a waiting request is for:
+  - the request is of another turn, or it fits no call that runs in this turn;
+  - the request is stale: a turn of its agent started while it waited (any turn, not only its own), a call it may be for
+    started again, or the one call it is for ended. Codex can use a turn ID or a call ID again, and a message that came
+    twice looks the same.
+
+  Until the person answers that request, or it is dropped with its turn, Dispatch answers no question of that agent with
+  yes. The policy may refuse a question, else the person gets the card. "Always allow" on a question that came in this
+  time allows the call once and saves no rule. A card that came before keeps its normal "Always allow". While a request
+  is stale, no request takes a call out of the open ones. When the title names one open tool, the policy checks the calls
+  of that tool only, so the person can get a card for a question that a rule on another open tool would refuse.
+
+  In a Codex thread the same is true when the title fits two or more open tools, also when it names none of them: as
+  the exact or the short name, with any number of the full stops at the end left off (`send_message` with
+  `gmail_send_message` open, `reply` with `gmail_reply` and `drive_add_comment_reply` open, or `send_message..` with
+  `send_message.` and `gmail_send_message.` open). A server in front of several services may mean any of them.
+
   A tool with no open call is never the answer, also when the title names it. The policy, the card and an
   "Always allow" rule always use the open call's own name. These rules are the same for every server: a title
   can only pick one of that server's own open calls.
