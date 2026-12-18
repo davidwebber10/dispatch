@@ -167,7 +167,8 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   Codex's permission request does not name its call, so a request can fit several open calls. Dispatch does not guess
   which of them waits: all of them count, for the policy too. When the tool depends on which of them waits, Dispatch
   does not know the tool. The person then gets the card, no "Always allow" rule answers it, and "Always allow" on it
-  allows the call once and saves no rule.
+  allows the call once and saves no rule. The same is true when the tool is not known and a request of an older turn
+  still waits that names one of the open tools.
 
   In a Codex thread the same is true when the title fits two or more open tools, also when it names none of them: as
   the exact or the short name, with any number of the full stops at the end left off (`send_message` with

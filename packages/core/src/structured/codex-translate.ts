@@ -163,8 +163,11 @@ function itemIsError(item: any): boolean {
  *  rendered as tool_use/tool_result pairs. */
 const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hookPrompt', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
+/** A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, and the tool it names (full name). */
+export type WaitingApproval = { calls: readonly string[]; tool: string };
+
 /** The calls (item ids) that surely wait: an approval that fits one call is for that call. */
-const sureWaits = (waiting: readonly string[][]): Set<string> => new Set(waiting.flatMap((calls) => (calls.length === 1 ? calls : [])));
+const sureWaits = (waiting: readonly WaitingApproval[]): Set<string> => new Set(waiting.flatMap((w) => (w.calls.length === 1 ? w.calls : [])));
 
 /**
  * Stateful per-thread translator. One instance per Codex terminal (the streaming block
@@ -243,7 +246,7 @@ export class CodexTranslator {
    * `waiting`: the `calls` of each Codex approval of this agent that still waits for the person. An approval with one
    * call is for that call: it has not run, so a server's question is never about it. With more, any of them may wait.
    */
-  translate(frame: CodexFrame, waiting: readonly string[][] = []): TranslatedAction[] {
+  translate(frame: CodexFrame, waiting: readonly WaitingApproval[] = []): TranslatedAction[] {
     if (frame.id !== undefined && APPROVAL_METHODS.has(frame.method)) {
       return this.approval(frame.method as ApprovalMethod, frame.id, frame.params ?? {}, waiting);
     }
@@ -506,7 +509,7 @@ export class CodexTranslator {
     return [event, { kind: 'failed' }];
   }
 
-  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting: readonly string[][]): TranslatedAction[] {
+  private approval(method: ApprovalMethod, requestId: string | number, params: any, waiting: readonly WaitingApproval[]): TranslatedAction[] {
     const itemId = typeof params?.itemId === 'string' ? params.itemId : String(requestId);
     const cached = this.itemDetails.get(itemId);
     let pending: PendingPermission;
@@ -546,7 +549,7 @@ export class CodexTranslator {
               && this.itemTurn.get(it.id) === turn);
           const sure = sureWaits(waiting);
           const may = open.filter((it: any) => !sure.has(it.id));
-          const unclear = new Set(waiting.flat());
+          const unclear = new Set(waiting.flatMap((w) => w.calls));
           const prefix = `mcp__${server}__`;
           const names = (items: any[]) => items.map((it: any) => `${prefix}${it.tool}`);
           const toolOf = (items: any[]) => questionTool(params, prefix, names(items));
@@ -557,7 +560,11 @@ export class CodexTranslator {
           const tool = fitsOther ? null : new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          const askPerson = fitsOther || (!tool && may.some((it: any) => unclear.has(it.id)));
+          // An approval of an older turn fits no open call of this turn, but it may name one of its tools: with no tool
+          // known, the person is asked, as when the approval may be for one of them.
+          const live = new Set(open.map((it: any) => it.id));
+          const late = new Set(waiting.filter((w) => !w.calls.some((id) => live.has(id))).map((w) => w.tool));
+          const askPerson = fitsOther || (!tool && may.some((it: any) => unclear.has(it.id) || late.has(`${prefix}${it.tool}`)));
           const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
           pending = {

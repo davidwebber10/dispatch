@@ -518,6 +518,43 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
     await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
   });
 
+  describe('two tools open, a title that fits neither, and a rule for questions with no known tool', () => {
+    const lateFor = (tool: string) => ({ ...late, params: { ...late.params, message: `Allow the suite MCP server to run tool "${tool}"?` } });
+    const script = (waits: any[]) => [...a.begin, a.call('c1', 'read_doc', 'd1'), a.call('c2', 'share_doc', 'd2'), ...waits, a.question(3, 'other')];
+
+    it('a late approval of an older turn that names one of them waits: the person gets the card, and "Always allow" saves no rule', async () => {
+      rules.add('suite', null);
+      const t = await run(script([lateFor('share_doc')]));
+      await t.waiting(1);
+      t.answer(t.card(), 'deny');
+      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+      expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
+      t.answer(t.card(), 'allow', true);
+      await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
+      expect(rules.list()).toHaveLength(1);
+    });
+
+    it('a late approval for a call of the older turn that names one of them waits: the person gets the card', async () => {
+      rules.add('suite', null);
+      const { threadId, turnId } = a.call('x', 'x').params;
+      const inTurn = (id: string) => ({ method: 'turn/started', params: { threadId, turn: { id, items: [], status: 'inProgress' } } });
+      const oldCall = a.call('o1', 'share_doc', 'd2');
+      const t = await run([...a.begin, inTurn('turn-old'), { ...oldCall, params: { ...oldCall.params, turnId: 'turn-old' } },
+        { method: 'turn/completed', params: { threadId, turn: { id: 'turn-old', items: [], status: 'interrupted' } } }, inTurn(turnId),
+        ...script([lateFor('share_doc')]).slice(a.begin.length)]);
+      await t.waiting(1);
+      t.answer(t.card(), 'deny');
+      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+      expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
+    });
+
+    it.each([['no approval waits', []], ['a late approval names a tool with no open call', [lateFor('write_doc')]]])('%s: the rule answers, as on main', async (_what, waits) => {
+      rules.add('suite', null);
+      const t = await run(script(waits));
+      await vi.waitFor(() => expect(t.answers().filter(([id]) => id === 3)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    });
+  });
+
   it('a thread that runs tools without asking shows the card', async () => {
     const t = await run([...a.begin, ...both, a.question(3, 'send_message')], { escalate: false });
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });

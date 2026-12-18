@@ -25,7 +25,7 @@ import type {
   PermissionDecision,
   StatusDeclaration,
 } from './manager.js';
-import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction } from './codex-translate.js';
+import { CodexTranslator, buildApprovalResponse, type ApprovalMethod, type TranslatedAction, type WaitingApproval } from './codex-translate.js';
 import { adaptForPolicy } from '../overseer/policy-adapter.js';
 import { answerWord, formStructure, stableJson } from './elicitation.js';
 import { questionRules } from './question-rules.js';
@@ -995,10 +995,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
-  /** The MCP calls (item ids) each Codex approval of this agent that still waits for the person may be for. Another agent's calls are its own, also with the same ids. */
-  private waitingCalls(session: CodexSession, agentId?: string): string[][] {
+  /** Each Codex MCP approval of this agent that still waits for the person: the calls (item ids) it may be for, and its tool. Another agent's calls are its own, also with the same ids. */
+  private waitingCalls(session: CodexSession, agentId?: string): WaitingApproval[] {
     return [{ pending: session.pending, approval: session.pendingApproval }, ...session.approvalQueue]
-      .flatMap((q) => (q.approval?.calls && q.pending?.agentId === agentId ? [q.approval.calls] : []));
+      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, tool: q.pending.toolName }] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
