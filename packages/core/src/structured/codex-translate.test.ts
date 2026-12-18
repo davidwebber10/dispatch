@@ -295,7 +295,8 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     expect(edit.pending).toMatchObject({ toolName: 'mcp__google-docs__update_doc', toolUseId: 'edit-1' });
     // A message that names a tool no call runs: the card and the policy see that tool, never another call's.
     const other = native(82, 'delete_doc');
-    expect(other.pending).toMatchObject({ toolName: 'mcp__google-docs__delete_doc', toolUseId: 'mcp-approval-82' });
+    expect(other.pending).toMatchObject({ toolName: 'mcp__google-docs__delete_doc', toolUseId: expect.stringMatching(/^mcp-approval-/) });
+    expect(other.pending.toolUseId).toBe(other.pending.requestId); // a row of its own, never another call's
     expect(other.exactItem).toBeUndefined();
   });
 
@@ -306,7 +307,8 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     t.translate({ method: 'turn/completed', params: { threadId: 'th', turn: { id: 'old', status: 'interrupted' } } } as any);
     t.translate({ method: 'turn/started', params: { threadId: 'th', turn: { id: 'new' } } } as any);
     const out = t.translate({ method: 'mcpServer/elicitation/request', id: 83, params: { threadId: 'th', turnId: 'new', serverName: 'google-docs', mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: 'd1' } }, message: 'Allow the google-docs MCP server to run tool "update_doc"?', requestedSchema: { type: 'object', properties: {} } } } as any)[0] as any;
-    expect(out.pending.toolUseId).toBe('mcp-approval-83');
+    expect(out.pending.toolUseId).toMatch(/^mcp-approval-/);
+    expect(out.pending.toolUseId).toBe(out.pending.requestId); // a row of its own, never the stale call's
     expect(out.exactItem).toBeUndefined();
   });
 
