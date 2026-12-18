@@ -19,6 +19,7 @@
 // whole `assistant` tool_use + `user` tool_result pairs (the streaming reducer appends any
 // tool it never saw start), and each turn ends with a synthetic `result` footer + 'idle'.
 
+import { randomUUID } from 'node:crypto';
 import { detectCodexLimit, type UsageLimit } from '../limits/detect.js';
 import type { PendingPermission, PermissionDecision } from './manager.js';
 import { looksLikeQuestion } from '../status/question.js';
@@ -610,8 +611,9 @@ export class CodexTranslator {
         const callsTurn = params.turnId ?? this.currentTurn;
         const sure = sureWaits(waiting, callsTurn);
         const left = fits.filter((id) => !sure.has(id));
-        // The card answers this request: its own ID, never the call's, which a call of a later turn can have too.
-        const own = `mcp-approval-${requestId}`;
+        // The card answers this request: an ID of its own, never the call's (a call of a later turn can have it too) and
+        // never the request's (a new app-server after a crash counts its requests from 1 again).
+        const own = `mcp-approval-${randomUUID()}`;
         const id = left.length === 1 ? left[0] : own;
         // The newest one that fits waits on another approval: keep them all, so that none of them is sure.
         const calls = !left.length || left.includes(item?.id) ? left : fits;

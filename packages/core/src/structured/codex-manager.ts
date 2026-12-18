@@ -148,9 +148,9 @@ interface QueuedApproval {
 /** One MCP call of one agent: the ids of two agents may be the same. */
 /** One call of one agent in one turn: Codex can give a call of a later turn the item ID of an earlier one. */
 const consentKey = (p: PendingPermission, turn: unknown): string => `${p.agentId ?? ''}:${String(turn ?? '')}:${p.toolUseId}`;
-/** A yes covers its call only while its turn runs: an agent's unused ones go when its turn ends (a turn ID may come back). */
-const dropConsent = (session: { formConsent?: Set<string> }, agentId?: string): void => {
-  for (const key of session.formConsent ?? []) if (key.startsWith(`${agentId ?? ''}:`)) session.formConsent!.delete(key);
+/** A yes covers its call only while the call runs: it goes when the call or its turn ends (a turn or item ID may come back). */
+const dropConsent = (session: { formConsent?: Set<string> }, agentId?: string, itemId?: string): void => {
+  for (const key of session.formConsent ?? []) if (key.startsWith(`${agentId ?? ''}:`) && (itemId === undefined || key.endsWith(`:${itemId}`))) session.formConsent!.delete(key);
 };
 
 interface CodexSession {
@@ -629,6 +629,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       session.pending = null;
       session.pendingApproval = null;
       session.approvalQueue = [];
+      session.formConsent = undefined; // a yes for a call of the old app-server never answers a question of the new one
       session.agentResults = [];
       session.delivering = false;
       // The sub-threads lived in the app-server that died: they are gone.
@@ -660,7 +661,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     const eventTurnId = params?.turnId ?? params?.turn?.id;
     if (method !== 'turn/started' && eventTurnId && session.currentTurnId && eventTurnId !== session.currentTurnId) return;
     // Track turn liveness for interrupt/steer BEFORE translating (the translator only emits UI).
-    if (method === 'turn/started') { session.turnActive = true; session.currentTurnId = params?.turn?.id; session.delivering = false; }
+    if (method === 'turn/started') { session.turnActive = true; session.currentTurnId = params?.turn?.id; session.delivering = false; dropConsent(session); }
     else if (method === 'turn/completed') {
       session.turnActive = false;
       // A request of the main agent still open when its turn ends (an interrupt) is dead: refuse it and drop
@@ -670,6 +671,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, session.threadId ?? null, params?.item);
+    if (method === 'item/completed' && typeof params?.item?.id === 'string') dropConsent(session, undefined, params.item.id);
     const actions = session.translator.translate({ method, params });
     if (method === 'turn/completed') {
       // Only a normal end may be followed by a delivery: not a usage limit, an error, an interrupt or a question.
@@ -778,6 +780,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     if (method === 'turn/started') {
       sub.turnActive = true;
       sub.currentTurnId = params?.turn?.id;
+      dropConsent(session, sub.id);
       // The person stopped it before this turn began: stop the turn now (M1).
       if (sub.stopRequested && sub.currentTurnId && this.conn?.alive) void this.conn.request('turn/interrupt', { threadId: sub.id, turnId: sub.currentTurnId }).catch(() => {});
     } else if (method === 'turn/completed') {
@@ -787,6 +790,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (method === 'item/started' && params?.item && !NON_TOOL_ITEM_TYPES.has(params.item.type)) tracker.step(sub.id);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, sub.id, params?.item);
+    if (method === 'item/completed' && typeof params?.item?.id === 'string') dropConsent(session, sub.id, params.item.id);
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params, sub);
     if (method === 'thread/tokenUsage/updated') {
       const total = params?.tokenUsage?.total;
@@ -1135,7 +1139,8 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     sub?: SubThread,
   ): void {
     this.conn?.respond(action.requestId, buildApprovalResponse(action.method, { behavior: 'deny', message }, action.pending));
-    const own = `mcp-approval-${action.requestId}`;
+    // The card's own ID when it has one (Codex's own MCP approval), so the reason never lands on another call's row.
+    const own = action.pending.requestId.startsWith('mcp-approval-') ? action.pending.requestId : `mcp-approval-${action.requestId}`;
     const cards = new Set([session.pending, ...session.approvalQueue.map((q) => q.pending)].map((p) => p?.toolUseId));
     const call = [action.pending.toolUseId, action.judged].find((id) => id && id !== own && !cards.has(id));
     const toolUseId = call ?? own;
