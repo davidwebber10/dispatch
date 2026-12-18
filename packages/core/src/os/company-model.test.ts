@@ -130,7 +130,8 @@ describe('the env of a company thread', () => {
     }
     expect(env.CLAUDE_CODE_DISABLE_FAST_MODE).toBe('1');
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
-    expect(env.CLAUDE_CODE_ATTRIBUTION_HEADER).toBe('0');
+    // The attribution block is left on: the platform proxy decides per upstream.
+    expect('CLAUDE_CODE_ATTRIBUTION_HEADER' in env).toBe(false);
     expect(Object.values(env).join(' ')).not.toMatch(/box/i);
   });
   test('claudeLoginEnv: the account overlay for every other thread; the relay (no CLAUDE_CONFIG_DIR) for a company thread', () => {

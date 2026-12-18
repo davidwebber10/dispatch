@@ -322,7 +322,10 @@ when the thread would need the company model (`409`: start a new thread).
 | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` | empty |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the granted id (also `--model`) |
 | `CLAUDE_CODE_DISABLE_FAST_MODE`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
-| `CLAUDE_CODE_ATTRIBUTION_HEADER` | `0` (no billing block in the system prompt: the proxy refuses it) |
+
+`CLAUDE_CODE_ATTRIBUTION_HEADER` is not set: Claude Code's attribution block (the first system block)
+and `metadata` reach the platform proxy unchanged, and the proxy decides per upstream whether to keep
+them. A proxy that removes the block itself works the same with this box.
 
 The thread also gets `--disallowedTools WebSearch` (the platform refuses hosted server tools). Claude
 Code's own subagents run in the same process with the same env, so they use the same model and the

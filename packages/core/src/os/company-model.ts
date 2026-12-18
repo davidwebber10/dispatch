@@ -237,8 +237,9 @@ export function companyClaudeEnv(daemonApi: string, key: string, model: string):
     CLAUDE_CODE_SUBAGENT_MODEL: model,
     CLAUDE_CODE_DISABLE_FAST_MODE: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-    // No billing attribution block in the system prompt: the platform's proxy (and the API) refuses it.
-    CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+    // CLAUDE_CODE_ATTRIBUTION_HEADER is not set: Claude Code's attribution block (system[0]) and the
+    // `cc_entrypoint` in `metadata.user_id` reach the platform proxy unchanged (the relay forwards the body
+    // as it is). The proxy decides per upstream whether to keep or remove them.
   };
 }
 
