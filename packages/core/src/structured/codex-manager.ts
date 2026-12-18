@@ -1018,10 +1018,10 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
   }
 
-  /** Each Codex MCP approval of this agent that still waits for the person: the calls (item ids) it may be for, and its tool. Another agent's calls are its own, also with the same ids. */
+  /** Each Codex MCP approval of this agent that still waits for the person: the calls (item ids) it may be for, and their turn. Another agent's calls are its own, also with the same ids. */
   private waitingCalls(session: CodexSession, agentId?: string): WaitingApproval[] {
     return [{ pending: session.pending, approval: session.pendingApproval }, ...session.approvalQueue]
-      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, turn: q.approval.turn, tool: q.pending.toolName, ...(q.approval.stale ? { stale: true } : {}) }] : []));
+      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, turn: q.approval.turn, ...(q.approval.stale ? { stale: true } : {}) }] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the

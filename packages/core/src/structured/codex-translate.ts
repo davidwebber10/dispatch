@@ -167,13 +167,12 @@ function itemIsError(item: any): boolean {
 const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hookPrompt', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
 /**
- * A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, their turn, and the tool it
- * names (full name). Stale: its turn or a call with one of its IDs started again, or its call ended. A frame that came
- * twice looks the same as an ID that came back, so what it waits for is not known. While an agent has one, no approval
- * of that agent takes a call out of the running ones, and Dispatch answers no question with yes: the policy may refuse
- * it, else the person is asked.
+ * A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, and their turn. Stale: its
+ * turn or a call with one of its IDs started again, or its call ended. A frame that came twice looks the same as an ID
+ * that came back, so what it waits for is not known. While an agent has one, no approval of that agent takes a call out
+ * of the running ones, and Dispatch answers no question with yes: the policy may refuse it, else the person is asked.
  */
-export type WaitingApproval = { calls: readonly string[]; turn?: unknown; tool: string; stale?: boolean };
+export type WaitingApproval = { calls: readonly string[]; turn?: unknown; stale?: boolean };
 
 /** The calls (item ids) of this turn that each waiting approval may be for. An item ID can come back in a later turn as another call. */
 const callsIn = (waiting: readonly WaitingApproval[], turn: unknown): string[][] => waiting.map((w) => (w.turn === turn ? [...w.calls] : []));
@@ -556,9 +555,9 @@ export class CodexTranslator {
           // forever). turnId is `string | null` (codex-cli 0.172 schema): null means the turn that runs now.
           const server = typeof params?.serverName === 'string' ? params.serverName : '';
           const turn = this.liveTurn(params.turnId);
-          const open = turn == null || !server ? [] : [...this.itemDetails.values()]
-            .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
-              && this.itemTurn.get(it.id) === turn);
+          const running = turn == null ? [] : [...this.itemDetails.values()]
+            .filter((it: any) => it?.type === 'mcpToolCall' && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string' && this.itemTurn.get(it.id) === turn);
+          const open = running.filter((it: any) => server && it.server === server);
           const stale = waiting.some((w) => w.stale);
           const sure = stale ? new Set<string>() : sureWaits(waiting, turn);
           const may = open.filter((it: any) => !sure.has(it.id));
@@ -573,11 +572,12 @@ export class CodexTranslator {
           const tool = fitsOther ? null : new Set(may.map((it: any) => it.tool)).size === 1 || toolOf(may.filter((it: any) => !unclear.has(it.id))) === named ? named : null;
           const built = server ? serverQuestion(params, server, tool) : null;
           if (!built) return [];
-          // An approval of an older turn fits no open call of this turn, but it may name one of its tools: with no tool
-          // known, the person is asked, as when the approval may be for one of them.
-          const live = new Set(open.map((it: any) => it.id));
-          const late = new Set(waiting.filter((w) => w.turn !== turn || !w.calls.some((id) => live.has(id))).map((w) => w.tool));
-          const askPerson = stale || fitsOther || (!tool && may.some((it: any) => unclear.has(it.id) || late.has(`${prefix}${it.tool}`)));
+          // An approval that fits no running call of this turn (one of an older turn, or of a call Dispatch did not see)
+          // may still be for one of them, or for the call that had its ID before. Nothing tells which, so as with a stale
+          // one the person is asked. The policy still checks the same calls.
+          const live = new Set(running.map((it: any) => it.id));
+          const untied = waiting.some((w) => w.turn !== turn || !w.calls.some((id) => live.has(id)));
+          const askPerson = stale || untied || fitsOther || (!tool && may.some((it: any) => unclear.has(it.id)));
           const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
           // The card's own ID, never the request's: a new app-server after a crash counts its requests from 1 again.

@@ -587,9 +587,9 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
       });
     });
 
-    it.each([['no approval waits', []], ['a late approval names a tool with no open call', [lateFor('write_doc')]]])('%s: the rule answers, as on main', async (_what, waits) => {
+    it('no approval waits: the rule answers, as on main', async () => {
       rules.add('suite', null);
-      const t = await run(script(waits));
+      const t = await run(script([]));
       await vi.waitFor(() => expect(t.answers().filter(([id]) => id === 3)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
     });
   });
@@ -867,6 +867,78 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
       const t = await run([...twice, ...other.begin, other.call('D', 'list_doc', 'd3'), other.question(3, 'list_doc')]);
       await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
     });
+  });
+
+  describe('while an approval waits that fits no running call of the turn', () => {
+    const third = (t: any) => t.answers().filter(([id]: any) => id === 3);
+    const late = (tool: string, args: object = {}) => of('T', a.vague(1, `Allow the suite MCP server to run tool "${tool}"?`, args));
+    const begin = [...a.begin, inTurn('T'), done('T', 'interrupted'), inTurn('R')];
+    const r = (...frames: any[]) => frames.map((f) => of('R', f));
+    const asked = async (t: any, tool: string | null) => {
+      await vi.waitFor(() => expect((m as any).sessions.get('t1').approvalQueue.length + third(t).length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(third(t)).toEqual([]);
+      t.answer(m.getPending('t1'), 'deny');
+      await vi.waitFor(() => expect(m.getPending('t1')).toMatchObject({ question: { tool } }), { timeout: 5000 });
+      expect(third(t)).toEqual([]);
+    };
+
+    it.each([
+      ['it names the tool that the ID of a running call had before', [...r(a.call('X', 'read_doc', {})), late('read_doc'), ...r(a.call('X', 'share_doc', 'd1'))]],
+      ['it names a tool with no running call', [late('write_doc'), ...r(a.call('X', 'share_doc', 'd1'))]],
+      ['it is of this turn', [...r(a.vague(1, 'Allow the suite MCP server to run tool "write_doc"?', {})), ...r(a.call('X', 'share_doc', 'd1'))]],
+    ])('%s: no rule answers a question with no known tool, and "Always allow" saves none', async (_what, script) => {
+      rules.add('suite', null);
+      const t = await run([...begin, ...script, ...r(a.call('D', 'list_doc', 'd1'), a.question(3, 'zzz'))]);
+      await asked(t, null);
+      t.answer(m.getPending('t1'), 'allow', true);
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+      expect(rules.list()).toHaveLength(1);
+    });
+
+    it('no rule of the tool that the title names answers', async () => {
+      rules.add('suite', 'list_doc');
+      await asked(await run([...begin, late('write_doc'), ...r(a.call('D', 'list_doc', 'd1'), a.question(3, 'list_doc'))]), 'list_doc');
+    });
+
+    it('the policy still refuses', async () => {
+      rules.add('suite', null);
+      const t = await run([...begin, late('write_doc'), ...r(a.call('X', 'share_doc', 'd1'), a.call('D', 'list_doc', 'd1'), a.question(3, 'zzz'))],
+        { toolPolicy: (name: string) => (name === 'mcp__suite__share_doc' ? { allow: false, message: 'no' } : { allow: true }) });
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('a call that surely waits on its own approval still does not count', async () => {
+      const t = await run([...begin, late('write_doc'), ...r(a.call('X', 'share_doc', 'd1'), a.approval(2, 'share_doc', 'd1'), a.call('D', 'list_doc', 'd1'), a.question(3, 'zzz'))]);
+      await t.waiting(2);
+      t.answer(m.getPending('t1'), 'deny');
+      t.answer(m.getPending('t1'), 'deny');
+      expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__list_doc', toolUseId: 'D', question: { tool: 'list_doc' } });
+    });
+
+    it('when it is answered, the rule answers again', async () => {
+      rules.add('suite', null);
+      const t = await run([...begin, late('write_doc'), { answered: 1 }, ...r(a.call('X', 'share_doc', 'd1'), a.call('D', 'list_doc', 'd1'), a.question(3, 'zzz'))]);
+      await vi.waitFor(() => expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__write_doc' }), { timeout: 5000 });
+      t.answer(m.getPending('t1'), 'deny');
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    });
+
+    it('an approval for a running call of another server changes nothing: the rule answers', async () => {
+      rules.add('suite', null);
+      const mail = agent(where, 'mail');
+      const t = await run([...begin, ...r(mail.call('M', 'send', {}), mail.vague(1, 'Allow the mail MCP server to run tool "send"?', {}), a.call('X', 'share_doc', 'd1'), a.call('D', 'list_doc', 'd1'), a.question(3, 'zzz'))]);
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    });
+  });
+
+  it('a stale approval waits and the title names one open tool: the policy checks that tool only, and the answer is a card, never a yes', async () => {
+    rules.add('suite', 'list_doc');
+    const t = await run([...a.begin, inTurn('T'), of('T', a.call('X', 'share_doc', 'd9')), of('T', a.approval(1, 'share_doc', 'd9')), of('T', a.call('X', 'read_doc', 'd1')), of('T', a.call('D', 'list_doc', 'd3')),
+      of('T', a.question(3, 'list_doc'))], { toolPolicy: (name: string) => (name === 'mcp__suite__read_doc' ? { allow: false, message: 'no' } : { allow: true }) });
+    await vi.waitFor(() => expect((m as any).sessions.get('t1').approvalQueue.length + t.answers().length).toBe(1), { timeout: 5000 });
+    expect(t.answers()).toEqual([]);
+    t.answer(m.getPending('t1'), 'deny');
+    expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__list_doc', question: { tool: 'list_doc' } });
   });
 
   it("the end of call X keeps the person's yes to the call with the ID call:X", async () => {
