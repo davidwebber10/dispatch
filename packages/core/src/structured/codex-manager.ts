@@ -149,18 +149,20 @@ interface QueuedApproval {
 const consentKey = (p: PendingPermission, turn: unknown): string => JSON.stringify([p.agentId ?? '', String(turn ?? ''), p.toolUseId]);
 /**
  * A yes covers its call only while that call runs. When a turn of the agent starts, or a call with this ID starts or ends
- * (a turn or item ID may come back), the yes goes, and the cards of the agent (all of them, or those of this call) are
- * stale: a yes still to come on one lets no question through, and its call ID is no longer sure to wait (a later call
- * can have the same key and ID).
+ * (a turn or item ID may come back), the yes goes, and the approvals of the agent that still wait (all of them, or those
+ * that may be for this call) are stale: what they wait for is not known any more. A yes still to come on one lets no
+ * question through, and while one waits, every question of a server goes to the person (codex-translate.ts).
  */
-const dropConsent = (session: { formConsent?: Set<string>; pending: PendingPermission | null; pendingApproval: QueuedApproval['approval'] | null; approvalQueue: QueuedApproval[] }, agentId?: string, itemId?: string): void => {
-  const ours = (agent: string | undefined, item: string | undefined) => (agent ?? '') === (agentId ?? '') && (itemId === undefined || item === itemId);
+const dropConsent = (session: { formConsent?: Set<string>; pending: PendingPermission | null; pendingApproval: QueuedApproval['approval'] | null; approvalQueue: QueuedApproval[] }, agentId?: string, itemId?: string, ended = false): void => {
+  const ours = (agent: string | undefined, ...items: (string | undefined)[]) => (agent ?? '') === (agentId ?? '') && (itemId === undefined || items.includes(itemId));
+  // The end of one of two identical calls is the normal course: the approval is for the other one.
+  const waitsFor = (p: PendingPermission, a: QueuedApproval['approval']) => ours(p.agentId, p.toolUseId, ...(ended && a.calls?.length !== 1 ? [] : a.calls ?? []));
   for (const key of session.formConsent ?? []) {
     const [agent, , item] = JSON.parse(key) as string[];
     if (ours(agent, item)) session.formConsent!.delete(key);
   }
-  if (session.pending && session.pendingApproval && ours(session.pending.agentId, session.pending.toolUseId)) session.pendingApproval.stale = true;
-  for (const q of session.approvalQueue) if (ours(q.pending.agentId, q.pending.toolUseId)) q.approval.stale = true;
+  if (session.pending && session.pendingApproval && waitsFor(session.pending, session.pendingApproval)) session.pendingApproval.stale = true;
+  for (const q of session.approvalQueue) if (waitsFor(q.pending, q.approval)) q.approval.stale = true;
 };
 
 interface CodexSession {
@@ -681,7 +683,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, session.threadId ?? null, params?.item);
-    if ((method === 'item/started' || method === 'item/completed') && typeof params?.item?.id === 'string') dropConsent(session, undefined, params.item.id);
+    if ((method === 'item/started' || method === 'item/completed') && typeof params?.item?.id === 'string') dropConsent(session, undefined, params.item.id, method === 'item/completed');
     const actions = session.translator.translate({ method, params });
     if (method === 'turn/completed') {
       // Only a normal end may be followed by a delivery: not a usage limit, an error, an interrupt or a question.
@@ -800,7 +802,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (method === 'item/started' && params?.item && !NON_TOOL_ITEM_TYPES.has(params.item.type)) tracker.step(sub.id);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, sub.id, params?.item);
-    if ((method === 'item/started' || method === 'item/completed') && typeof params?.item?.id === 'string') dropConsent(session, sub.id, params.item.id);
+    if ((method === 'item/started' || method === 'item/completed') && typeof params?.item?.id === 'string') dropConsent(session, sub.id, params.item.id, method === 'item/completed');
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params, sub);
     if (method === 'thread/tokenUsage/updated') {
       const total = params?.tokenUsage?.total;

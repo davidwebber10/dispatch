@@ -788,6 +788,87 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
     expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__share_doc' });
   });
 
+  describe('while an approval waits whose turn or call ID started again', () => {
+    const third = (t: any) => t.answers().filter(([id]: any) => id === 3);
+    const refuse = (...no: ((name: string, input: any) => boolean)[]) => ({ toolPolicy: (name: string, input: any) => (no.some((f) => f(name, input)) ? { allow: false, message: 'no' } : { allow: true }) });
+    /** Turn T runs share_doc as X, turn R as C; both are stopped. A late approval of T waits. T starts again. */
+    const again = (x: string | object = 'd9', c: string | object = 'd2') => [...a.begin, inTurn('T'), of('T', a.call('X', 'share_doc', x)), done('T', 'interrupted'), inTurn('R'), of('R', a.call('C', 'share_doc', c)),
+      done('R', 'interrupted'), of('T', a.vague(1, 'Allow the suite MCP server to run tool "share_doc"?', typeof x === 'string' ? { documentId: x } : x)), inTurn('T')];
+    /** The same call starts twice: a frame that came again. */
+    const twice = [...a.begin, inTurn('T'), of('T', a.call('X', 'read_doc', 'd1')), of('T', a.approval(1, 'read_doc', 'd1')), of('T', a.call('X', 'read_doc', 'd1'))];
+    const asked = async (t: any) => {
+      await t.waiting(1);
+      expect(third(t)).toEqual([]);
+      t.answer(m.getPending('t1'), 'deny');
+      await vi.waitFor(() => expect(m.getPending('t1')?.question).toBeTruthy(), { timeout: 5000 });
+      expect(third(t)).toEqual([]);
+    };
+
+    it.each([['{}', {}, {}, {}, {}], ['different', 'd9', 'd2', 'd1', 'd3']])('the policy sees the live call with that ID (%s arguments)', async (_what, old, c, x, d) => {
+      rules.add('suite', 'list_doc');
+      const t = await run([...again(old, c), of('T', a.call('X', 'read_doc', x)), of('T', a.call('D', 'list_doc', d)), of('T', a.question(3, 'other'))], refuse((n) => n === 'mcp__suite__read_doc'));
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('a new approval is for each call that fits: the policy sees them all', async () => {
+      rules.add('suite', 'read_doc');
+      const t = await run([...again(), of('T', a.call('X', 'read_doc', 'd1')), of('T', a.call('D', 'read_doc', 'd3')), of('T', a.approval(2, 'read_doc', 'd-unmatched')), of('T', a.question(3, 'read_doc'))],
+        refuse((_n, i) => i?.documentId === 'd3', (n) => !/^mcp__suite__\w+_doc$/.test(n)));
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it('a new approval is for each call that fits, also when the old one is answered', async () => {
+      rules.add('suite', 'read_doc');
+      const t = await run([...again(), of('T', a.call('X', 'read_doc', 'd1')), of('T', a.call('D', 'read_doc', 'd3')), of('T', a.approval(2, 'read_doc', 'd-unmatched')), { answered: 1 }, of('T', a.question(3, 'read_doc'))],
+        refuse((_n, i) => i?.documentId === 'd3'));
+      await t.waiting(1);
+      t.answer(m.getPending('t1'), 'deny');
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    });
+
+    it.each([['its call starts twice', twice], ['its turn starts again', [...again(), of('T', a.call('X', 'read_doc', 'd1'))]]])('%s: the rule for questions with no known tool does not answer', async (_what, script) => {
+      rules.add('suite', null);
+      await asked(await run([...script, of('T', a.call('D', 'list_doc', 'd3')), of('T', a.question(3, 'other'))]));
+    });
+
+    it('no rule of the tool answers, and "Always allow" saves none', async () => {
+      rules.add('suite', 'list_doc');
+      const t = await run([...twice, of('T', a.call('D', 'list_doc', 'd3')), of('T', a.question(3, 'list_doc'))]);
+      await asked(t);
+      t.answer(m.getPending('t1'), 'allow', true);
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+      expect(rules.list()).toHaveLength(1);
+    });
+
+    it("the person's yes to another call does not answer", async () => {
+      const t = await run([...a.begin, inTurn('T'), of('T', a.call('D', 'list_doc', 'd3')), of('T', a.approval(2, 'list_doc', 'd3')), { answered: 2 }, ...twice.slice(a.begin.length + 1), of('T', a.question(3, 'list_doc'))]);
+      await vi.waitFor(() => expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__list_doc' }), { timeout: 5000 });
+      t.answer(m.getPending('t1'), 'allow');
+      await asked(t);
+    });
+
+    const rest = [of('T', a.call('D', 'list_doc', 'd3')), of('T', a.question(3, 'list_doc')), of('T', a.call('E', 'write_doc', 'd4')), of('T', a.approval(4, 'write_doc', 'd4')), { answered: 4 }, of('T', a.question(5, 'write_doc'))];
+    it.each([['answered', [{ answered: 1 }, ...rest]], ['dropped with its turn', [done('T', 'interrupted'), inTurn('T'), ...rest]]])('when it is %s, rules and the yes to a call answer again', async (what, then) => {
+      rules.add('suite', 'list_doc');
+      const t = await run([...twice, ...then]);
+      if (what === 'answered') {
+        await vi.waitFor(() => expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
+        t.answer(m.getPending('t1'), 'deny');
+      }
+      await vi.waitFor(() => expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__write_doc' }), { timeout: 5000 });
+      expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]);
+      t.answer(m.getPending('t1'), 'allow');
+      await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([5, 'ALLOW_ONCE']), { timeout: 5000 });
+    });
+
+    it('a question of another agent gets its rule', async () => {
+      rules.add('suite', 'list_doc');
+      const other = agent(where === 'main' ? 'sub' : 'main');
+      const t = await run([...twice, ...other.begin, other.call('D', 'list_doc', 'd3'), other.question(3, 'list_doc')]);
+      await vi.waitFor(() => expect(third(t)).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    });
+  });
+
   it("the end of call X keeps the person's yes to the call with the ID call:X", async () => {
     const t = await run([...a.begin, a.call('X', 'share_doc', 'd2'), a.call('call:X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), { answered: 1 },
       a.end('X', 'share_doc', 'd2'), a.question(3, 'read_doc')]);
