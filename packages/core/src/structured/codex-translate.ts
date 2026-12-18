@@ -575,8 +575,9 @@ export class CodexTranslator {
           const askPerson = fitsOther || (!tool && may.some((it: any) => unclear.has(it.id) || late.has(`${prefix}${it.tool}`) || older.some((w) => w.calls.includes(it.id))));
           const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
+          // The card's own ID, never the request's: a new app-server after a crash counts its requests from 1 again.
           pending = {
-            requestId: `form:${requestId}`, toolName: tool ? `${prefix}${tool}` : `${prefix}*`,
+            requestId: `form:${randomUUID()}`, toolName: tool ? `${prefix}${tool}` : `${prefix}*`,
             input: one ? one.input : calls.length ? { calls: calls.map((c) => ({ tool: c.toolName, input: c.input })) } : {},
             question: built.question, overlap: true,
             ...(built.approval ? { elicitation: built.approval } : {}),

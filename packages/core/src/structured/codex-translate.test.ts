@@ -328,7 +328,7 @@ describe('CodexTranslator — approvals (the escalate/auto-allow membrane input)
     const out = t.translate({ method: 'mcpServer/elicitation/request', id: 63, params: { threadId: 'th', turnId: 'tu', serverName: 'acme', mode: 'form', _meta: null, message: 'x', requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } as any);
     const a = out[0] as any;
     expect(a.alwaysSurface).toBe(true);
-    expect(a.pending).toMatchObject({ requestId: 'form:63', toolName: 'mcp__acme__*', overlap: true, question: { server: 'acme', tool: null, kind: 'approval' } });
+    expect(a.pending).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__acme__*', overlap: true, question: { server: 'acme', tool: null, kind: 'approval' } });
   });
 
   it('a form asking for data is a card with its fields; the answer carries the values, checked', () => {

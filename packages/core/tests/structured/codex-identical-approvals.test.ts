@@ -527,7 +527,7 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
       const t = await run(script([lateFor('share_doc')]));
       await t.waiting(1);
       t.answer(t.card(), 'deny');
-      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
       expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
       t.answer(t.card(), 'allow', true);
       await vi.waitFor(() => expect(t.answers().at(-1)).toEqual([3, 'ALLOW_ONCE']));
@@ -544,7 +544,7 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
         ...script([lateFor('share_doc')]).slice(a.begin.length)]);
       await t.waiting(1);
       t.answer(t.card(), 'deny');
-      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+      await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
       expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
     });
 
@@ -572,7 +572,7 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
         const t = await run(reuse());
         await t.waiting(1);
         t.answer(t.card(), 'deny');
-        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
         expect(t.card().input.calls.map((c: any) => c.tool).sort()).toEqual(['mcp__suite__list_doc', 'mcp__suite__read_doc', 'mcp__suite__share_doc']);
         expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
       });
@@ -582,7 +582,7 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
         const t = await run(reuse(false));
         await t.waiting(1);
         t.answer(t.card(), 'deny');
-        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
         expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
       });
     });
@@ -664,7 +664,7 @@ describe.each(AGENTS)('the reason of a policy refusal (%s agent)', (where) => {
   it('does not take away the card of a question about the call', async () => {
     const t = await run([...a.begin, a.call('N2', 'read', {}), a.question(3, 'read'), a.call('Z', 'read', {}), a.vague(1, RUN)], { toolPolicy: (() => { let n = 0; return () => (n++ ? { allow: false, message: 'REFUSED' } : { allow: true }); })() });
     await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline']]), { timeout: 5000 });
-    expect(t.card()).toMatchObject({ requestId: 'form:3' });
+    expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/) });
     expect(refusedIds()).toEqual(['Z']);
   });
 
@@ -674,7 +674,7 @@ describe.each(AGENTS)('the reason of a policy refusal (%s agent)', (where) => {
     await t.waiting(1);
     t.answer(t.card(), 'allow');
     await vi.waitFor(() => expect(t.answers()).toEqual([[9, 'accept'], [1, 'decline']]), { timeout: 5000 });
-    expect(t.card()).toMatchObject({ requestId: 'form:3', toolUseId: 'N2' });
+    expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolUseId: 'N2' });
     expect(refusedIds()).not.toContain('N2');
   });
 
@@ -729,7 +729,7 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
       inTurn(live), a.call('X', 'send_message', 'd3'), a.question(3, 'send_message')]);
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
     expect(t.answers()).toEqual([[1, 'accept']]);
   });
 
@@ -738,7 +738,7 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
       a.call('X', 'send_message', 'd3'), a.question(3, 'send_message')]);
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
     expect(t.answers()).toEqual([[1, 'accept']]);
   });
 
@@ -747,8 +747,43 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
       a.call('X', 'send_message', 'd3'), a.question(3, 'send_message')]);
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
     expect(t.answers()).toEqual([[1, 'accept']]);
+  });
+
+  it.each([['its turn starts again with the same turn ID', [inTurn(live)]], ['its call ends', [a.end('X', 'read_doc', 'd1')]], ['a call with that ID starts', []]])(
+    "a yes that comes after %s does not answer the question of a later call with that ID", async (_what, gap) => {
+      const t = await run([...a.begin, a.call('X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), ...gap, a.call('X', 'send_message', 'd3'), { answered: 1 },
+        a.question(3, 'send_message')]);
+      // The later call started: the frames before it were read.
+      const translator = () => (where === 'main' ? (m as any).sessions.get('t1') : (m as any).subThreads.get(SUB))?.translator;
+      await vi.waitFor(() => expect(translator()?.itemDetails.get('X')?.tool).toBe('send_message'), { timeout: 5000 });
+      const old = m.getPending('t1');
+      expect(old).toMatchObject({ toolName: 'mcp__suite__read_doc' });
+      expect(t.answer(old, 'allow')).toBe(true);
+      // The question comes: either its card shows, or Dispatch answered it.
+      await vi.waitFor(() => expect(m.getPending('t1')?.question ?? t.answers()[1]).toBeTruthy(), { timeout: 5000 });
+      expect(t.answers()).toEqual([[1, 'accept']]);
+      expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__send_message', question: { tool: 'send_message' } });
+    });
+
+  it("the person's yes to a call does not answer the question of a later call that starts with that ID before the first ends", async () => {
+    const t = await run([...a.begin, a.call('X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), { answered: 1 }, a.call('X', 'send_message', 'd3'),
+      a.question(3, 'send_message')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(m.getPending('t1')?.question ?? t.answers()[1]).toBeTruthy(), { timeout: 5000 });
+    expect(t.answers()).toEqual([[1, 'accept']]);
+    expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__send_message', question: { tool: 'send_message' } });
+  });
+
+  it("the end of call X keeps the person's yes to the call with the ID call:X", async () => {
+    const t = await run([...a.begin, a.call('X', 'share_doc', 'd2'), a.call('call:X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), { answered: 1 },
+      a.end('X', 'share_doc', 'd2'), a.question(3, 'read_doc')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc', toolUseId: 'call:X' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'accept'], [3, 'ALLOW_ONCE']]), { timeout: 5000 });
+    expect(m.getPending('t1')).toBeNull();
   });
 
   it('a second answer from the card of an older turn does not answer the live card with that call ID', async () => {
@@ -791,13 +826,26 @@ describe.each(AGENTS)('after the Codex app-server stops and starts again (%s age
     await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline']]));
   });
 
+  it('a late "Always allow" on a question card of the old app-server answers no card of the new one and saves no rule', async () => {
+    const t = await run([...a.begin, a.call('X', 'read_doc', 'd1'), a.question(1, 'read_doc')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc', question: { tool: 'read_doc' } }), { timeout: 5000 });
+    const old = t.card();
+    await restartWith([...a.begin, a.call('Y', 'send_message', 'd3'), a.question(1, 'send_message'), { answered: 1 }]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    expect(t.answer(old, 'allow', true)).toBe(false);
+    expect(rules.list()).toEqual([]);
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__send_message' });
+    t.answer(t.card(), 'deny');
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'DENY_ONCE']]));
+  });
+
   it("the person's yes from before the restart does not answer a question after it", async () => {
     const t = await run([...a.begin, a.call('X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), { answered: 1 }]);
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
     await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'accept']]));
     await restartWith([...a.begin, a.call('X', 'send_message', 'd3'), a.question(3, 'send_message')]);
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: expect.stringMatching(/^form:/), toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
     expect(t.answers()).toEqual([[1, 'accept']]);
   });
 });
