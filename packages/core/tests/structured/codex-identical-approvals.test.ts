@@ -548,6 +548,45 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
       expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
     });
 
+    describe('a call of the older turn and a live call have the same ID', () => {
+      // Old turn: share_doc is X. Live turn: share_doc C, list_doc D, the late approval pairs with the old X, then read_doc
+      // starts as X and its server asks a question whose title names no tool.
+      const reuse = (liveShare = true) => {
+        const { threadId, turnId } = a.call('x', 'x').params;
+        const inTurn = (id: string) => ({ method: 'turn/started', params: { threadId, turn: { id, items: [], status: 'inProgress' } } });
+        const oldX = a.call('X', 'share_doc', 'd9');
+        return [...a.begin, inTurn('turn-old'), { ...oldX, params: { ...oldX.params, turnId: 'turn-old' } },
+          { method: 'turn/completed', params: { threadId, turn: { id: 'turn-old', items: [], status: 'interrupted' } } }, inTurn(turnId),
+          ...(liveShare ? [a.call('C', 'share_doc', 'd2')] : []), a.call('D', 'list_doc', 'd3'), { ...lateFor('share_doc'), params: { ...lateFor('share_doc').params, _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { documentId: 'd9' } } } },
+          a.call('X', 'read_doc', 'd1'), a.question(3, 'other')];
+      };
+
+      it('a policy that refuses the live call refuses the question, also with a rule', async () => {
+        rules.add('suite', null);
+        const t = await run(reuse(), { toolPolicy: (name: string) => (name === 'mcp__suite__read_doc' ? { allow: false, message: 'no' } : { allow: true }) });
+        await vi.waitFor(() => expect(t.answers().filter(([id]) => id === 3)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+      });
+
+      it('a policy that allows it: the person gets the card, and no rule answers it', async () => {
+        rules.add('suite', null);
+        const t = await run(reuse());
+        await t.waiting(1);
+        t.answer(t.card(), 'deny');
+        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+        expect(t.card().input.calls.map((c: any) => c.tool).sort()).toEqual(['mcp__suite__list_doc', 'mcp__suite__read_doc', 'mcp__suite__share_doc']);
+        expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
+      });
+
+      it('with no live call of the tool that the late approval names: the person still gets the card', async () => {
+        rules.add('suite', null);
+        const t = await run(reuse(false));
+        await t.waiting(1);
+        t.answer(t.card(), 'deny');
+        await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__*', question: { tool: null } }), { timeout: 5000 });
+        expect(t.answers().filter(([id]) => id === 3)).toEqual([]);
+      });
+    });
+
     it.each([['no approval waits', []], ['a late approval names a tool with no open call', [lateFor('write_doc')]]])('%s: the rule answers, as on main', async (_what, waits) => {
       rules.add('suite', null);
       const t = await run(script(waits));

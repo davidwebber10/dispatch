@@ -88,6 +88,8 @@ export type TranslatedAction =
       exactItem?: boolean;
       /** Codex's own approval for an MCP call: the running calls it may be for (item ids). More than one: Dispatch cannot tell. */
       calls?: string[];
+      /** The turn of those calls: an item ID can come back in a later turn as another call. */
+      turn?: unknown;
       /** Codex's own approval for an MCP call: the one of those calls with the tool and the arguments that the policy judges. */
       judged?: string;
       /** A server's question about calls that its title or Codex's approvals do not tell apart: the tool is not known, the person answers, and no rule answers it or is saved. */
@@ -163,11 +165,14 @@ function itemIsError(item: any): boolean {
  *  rendered as tool_use/tool_result pairs. */
 const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hookPrompt', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
-/** A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, and the tool it names (full name). */
-export type WaitingApproval = { calls: readonly string[]; tool: string };
+/** A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, their turn, and the tool it names (full name). */
+export type WaitingApproval = { calls: readonly string[]; turn?: unknown; tool: string };
 
-/** The calls (item ids) that surely wait: an approval that fits one call is for that call. */
-const sureWaits = (waiting: readonly WaitingApproval[]): Set<string> => new Set(waiting.flatMap((w) => (w.calls.length === 1 ? w.calls : [])));
+/** The calls (item ids) of this turn that each waiting approval may be for. An item ID can come back in a later turn as another call. */
+const callsIn = (waiting: readonly WaitingApproval[], turn: unknown): string[][] => waiting.map((w) => (w.turn === turn ? [...w.calls] : []));
+
+/** The calls (item ids) of this turn that surely wait: an approval that fits one call is for that call. */
+const sureWaits = (waiting: readonly WaitingApproval[], turn: unknown): Set<string> => new Set(callsIn(waiting, turn).flatMap((calls) => (calls.length === 1 ? calls : [])));
 
 /**
  * Stateful per-thread translator. One instance per Codex terminal (the streaming block
@@ -547,9 +552,9 @@ export class CodexTranslator {
           const open = turn == null || !server ? [] : [...this.itemDetails.values()]
             .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
               && this.itemTurn.get(it.id) === turn);
-          const sure = sureWaits(waiting);
+          const sure = sureWaits(waiting, turn);
           const may = open.filter((it: any) => !sure.has(it.id));
-          const unclear = new Set(waiting.flatMap((w) => w.calls));
+          const unclear = new Set(callsIn(waiting, turn).flat());
           const prefix = `mcp__${server}__`;
           const names = (items: any[]) => items.map((it: any) => `${prefix}${it.tool}`);
           const toolOf = (items: any[]) => questionTool(params, prefix, names(items));
@@ -562,9 +567,11 @@ export class CodexTranslator {
           if (!built) return [];
           // An approval of an older turn fits no open call of this turn, but it may name one of its tools: with no tool
           // known, the person is asked, as when the approval may be for one of them.
+          // The same is true when the approval is for a call of an older turn whose ID a call of this turn now has.
           const live = new Set(open.map((it: any) => it.id));
-          const late = new Set(waiting.filter((w) => !w.calls.some((id) => live.has(id))).map((w) => w.tool));
-          const askPerson = fitsOther || (!tool && may.some((it: any) => unclear.has(it.id) || late.has(`${prefix}${it.tool}`)));
+          const older = waiting.filter((w) => w.turn !== turn);
+          const late = new Set(waiting.filter((w) => w.turn !== turn || !w.calls.some((id) => live.has(id))).map((w) => w.tool));
+          const askPerson = fitsOther || (!tool && may.some((it: any) => unclear.has(it.id) || late.has(`${prefix}${it.tool}`) || older.some((w) => w.calls.includes(it.id))));
           const calls: FormCall[] = may.filter((it: any) => !tool || it.tool === tool).map((it: any) => ({ id: it.id as string, toolName: `${prefix}${it.tool}`, input: it.arguments ?? {} }));
           const one = calls.length === 1 ? calls[0] : null;
           pending = {
@@ -600,7 +607,8 @@ export class CodexTranslator {
         // Two identical calls can run together, and each may ask first. A call that surely waits on an approval of its
         // own is not this one; with more than one left, Dispatch cannot tell. The card then has an id of its own and
         // names no call: the end of the other call would take it away while Codex still waits.
-        const sure = sureWaits(waiting);
+        const callsTurn = params.turnId ?? this.currentTurn;
+        const sure = sureWaits(waiting, callsTurn);
         const left = fits.filter((id) => !sure.has(id));
         const id = left.length === 1 ? left[0] : `mcp-approval-${requestId}`;
         // The newest one that fits waits on another approval: keep them all, so that none of them is sure.
@@ -618,7 +626,7 @@ export class CodexTranslator {
             && this.itemTurn.get(it.id) === turn && stableJson(it.arguments ?? {}) === args);
           exactItem = same.length === 1 && same[0].id === pending.toolUseId;
         }
-        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, ...(judged ? { judged } : {}), ...(exactItem ? { exactItem } : {}) }];
+        return [{ kind: 'approval', method, requestId, pending, alwaysSurface, autoApprove, calls, turn: callsTurn, ...(judged ? { judged } : {}), ...(exactItem ? { exactItem } : {}) }];
       }
       case 'item/tool/requestUserInput': {
         // The AskUserQuestion analogue — ALWAYS surfaces (can't be auto-answered; needs a real

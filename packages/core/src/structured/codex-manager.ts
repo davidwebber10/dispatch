@@ -142,7 +142,7 @@ const FINISH_WAIT_MS = 10_000;
 /** A surfaced (or waiting) approval: the pending the person sees and the ServerRequest it answers. */
 interface QueuedApproval {
   pending: PendingPermission;
-  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; askPerson?: boolean };
+  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; turn?: unknown; askPerson?: boolean };
 }
 
 /** One MCP call of one agent: the ids of two agents may be the same. */
@@ -198,7 +198,7 @@ interface CodexSession {
   escalate: boolean;
   pending: PendingPermission | null;
   /** The Codex ServerRequest a surfaced `pending` corresponds to (method + server req id). */
-  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; askPerson?: boolean } | null;
+  pendingApproval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; turn?: unknown; askPerson?: boolean } | null;
   threadId?: string;
   currentTurnId?: string;
   turnActive: boolean;
@@ -998,7 +998,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** Each Codex MCP approval of this agent that still waits for the person: the calls (item ids) it may be for, and its tool. Another agent's calls are its own, also with the same ids. */
   private waitingCalls(session: CodexSession, agentId?: string): WaitingApproval[] {
     return [{ pending: session.pending, approval: session.pendingApproval }, ...session.approvalQueue]
-      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, tool: q.pending.toolName }] : []));
+      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, turn: q.approval.turn, tool: q.pending.toolName }] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
@@ -1065,7 +1065,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     if (session.escalate || action.alwaysSurface) {
       this.noteForm(session, action, 'shown to the person');
-      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}), ...(action.calls ? { calls: action.calls } : {}), ...(action.askPerson ? { askPerson: true } : {}) } };
+      const queued: QueuedApproval = { pending: action.pending, approval: { method: action.method, requestId: action.requestId, ...(action.exactItem ? { exactItem: true } : {}), ...(action.calls ? { calls: action.calls, turn: action.turn } : {}), ...(action.askPerson ? { askPerson: true } : {}) } };
       if (sub) session.subagents.update(sub.id, { state: 'needs_input' }, { revive: true });
       // One request is in front of the person at a time; a second one (a subagent and the main agent
       // ask together) waits its turn and is surfaced when the first is answered.
