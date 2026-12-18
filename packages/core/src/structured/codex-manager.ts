@@ -142,15 +142,16 @@ const FINISH_WAIT_MS = 10_000;
 /** A surfaced (or waiting) approval: the pending the person sees and the ServerRequest it answers. */
 interface QueuedApproval {
   pending: PendingPermission;
-  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; turn?: unknown; askPerson?: boolean; noConsent?: boolean };
+  approval: { method: ApprovalMethod; requestId: RpcId; exactItem?: boolean; calls?: string[]; turn?: unknown; askPerson?: boolean; stale?: boolean };
 }
 
 /** One call of one agent in one turn: the IDs of two agents may be the same, and a call of a later turn can have the item ID of an earlier one. */
 const consentKey = (p: PendingPermission, turn: unknown): string => JSON.stringify([p.agentId ?? '', String(turn ?? ''), p.toolUseId]);
 /**
  * A yes covers its call only while that call runs. When a turn of the agent starts, or a call with this ID starts or ends
- * (a turn or item ID may come back), the yes goes, and a yes still to come on a card of the agent (all of them, or those
- * of this call) lets no question through: a later call can have the same key.
+ * (a turn or item ID may come back), the yes goes, and the cards of the agent (all of them, or those of this call) are
+ * stale: a yes still to come on one lets no question through, and its call ID is no longer sure to wait (a later call
+ * can have the same key and ID).
  */
 const dropConsent = (session: { formConsent?: Set<string>; pending: PendingPermission | null; pendingApproval: QueuedApproval['approval'] | null; approvalQueue: QueuedApproval[] }, agentId?: string, itemId?: string): void => {
   const ours = (agent: string | undefined, item: string | undefined) => (agent ?? '') === (agentId ?? '') && (itemId === undefined || item === itemId);
@@ -158,8 +159,8 @@ const dropConsent = (session: { formConsent?: Set<string>; pending: PendingPermi
     const [agent, , item] = JSON.parse(key) as string[];
     if (ours(agent, item)) session.formConsent!.delete(key);
   }
-  if (session.pending && session.pendingApproval && ours(session.pending.agentId, session.pending.toolUseId)) session.pendingApproval.noConsent = true;
-  for (const q of session.approvalQueue) if (ours(q.pending.agentId, q.pending.toolUseId)) q.approval.noConsent = true;
+  if (session.pending && session.pendingApproval && ours(session.pending.agentId, session.pending.toolUseId)) session.pendingApproval.stale = true;
+  for (const q of session.approvalQueue) if (ours(q.pending.agentId, q.pending.toolUseId)) q.approval.stale = true;
 };
 
 interface CodexSession {
@@ -1018,7 +1019,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** Each Codex MCP approval of this agent that still waits for the person: the calls (item ids) it may be for, and its tool. Another agent's calls are its own, also with the same ids. */
   private waitingCalls(session: CodexSession, agentId?: string): WaitingApproval[] {
     return [{ pending: session.pending, approval: session.pendingApproval }, ...session.approvalQueue]
-      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, turn: q.approval.turn, tool: q.pending.toolName }] : []));
+      .flatMap((q) => (q.approval?.calls && q.pending && q.pending.agentId === agentId ? [{ calls: q.approval.calls, turn: q.approval.turn, tool: q.pending.toolName, ...(q.approval.stale ? { stale: true } : {}) }] : []));
   }
 
   /** The escalate/auto-allow membrane (identical policy to the Claude manager): consult the
@@ -1494,7 +1495,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     this.conn?.respond(session.pendingApproval.requestId, response);
     // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
-    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && !session.pendingApproval.noConsent && session.pending.toolUseId) (session.formConsent ??= new Set()).add(consentKey(session.pending, session.pendingApproval.turn));
+    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && !session.pendingApproval.stale && session.pending.toolUseId) (session.formConsent ??= new Set()).add(consentKey(session.pending, session.pendingApproval.turn));
     this.logFormAnswer(session, session.pending, decision.behavior === 'allow', 'the person answered');
     const answered = session.pending;
     session.pending = null;

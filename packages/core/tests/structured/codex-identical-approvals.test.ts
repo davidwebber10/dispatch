@@ -777,6 +777,17 @@ describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (
     expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__send_message', question: { tool: 'send_message' } });
   });
 
+  it('a late approval of a turn that starts again does not hide its live call with that ID from the policy', async () => {
+    // Turn T runs share_doc as X, turn R share_doc as C; both are stopped. A late approval of T waits. T starts again:
+    // read_doc is X now, list_doc is D, and the server asks a question whose title names neither.
+    rules.add('suite', 'list_doc');
+    const t = await run([...a.begin, inTurn('T'), of('T', a.call('X', 'share_doc', 'd9')), done('T', 'interrupted'), inTurn('R'), of('R', a.call('C', 'share_doc', 'd2')),
+      done('R', 'interrupted'), of('T', a.approval(1, 'share_doc', 'd9')), inTurn('T'), of('T', a.call('X', 'read_doc', 'd1')), of('T', a.call('D', 'list_doc', 'd3')),
+      of('T', a.question(3, 'other'))], { toolPolicy: (name: string) => (name === 'mcp__suite__read_doc' ? { allow: false, message: 'no' } : { allow: true }) });
+    await vi.waitFor(() => expect(t.answers().filter(([id]) => id === 3)).toEqual([[3, 'DENY_ONCE']]), { timeout: 5000 });
+    expect(m.getPending('t1')).toMatchObject({ toolName: 'mcp__suite__share_doc' });
+  });
+
   it("the end of call X keeps the person's yes to the call with the ID call:X", async () => {
     const t = await run([...a.begin, a.call('X', 'share_doc', 'd2'), a.call('call:X', 'read_doc', 'd1'), a.approval(1, 'read_doc', 'd1'), { answered: 1 },
       a.end('X', 'share_doc', 'd2'), a.question(3, 'read_doc')]);

@@ -166,8 +166,12 @@ function itemIsError(item: any): boolean {
  *  rendered as tool_use/tool_result pairs. */
 const NON_TOOL_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'hookPrompt', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
-/** A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, their turn, and the tool it names (full name). */
-export type WaitingApproval = { calls: readonly string[]; turn?: unknown; tool: string };
+/**
+ * A Codex MCP approval that still waits for the person: the calls (item ids) it may be for, their turn, and the tool it
+ * names (full name). Stale: its turn or a call with one of its IDs started again, or its call ended, so a live call with
+ * that ID is not the one it waits for.
+ */
+export type WaitingApproval = { calls: readonly string[]; turn?: unknown; tool: string; stale?: boolean };
 
 /** The calls (item ids) of this turn that each waiting approval may be for. An item ID can come back in a later turn as another call. */
 const callsIn = (waiting: readonly WaitingApproval[], turn: unknown): string[][] => waiting.map((w) => (w.turn === turn ? [...w.calls] : []));
@@ -553,9 +557,11 @@ export class CodexTranslator {
           const open = turn == null || !server ? [] : [...this.itemDetails.values()]
             .filter((it: any) => it?.type === 'mcpToolCall' && it.server === server && it.status === 'inProgress' && typeof it.tool === 'string' && typeof it.id === 'string'
               && this.itemTurn.get(it.id) === turn);
-          const sure = sureWaits(waiting, turn);
+          // A stale approval waits for no live call: its call IDs stay candidates of the question (and of the policy).
+          const current = waiting.filter((w) => !w.stale);
+          const sure = sureWaits(current, turn);
           const may = open.filter((it: any) => !sure.has(it.id));
-          const unclear = new Set(callsIn(waiting, turn).flat());
+          const unclear = new Set(callsIn(current, turn).flat());
           const prefix = `mcp__${server}__`;
           const names = (items: any[]) => items.map((it: any) => `${prefix}${it.tool}`);
           const toolOf = (items: any[]) => questionTool(params, prefix, names(items));
