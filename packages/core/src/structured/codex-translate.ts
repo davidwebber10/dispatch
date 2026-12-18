@@ -582,7 +582,7 @@ export class CodexTranslator {
             ...(one ? { toolUseId: one.id } : {}),
           };
           autoApprove = { ...questionAnswer(built.question, built.approval, true, {}), _meta: null };
-          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, ...(askPerson ? { askPerson } : {}), form: formStructure(params) }];
+          return [{ kind: 'approval', method, requestId, pending, alwaysSurface: true, autoApprove, candidates: calls, turn, ...(askPerson ? { askPerson } : {}), form: formStructure(params) }];
         }
         const server = typeof params.serverName === 'string' ? params.serverName : 'unknown';
         // The request names no item; Codex's own message names the tool ('run tool "update_doc"'). Pair it
@@ -610,10 +610,12 @@ export class CodexTranslator {
         const callsTurn = params.turnId ?? this.currentTurn;
         const sure = sureWaits(waiting, callsTurn);
         const left = fits.filter((id) => !sure.has(id));
-        const id = left.length === 1 ? left[0] : `mcp-approval-${requestId}`;
+        // The card answers this request: its own ID, never the call's, which a call of a later turn can have too.
+        const own = `mcp-approval-${requestId}`;
+        const id = left.length === 1 ? left[0] : own;
         // The newest one that fits waits on another approval: keep them all, so that none of them is sure.
         const calls = !left.length || left.includes(item?.id) ? left : fits;
-        pending = { requestId: id, toolName: `mcp__${server}__${tool}`, ...(left.length === 1 || !item ? { toolUseId: id } : {}), input: params._meta.tool_params ?? item?.arguments ?? {} };
+        pending = { requestId: own, toolName: `mcp__${server}__${tool}`, ...(left.length === 1 || !item ? { toolUseId: id } : {}), input: params._meta.tool_params ?? item?.arguments ?? {} };
         const input = stableJson(pending.input);
         const judged = left.find((id) => { const it: any = this.itemDetails.get(id); return it.tool === tool && stableJson(it.arguments ?? {}) === input; });
         autoApprove = { action: 'accept', content: {}, _meta: null };

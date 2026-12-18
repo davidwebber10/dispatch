@@ -146,7 +146,12 @@ interface QueuedApproval {
 }
 
 /** One MCP call of one agent: the ids of two agents may be the same. */
-const consentKey = (p: PendingPermission): string => `${p.agentId ?? ''}:${p.toolUseId}`;
+/** One call of one agent in one turn: Codex can give a call of a later turn the item ID of an earlier one. */
+const consentKey = (p: PendingPermission, turn: unknown): string => `${p.agentId ?? ''}:${String(turn ?? '')}:${p.toolUseId}`;
+/** A yes covers its call only while its turn runs: an agent's unused ones go when its turn ends (a turn ID may come back). */
+const dropConsent = (session: { formConsent?: Set<string> }, agentId?: string): void => {
+  for (const key of session.formConsent ?? []) if (key.startsWith(`${agentId ?? ''}:`)) session.formConsent!.delete(key);
+};
 
 interface CodexSession {
   /** The app-server refused the service tier once: this session asks for none again (codex-fast.ts). */
@@ -661,6 +666,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       // A request of the main agent still open when its turn ends (an interrupt) is dead: refuse it and drop
       // its card, so the next turn's request is not stuck behind it. A subagent's request stays (its own turn).
       this.dropQueuedFor(session, undefined, 'The turn ended.');
+      dropConsent(session);
     }
     if (method === 'item/autoApprovalReview/completed') this.onReviewCompleted(session, params);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, session.threadId ?? null, params?.item);
@@ -777,6 +783,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     } else if (method === 'turn/completed') {
       sub.turnActive = false;
       this.dropQueuedFor(session, sub.id, 'The subagent turn ended.'); // its waiting requests are dead
+      dropConsent(session, sub.id);
     }
     if (method === 'item/started' && params?.item && !NON_TOOL_ITEM_TYPES.has(params.item.type)) tracker.step(sub.id);
     if (method === 'item/started' || method === 'item/completed') this.observeAgentItem(session, sub.id, params?.item);
@@ -1045,7 +1052,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     // 2026-12-17, option 1). Otherwise the card. Never for a form.
     const q = action.pending.question;
     if (q && q.kind !== 'form' && !action.askPerson) {
-      const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(consentKey(action.pending));
+      const consent = !!action.pending.toolUseId && !!session.formConsent?.delete(consentKey(action.pending, action.turn));
       const rule = consent ? null : questionRules()?.match(q.server, q.tool);
       if (consent || rule) {
         if (rule) questionRules()?.used(rule.id);
@@ -1472,7 +1479,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
     }
     this.conn?.respond(session.pendingApproval.requestId, response);
     // A yes to Codex's own approval of exactly one running Google call also answers that call's Google form (once).
-    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(consentKey(session.pending));
+    if (decision.behavior === 'allow' && session.pendingApproval.exactItem && session.pending.toolUseId) (session.formConsent ??= new Set()).add(consentKey(session.pending, session.pendingApproval.turn));
     this.logFormAnswer(session, session.pending, decision.behavior === 'allow', 'the person answered');
     const answered = session.pending;
     session.pending = null;

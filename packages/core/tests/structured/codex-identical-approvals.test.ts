@@ -178,7 +178,7 @@ describe.each(AGENTS)('calls that Dispatch can tell apart (%s agent)', (where) =
 
   it('a single call keeps its own id on the card, and the card goes when the call ends', async () => {
     const t = await run([...a.begin, a.call('c1', 'update_doc'), a.approval(1, 'update_doc'), { wait: 50 }, a.end('c1', 'update_doc')]);
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'c1', toolUseId: 'c1' }), { timeout: 5000, interval: 5 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'mcp-approval-1', toolUseId: 'c1' }), { timeout: 5000, interval: 5 });
     await vi.waitFor(() => expect(t.ended).toEqual(['c1']));
     expect(t.card()).toBeNull();
   });
@@ -188,9 +188,9 @@ describe.each(AGENTS)('calls that Dispatch can tell apart (%s agent)', (where) =
     const t = await run([...a.begin, a.call('c1', 'update_doc'), a.approval(1, 'update_doc'), a.call('c2', 'update_doc'), a.approval(2, 'update_doc'), a.call('c3', 'docs_update_doc', 'd3'), a.question(3, 'update_doc')]);
     // Both calls are known, so the rule answers the question as it did before.
     await vi.waitFor(() => expect(t.answers()).toEqual([[3, 'ALLOW_ONCE']]), { timeout: 5000 });
-    expect(t.card()).toMatchObject({ requestId: 'c1', toolUseId: 'c1' });
+    expect(t.card()).toMatchObject({ toolUseId: 'c1' });
     t.answer(t.card(), 'allow');
-    expect(t.card()).toMatchObject({ requestId: 'c2', toolUseId: 'c2' });
+    expect(t.card()).toMatchObject({ toolUseId: 'c2' });
   });
 });
 
@@ -318,7 +318,7 @@ describe.each(AGENTS)('an approval that carries no arguments (%s agent)', (where
 
   it.each([['no arguments, and the call is the only one', undefined, []], ['explicit empty arguments', {}, [a.call('r2', 'read', 'd')]]])('%s: the call is known, and the yes answers its question too', async (_what, args, more) => {
     const t = await run([...a.begin, ...more, a.call('r1', 'read', {}), a.vague(1, READ, args), { answered: 1 }, ...(more.length ? [a.end('r2', 'read', 'd')] : []), a.question(3, 'read')]);
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'r1', toolUseId: 'r1' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolUseId: 'r1' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
     await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'accept'], [3, 'ALLOW_ONCE']]));
   });
@@ -383,7 +383,7 @@ describe.each(AGENTS)('a late approval of an older turn (%s agent)', (where) => 
     const turn = (id: string) => ({ method: 'turn/started', params: { threadId: where === 'main' ? '$MAIN' : SUB, turn: { id, items: [], status: 'inProgress' } } });
     const t = await run([...a.begin, turn('turn-old'), old(a.call('o1', 'read', {})), turn(where === 'main' ? 'turn-fake-1' : 'turn-sub-1'), a.call('r1', 'read', {}), a.call('w', 'write', 'd'), late(1), a.question(3, 'something_else')]);
     await t.waiting(1);
-    expect(t.card()).toMatchObject({ requestId: 'o1', toolName: 'mcp__suite__read' });
+    expect(t.card()).toMatchObject({ toolUseId: 'o1', toolName: 'mcp__suite__read' });
     t.answer(t.card(), 'deny');
     expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } });
     expect(t.card().input.calls.map((c: any) => c.tool)).toEqual(['mcp__suite__read', 'mcp__suite__write']);
@@ -602,7 +602,7 @@ describe.each(AGENTS)('a title that is the name of one open tool and the short n
 
   it("the person's yes to the call of one of the two does not answer the question", async () => {
     const t = await run([...a.begin, both[0], a.approval(1, 'send_message', 'd1'), { answered: 1 }, both[1], a.question(3, 'send_message')]);
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'c1' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolUseId: 'c1' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
     await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__*', question: { tool: null } }));
     expect(t.answers()).toEqual([[1, 'accept']]);
@@ -709,9 +709,41 @@ describe.each([['main', 'sub'], ['sub', 'main']] as const)('the same call id in 
 
   it("the person's yes to the call of one agent does not answer the question of the other", async () => {
     const t = await run([...w.begin, ...q.begin, w.call('A', 'read'), w.approval(1, 'read'), { answered: 1 }, q.call('A', 'read'), q.question(3, 'read')]);
-    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'A' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolUseId: 'A' }), { timeout: 5000 });
     t.answer(t.card(), 'allow');
     await vi.waitFor(() => expect(t.card()).toMatchObject({ question: { tool: 'read' } }));
     expect(t.answers()).toEqual([[1, 'accept']]);
+  });
+});
+
+describe.each(AGENTS)('an item ID that comes back in a later turn (%s agent)', (where) => {
+  const a = agent(where);
+  const { threadId, turnId: live } = a.call('x', 'x').params;
+  const inTurn = (id: string) => ({ method: 'turn/started', params: { threadId, turn: { id, items: [], status: 'inProgress' } } });
+  const done = (id: string, status: string) => ({ method: 'turn/completed', params: { threadId, turn: { id, items: [], status } } });
+  const of = (turn: string, f: any) => ({ ...f, params: { ...f.params, turnId: turn } });
+
+  it.each([['its own turn ID', 't-1'], ['the turn ID of the later turn', live]])("the person's yes to a call of an earlier turn (%s) does not answer the question of a later call with that ID", async (_what, first) => {
+    const t = await run([...a.begin, inTurn(first), of(first, a.call('X', 'read_doc', 'd1')), of(first, a.approval(1, 'read_doc', 'd1')), { answered: 1 },
+      of(first, a.end('X', 'read_doc', 'd1')), done(first, 'completed'), inTurn('t-2'), of('t-2', a.call('X', 'share_doc', 'd2')), done('t-2', 'interrupted'),
+      inTurn(live), a.call('X', 'send_message', 'd3'), a.question(3, 'send_message')]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__read_doc' }), { timeout: 5000 });
+    t.answer(t.card(), 'allow');
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ requestId: 'form:3', toolName: 'mcp__suite__send_message' }), { timeout: 5000 });
+    expect(t.answers()).toEqual([[1, 'accept']]);
+  });
+
+  it('a second answer from the card of an older turn does not answer the live card with that call ID', async () => {
+    const t = await run([...a.begin, inTurn('turn-old'), of('turn-old', a.call('X', 'share_doc', 'd2')), done('turn-old', 'interrupted'), inTurn(live),
+      of('turn-old', a.approval(1, 'share_doc', 'd2')), { answered: 1 }, a.call('X', 'send_message', 'd3'), a.approval(4, 'send_message', 'd3'), { answered: 4 }]);
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__share_doc' }), { timeout: 5000 });
+    const old = t.card();
+    t.answer(old, 'deny');
+    await vi.waitFor(() => expect(t.card()).toMatchObject({ toolName: 'mcp__suite__send_message', toolUseId: 'X' }), { timeout: 5000 });
+    expect(t.answer(old, 'allow')).toBe(false);
+    expect(t.card()).toMatchObject({ toolName: 'mcp__suite__send_message' });
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline']]));
+    t.answer(t.card(), 'deny');
+    await vi.waitFor(() => expect(t.answers()).toEqual([[1, 'decline'], [4, 'decline']]));
   });
 });
