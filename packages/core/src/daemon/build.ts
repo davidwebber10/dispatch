@@ -930,8 +930,11 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     osBootSettled = (s) => s.reachable && (gateway || mayLiftForcedLogin(s.modelAccess));
     osConnections.onBootSettled(() => { for (const fn of loginListeners) { try { fn(); } catch { /* as above */ } } });
     // A company-model thread waits for the decision instead of starting into a forced login.
+    // The gateway's text is on the box before a company thread starts: the thread's prompt carries it.
+    osToolCatalog.onFirstAsk(() => { for (const fn of loginListeners) { try { fn(); } catch { /* as above */ } } });
     setCompanyLoginGate({
       decision: () => {
+        if (osToolCatalog.pendingFirstAsk()) return { state: 'waiting' };
         if (companyClaudePermitted(env)) return { state: 'ready' };
         if (!osConnections.bootSettled) return { state: 'waiting' };
         const st = osConnections.snapshot();
