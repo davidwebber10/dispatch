@@ -14,7 +14,7 @@ agent starts by itself from a shell. Every key below was checked against the pin
 | `codex-requirements.toml` | `/etc/codex/requirements.toml` | the standard image |
 | `codex-requirements.developer.toml` | `/etc/codex/requirements.toml` | the developer image |
 
-Claude Code (2.1.322):
+Claude Code (2.1.354):
 
 - `permissions.disableBypassPermissionsMode: "disable"`: `--dangerously-skip-permissions`,
   `--permission-mode bypassPermissions`, `--allow-dangerously-skip-permissions`, a `defaultMode` in a

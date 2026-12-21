@@ -169,6 +169,9 @@ describe('the verified prices of the current models', () => {
 
   it('prices each of the three models at its verified rates', () => {
     expect(priceFor('claude-opus-5-5')).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheCreate: 5, cacheCreate1h: 8 });
+    // Opus 5.6 has the rates of Opus 5.5, not those of its `claude-opus-5` prefix.
+    expect(priceFor('claude-opus-5-6')).toEqual(priceFor('claude-opus-5-5'));
+    expect(priceFor('claude-opus-5-6[1m]')).toEqual(priceFor('claude-opus-5-5'));
     expect(priceFor('claude-fable-5-2')).toEqual({ input: 8, output: 40, cacheRead: 0.2, cacheCreate: 10, cacheCreate1h: 16 });
     expect(priceFor('claude-sonnet-5-5')).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheCreate: 2.5, cacheCreate1h: 4 });
   });

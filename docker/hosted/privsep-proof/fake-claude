@@ -2,7 +2,7 @@
 # A stand-in for the `claude` CLI in the privilege-separation proof: no model, no network.
 # It answers the few probes the daemon makes and otherwise runs the stream-json fake of the test suite.
 case " $* " in
-  *" --version "*) echo "2.1.322 (Claude Code)"; exit 0 ;;
+  *" --version "*) echo "2.1.354 (Claude Code)"; exit 0 ;;
   *" auth status "*) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"person@example.com","subscriptionType":"max"}'; exit 0 ;;
 esac
 # Record who ran it and what it could see, for the proof (the agent run dir is not writable: use the home).
