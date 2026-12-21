@@ -33,13 +33,47 @@ export function peakWindow(p: UsageSummaryProvider, now: number, types: readonly
 }
 
 /**
- * Providers whose pause is still holding them back. A group stays in the banner until its thread
- * resumes or is messaged, but the chip is red only while the limit is on: past `activeUntil` the
- * window has reset, so the chip shows normal or amber again. A null or missing end time (a reset that
- * was never read, or an older daemon) is active: the daemon sends a time once the limit clears.
+ * The key of a paused group's account (plan 2026-12-21): `provider|accountId`, and `provider|` for a group with no
+ * account (it reddens no ring). A group from an older daemon names no account: `provider|*`, the whole provider.
+ */
+export function pausedKey(g: Pick<UsagePausedGroup, 'provider' | 'accountId'>): string {
+  return g.accountId === undefined ? `${g.provider}|*` : `${g.provider}|${g.accountId ?? ''}`;
+}
+
+/** True when a set of `pausedKey`s holds this entry's account, or its whole provider (an older daemon). */
+export function isPausedEntry(paused: Set<string>, p: Pick<UsageSummaryProvider, 'provider' | 'accountId'>): boolean {
+  return paused.has(`${p.provider}|*`) || paused.has(entryKey(p));
+}
+
+/**
+ * The accounts whose pause is still holding them back, as `pausedKey`s. A group stays in the banner until its thread
+ * resumes or is messaged, but its ring is red only while the limit is on: past `activeUntil` the window has reset,
+ * so it shows normal or amber again. A null or missing end time (a reset that was never read, or an older daemon) is
+ * active: the daemon sends a time once the limit clears. A pause reddens only its own account (plan 2026-12-21).
  */
 export function activePaused(s: UsageSummary, now: number): Set<string> {
-  return new Set(s.paused.filter((g) => g.activeUntil == null || g.activeUntil > now).map((g) => g.provider));
+  return new Set(s.paused.filter((g) => g.activeUntil == null || g.activeUntil > now).map(pausedKey));
+}
+
+/**
+ * The entry that drives the chip for each tool (owner decision N42 B): the tool's default account, the one a new
+ * thread uses, so the chip follows a change of default at once. A default with no figures yet has an entry with no
+ * windows: it reads as a neutral dash, never as another account's red. With no `isDefault` (an older daemon), the
+ * worst entry of the tool: paused first, then the highest counted window.
+ */
+export function chipEntries(s: UsageSummary, now: number): UsageSummaryProvider[] {
+  const paused = activePaused(s, now);
+  const score = (p: UsageSummaryProvider) => (isPausedEntry(paused, p) ? 1000 : 0) + (peakWindow(p, now)?.value ?? -1);
+  const out: UsageSummaryProvider[] = [];
+  for (const provider of [...new Set(s.providers.map((p) => p.provider))]) {
+    const of = s.providers.filter((p) => p.provider === provider);
+    out.push(of.find((p) => p.isDefault) ?? of.reduce((a, b) => (score(b) > score(a) ? b : a)));
+  }
+  return out;
+}
+/** The chip's entry of one tool (N42 B), or null when the tool has none. */
+export function chipEntry(s: UsageSummary, provider: string, now: number): UsageSummaryProvider | null {
+  return chipEntries(s, now).find((p) => p.provider === provider) ?? null;
 }
 
 export interface ChipModel {
@@ -48,8 +82,8 @@ export interface ChipModel {
   mark: string | null;
   tone: ChipTone;
   stale: boolean;
-  /** Rail lines: the 5-hour figure and the highest weekly one, `–` when none is current. */
-  five: string;
+  /** Rail lines: the 5-hour figure and the highest weekly one, `–` when none is current. `five` is null when the account has no 5-hour window (an Ultra account). */
+  five: string | null;
   week: string;
   /** Phone: the higher of the two, `46%`, or `–`. */
   peak: string;
@@ -59,39 +93,47 @@ export interface ChipModel {
 
 const dash = (v: number | null) => (v === null ? '–' : String(v));
 
+
 /**
  * The chip, or null when no provider has reported anything yet and none is paused (a
- * placeholder on a fresh install is noise). Shows one provider: a paused one first (red), else
- * the one with the highest counted window. Amber when any counted window is at or above the threshold.
+ * placeholder on a fresh install is noise). Shows one tool's chip entry (chipEntries: the default
+ * account, N42 B): a paused one first (red), else the one with the highest counted window. Amber when
+ * any counted window is at or above the threshold. A default with no figures is a neutral dash.
  */
 export function chipModel(s: UsageSummary | null, now: number): ChipModel | null {
   if (!s) return null;
   const paused = activePaused(s, now);
   // A paused provider with no figures yet is still a candidate, with every percent unknown, so a
   // paused Codex never hides behind a normal Claude chip. `asOf: now` keeps it from reading stale.
-  const candidates: UsageSummaryProvider[] = [...s.providers];
-  for (const p of paused) if (!candidates.some((c) => c.provider === p)) candidates.push({ provider: p, asOf: now, windows: {} });
+  const candidates: UsageSummaryProvider[] = chipEntries(s, now);
+  for (const g of s.paused) {
+    if (g.accountId === null || candidates.some((c) => c.provider === g.provider)) continue;
+    if (paused.has(pausedKey(g))) candidates.push({ provider: g.provider, accountId: g.accountId ?? 'cli', asOf: now, windows: {} });
+  }
   if (candidates.length === 0) return null;
-  const score = (p: UsageSummaryProvider) => (paused.has(p.provider) ? 1000 : 0) + (peakWindow(p, now)?.value ?? -1);
+  const score = (p: UsageSummaryProvider) => (isPausedEntry(paused, p) ? 1000 : 0) + (peakWindow(p, now)?.value ?? -1);
   const pick = candidates.reduce((a, b) => (score(b) > score(a) ? b : a));
   const peak = peakWindow(pick, now);
+  // No 5-hour row for an account whose figures name no such window (an Ultra account). `–` is for a window with no
+  // current figure, and for an entry with no figures at all (it is not known which windows it has).
+  const hasFive = !!pick.windows.five_hour || hasNoFigures(pick);
   const five = liveValue(pick.windows.five_hour, now);
   const week = peakWindow(pick, now, WEEKLY);
-  const red = paused.has(pick.provider);
+  const red = isPausedEntry(paused, pick);
   const amber = !red && !!peak && peak.value >= s.warnPercent;
   const name = PROVIDER_NAME[pick.provider] ?? pick.provider;
-  const parts = [`${name} usage`, `Session (5h) ${five === null ? '–' : `${five}%`}`, `${week ? (TYPE_LABEL[week.type] ?? week.type) : 'Weekly'} ${week ? `${week.value}%` : '–'}`];
+  const parts = [`${name} usage`, ...(hasFive ? [`Session (5h) ${five === null ? '–' : `${five}%`}`] : []), `${week ? (TYPE_LABEL[week.type] ?? week.type) : 'Weekly'} ${week ? `${week.value}%` : '–'}`];
   let title = parts.join(', ');
   if (red) title += '. Agents paused on a limit';
   else if (amber && peak) title += `. ${TYPE_LABEL[peak.type] ?? peak.type} is past the ${s.warnPercent}% warning level`;
-  const stale = now - pick.asOf > STALE_MS;
+  const stale = !hasNoFigures(pick) && now - pick.asOf > STALE_MS;
   if (stale) title += `. As of ${whenLabel(pick.asOf, now)}`;
   return {
     provider: pick.provider,
     mark: candidates.length > 1 ? MARK[pick.provider] ?? pick.provider.slice(0, 1).toUpperCase() : null,
     tone: red ? 'red' : amber ? 'amber' : 'normal',
     stale,
-    five: dash(five),
+    five: hasFive ? dash(five) : null,
     week: dash(week?.value ?? null),
     peak: peak ? `${peak.value}%` : '–',
     title,
@@ -110,6 +152,17 @@ export function entryName(p: UsageSummaryProvider, all: UsageSummaryProvider[]):
   const siblings = all.filter((x) => x.provider === p.provider);
   return siblings.length > 1 && p.label ? `${tool} · ${p.label}` : tool;
 }
+/**
+ * The plan shown beside an entry's name, or undefined. Not shown twice (plan 2026-12-21, 3.1): with N44 the CLI login of a
+ * tool with several accounts is named by its plan ("Claude · Team"), so a "Team" pill beside it is left out.
+ */
+export function entryPlan(p: UsageSummaryProvider, all: UsageSummaryProvider[]): string | undefined {
+  if (!p.plan) return undefined;
+  const named = all.filter((x) => x.provider === p.provider).length > 1 && !!p.label;
+  return named && p.label!.trim().toLowerCase() === p.plan.trim().toLowerCase() ? undefined : p.plan;
+}
+/** True when an entry has no windows at all: a default account with no figures yet (plan 2026-12-21, 3.3). */
+export const hasNoFigures = (p: UsageSummaryProvider): boolean => Object.keys(p.windows).length === 0;
 /** One key per entry: an older daemon sends no accountId, which counts as the CLI login. */
 export const entryKey = (p: Pick<UsageSummaryProvider, 'provider' | 'accountId'>): string => `${p.provider}|${p.accountId ?? 'cli'}`;
 
@@ -133,10 +186,11 @@ export function usageTables(s: UsageSummary | null, now: number, zone?: string):
     const rows = [...known, ...unknown].map((t) => {
       const v = liveValue(p.windows[t], now);
       const counted = (COUNTED as readonly string[]).includes(t);
-      const tone: ChipTone = counted && v !== null && v >= s.warnPercent ? (paused.has(p.provider) ? 'red' : 'amber') : 'normal';
+      const tone: ChipTone = counted && v !== null && v >= s.warnPercent ? (isPausedEntry(paused, p) ? 'red' : 'amber') : 'normal';
       return { label: TYPE_LABEL[t] ?? t, value: windowLabel(p.windows[t], now, zone), tone };
     });
-    return { provider: p.provider, accountId: p.accountId ?? 'cli', name: entryName(p, s.providers), plan: p.plan, rows, asOf: `As of ${whenLabel(p.asOf, now, zone)}`, stale: now - p.asOf > STALE_MS };
+    const empty = hasNoFigures(p);
+    return { provider: p.provider, accountId: p.accountId ?? 'cli', name: entryName(p, s.providers), plan: entryPlan(p, s.providers), rows, asOf: empty ? 'No figures yet' : `As of ${whenLabel(p.asOf, now, zone)}`, stale: !empty && now - p.asOf > STALE_MS };
   });
 }
 
@@ -149,13 +203,26 @@ export const CHAT_PARK_ID = 'endless-chat';
 const threadsLabel = (n: number) => `${n} thread${n === 1 ? '' : 's'}`;
 
 /**
+ * The tool's name on a paused line (plan 2026-12-21, 3.4). With one account of the tool: "Claude". With more:
+ * "Claude · Team". A group with no account: "Claude", or "Claude (no account)" beside named groups of the tool.
+ */
+export function pausedName(g: UsagePausedGroup, s?: Pick<UsageSummary, 'providers' | 'paused'> | null): string {
+  const tool = PROVIDER_NAME[g.provider] ?? g.provider;
+  if (!s || g.accountId === undefined) return tool;
+  if (g.accountId === null) return s.paused.some((x) => x.provider === g.provider && typeof x.accountId === 'string') ? `${tool} (no account)` : tool;
+  const accounts = new Set([...s.providers.filter((p) => p.provider === g.provider).map((p) => p.accountId ?? 'cli'), ...s.paused.filter((x) => x.provider === g.provider && typeof x.accountId === 'string').map((x) => x.accountId as string)]);
+  return accounts.size > 1 && g.label ? `${tool} · ${g.label}` : tool;
+}
+
+/**
  * "Claude agents paused: session limit, resumes 1:10 AM (3 threads), 1 stopped after 5 tries".
  * Chat alone: "Chat paused: ...". Capped rows only: "... stopped: ..., auto-resume gave up (2 threads)".
+ * With the summary, a tool with more than one account names it: "Claude · Team agents paused: ...".
  */
-export function bannerText(g: UsagePausedGroup, now: number, zone?: string): string {
+export function bannerText(g: UsagePausedGroup, now: number, zone?: string, s?: Pick<UsageSummary, 'providers' | 'paused'> | null): string {
   const kind = KIND[g.kind] ?? 'usage limit';
   const chatOnly = g.chat && g.threads === 1;
-  const who = chatOnly ? 'Chat' : `${PROVIDER_NAME[g.provider] ?? g.provider} agents`;
+  const who = chatOnly ? 'Chat' : `${pausedName(g, s)} agents`;
   const count = chatOnly ? '' : ` (${threadsLabel(g.threads)})`;
   if (g.capped >= g.threads) return `${who} stopped: ${kind}, auto-resume gave up${count}`;
   const when = g.earliestResetsAt === null ? 'reset time unknown' : g.earliestResetsAt <= now ? 'resuming now' : `resumes ${whenLabel(g.earliestResetsAt, now, zone)}`;
@@ -167,7 +234,9 @@ export function bannerText(g: UsagePausedGroup, now: number, zone?: string): str
 
 /** Ring colors: green, then yellow from 30 points below the warning, red from the warning. */
 export type RingTone = 'green' | 'yellow' | 'red';
-export const RING_COLOR: Record<RingTone, string> = { green: 'var(--color-accent)', yellow: 'var(--color-status-yellow)', red: 'var(--color-status-red)' };
+/** `neutral`: a default account with no figures yet (N42 B): no number and no tone, not green and not red. */
+export type ChipRingTone = RingTone | 'neutral';
+export const RING_COLOR: Record<ChipRingTone, string> = { green: 'var(--color-accent)', yellow: 'var(--color-status-yellow)', red: 'var(--color-status-red)', neutral: 'var(--color-text-tertiary)' };
 export const yellowFrom = (warn: number) => Math.max(10, warn - 30);
 export const ringTone = (used: number, warn: number): RingTone => (used >= warn ? 'red' : used >= yellowFrom(warn) ? 'yellow' : 'green');
 
@@ -245,10 +314,10 @@ export function expiryLabel(ms: number, now: number, zone?: string): string {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: zone });
 }
 
-/** One ring per provider that has a current figure, closest-to-empty limit on the ring. */
+/** One ring per provider that has a current figure, closest-to-empty limit on the ring. The default account with no figures yet keeps its card. */
 export function ringModels(s: UsageSummary | null, now: number, zone?: string): RingModel[] {
   if (!s) return [];
-  const paused = new Set(s.paused.map((g) => g.provider));
+  const paused = new Set(s.paused.map(pausedKey));
   const out: RingModel[] = [];
   for (const p of s.providers) {
     const types = [...COUNTED.filter((t) => p.windows[t]), ...Object.keys(p.windows).filter((t) => !(COUNTED as readonly string[]).includes(t) && !HIDDEN_TYPES.has(t))];
@@ -280,12 +349,13 @@ export function ringModels(s: UsageSummary | null, now: number, zone?: string): 
         });
       }
     }
-    if (!rows.length && !p.spend && !p.creditBalance) continue;
+    const empty = hasNoFigures(p) && !!p.isDefault;
+    if (!rows.length && !p.spend && !p.creditBalance && !empty) continue;
     rows.sort((a, b) => (a.left as number) - (b.left as number));
     out.push({
-      provider: p.provider, accountId: p.accountId ?? 'cli', name: entryName(p, s.providers), plan: p.plan,
-      main: rows[0] ?? { type: 'none', label: 'no limit', left: 100, tone: 'green', reset: null, estimate: null, estimateTitle: null },
-      rows, asOf: `as of ${whenLabel(p.asOf, now, zone)}`, stale: now - p.asOf > STALE_MS, paused: paused.has(p.provider),
+      provider: p.provider, accountId: p.accountId ?? 'cli', name: entryName(p, s.providers), plan: entryPlan(p, s.providers),
+      main: rows[0] ?? (empty ? { type: 'none', label: 'no figures yet', left: null, tone: 'green', reset: null, estimate: null, estimateTitle: null } : { type: 'none', label: 'no limit', left: 100, tone: 'green', reset: null, estimate: null, estimateTitle: null }),
+      rows, asOf: empty ? 'no figures yet' : `as of ${whenLabel(p.asOf, now, zone)}`, stale: !empty && now - p.asOf > STALE_MS, paused: isPausedEntry(paused, p),
       credits: p.resetCredits?.available ?? 0,
       spend: spendLabel(p.spend), creditBalance: creditBalanceLabel(p.creditBalance),
       useUrl: USE_RESET_URL[p.provider] ?? null,
@@ -311,8 +381,10 @@ export interface ChipRing {
   used: number | null;
   /** Which window `used` is. */
   type: string | null;
-  tone: RingTone;
+  tone: ChipRingTone;
   paused: boolean;
+  /** The tool's default account (N42 B): it drives the chip's tone. */
+  isDefault?: boolean;
   stale: boolean;
   /** "Claude: weekly 12% used, Fable weekly 19% used · as of 11:46 AM" */
   title: string;
@@ -339,32 +411,54 @@ export function chipRings(s: UsageSummary | null, now: number, zone?: string, op
   const seen = new Set<string>();
   const out: ChipRing[] = [];
   for (const p of s.providers) {
-    seen.add(p.provider);
+    seen.add(entryKey(p));
     // A Codex Business account has no 5-hour or weekly window, only its credits (2026-11-07).
     const peak = peakWindow(p, now, ringTypes(opts.model)) ?? peakWindow(p, now, ['credits']);
-    // A pause is per tool (not per account yet): it reddens the tool's CLI-login ring.
-    const isPaused = paused.has(p.provider) && (p.accountId ?? 'cli') === 'cli';
-    if (!peak && !isPaused) continue;
+    // A pause reddens only its own account's ring (plan 2026-12-21). A summary from an older daemon pauses the whole tool.
+    const isPaused = isPausedEntry(paused, p);
+    // The default account with no figures yet (N42 B): a neutral ring with a dash, not green and not red.
+    const empty = !peak && !isPaused && !!p.isDefault && hasNoFigures(p);
+    if (!peak && !isPaused && !empty) continue;
     const name = entryName(p, s.providers);
     const parts = [...COUNTED, 'credits'].filter((t) => liveValue(p.windows[t], now) !== null).map((t) => `${SHORT[t] ?? t} ${liveValue(p.windows[t], now)}% used`);
-    const stale = now - p.asOf > STALE_MS;
+    const stale = !hasNoFigures(p) && now - p.asOf > STALE_MS;
     out.push({
       provider: p.provider, accountId: p.accountId ?? 'cli', name, used: peak?.value ?? null, type: peak?.type ?? null,
-      tone: isPaused ? 'red' : peak ? ringTone(peak.value, s.warnPercent) : 'green', paused: isPaused, stale,
+      tone: isPaused ? 'red' : peak ? ringTone(peak.value, s.warnPercent) : empty ? 'neutral' : 'green', paused: isPaused, stale,
+      ...(p.isDefault ? { isDefault: true } : {}),
       title: `${name}: ${parts.join(', ') || 'no figure yet'}${isPaused ? ' · paused on a limit' : ''}${stale ? ` · as of ${whenLabel(p.asOf, now, zone)}` : ''}`,
     });
   }
-  for (const provider of paused) {
-    if (seen.has(provider)) continue;
-    const name = PROVIDER_NAME[provider] ?? provider;
-    out.push({ provider, accountId: 'cli', name, used: null, type: null, tone: 'red', paused: true, stale: false, title: `${name}: paused on a limit, no figure yet` });
+  // A paused account with no figures still gets a ring, keyed by its account. A group with no account gets none.
+  for (const g of s.paused) {
+    const key = pausedKey(g);
+    if (!paused.has(key) || g.accountId === null) continue;
+    const accountId = g.accountId ?? 'cli';
+    if (seen.has(`${g.provider}|${accountId}`) || (g.accountId === undefined && [...seen].some((k) => k.startsWith(`${g.provider}|`)))) continue;
+    seen.add(`${g.provider}|${accountId}`);
+    const name = g.label && s.providers.some((p) => p.provider === g.provider) ? `${PROVIDER_NAME[g.provider] ?? g.provider} · ${g.label}` : PROVIDER_NAME[g.provider] ?? g.provider;
+    out.push({ provider: g.provider, accountId, name, used: null, type: null, tone: 'red', paused: true, stale: false, title: `${name}: paused on a limit, no figure yet` });
   }
   return out;
 }
 
-/** The chip's overall tone: red while any tool is paused, amber when any counted window is at the warning level. */
+/**
+ * The chip's overall tone (owner decision N42 B): it follows each tool's chip ring, the default account's, so a
+ * paused account that is not the default no longer turns the whole chip red (its own ring still is). A tool whose
+ * rings name no default (an older daemon) takes its worst ring. Red when a picked ring is paused, amber when one is
+ * at the warning level. A default with no figures (neutral) adds nothing.
+ */
 export function chipTone(rings: ChipRing[], warn: number): ChipTone {
-  if (rings.some((r) => r.paused)) return 'red';
-  if (rings.some((r) => r.used !== null && r.used >= warn)) return 'amber';
+  const worst = (a: ChipRing, b: ChipRing) => {
+    const score = (r: ChipRing) => (r.paused ? 1000 : 0) + (r.used ?? -1);
+    return score(b) > score(a) ? b : a;
+  };
+  const picked: ChipRing[] = [];
+  for (const provider of [...new Set(rings.map((r) => r.provider))]) {
+    const of = rings.filter((r) => r.provider === provider);
+    picked.push(of.find((r) => r.isDefault) ?? of.reduce(worst));
+  }
+  if (picked.some((r) => r.paused)) return 'red';
+  if (picked.some((r) => r.used !== null && r.used >= warn)) return 'amber';
   return 'normal';
 }

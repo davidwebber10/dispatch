@@ -36,16 +36,24 @@ export const dismissKey = (scope: string, noticeKey: string) => `${scope}:${noti
 
 /**
  * The paused-usage banner's dismiss (#127) shares this store. The × records the newest pause start
- * it covered, per provider. The banner stays hidden until a pause newer than that one starts, so a
+ * it covered, per paused line. The banner stays hidden until a pause newer than that one starts, so a
  * thread that resumes does not bring it back and a thread that pauses later does.
+ *
+ * A line is one account of a tool (plan 2026-12-21, 3.4): its `line` is `provider|accountId`, and
+ * `provider|` for the line with no account. A key stored before that names the provider alone; it
+ * reads as the CLI login's line (`provider|cli`). Nothing stored is rewritten.
  */
 export const USAGE_BANNER_SCOPE = 'usage-banner';
-export const usageBannerKey = (provider: string, latestStartedAt: number) => `${provider}:${latestStartedAt}`;
-/** True when a dismiss of this provider covers a pause that started at `latestStartedAt`. */
-export const usageBannerDismissed = (keys: string[], provider: string, latestStartedAt: number): boolean => {
-  const prefix = `${USAGE_BANNER_SCOPE}:${provider}:`;
-  return keys.some((k) => k.startsWith(prefix) && Number(k.slice(prefix.length)) >= latestStartedAt);
+export const usageBannerKey = (line: string, latestStartedAt: number) => `${line}:${latestStartedAt}`;
+/** True when a dismiss of this line covers a pause that started at `latestStartedAt`. */
+export const usageBannerDismissed = (keys: string[], line: string, latestStartedAt: number): boolean => {
+  const covers = (prefix: string) => keys.some((k) => k.startsWith(prefix) && Number(k.slice(prefix.length)) >= latestStartedAt);
+  const bar = line.indexOf('|');
+  const old = bar >= 0 && line.slice(bar + 1) === 'cli' ? `${USAGE_BANNER_SCOPE}:${line.slice(0, bar)}:` : null;
+  return covers(`${USAGE_BANNER_SCOPE}:${line}:`) || (old !== null && covers(old));
 };
+/** The dismiss line of a paused group: `provider|accountId`, `provider|` with no account; an older daemon's group is the CLI login's. */
+export const usageBannerLine = (g: { provider: string; accountId?: string | null }): string => `${g.provider}|${g.accountId === undefined ? 'cli' : g.accountId ?? ''}`;
 
 /** The dismissed set a plain render function (renderTimeline, no hooks)
  *  needs to skip a closed card's row entirely: the component that calls it subscribes to

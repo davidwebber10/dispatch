@@ -466,6 +466,13 @@ function initializeSchema(db: Database.Database): void {
     if (!cols.some((c) => c.name === 'cleared_at')) db.exec('ALTER TABLE usage_limit_parks ADD COLUMN cleared_at INTEGER');
   });
 
+  // The account a paused thread's process ran on, and when an account switch moved it (plan 2026-12-21, 2.7). DDL only:
+  // the backfill needs the accounts list, so it is a guarded boot step (limits/park-backfill.ts).
+  migrate(db, '025-usage-park-account', () => {
+    const cols = db.prepare('PRAGMA table_info(usage_limit_parks)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'account_id')) db.exec('ALTER TABLE usage_limit_parks ADD COLUMN account_id TEXT');
+    if (!cols.some((c) => c.name === 'moved_at')) db.exec('ALTER TABLE usage_limit_parks ADD COLUMN moved_at INTEGER');
+  });
   // Plugins (docs/superpowers/specs/2026-11-07-plugins-design.md, section 5): per-plugin documents and settings.
   migrate(db, '018-plugin-data', () => db.exec(`
     CREATE TABLE IF NOT EXISTS plugin_data (

@@ -79,6 +79,20 @@ describe('UsageLimitsSection + UsageAlertSetting', () => {
     expect(screen.getByText(/CLI threads do not/)).toBeTruthy();
   });
 
+  it('a default with no figures says so; a CLI login named by its plan shows no second plan (plan 2026-12-21, 3.1 and 3.3)', async () => {
+    const now = Date.now();
+    useUsageLimits.setState({ summary: { warnPercent: 80, providers: [
+      { provider: 'claude-code', accountId: 'cli', label: 'Team', plan: 'Team', asOf: now - 60_000, windows: { five_hour: { usedPercent: 42, resetsAt: now + 3_600_000 } } },
+      { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra', plan: 'Ultra', asOf: 0, windows: {}, isDefault: true },
+    ], paused: [] } });
+    renderBoth();
+    const cards = screen.getAllByTestId('usage-account');
+    expect(cards[0].textContent).not.toMatch(/Team.*Team/);
+    expect(cards[1]).toHaveTextContent('Claude · Personal UltraUltra');
+    expect(cards[1]).toHaveTextContent('No figures yet');
+    expect(cards[1]).not.toHaveTextContent(/As of/);
+  });
+
   it('a pause shows above the cards', async () => {
     const now = Date.now();
     useUsageLimits.setState({ summary: { warnPercent: 80, providers: [], paused: [

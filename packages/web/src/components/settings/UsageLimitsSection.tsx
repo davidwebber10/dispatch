@@ -6,7 +6,7 @@ import { useUsageLimits } from '../../stores/usageLimits';
 import { useNow } from '../../hooks/useNow';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { TYPE_LABEL, HIDDEN_TYPES, whenLabel, windowLabel } from '../inspector/usageLimits';
-import { liveValue, entryName, ringTone, bannerText, RING_COLOR, CLI_NOTE, STALE_MS, type RingTone } from '../layout/usageGauge';
+import { liveValue, entryName, entryPlan, hasNoFigures, ringTone, bannerText, pausedKey, RING_COLOR, CLI_NOTE, STALE_MS, type RingTone } from '../layout/usageGauge';
 import { Segmented } from '../common/Segmented';
 import { hostCopy } from '../../lib/hostCopy';
 import { row, item, Toggle, SettingsPage, SettingsGroup, SettingsRow, EmptyState, ToneDot, sectionLabel } from './ui';
@@ -187,7 +187,9 @@ function figureCards(s: UsageSummary, now: number): FigureCard[] {
         : w.resetsAt !== null ? `Resets ${whenLabel(w.resetsAt, now)}` : 'No reset time reported';
       return { type: t, label: TYPE_LABEL[t] ?? t, used, tone: used === null ? 'green' : ringTone(used, s.warnPercent), note };
     });
-    return { key: `${p.provider}|${p.accountId ?? 'cli'}`, name: entryName(p, s.providers), plan: p.plan, asOf: whenLabel(p.asOf, now), stale: now - p.asOf > STALE_MS, rows };
+    // The default account with no figures yet (plan 2026-12-21, 3.3): no time, and not stale.
+    const empty = hasNoFigures(p);
+    return { key: `${p.provider}|${p.accountId ?? 'cli'}`, name: entryName(p, s.providers), plan: entryPlan(p, s.providers), asOf: empty ? 'No figures yet' : `As of ${whenLabel(p.asOf, now)}`, stale: !empty && now - p.asOf > STALE_MS, rows };
   });
 }
 
@@ -207,8 +209,8 @@ function UsageFigures({ summary, now }: { summary: UsageSummary | null; now: num
         <span style={{ ...sectionLabel, textTransform: 'uppercase' }}>Current figures</span>
       </div>
       {paused.map((g) => (
-        <div key={g.provider} role="status" style={{ ...card, display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', borderColor: 'var(--color-status-red)', fontSize: fontVar(13), lineHeight: 1.4, color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>
-          <span style={{ paddingTop: 5 }}><ToneDot tone="red" /></span>{bannerText(g, now)}
+        <div key={pausedKey(g)} role="status" style={{ ...card, display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', borderColor: 'var(--color-status-red)', fontSize: fontVar(13), lineHeight: 1.4, color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>
+          <span style={{ paddingTop: 5 }}><ToneDot tone="red" /></span>{bannerText(g, now, undefined, summary)}
         </div>
       ))}
       {cards.length === 0 ? (
@@ -223,7 +225,7 @@ function UsageFigures({ summary, now }: { summary: UsageSummary | null; now: num
                   {c.plan && <span style={{ marginLeft: 8, fontSize: fontVar(12), color: 'var(--color-text-tertiary)' }}>{c.plan}</span>}
                 </span>
                 <span title={c.stale ? 'Only Pretty threads and Chat report usage, so this figure can be old.' : undefined}
-                  style={{ flexShrink: 0, fontSize: fontVar(12), color: c.stale ? 'var(--color-status-yellow)' : 'var(--color-text-tertiary)' }}>As of {c.asOf}</span>
+                  style={{ flexShrink: 0, fontSize: fontVar(12), color: c.stale ? 'var(--color-status-yellow)' : 'var(--color-text-tertiary)' }}>{c.asOf}</span>
               </div>
               {c.rows.length === 0 && <div style={{ borderTop: '1px solid var(--color-border)', padding: '11px 12px', fontSize: fontVar(12.5), color: 'var(--color-text-tertiary)' }}>No limits reported</div>}
               {c.rows.map((r) => <MeterRow key={r.type} row={r} />)}

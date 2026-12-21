@@ -551,6 +551,12 @@ export class AccountsStore {
     return this.loginOf(type, config);
   }
 
+  /** The account `threadLogin` answers, with nothing made on disk and no env built. */
+  threadAccountId(type: string, config: Record<string, unknown> | null | undefined): string | null {
+    const provider = this.providerFor(type, config);
+    return provider ? this.accountIdFor(provider, config) : null;
+  }
+
   private loginOf(type: string, config: Record<string, unknown> | null | undefined): AccountLogin {
     const provider = this.providerFor(type, config);
     if (!provider) return { accountId: null, env: {} };

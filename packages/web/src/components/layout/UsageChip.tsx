@@ -6,7 +6,7 @@ import { useSettings } from '../../stores/settings';
 import type { UsageSummary } from '../../api/types';
 import { Modal } from '../common/Modal';
 import { UsageRings } from './UsageRings';
-import { chipRings, chipTone, usageTables, bannerText, TONE_COLOR, RING_COLOR, CLI_NOTE, type ChipRing } from './usageGauge';
+import { chipRings, chipTone, usageTables, bannerText, pausedKey, TONE_COLOR, RING_COLOR, CLI_NOTE, type ChipRing } from './usageGauge';
 import { HARNESS_MARK } from '../common/HarnessStrip';
 import { fontVar } from '../../lib/fontSize';
 
@@ -35,7 +35,7 @@ export function UsageTable({ summary, now }: { summary: UsageSummary | null; now
         </div>
       ))}
       {summary.paused.map((g) => (
-        <div key={g.provider} style={{ fontSize: fontVar(12), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{bannerText(g, now)}</div>
+        <div key={pausedKey(g)} style={{ fontSize: fontVar(12), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{bannerText(g, now, undefined, summary)}</div>
       ))}
       <div style={{ fontSize: fontVar(11.5), color: 'var(--color-text-tertiary)' }}>Warning at {summary.warnPercent}%. {CLI_NOTE}</div>
     </div>

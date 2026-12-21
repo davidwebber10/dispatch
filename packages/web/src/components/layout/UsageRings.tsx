@@ -8,7 +8,7 @@ import { ClaudeLogin } from '../endless/ClaudeLogin';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import { HARNESS_MARK } from '../common/HarnessStrip';
 import { useAccounts, accountProviderOf, usageAccessOf, updatedAgo, USAGE_ACCESS_TEXT } from '../../stores/accounts';
-import { ringModels, RING_COLOR, yellowFrom, bannerText, COUNTED, type RingModel, type RingRow } from './usageGauge';
+import { ringModels, RING_COLOR, yellowFrom, bannerText, pausedKey, COUNTED, type RingModel, type RingRow } from './usageGauge';
 import { fontVar } from '../../lib/fontSize';
 
 /**
@@ -171,6 +171,10 @@ function ToolCard({ m, warn, current, dense, email, access }: { m: RingModel; wa
       </div>
       <div style={{ padding: dense ? '0 12px' : '0 14px' }}>
       {rows.map((r, i) => <LimitRow key={r.type} toolName={m.name} row={r} warn={warn} first={i === 0} dense={dense} />)}
+      {/* The default account with no figures yet (N42 B): a neutral dash, not green and not red. */}
+      {rows.length === 0 && m.main.left === null && !m.spend && !m.creditBalance && !access && (
+        <div data-testid="usage-no-figures" style={{ padding: dense ? '7px 0' : '11px 0', fontSize: fontVar(dense ? 12.5 : 13.5), color: 'var(--color-text-tertiary)' }}>– No figures yet</div>
+      )}
       {/* Money and credits (2026-11-06): Claude's extra-usage spend this month, Codex's prepaid balance. */}
       {(m.spend || m.creditBalance) && (
         <div data-testid="usage-money" style={{ borderTop: rows.length ? '1px solid var(--color-border)' : 'none', padding: dense ? '7px 0' : '11px 0', display: 'flex', flexDirection: 'column', gap: dense ? 2 : 4 }}>
@@ -288,7 +292,8 @@ export function UsageRings({ summary, now, current, dense }: { summary: UsageSum
     const a = accountOf(m);
     const u = usageAccessOf(a);
     if (!a || !u) return null;
-    const figuresAt = summary?.providers.find((p) => p.provider === m.provider && (p.accountId ?? 'cli') === m.accountId)?.asOf ?? null;
+    // `asOf` 0: the default account's entry with no figures yet (plan 2026-12-21, 3.3).
+    const figuresAt = summary?.providers.find((p) => p.provider === m.provider && (p.accountId ?? 'cli') === m.accountId)?.asOf || null;
     return { state: u.state, accountId: a.id, label: a.label, isCli: a.isCli, figuresAt, now };
   };
   const isCurrent = (m: RingModel) => !!current && m.provider === current.provider && m.accountId === current.accountId;
@@ -313,7 +318,7 @@ export function UsageRings({ summary, now, current, dense }: { summary: UsageSum
         <ToolCard key={`${m.provider}|${m.accountId}`} m={m} warn={summary.warnPercent} current={isCurrent(m)} dense={dense} email={emailOf(m)} access={accessOf(m)} />
       ))}
       {summary.paused.map((g) => (
-        <div key={g.provider} style={{ fontSize: fontVar(12), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{bannerText(g, now)}</div>
+        <div key={pausedKey(g)} style={{ fontSize: fontVar(12), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{bannerText(g, now, undefined, summary)}</div>
       ))}
     </div>
   );

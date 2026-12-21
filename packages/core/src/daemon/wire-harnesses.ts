@@ -154,6 +154,7 @@ export interface SessionServiceInputs {
   usageLimits: UsageLimitService;
   wakeWorkingMarker: Setter<'setWakeWorkingMarker'>[0];
   accountLogin: Setter<'setAccountLogin'>[0];
+  accountIdOf: NonNullable<Setter<'setAccountLogin'>[1]>;
   accountDirectory: Setter<'setAccountDirectory'>[0];
   secretsServerSpec: Setter<'setSecretsServerSpec'>[0];
   osPrompt: Setter<'setOsPrompt'>[0];
@@ -175,7 +176,7 @@ export function wireSessionService(s: SessionService, i: SessionServiceInputs): 
   s.setTerminalChangedListener(i.onTerminalChanged);
   s.setUsageLimitService(i.usageLimits);
   s.setWakeWorkingMarker(i.wakeWorkingMarker);
-  s.setAccountLogin(i.accountLogin);
+  s.setAccountLogin(i.accountLogin, i.accountIdOf);
   s.setAccountDirectory(i.accountDirectory);
   s.setSecretsServerSpec(i.secretsServerSpec);
   s.setOsPrompt(i.osPrompt);

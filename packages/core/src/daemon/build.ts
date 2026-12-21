@@ -1001,6 +1001,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     // each start: spec 5.3), then gives the account and its environment from one answer, so a figure the
     // process reports is filed under the account its env was built for (plan 2026-12-21, 2.2).
     accountLogin: (type, config) => { const l = accounts.threadLogin(type, config); return { accountId: l.accountId, env: { ...l.env, ...secretsService.getThreadTokenEnv(config) } }; },
+    accountIdOf: (type, config) => accounts.threadAccountId(type, config),
     accountDirectory: accounts.directory(),
     secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: secretsService.getSystemPrompt() }),
     // OS's standing instruction (systemPrompt of /api/dispatch/connections) goes into every thread's
@@ -1039,7 +1040,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   spawnEnv.refresh();
 
   // ── CLI (PTY) threads, the watchdog and the routes ──────────────────────────
-  const { terminalMonitor } = wirePty({ db, ptyManager, broadcaster, agentService, statusService, authRequestService, usageLimits, threadAutoNamer });
+  const { terminalMonitor } = wirePty({ db, ptyManager, broadcaster, agentService, statusService, authRequestService, usageLimits, threadAutoNamer, ptyAccount: (id) => sessionService.ptyAccount(id) });
   // Stall watchdog (W1-D): flags a working thread that sent no frame for 10 minutes
   // (DISPATCH_STALL_MINUTES). It only flags. It rides the scheduler tick (daemon/timers.ts); it has no timer.
   const stallWatchdog = createDaemonStallWatchdog({
