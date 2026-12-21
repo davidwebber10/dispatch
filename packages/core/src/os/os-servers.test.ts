@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  instructionsHome, rewriteInstructions,
+  instructionsHome, instructionsInPromptOnly, rewriteInstructions, setInstructionsInPrompt,
   localToolName, osServerNames, osServerSpecs, osServersNote, realToolName, resolveOsServerNames, serverNameFor, toolSystem,
 } from './os-servers.js';
 import { composeInjection, type McpServerSpec } from '../mcp/injection.js';
@@ -132,15 +132,37 @@ describe('the gateway instructions', () => {
     expect(instructionsHome(['acumatica', 'data', 'display', 'os'])).toBe('data');
     expect(instructionsHome(['acumatica', 'os'])).toBe('os');
   });
-  test('a harness that drops MCP instructions gets them in its prompt; Claude Code does not', () => {
-    const info = { instructions: 'Call data_guide first.', tools: new Map([['data', ['data_guide']], ['os', ['os_list_connections']]]) };
+  test('a harness that cuts or drops MCP instructions gets them whole in its prompt; Codex does not', () => {
+    // Longer than the 4,096 characters Claude Code keeps of a server's instructions.
+    const long = `Call data_guide first. ${'A rule. '.repeat(1500)}THREAD CONTEXT: the last line.`;
+    const info = { instructions: long, tools: new Map([['data', ['data_guide']], ['os', ['os_list_connections']]]) };
     const mk = () => osServerSpecs({ daemonApi: API, systems: ['data', 'os'], bridgePath: '/b.js' });
-    const p1: string[] = [];
-    finalizeOsServers(mk(), p1, [], 'opencode', info);
-    expect(p1).toContain('Call data.guide first.');
-    const p2: string[] = [];
-    finalizeOsServers(mk(), p2, [], 'claude-code', info);
-    expect(p2.join('\n')).not.toContain('guide first');
+    for (const harness of ['claude-code', 'opencode', 'grok', 'antigravity']) {
+      const p: string[] = [];
+      expect(finalizeOsServers(mk(), p, [], harness, info)).toBe(true);
+      const copy = p.find((t) => t.startsWith('Call data.guide first.'));
+      expect(copy).toHaveLength(long.length); // `data_guide` and `data.guide` have the same length: nothing is cut
+      expect(copy!.endsWith('THREAD CONTEXT: the last line.')).toBe(true);
+    }
+    const codex: string[] = [];
+    expect(finalizeOsServers(mk(), codex, [], 'codex', info)).toBe(false);
+    expect(codex.join('\n')).not.toContain('guide first');
+    // The box has no text yet (the gateway's first answer is not in): no copy, and the answer says so.
+    const none: string[] = [];
+    expect(finalizeOsServers(mk(), none, [], 'claude-code', { instructions: null, tools: new Map() })).toBe(false);
+    expect(none.join('\n')).not.toContain('guide first');
+  });
+  test('only a thread of a harness that cuts the server copy, with the text in its prompt, is prompt-only', () => {
+    setInstructionsInPrompt('t-claude', 'claude-code', true);
+    setInstructionsInPrompt('t-opencode', 'opencode', true);
+    setInstructionsInPrompt('t-early', 'claude-code', false);
+    expect(instructionsInPromptOnly('t-claude')).toBe(true);
+    expect(instructionsInPromptOnly('t-opencode')).toBe(false); // not measured: it keeps both copies
+    expect(instructionsInPromptOnly('t-early')).toBe(false);
+    expect(instructionsInPromptOnly('t-unknown')).toBe(false);
+    // The next spawn of the same thread decides again.
+    setInstructionsInPrompt('t-claude', 'claude-code', false);
+    expect(instructionsInPromptOnly('t-claude')).toBe(false);
   });
 });
 

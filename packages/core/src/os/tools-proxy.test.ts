@@ -8,6 +8,8 @@ import { OsConnectionsProvider } from '../integrations/os-provider.js';
 import { createOsToolsRouter, osSystemServerSpecs, OsToolCatalog, systemsForSpawn, parseMcpBody, OS_UNREACHABLE_NOTICE, OS_TOOL_CALL_TIMEOUT_MS, OsCallTimeoutError, forwardToOs, toolTimeoutMessage, connectFollowUp, REFRESH_TOOL_DEF } from './tools-proxy.js';
 import { createBridge, takeSseMessages } from './os-mcp-bridge.js';
 import { composeInjection } from '../mcp/injection.js';
+import { gatewayInfo, setGatewayInfo, setInstructionsInPrompt } from './os-servers.js';
+import { PLATFORM_NAME } from './platform-name.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -462,6 +464,31 @@ describe('live tool changes (a system connected mid-thread)', () => {
 });
 
 describe('built-in systems and the gateway instructions', () => {
+  test('a started catalog asks OS again once per ttl, so the copy a prompt gets is never much older', async () => {
+    let inits = 0;
+    const osFetch = vi.fn(async (url: string, init: any) => {
+      if (String(url).endsWith('/api/dispatch/connections')) return { ok: true, status: 200, json: async () => CONNECTIONS };
+      const m = JSON.parse(init.body);
+      if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { instructions: `Today: day ${++inits}` } });
+      return json({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'data_guide', system: 'data' }] } });
+    });
+    const provider = new OsConnectionsProvider({ baseUrl: 'https://os.internal', boxToken: 'os-box-token', fetchImpl: osFetch as any, retryMinMs: 60_000 });
+    await provider.refresh();
+    vi.useFakeTimers();
+    const catalog = new OsToolCatalog({ provider, fetchImpl: osFetch as any, ttlMs: 60_000 });
+    const off = catalog.start();
+    try {
+      await catalog.refresh();
+      expect(gatewayInfo().instructions).toBe('Today: day 1');
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      expect(gatewayInfo().instructions).not.toBe('Today: day 1');
+      const seen = inits;
+      off();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(inits).toBe(seen); // stopped with the catalog
+    } finally { vi.useRealTimers(); off(); catalog.stop(); provider.stop(); setGatewayInfo({ instructions: null, tools: new Map() }); }
+  });
+
   test('data and display become servers from tools/list; instructions ride data only, renamed; results pass byte for byte', async () => {
     const TEXT = 'Call data_guide first. Put the marker from display_chart on its own line.';
     const RESULT = { content: [{ type: 'text', text: 'Chart ready.\n[[chart:abc-123]]\n' }], structuredContent: { id: 'abc-123', kind: 'chart', rows: 3 } };
@@ -489,6 +516,34 @@ describe('built-in systems and the gateway instructions', () => {
     expect(JSON.parse(raw).result).toEqual(RESULT);
     expect(raw).toContain(JSON.stringify(RESULT.content[0].text));
     provider.stop();
+  });
+
+  test('a thread with the whole text in its prompt gets one line on the data server; a thread without it keeps the text', async () => {
+    const TEXT = `Call data_guide first. ${'A rule. '.repeat(1500)}THREAD CONTEXT: the last line.`;
+    const osFetch = vi.fn(async (_u: string, init: any) => {
+      const m = JSON.parse(init.body);
+      if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'os', version: '1' }, instructions: TEXT } });
+      return json({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'data_guide', system: 'data' }, { name: 'os_list_connections', system: 'os' }] } });
+    });
+    const { provider, catalog, registry, base } = await setup(osFetch, { catalog: true });
+    await catalog!.refresh();
+    const init = (terminalId: string) => post(base, 'data', registry.mint({ kind: 'thread', terminalId }).key, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }).then((r) => r.json());
+    try {
+      // The spawn of a Claude Code thread put the text in the prompt: the server does not send a second, cut copy.
+      setInstructionsInPrompt('t-prompt', 'claude-code', true);
+      const one = (await init('t-prompt')).result;
+      expect(one.instructions).toBe(`Company tools from ${PLATFORM_NAME}.`);
+      expect(one.capabilities.tools.listChanged).toBe(true);
+      expect(one.serverInfo.name).toBe('data');
+      // A Claude Code thread whose spawn had no text yet, and a Codex thread: the text rides the server, whole.
+      setInstructionsInPrompt('t-early', 'claude-code', false);
+      for (const id of ['t-early', 'codex-1']) {
+        const text = (await init(id)).result.instructions;
+        expect(text).toHaveLength(TEXT.length);
+        expect(text.startsWith('Call data.guide first.')).toBe(true);
+        expect(text.endsWith('THREAD CONTEXT: the last line.')).toBe(true);
+      }
+    } finally { setInstructionsInPrompt('t-prompt', 'claude-code', false); provider.stop(); }
   });
 });
 

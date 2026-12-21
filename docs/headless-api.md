@@ -249,7 +249,8 @@ Usage and limits: `GET /api/usage-limits/summary` →
 - `GET /api/os/tools` → `{"enabled":true,"reachable":true,"tools":[{"name":"acumatica_search_sales_orders","server":"acumatica","tool":"search_sales_orders","system":"acumatica","description":"…","readOnly":null},…]}`.
   `server`/`tool` is how a thread sees it. The built-in `data` and `display` systems need no
   connection. The gateway's instructions ride the `data` server (tool names written `data.guide`,
-  `display.chart`).
+  `display.chart`); a Claude Code thread gets them in its system prompt instead, because Claude Code
+  cuts a server's instructions at 4,096 characters (docs/integrations.md).
 
 **A system the person has not connected yet** (2026-11-12). The gateway lists it with ONE tool,
 `<system>_connect`; the thread gets a server for it as for any other system, with the one tool

@@ -367,9 +367,20 @@ thread CLI --HTTP (or the stdio bridge), thread key--> POST /api/os/mcp/<system>
   running thread keeps the servers it started with; a new thread gets the new set. A server the
   person already has keeps its name; the OS one becomes `os-<name>`.
 - **Instructions.** OS's `initialize` instructions ride the `data` server only (else
-  `connections`), with gateway names written `data.guide`. Claude Code and Codex put MCP
-  instructions into the model's context (measured); OpenCode and Grok also get the text in their
-  system prompt.
+  `connections`), with gateway names written `data.guide`. Codex puts a server's instructions
+  whole into the model's context (measured with 20,000 characters, 0.167 and 0.179). Claude Code
+  cuts them at 4,096 characters and adds `… [truncated]` (measured 2026-12-21 by capturing the model
+  request, 2.1.322 and 2.1.353, stdio and HTTP; it cuts a tool's description at the same length, and
+  not a parameter's). So a Claude Code thread gets the whole text in its system prompt (the prompt
+  file; 60,000 characters arrive whole), and its `data` server then answers `initialize` with one
+  line, so the first 4,096 characters are not in the context twice. OpenCode, Grok and Antigravity
+  (not measured) get the text in their system prompt and on the server.
+  The prompt copy is the box's last copy of the text, taken when the thread's process starts: the
+  box asks the gateway again when the connections answer changes, when `refresh` is called, and
+  behind a spawn when its copy is older than 5 minutes. The server copy is asked for when the
+  process starts. So a date or a connection state in the gateway's text can be older in the prompt
+  copy: the first thread after a quiet time gets the copy from before it. A thread that starts
+  before the box has its first copy gets no prompt copy; its server then carries the text.
 - **OS down is not "no tools".** `initialize` is answered locally, `tools/list` answers from the
   last list the box saw, and a call returns a plain `os_unreachable` error. The thread gets one
   notice line; the daemon retries the connections fetch in the background. One call that OS does
