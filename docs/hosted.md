@@ -32,7 +32,9 @@ of a business person). See `packages/core/src/os/approvals.ts`.
 - **Company tools.** One MCP server per company system with a tool for the person (`acumatica`,
   `data`, `display`, `connections`, …), reaching the daemon's loopback `POST /api/os/mcp/<system>`,
   which renames the tools and adds the box token, owner, thread id and `x-dispatch-systems`
-  (docs/integrations.md). The gateway's instructions ride the `data` server only. A system the person
+  (docs/integrations.md). The gateway's instructions ride the `data` server only; a Claude Code thread
+  gets them whole in its system prompt instead (Claude Code cuts a server's instructions at 4,096
+  characters). A system the person
   has not connected yet gets a server too, with its one `connect` tool; when the person connects it,
   a running thread gets the real tools by MCP `list_changed` where its harness allows it (see "Live
   tool changes" below). The `connections` server also has the box's own `refresh` tool.

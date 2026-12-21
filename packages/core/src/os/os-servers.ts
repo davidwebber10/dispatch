@@ -191,6 +191,7 @@ export function osServersNote(specs: readonly McpServerSpec[], platformName: str
 // ── The gateway's instructions ─────────────────────────────────────────────────
 // OS's `initialize` answer carries `instructions` (how to use the data tools, the display markers).
 // With one server per system they ride ONE server: `data` when the person has it, else `connections`.
+// A harness that cuts or drops that text gets it in its system prompt (PROMPT_INSTRUCTIONS_HARNESSES below).
 // The text names tools the gateway's way (`data_guide`, `display_chart`); a thread sees them as the
 // `guide` tool of the `data` server, so each gateway name the catalog knows is written `<server>.<tool>`.
 
@@ -227,12 +228,33 @@ export function setGatewayInfo(info: { instructions: string | null; tools: Map<s
 export function gatewayInfo(): { instructions: string | null; tools: Map<string, string[]> } { return gateway; }
 
 /**
- * Harnesses that do not put an MCP server's `instructions` into the model's context, so the box adds
- * the text to their system prompt instead. Measured 2026-11-11 by capturing the model request: Claude
- * Code 2.1.322 and Codex 0.167 send the instructions; OpenCode 1.19, Grok and Antigravity were not measured,
- * so they get the prompt copy (a copy too many costs tokens; a copy too few loses the rules).
+ * Harnesses that do not put an MCP server's `instructions` WHOLE into the model's context, so the box adds
+ * the text to their system prompt instead. Measured by capturing the model request (a stub model, a
+ * server with 20,000 numbered characters of instructions):
+ *  - Claude Code 2.1.322 (the image's version) and 2.1.353, 2026-12-21: the text is cut at 4,096
+ *    characters and ends with `… [truncated]`, over stdio and over HTTP. A tool's description is cut at
+ *    the same length. A 60,000-character `--append-system-prompt-file` arrives whole. The cap is in
+ *    2.1.322 too, so the 2026-11-11 measurement (the text is sent) missed it.
+ *  - Codex 0.167 and 0.179: the 20,000 characters arrive whole. Codex keeps the server copy.
+ *  - OpenCode 1.19, Grok and Antigravity were not measured, so they get the prompt copy and keep the
+ *    server copy (a copy too many costs tokens; a copy too few loses the rules).
  */
-export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['opencode', 'grok', 'antigravity'];
+export const PROMPT_INSTRUCTIONS_HARNESSES: readonly string[] = ['claude-code', 'opencode', 'grok', 'antigravity'];
+
+/** Of those, the harnesses measured to cut the server copy: with the whole text in the prompt, their server carries one line. */
+export const CUT_INSTRUCTIONS_HARNESSES: readonly string[] = ['claude-code'];
+
+// Threads whose last spawn put the whole gateway text into the prompt and whose harness cuts the server
+// copy. A spawn that had no text yet (the gateway's first answer was not in) is not here, so that
+// thread still gets the server copy: a cut text, not none.
+const promptOnlyThreads = new Set<string>();
+/** A spawn records it: `inPrompt` is what `finalizeOsServers` answered for this thread. */
+export function setInstructionsInPrompt(terminalId: string, harness: string, inPrompt: boolean): void {
+  if (inPrompt && CUT_INSTRUCTIONS_HARNESSES.includes(harness)) promptOnlyThreads.add(terminalId);
+  else promptOnlyThreads.delete(terminalId);
+}
+/** True: this thread has the gateway text in its prompt, and its server answers `initialize` with one line. */
+export function instructionsInPromptOnly(terminalId: string): boolean { return promptOnlyThreads.has(terminalId); }
 
 // ── Which servers smart approvals count as company tools ───────────────────────
 // The names change per thread (collisions) and per person (systems), so the spawner sets them here

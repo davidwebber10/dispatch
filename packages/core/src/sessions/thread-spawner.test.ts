@@ -16,6 +16,7 @@ import { SpawnInjection, AGENCY_MCP_SERVER } from './spawn-injection.js';
 import { ThreadSpawner, disallowedToolsFor, CONVERSATION_LOST_NOTICE } from './thread-spawner.js';
 import { clearTranscriptPathCache } from './transcript-path.js';
 import { encodeClaudeProjectDir } from '../platform/encode.js';
+import { gatewayInfo, instructionsInPromptOnly, osServerSpecs, setGatewayInfo, setInstructionsInPrompt } from '../os/os-servers.js';
 
 class FakePty {
   alive = new Set<string>();
@@ -243,6 +244,33 @@ describe('SpawnInjection', () => {
     expect(prompts).toEqual(['use the plug']);
     expect(JSON.parse(terminalsDb.getById(db, 'a')!.config!)).toEqual({ keep: 1, toolsAvailable: ['dispatch', 'plug-claude-code-s1'] });
     expect(seen).toEqual([['a', ['dispatch', 'plug-claude-code-s1']]]);
+  });
+
+  it('a Claude Code spawn puts the gateway instructions whole into the prompt and records it; a spawn with no text yet does not', () => {
+    const rules = 'A rule. '.repeat(1500); // longer than the 4,096 characters Claude Code keeps of a server's instructions
+    const before = gatewayInfo();
+    const mk = () => osServerSpecs({ daemonApi: 'http://127.0.0.1:1', systems: ['data', 'os'], bridgePath: '/b.js' });
+    try {
+      // The gateway's first answer is not in: no copy in the prompt, so the server keeps the text.
+      setGatewayInfo({ instructions: null, tools: new Map() });
+      const early: string[] = [];
+      injection.applyPluginInjection('c1', 'claude-code', mk(), early);
+      expect(early.join('\n')).not.toContain('THREAD CONTEXT');
+      expect(instructionsInPromptOnly('c1')).toBe(false);
+      // The next spawn of the same thread has the text: whole in the prompt, one line on the server.
+      setGatewayInfo({ instructions: `Call data_guide first. ${rules}THREAD CONTEXT: the last line.`, tools: new Map([['data', ['data_guide']]]) });
+      const prompts: string[] = [];
+      injection.applyPluginInjection('c1', 'claude-code', mk(), prompts);
+      const copy = prompts.find((t) => t.includes(rules));
+      expect(copy?.endsWith('THREAD CONTEXT: the last line.')).toBe(true);
+      expect(copy).not.toContain('data_guide'); // written as the thread sees the tool
+      expect(instructionsInPromptOnly('c1')).toBe(true);
+      // Codex carries a server's instructions whole: no prompt copy, the text stays on the server.
+      const codex: string[] = [];
+      injection.applyPluginInjection('x1', 'codex', mk(), codex);
+      expect(codex.join('\n')).not.toContain('THREAD CONTEXT');
+      expect(instructionsInPromptOnly('x1')).toBe(false);
+    } finally { setGatewayInfo(before); setInstructionsInPrompt('c1', 'claude-code', false); }
   });
 });
 

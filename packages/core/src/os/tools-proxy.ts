@@ -40,7 +40,7 @@ import { principalOf, scopeOf } from '../auth/request-principal.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import type { OsConnectionsProvider } from '../integrations/os-provider.js';
 import { withSavedExport, exportOf } from './export-download.js';
-import { OS_SELF_SYSTEM, gatewayInfo, instructionsHome, isSystemId, localToolName, osServerSpecs, realToolName, renameTool, rewriteInstructions, serverNameFor, setGatewayInfo, toolSystem } from './os-servers.js';
+import { OS_SELF_SYSTEM, gatewayInfo, instructionsHome, instructionsInPromptOnly, isSystemId, localToolName, osServerSpecs, realToolName, renameTool, rewriteInstructions, serverNameFor, setGatewayInfo, toolSystem } from './os-servers.js';
 
 export interface OsToolsProxyDeps {
   provider: OsConnectionsProvider;
@@ -332,8 +332,10 @@ export function createOsToolsRouter(deps: OsToolsProxyDeps): Router {
       if (!deps.provider.osToolsUrl()) return local;
       // The gateway's instructions ride ONE server (os-servers.ts instructionsHome: `data`, else
       // `connections`), with the tool names as a thread sees them; every other server gets one line.
+      // So does that server for a thread with the whole text in its prompt (Claude Code cuts a
+      // server's instructions at 4,096 characters, os-servers.ts PROMPT_INSTRUCTIONS_HARNESSES).
       const systems = deps.catalog?.loaded ? deps.catalog.systems() : [];
-      const home = instructionsHome(systems.length ? systems : [OS_SELF_SYSTEM]) === ctx.system;
+      const home = instructionsHome(systems.length ? systems : [OS_SELF_SYSTEM]) === ctx.system && !instructionsInPromptOnly(ctx.terminalId);
       const withText = (text: unknown) => (home && typeof text === 'string' && text.trim()
         ? rewriteInstructions(text, deps.catalog?.toolNames() ?? gatewayInfo().tools)
         : local.result.instructions);
