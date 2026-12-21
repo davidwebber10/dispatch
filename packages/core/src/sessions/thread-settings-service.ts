@@ -53,7 +53,7 @@ export interface ThreadSettingsDeps {
   /** A pick the harness refused late was taken back: the web loads the threads of the project again. */
   onTerminalChanged: (sessionId: string) => void;
   /** The usage-limit pauses: a switch of a paused thread ends its pause and resumes it on the new account (N43 A). Undefined in a bare service. */
-  usageLimits: () => Pick<UsageLimitService, 'beginMove' | 'releaseMove' | 'pausedOnOther' | 'reassign' | 'dropNotRunning'> | undefined;
+  usageLimits: () => Pick<UsageLimitService, 'beginMove' | 'releaseMove' | 'pausedOnOther' | 'reassign' | 'endPause'> | undefined;
   /** The account the thread's process runs on now (null: none), or undefined when it cannot be told (ThreadSpawner.runningAccount). */
   runningAccount: (terminalId: string) => string | null | undefined;
   /** The thread operations that a settings change uses. SessionService gives its own methods. */
@@ -246,9 +246,12 @@ export class ThreadSettings {
    *   - `moved`: the thread was paused; its pause on the old account ended and it resumes on the account its process
    *     now runs on, through the usual wake;
    *   - `notRunning`: a paused CLI thread with no process: nothing can be woken, so the pause ends and the owner starts it;
+   *   - `newConversation`: the switch cleared the conversation (Codex, Antigravity): nothing to continue, so the pause
+   *     ends with no wake;
    *   - `unchanged`: no pause, or nothing moved (a company-model thread still runs on no account).
    * A switch marks a paused thread before the kill, so the old process's last settle, failure or usage-limit event,
-   * and a tick that falls inside the kill, do not act on it. The mark is released when nothing moved.
+   * and a tick that falls inside the kill, do not act on it. A thread that stops on a limit while the switch waits
+   * for its turn to settle is marked then. The mark is released when nothing moved.
    */
   async switchAccountWithOutcome(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<{ terminal: terminalsDb.Terminal; usageLimit: AccountSwitchOutcome }> {
     const terminal = terminalsDb.getById(this.db, terminalId);
@@ -268,7 +271,9 @@ export class ThreadSettings {
     const retry = config.accountId === accountId;
     if (retry && !limits?.pausedOnOther(terminalId, accountId)) return { terminal: terminalsDb.rowToTerminal(terminal), usageLimit: 'unchanged' };
     // Before the kill (2.8.2): a paused thread is marked, so nothing acts on it until the move is done.
-    const mark = limits?.beginMove(terminalId) ?? false;
+    let mark = limits?.beginMove(terminalId) ?? false;
+    // A working thread can stop on its limit during the settle wait or the kill: mark it then (review of PR #245).
+    const markLate = () => { if (!mark) mark = limits?.beginMove(terminalId) ?? false; };
     let moved = false;
     try {
       const known = this.accountOf(terminal);
@@ -280,16 +285,22 @@ export class ThreadSettings {
         if (live?.isAlive(terminalId)) await this.settleStructuredTurn(live, terminalId);
         else if (!opts?.force) throw transportError(409, 'This thread is busy — wait for the current turn to finish, then switch');
       }
+      markLate();
       if (restart) {
         await this.killCurrentTransport(terminal.type, terminalId, current);
         this.revokeAllKeys(terminalId);
       }
+      markLate();
 
+      let newConversation = false;
       if (!retry) {
         // Only `accountId` is written (the config read at the top is older than the awaits above).
         this.configStore.patch(terminalId, { accountId });
         if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && terminal.external_id
-          && !conversationStays(terminal.type, terminal.external_id, known, accountId, this.accountDirectory)) terminalsDb.updateExternalId(this.db, terminalId, null);
+          && !conversationStays(terminal.type, terminal.external_id, known, accountId, this.accountDirectory)) {
+          terminalsDb.updateExternalId(this.db, terminalId, null);
+          newConversation = true;
+        }
       }
 
       if (restart) {
@@ -300,7 +311,10 @@ export class ThreadSettings {
       if (limits && mark) {
         if (current === 'pty' && !alive) {
           // A CLI thread with no process is not started by a switch, and a wake into no process fails: end the pause.
-          if (limits.dropNotRunning(terminalId)) usageLimit = 'notRunning';
+          if (limits.endPause(terminalId)) usageLimit = 'notRunning';
+        } else if (newConversation) {
+          // A fresh conversation has nothing to continue: the pause ends with no wake.
+          if (limits.endPause(terminalId)) usageLimit = 'newConversation';
         } else {
           // The account the process now runs on, never the one asked for: they differ for a company-model thread (none),
           // a shared Pretty process (the CLI login) and a removed account (the default).
@@ -311,7 +325,7 @@ export class ThreadSettings {
       return { terminal: terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!), usageLimit };
     } finally {
       // A switch that threw (a 409 busy, a spawn error) or moved nothing must not leave the thread ignored.
-      if (mark === 'set' && !moved) limits?.releaseMove(terminalId);
+      if ((mark === 'set' || mark === 'resumed') && !moved) limits?.releaseMove(terminalId, mark);
     }
   }
 

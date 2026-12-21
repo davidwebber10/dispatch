@@ -22,7 +22,13 @@ export const MOVE_RESUME_TEXT = 'Dispatch moved this thread to another account a
 /** The phase of a thread in an account move (2.8.2). `switching`: before the kill until `reassign`. `resuming`: until the first wake try. */
 export type MovePhase = 'switching' | 'resuming';
 /** What an account switch did to a paused thread (2.8.4). */
-export type AccountSwitchOutcome = 'moved' | 'notRunning' | 'unchanged';
+export type AccountSwitchOutcome = 'moved' | 'notRunning' | 'newConversation' | 'unchanged';
+/**
+ * What `beginMove` did, for `releaseMove`. `set`: it marked the thread. `resumed`: it took an earlier move's
+ * `resuming` mark back to `switching` (a second switch before the first wake). `kept`: a switch in flight holds the
+ * mark. False: no paused row.
+ */
+export type MoveMark = 'set' | 'resumed' | 'kept' | false;
 
 const MIN = 60_000;
 const DEFAULTS = {
@@ -265,20 +271,27 @@ export class UsageLimitService {
 
   /**
    * An account switch is about to kill the thread's process (2.8.4 step 1). With a paused row (`parked` or `capped`),
-   * marks it `switching`, so no wake, park, settle or turn end acts on it until `reassign`. A mark already there is
-   * kept. `'set'`: this call set it, so this caller releases it. `'kept'`: someone else did. False: no paused row.
+   * marks it `switching`, so no wake, park, settle or turn end acts on it until `reassign`. A `resuming` mark (an
+   * earlier move whose wake is still ahead) goes back to `switching` too: the tick skips only `switching`, and a wake
+   * sent during this kill would start the old account (review of PR #245). A `switching` mark is kept.
    */
-  beginMove(terminalId: string): 'set' | 'kept' | false {
+  beginMove(terminalId: string): MoveMark {
     const row = parksDb.get(this.d.db, terminalId);
     if (!row || (row.state !== 'parked' && row.state !== 'capped')) return false;
-    if (this.moving.has(terminalId)) return 'kept';
+    const phase = this.moving.get(terminalId);
+    if (phase === 'switching') return 'kept';
     this.moving.set(terminalId, 'switching');
-    return 'set';
+    return phase === 'resuming' ? 'resumed' : 'set';
   }
 
-  /** A move that failed or did nothing: the mark goes, so later settles act on the thread again (2.8.2 item 4). */
-  releaseMove(terminalId: string): void {
-    if (this.moving.get(terminalId) === 'switching') this.moving.delete(terminalId);
+  /**
+   * A move that failed or did nothing (2.8.2 item 4). A mark this switch set goes, so later settles act on the thread
+   * again. A `resuming` mark it took is given back: the earlier move's wake is still owed.
+   */
+  releaseMove(terminalId: string, mark: MoveMark = 'set'): void {
+    if (this.moving.get(terminalId) !== 'switching') return;
+    if (mark === 'resumed') this.moving.set(terminalId, 'resuming');
+    else if (mark === 'set') this.moving.delete(terminalId);
   }
 
   /** The thread has a paused row on an account, not `accountId` and not none: an earlier switch pinned it and then failed (2.8.4 step 2). */
@@ -306,10 +319,12 @@ export class UsageLimitService {
   }
 
   /**
-   * A paused CLI thread whose process was not running was switched (2.8.4 step 5): nothing can be woken (a wake into
-   * no process throws). The row goes, the thread shows as waiting with no notice, and the owner starts it.
+   * A switch ended the pause with no wake: the row goes, the thread shows as waiting with no notice, and the owner
+   * goes on. Two cases. A paused CLI thread whose process was not running (2.8.4 step 5): a wake into no process
+   * throws. A switch that started a new conversation (Codex, Antigravity): "continue where you left off" means
+   * nothing to it (2.9.2, review of PR #245).
    */
-  dropNotRunning(terminalId: string): boolean {
+  endPause(terminalId: string): boolean {
     const removed = this.dropRow(terminalId);
     if (removed) {
       this.safe(() => this.d.clearPaused?.(terminalId));

@@ -209,6 +209,24 @@ describe('the move mark (review items 2, 3 and 4)', () => {
     expect(parksDb.get(db, 'a')).toBeNull();
   });
 
+  it('a second switch before the first wake takes resuming back to switching: a due tick neither wakes nor removes it, and a release gives resuming back (review of PR #245)', () => {
+    thread('a');
+    svc.park('a', 'claude-code', session, 'cli');
+    svc.beginMove('a');
+    svc.reassign('a', 'ultra');
+    expect(svc.movePhase('a')).toBe('resuming');
+    expect(svc.beginMove('a')).toBe('resumed');
+    expect(svc.movePhase('a')).toBe('switching');
+    clock += 20_000; // past the first wake time
+    svc.tick();
+    expect(wakes).toEqual([]);
+    expect(parksDb.get(db, 'a')).toMatchObject({ state: 'parked', account_id: 'ultra' });
+    svc.releaseMove('a', 'resumed');
+    expect(svc.movePhase('a')).toBe('resuming');
+    svc.tick();
+    expect(wakes).toHaveLength(1);
+  });
+
   it('no paused row: no mark', () => {
     thread('a');
     expect(svc.beginMove('a')).toBe(false);
@@ -272,7 +290,7 @@ describe('the move mark (review items 2, 3 and 4)', () => {
     thread('a');
     svc.park('a', 'claude-code', session, 'cli');
     svc.beginMove('a');
-    expect(svc.dropNotRunning('a')).toBe(true);
+    expect(svc.endPause('a')).toBe(true);
     expect(parksDb.get(db, 'a')).toBeNull();
     expect(cleared).toEqual(['a']);
     expect(svc.movePhase('a')).toBeUndefined();

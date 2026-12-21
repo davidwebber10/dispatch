@@ -883,7 +883,7 @@ export interface ThreadDiagnostics {
   /** Null when the daemon could not read the process state. */
   process?: { alive: boolean; transport: 'structured' | 'pty' } | null;
   stall?: { stalledSince: string; lastFrameAt: string | null } | null;
-  park?: { state: 'parked' | 'woken' | 'capped'; provider: string; kind: string; resetsAt: number | null; wakeAt: number; attempts: number; parkedAt: number } | null;
+  park?: { state: 'parked' | 'woken' | 'capped'; provider: string; kind: string; resetsAt: number | null; wakeAt: number; attempts: number; parkedAt: number; movedAt?: number } | null;
   pendingQuestion?: { source: 'live' | 'saved'; toolName: string | null; question: boolean; createdAt: string | null } | null;
   /** The last 20 rows of the delivery outbox to and from the thread. `direction` is seen from this thread. */
   deliveries?: { id: number; direction: 'to' | 'from'; peerId: string | null; peerLabel: string | null; kind: string; state: 'pending' | 'delivered' | 'dropped'; attempts: number; lastError: string | null; createdAt: string | null; deliveredAt: string | null }[];

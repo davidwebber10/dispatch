@@ -158,7 +158,7 @@ describe('"Resuming on <account>" survives the new process\'s start (2.8.3)', ()
 
   it('once the move is over, a start is not relabeled', () => {
     moved('t4');
-    limits.usageLimits.dropNotRunning('t4');
+    limits.usageLimits.endPause('t4');
     status.ingest('claude', 't4', { hook_event_name: 'SessionStart' });
     expect(terminalsDb.getById(db, 't4')!.status).toBe('waiting');
   });

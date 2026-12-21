@@ -38,6 +38,9 @@ class FakeStructured extends EventEmitter {
   failSpawn = false;
   /** The killed process reports its old limit once more as it ends. */
   lateStop = false;
+  /** What an interrupt of a working turn raises before the turn settles. */
+  onInterrupt: ((id: string) => void) | null = null;
+  interrupt(id: string) { this.onInterrupt?.(id); this.emit('idle', id); }
   setDefaultEnv() {}
   isAlive(id: string) { return this.accounts.has(id); }
   accountOf(id: string) { return this.accounts.has(id) ? this.accounts.get(id) ?? null : undefined; }
@@ -235,6 +238,73 @@ describe('switching a paused thread to another account (N43 A)', () => {
     const r = await svc.switchAccountWithOutcome('cx', 'cli');
     expect(r.usageLimit).toBe('moved');
     expect(parksDb.get(db, 'cx')!.account_id).toBe('cli');
+  });
+
+  // Review of PR #245, Fable finding 1: the mark was read once, before the settle wait.
+  it('a working thread that stops on a limit while the switch waits for its turn to settle still moves', async () => {
+    thread('w', { transport: 'structured' });
+    svc.relaunchTerminal('w');
+    terminalsDb.updateStatus(db, 'w', 'working');
+    // The turn stops on the limit as it settles: the status service shows it paused, the manager reports the stop.
+    claude.onInterrupt = (id) => { terminalsDb.updateStatus(db, id, 'scheduled'); claude.emit('usage-limit', id, limit, 'cli'); };
+    const r = await svc.switchAccountWithOutcome('w', ultra);
+    expect(claude.starts.at(-1)).toEqual({ id: 'w', accountId: ultra });
+    expect(r.usageLimit).toBe('moved');
+    expect(parksDb.get(db, 'w')).toMatchObject({ account_id: ultra, state: 'parked', resets_at: null });
+    expect(parksDb.get(db, 'w')!.moved_at).not.toBeNull();
+    clock += 16_000;
+    limits.tick();
+    expect(wakes).toEqual([{ id: 'w', text: MOVE_RESUME_TEXT }]);
+  });
+
+  // Fable finding 2, Opus finding 1: a second switch while the first one's wake is still ahead.
+  it('a second switch in the resume window is not woken during its own kill, and moves the pause again', async () => {
+    const other = accounts.addClaude({ token: 'tok-other', label: 'Other' }).id;
+    thread('t', { transport: 'structured' });
+    svc.relaunchTerminal('t');
+    limits.park('t', 'claude-code', limit, 'cli');
+    expect((await svc.switchAccountWithOutcome('t', ultra)).usageLimit).toBe('moved');
+    expect(limits.movePhase('t')).toBe('resuming');
+    clock += 20_000; // past the first wake time, before any tick
+    claude.onKill = () => limits.tick();
+    const r = await svc.switchAccountWithOutcome('t', other);
+    expect(wakes).toEqual([]);
+    expect(r.usageLimit).toBe('moved');
+    expect(parksDb.get(db, 't')).toMatchObject({ account_id: other, state: 'parked' });
+    expect(limits.movePhase('t')).toBe('resuming');
+    claude.onKill = null;
+    clock += 16_000;
+    limits.tick();
+    expect(wakes).toEqual([{ id: 't', text: MOVE_RESUME_TEXT }]);
+  });
+
+  it('a second switch in the resume window that fails leaves the first move resuming', async () => {
+    const other = accounts.addClaude({ token: 'tok-other', label: 'Other' }).id;
+    thread('t', { transport: 'structured' });
+    svc.relaunchTerminal('t');
+    limits.park('t', 'claude-code', limit, 'cli');
+    await svc.switchAccountWithOutcome('t', ultra);
+    claude.failSpawn = true;
+    await expect(svc.switchAccountWithOutcome('t', other)).rejects.toThrow();
+    expect(limits.movePhase('t')).toBe('resuming');
+    expect(parksDb.get(db, 't')).toMatchObject({ account_id: ultra, state: 'parked' });
+  });
+
+  // Opus finding 2: a switch that starts a new conversation has nothing to continue.
+  it('a Codex CLI switch that clears the conversation ends the pause with no wake', async () => {
+    const work = accounts.addCodex('Work');
+    thread('cx', { accountId: work.id }, 'codex'); // a CLI thread: its conversation is in the Work login's folder
+    svc.relaunchTerminal('cx');
+    limits.park('cx', 'codex', limit, work.id);
+    const r = await svc.switchAccountWithOutcome('cx', 'cli');
+    expect(terminalsDb.getById(db, 'cx')!.external_id).toBeNull();
+    expect(r.usageLimit).toBe('newConversation');
+    expect(parksDb.get(db, 'cx')).toBeNull();
+    expect(cleared).toEqual(['cx']);
+    expect(limits.movePhase('cx')).toBeUndefined();
+    clock += 16_000;
+    limits.tick();
+    expect(wakes).toEqual([]);
   });
 
   it('switchAccount still answers the thread', async () => {
