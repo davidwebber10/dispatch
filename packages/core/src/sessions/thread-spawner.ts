@@ -59,6 +59,7 @@ import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } 
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { knownAccount, savedAccount, type AccountLogin } from './thread-account.js';
 import { harnessFeatures } from '../providers/catalog.js';
+import { RunningAccounts } from './running-account.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -116,7 +117,17 @@ export function spawnLogin(
   if (pretty && harnessFeatures(type).sharedPrettyProcess) return { accountId: 'cli', env: {} };
   const login = accountLogin?.(type, config) ?? { accountId: null, env: {} };
   const env = claudeLoginEnv(type, config, login.env, relay);
-  return { accountId: isCompanyClaudeThread(type, config) ? null : login.accountId, env };
+  return { accountId: spawnAccountId(type, config, pretty, login.accountId), env };
+}
+
+/**
+ * The account rule of spawnLogin alone, from the wiring's answer for the thread (`base`): the CLI login for a shared
+ * Pretty process, none for a company-model thread, else `base`. The one rule for a spawn and for a thread an account
+ * switch did not restart (plan 2026-12-21, 2.8.4).
+ */
+export function spawnAccountId(type: string, config: Record<string, any>, pretty: boolean, base: string | null): string | null {
+  if (pretty && harnessFeatures(type).sharedPrettyProcess) return 'cli';
+  return isCompanyClaudeThread(type, config) ? null : base;
 }
 
 /** A company-model Claude thread may not use the tools the platform refuses (hosted web search). */
@@ -201,6 +212,38 @@ export class ThreadSpawner {
 
   /** Why the last revive of a structured thread failed, so a send can say so (#76). */
   readonly lastSpawnError = new Map<string, string>();
+
+  /** The account each CLI (PTY) process runs on (plan 2026-12-21, 2.6). The PTY exit clears an entry by its pid. */
+  readonly running = new RunningAccounts();
+
+  /**
+   * The account the thread's process runs on now (plan 2026-12-21, 2.8.4 step 3), never the one its config asks for:
+   * they differ for a company-model thread (null), a shared Pretty process (`cli`) and a removed account (the default).
+   *   - a live Pretty process: its session's account (the manager's), when the harness can say;
+   *   - a live CLI process: the running-account map, filled at its spawn;
+   *   - no process: the account the next spawn would use, by the same rule (spawnAccountId).
+   * Undefined: the thread is unknown.
+   */
+  runningAccount(terminalId: string): string | null | undefined {
+    const t = terminalsDb.getById(this.db, terminalId);
+    if (!t) return undefined;
+    let config: Record<string, any> = {};
+    try { config = JSON.parse(t.config || '{}'); } catch { /* default {} */ }
+    const manager = config.transport === 'structured' ? this.structuredManagerFor(t.type) : undefined;
+    if (manager) {
+      if (manager.isAlive(terminalId)) { const a = manager.accountOf?.(terminalId); if (a !== undefined) return a; }
+    } else if (this.ptyManager.isAlive(terminalId)) {
+      const e = this.running.get(terminalId);
+      if (e) return e.accountId;
+    }
+    return this.loginOf(t.type, config, !!manager);
+  }
+
+  /** The account a spawn of the thread would run on, with nothing made on disk (no env, no key). */
+  private loginOf(type: string, config: Record<string, any>, pretty: boolean): string | null {
+    const base = this.wiring.accountIdOf ? this.wiring.accountIdOf(type, config) : this.wiring.accountLogin?.(type, config).accountId ?? null;
+    return spawnAccountId(type, config, pretty, base);
+  }
 
   /**
    * Company-model threads that wait for the login decision (os/company-login-gate.ts), each with what
@@ -522,7 +565,8 @@ export class ThreadSpawner {
     // them for the top-level command. Everything but `plugins` links back to the real home.
     // The account overlay first, so a thread's own Claude token or Codex home rides every launch
     // (new, resume, relaunch), and the per-process keys below can never be shadowed by it.
-    const loginEnv = (ptyLogin ?? this.spawnLogin(terminal, config, false, sk && !sk.keyFile ? sk.key : null)).env;
+    const login = ptyLogin ?? this.spawnLogin(terminal, config, false, sk && !sk.keyFile ? sk.key : null);
+    const loginEnv = login.env;
     const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
     // On an added Grok account the account's own home (no auth.json) stays when no per-thread home was made.
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
@@ -534,6 +578,8 @@ export class ThreadSpawner {
       else spawnEnv.DISPATCH_AUTH = sk.key;
     }
     const pid = this.ptyManager.spawn(terminalId, command, args, workDir, spawnEnv, envDefaults);
+    // The CLI process's account, from the answer its env was built from (`pretty = false`): its pause is filed under it.
+    this.running.set(terminalId, login.accountId, pid);
     // `model`: what the CLI was started with; null = its own default (the log line then cannot say which ran).
     boxLog('thread.start', { thread: terminalId, harness: terminal.type, transport: 'pty', resume: !!terminal.external_id, model: launchModel ?? null });
     if (sk) this.wiring.threadKeys?.bindPty(terminalId, pid, sk.handle);

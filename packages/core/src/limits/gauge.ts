@@ -77,11 +77,23 @@ const DEFAULTS = {
 
 export interface SummaryWindow { usedPercent: number | null; resetsAt: number | null; forecast?: Forecast | null }
 /** One account of one tool in the summary. `accountId` is `cli` for the CLI's own login; `label` names the account for the sheet and the rings. */
-export interface SummaryProvider extends ProviderExtras { provider: string; accountId: string; label: string; plan?: string; asOf: number; windows: Record<string, SummaryWindow>; resetCredits?: ResetCredits }
-/** An account the gauge tracks (multi-account spec 2026-11-06). `stockLabel`: the CLI login still has its stock name (the owner did not name it). */
-export interface AccountRef { provider: string; accountId: string; label: string; stockLabel?: boolean }
+/**
+ * `isDefault` (owner decision N42 B, plan 2026-12-21, 3.3): the tool's default account, the one a new thread uses. The
+ * chip follows it. The default always has an entry when the tool has another one, with empty `windows` when the
+ * default has no figures yet, so the chip does not fall back to another account's figures.
+ */
+export interface SummaryProvider extends ProviderExtras { provider: string; accountId: string; label: string; plan?: string; asOf: number; windows: Record<string, SummaryWindow>; resetCredits?: ResetCredits; isDefault?: boolean }
+/** An account the gauge tracks (multi-account spec 2026-11-06). `stockLabel`: the CLI login still has its stock name (the owner did not name it). `isDefault`: the tool's default account. */
+export interface AccountRef { provider: string; accountId: string; label: string; stockLabel?: boolean; isDefault?: boolean }
 export interface PausedGroup {
   provider: string;
+  /**
+   * The account the paused threads ran on (plan 2026-12-21, 2.7). Null: no account (a company-model thread, or a row
+   * whose account is not known). Such a group reddens no account's ring.
+   */
+  accountId: string | null;
+  /** The account's name ("Personal Ultra", or the plan for the CLI login under N44). Null with no account. */
+  label: string | null;
   kind: string;
   earliestResetsAt: number | null;
   /** Paused and capped rows together. Chat's own park counts as one. */
@@ -232,9 +244,13 @@ export class UsageGauge {
     };
   }
 
-  /** The park rows in `parked` or `capped`, without those of an archived thread: it can never resume, so it is not paused. */
+  /**
+   * The park rows in `parked` or `capped`, without those of an archived thread (it can never resume, so it is not
+   * paused) and without resuming rows (moved to another account, waiting for the first wake there: plan 2026-12-21, 2.8.1).
+   */
   private pausedRows(): parksDb.ParkRow[] {
-    return parksDb.listPaused(this.d.db).filter((r) => r.terminal_id === CHAT_ID || !terminalsDb.getById(this.d.db, r.terminal_id)?.archived_at);
+    return parksDb.listPaused(this.d.db).filter((r) => !(r.state === 'parked' && r.moved_at !== null)
+      && (r.terminal_id === CHAT_ID || !terminalsDb.getById(this.d.db, r.terminal_id)?.archived_at));
   }
 
   /**
@@ -248,16 +264,18 @@ export class UsageGauge {
     if (r.resets_at !== null) return r.resets_at;
     // Seen to clear under this detection: it stays clear (the clearing reading expiring or a restart changes nothing) until a new detection.
     if (r.cleared_at !== null && r.cleared_at > r.detected_at) return r.cleared_at;
-    const end = this.freshClearEnd(r);
+    // No account, no figures: the end is unknown. Never read the CLI login's figures for it (plan 2026-12-21, 2.7 step 7).
+    if (r.account_id === null) return null;
+    const end = this.freshClearEnd(r, r.account_id);
     if (end !== null) {
       try { parksDb.markCleared(this.d.db, r.terminal_id, r.detected_at, end); } catch (err) { console.warn('[usage-gauge] could not keep the cleared mark:', err); }
     }
     return end;
   }
 
-  /** The time of the reading that shows the row's limit clear, or null. */
-  private freshClearEnd(r: parksDb.ParkRow): number | null {
-    const s = this.providerSummary(r.provider);
+  /** The time of the reading of the row's own account that shows its limit clear, or null. */
+  private freshClearEnd(r: parksDb.ParkRow, accountId: string): number | null {
+    const s = this.providerSummary(r.provider, accountId);
     if (!s) return null;
     const now = this.now();
     // The window the limit was about: only a reading of that window can clear it (another window under 100% says nothing).
@@ -273,12 +291,21 @@ export class UsageGauge {
     return times.length ? Math.max(...times) : null;
   }
 
-  /** Paused threads grouped by provider, from the park rows in `parked` or `capped`. */
+  /**
+   * Paused threads grouped by provider and account (plan 2026-12-21, 2.7 step 5), from the park rows in `parked` or
+   * `capped`. A row with no account has its own group (key `provider|`), never folded into the CLI login. A resuming
+   * row (moved to another account, waiting for its first wake there) is not paused and is left out (2.8.1).
+   */
   private pausedGroups(): PausedGroup[] {
     const by = new Map<string, parksDb.ParkRow[]>();
-    for (const r of this.pausedRows()) by.set(r.provider, [...(by.get(r.provider) ?? []), r]);
+    for (const r of this.pausedRows()) {
+      const key = `${r.provider}|${r.account_id ?? ''}`;
+      by.set(key, [...(by.get(key) ?? []), r]);
+    }
+    const refs = this.accountRefs();
     const out: PausedGroup[] = [];
-    for (const [provider, rows] of by) {
+    for (const rows of by.values()) {
+      const { provider, account_id: accountId } = rows[0];
       // Mixed kinds: weekly beats session, then the latest pause wins.
       const latest = [...rows].sort((a, b) => b.parked_at - a.parked_at);
       const kind = (latest.find((r) => WEEKLY_KINDS.has(r.kind)) ?? latest[0]).kind;
@@ -287,7 +314,7 @@ export class UsageGauge {
       const first = rows.find((r) => r.terminal_id !== CHAT_ID) ?? rows[0];
       const firstSessionId = first.terminal_id === CHAT_ID ? null : terminalsDb.getById(this.d.db, first.terminal_id)?.session_id ?? null;
       out.push({
-        provider, kind,
+        provider, accountId, label: accountId === null ? null : this.labelOf(refs, provider, accountId), kind,
         earliestResetsAt: resets.length ? Math.min(...resets) : null,
         threads: rows.length,
         capped: rows.filter((r) => r.state === 'capped').length,
@@ -311,22 +338,55 @@ export class UsageGauge {
     return a.stockLabel && plan && refs.filter((x) => x.provider === a.provider).length > 1 ? titleCase(plan) : a.label;
   }
 
+  /** The summary name of one account ("Personal Ultra", "Team" for the CLI login under N44), or null when it is not listed. */
+  accountName(provider: string, accountId: string): string | null {
+    const refs = this.accountRefs();
+    return refs.some((a) => a.provider === provider && a.accountId === accountId) ? this.labelOf(refs, provider, accountId) : null;
+  }
+
+  /** The summary name of one account, as `summary()` gives it (N44 included). */
+  private labelOf(refs: AccountRef[], provider: string, accountId: string): string {
+    const ref = refs.find((a) => a.provider === provider && a.accountId === accountId);
+    if (!ref) return accountId;
+    const plan = ref.stockLabel ? this.d.snapshots.get(provider, this.d.accountFor(provider, accountId), accountId)?.plan : undefined;
+    return this.nameOf(ref, refs, plan);
+  }
+
   summary(): UsageSummary {
     const providers: SummaryProvider[] = [];
     const refs = this.accountRefs();
+    const paused = this.pausedGroups();
+    const empty: { at: number; a: AccountRef }[] = [];
     for (const a of refs) {
       const s = this.providerSummary(a.provider, a.accountId, a.label);
-      if (s) { const { account: _account, figureAt: _figureAt, raw: _raw, ...rest } = s; providers.push({ ...rest, label: this.nameOf(a, refs, s.plan) }); }
+      const flag = a.isDefault ? { isDefault: true } : {};
+      if (s) { const { account: _account, figureAt: _figureAt, raw: _raw, ...rest } = s; providers.push({ ...rest, label: this.nameOf(a, refs, s.plan), ...flag }); }
+      else if (a.isDefault) empty.push({ at: providers.length, a });
+    }
+    // The default account with no figures yet (plan 2026-12-21, 3.3): an entry with no windows, so the chip follows it
+    // (a neutral dash) and never falls back to another account of the tool, red with an old pause. Only beside another
+    // entry or a pause of the tool: a tool nobody uses gets no empty entry.
+    for (const { at, a } of empty.reverse()) {
+      if (!providers.some((p) => p.provider === a.provider) && !paused.some((g) => g.provider === a.provider)) continue;
+      providers.splice(at, 0, { provider: a.provider, accountId: a.accountId, label: this.nameOf(a, refs, undefined), asOf: 0, windows: {}, isDefault: true });
     }
     const settings = this.settings();
     const at = this.now();
     this.rev = Math.max(at, this.rev + 1);
-    return { type: 'usage-limits', at, epoch: this.epoch, rev: this.rev, warnPercent: settings.warnPercent, pushOnWarn: settings.pushOnWarn, providers, paused: this.pausedGroups() };
+    return { type: 'usage-limits', at, epoch: this.epoch, rev: this.rev, warnPercent: settings.warnPercent, pushOnWarn: settings.pushOnWarn, providers, paused };
   }
 
-  /** The highest counted window at or above the threshold, or null. For a future spawn guard (ledger N8). */
-  nearLimit(provider: string): { windowType: string; usedPercent: number; resetsAt: number | null } | null {
-    const s = this.providerSummary(provider);
+  /** The tool's default account (the one a new thread uses), else the CLI login. */
+  defaultAccount(provider: string): string {
+    return this.accountRefs().find((a) => a.provider === provider && a.isDefault)?.accountId ?? 'cli';
+  }
+
+  /**
+   * The highest counted window of one account at or above the threshold, or null. For a future spawn guard (ledger
+   * N8): a caller that means "the account a new thread would use" passes `defaultAccount(provider)`.
+   */
+  nearLimit(provider: string, accountId: string = this.defaultAccount(provider)): { windowType: string; usedPercent: number; resetsAt: number | null } | null {
+    const s = this.providerSummary(provider, accountId);
     if (!s) return null;
     const warn = this.settings().warnPercent;
     const now = this.now();
@@ -338,9 +398,12 @@ export class UsageGauge {
     return best;
   }
 
-  /** The provider's threads stopped on a limit right now (parked or capped). For a future spawn guard (ledger N8). */
-  activePauses(provider: string): parksDb.ParkRow[] {
-    return this.pausedRows().filter((r) => r.provider === provider);
+  /**
+   * The provider's threads stopped on a limit right now (parked or capped), of one account when `accountId` is given
+   * (null: the rows with no account). A resuming row is not stopped (2.8.1). For a future spawn guard (ledger N8).
+   */
+  activePauses(provider: string, accountId?: string | null): parksDb.ParkRow[] {
+    return this.pausedRows().filter((r) => r.provider === provider && (accountId === undefined || r.account_id === accountId));
   }
 
   // --- the one-push-per-window alert -------------------------------------------------------

@@ -727,12 +727,18 @@ export interface UsageSummaryProvider {
   creditBalance?: { balance: number; unlimited: boolean };
   /** Each model group with its own figure (Antigravity, 2026-12-08); `seven_day` is the group with the most used. An older daemon sends none. */
   groups?: UsageGroup[];
+  /** The tool's default account (owner decision N42 B): the chip follows it. Its entry has no windows while it has no figures. An older daemon sends none. */
+  isDefault?: boolean;
 }
 /** One model group of a tool that reports its limits by group (Antigravity): its window name (`weekly`), percent used, reset (ms or null). */
 export interface UsageGroup { name: string; window: string; usedPercent: number; resetsAt: number | null }
 /** Threads of one provider stopped on a limit, for the paused banner. */
 export interface UsagePausedGroup {
   provider: string;
+  /** The account the paused threads ran on (plan 2026-12-21). Null: no account (reddens no ring). Missing from an older daemon: the whole provider is paused. */
+  accountId?: string | null;
+  /** The account's name, as the summary names it. Null with no account. */
+  label?: string | null;
   /** session | weekly | fable | opus | sonnet | usage */
   kind: string;
   earliestResetsAt: number | null;

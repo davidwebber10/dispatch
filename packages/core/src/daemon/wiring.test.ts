@@ -385,8 +385,9 @@ describe('a thread through the build', () => {
     expect(k.manager.sent).toHaveLength(1);
     // The usage-limit wire, absent from createApp before W3-A: a stop from the CLI parks the thread.
     const park = vi.spyOn(k.daemon.services.usageLimits, 'park');
-    k.manager.emit('usage-limit', 't1', { kind: 'usage', resetsAt: Date.now() + 3_600_000, message: 'You have hit your limit' });
-    expect(park).toHaveBeenCalledWith('t1', 'claude-code', expect.anything());
+    // The manager names the account the process was spawned on (plan 2026-12-21, 2.7): the park carries it.
+    k.manager.emit('usage-limit', 't1', { kind: 'usage', resetsAt: Date.now() + 3_600_000, message: 'You have hit your limit' }, 'cli');
+    expect(park).toHaveBeenCalledWith('t1', 'claude-code', expect.anything(), 'cli');
     // The park reaches the status (markPaused) and the gauge (the change listener): two more wires of the same build.
     expect(terminalsDb.getById(k.db, 't1')!.status).toBe('scheduled');
     expect(k.daemon.services.usageGauge.summary().paused).toHaveLength(1);

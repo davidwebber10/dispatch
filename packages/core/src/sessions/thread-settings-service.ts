@@ -11,6 +11,7 @@ import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
 import { conversationStays, knownAccount, type AccountDirectory } from './thread-account.js';
+import type { UsageLimitService, AccountSwitchOutcome } from '../limits/service.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
@@ -51,6 +52,10 @@ export interface ThreadSettingsDeps {
   accountDirectory: () => AccountDirectory | undefined;
   /** A pick the harness refused late was taken back: the web loads the threads of the project again. */
   onTerminalChanged: (sessionId: string) => void;
+  /** The usage-limit pauses: a switch of a paused thread ends its pause and resumes it on the new account (N43 A). Undefined in a bare service. */
+  usageLimits: () => Pick<UsageLimitService, 'beginMove' | 'releaseMove' | 'pausedOnOther' | 'reassign' | 'dropNotRunning'> | undefined;
+  /** The account the thread's process runs on now (null: none), or undefined when it cannot be told (ThreadSpawner.runningAccount). */
+  runningAccount: (terminalId: string) => string | null | undefined;
   /** The thread operations that a settings change uses. SessionService gives its own methods. */
   threads: {
     structuredManagerFor(type: string): IStructuredManager | undefined;
@@ -233,6 +238,19 @@ export class ThreadSettings {
    * has one login, so it may only run as `cli`.
    */
   async switchAccount(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<terminalsDb.Terminal> {
+    return (await this.switchAccountWithOutcome(terminalId, accountId, opts)).terminal;
+  }
+
+  /**
+   * switchAccount, with what it did to a pause on a usage limit (plan 2026-12-21, 2.8.4, owner decision N43 A):
+   *   - `moved`: the thread was paused; its pause on the old account ended and it resumes on the account its process
+   *     now runs on, through the usual wake;
+   *   - `notRunning`: a paused CLI thread with no process: nothing can be woken, so the pause ends and the owner starts it;
+   *   - `unchanged`: no pause, or nothing moved (a company-model thread still runs on no account).
+   * A switch marks a paused thread before the kill, so the old process's last settle, failure or usage-limit event,
+   * and a tick that falls inside the kill, do not act on it. The mark is released when nothing moved.
+   */
+  async switchAccountWithOutcome(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<{ terminal: terminalsDb.Terminal; usageLimit: AccountSwitchOutcome }> {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) throw transportError(404, 'Terminal not found');
     const provider = accountProviderOfType(terminal.type);
@@ -244,30 +262,57 @@ export class ThreadSettings {
     try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
     if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
-    if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
-    const known = this.accountOf(terminal);
+    const limits = this.deps.usageLimits();
+    // Already pinned there. Idempotent, unless an earlier switch pinned the thread and then failed before its pause
+    // moved (a spawn error after the pin): its paused row is still on another account, so this call is the retry.
+    const retry = config.accountId === accountId;
+    if (retry && !limits?.pausedOnOther(terminalId, accountId)) return { terminal: terminalsDb.rowToTerminal(terminal), usageLimit: 'unchanged' };
+    // Before the kill (2.8.2): a paused thread is marked, so nothing acts on it until the move is done.
+    const mark = limits?.beginMove(terminalId) ?? false;
+    let moved = false;
+    try {
+      const known = this.accountOf(terminal);
+      const alive = current === 'pty' ? this.ptyManager.isAlive(terminalId) : !!this.structuredManagerFor(terminal.type)?.isAlive(terminalId);
+      // The retry of a thread that already runs on the target: no kill and no spawn, only the move.
+      const restart = alive && !(retry && this.deps.runningAccount(terminalId) === accountId);
+      if (restart && terminal.status === 'working') {
+        const live = this.structuredManagerForTerminal(terminalId);
+        if (live?.isAlive(terminalId)) await this.settleStructuredTurn(live, terminalId);
+        else if (!opts?.force) throw transportError(409, 'This thread is busy — wait for the current turn to finish, then switch');
+      }
+      if (restart) {
+        await this.killCurrentTransport(terminal.type, terminalId, current);
+        this.revokeAllKeys(terminalId);
+      }
 
-    const alive = current === 'pty' ? this.ptyManager.isAlive(terminalId) : !!this.structuredManagerFor(terminal.type)?.isAlive(terminalId);
-    if (alive && terminal.status === 'working') {
-      const live = this.structuredManagerForTerminal(terminalId);
-      if (live?.isAlive(terminalId)) await this.settleStructuredTurn(live, terminalId);
-      else if (!opts?.force) throw transportError(409, 'This thread is busy — wait for the current turn to finish, then switch');
-    }
-    if (alive) {
-      await this.killCurrentTransport(terminal.type, terminalId, current);
-      this.revokeAllKeys(terminalId);
-    }
+      if (!retry) {
+        // Only `accountId` is written (the config read at the top is older than the awaits above).
+        this.configStore.patch(terminalId, { accountId });
+        if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && terminal.external_id
+          && !conversationStays(terminal.type, terminal.external_id, known, accountId, this.accountDirectory)) terminalsDb.updateExternalId(this.db, terminalId, null);
+      }
 
-    // Only `accountId` is written (the config read at the top is older than the awaits above).
-    this.configStore.patch(terminalId, { accountId });
-    if (!ACCOUNT_PROVIDER_SPECS[provider].resumeSurvivesSwitch && terminal.external_id
-      && !conversationStays(terminal.type, terminal.external_id, known, accountId, this.accountDirectory)) terminalsDb.updateExternalId(this.db, terminalId, null);
-
-    if (alive) {
-      terminalsDb.updatePid(this.db, terminalId, null);
-      this.spawnTerminal(terminalId);
+      if (restart) {
+        terminalsDb.updatePid(this.db, terminalId, null);
+        this.spawnTerminal(terminalId);
+      }
+      let usageLimit: AccountSwitchOutcome = 'unchanged';
+      if (limits && mark) {
+        if (current === 'pty' && !alive) {
+          // A CLI thread with no process is not started by a switch, and a wake into no process fails: end the pause.
+          if (limits.dropNotRunning(terminalId)) usageLimit = 'notRunning';
+        } else {
+          // The account the process now runs on, never the one asked for: they differ for a company-model thread (none),
+          // a shared Pretty process (the CLI login) and a removed account (the default).
+          moved = limits.reassign(terminalId, this.deps.runningAccount(terminalId));
+          if (moved) usageLimit = 'moved';
+        }
+      }
+      return { terminal: terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!), usageLimit };
+    } finally {
+      // A switch that threw (a 409 busy, a spawn error) or moved nothing must not leave the thread ignored.
+      if (mark === 'set' && !moved) limits?.releaseMove(terminalId);
     }
-    return terminalsDb.rowToTerminal(terminalsDb.getById(this.db, terminalId)!);
   }
 
   /**

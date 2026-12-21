@@ -150,7 +150,11 @@ export class SessionService {
     this.promptInputs.set(terminalId, input);
     for (const prompt of input.feed(data)) this.noteUserPrompt(terminalId, prompt);
   }
-  setAccountLogin(fn: (type: string, config: Record<string, unknown>) => AccountLogin): void { this.wiring.accountLogin = fn; }
+  /** `idOf`: the same account with nothing made on disk (an account switch reads it for a thread it did not restart). */
+  setAccountLogin(fn: (type: string, config: Record<string, unknown>) => AccountLogin, idOf?: (type: string, config: Record<string, unknown>) => string | null): void {
+    this.wiring.accountLogin = fn;
+    if (idOf) this.wiring.accountIdOf = idOf;
+  }
   setAccountDirectory(d: AccountDirectory): void { this.wiring.accountDirectory = d; }
   /** The service's clock. Tests replace it to pin times (message log, interim recap timer). */
   clock: () => number = () => Date.now();
@@ -213,6 +217,8 @@ export class SessionService {
     this.settings = new ThreadSettings({
       db, configStore: this.configStore, pty: ptyManager,
       accountDirectory: () => this.wiring.accountDirectory,
+      usageLimits: () => this.wiring.usageLimits,
+      runningAccount: (id) => this.spawner.runningAccount(id),
       onTerminalChanged: (sessionId) => this.onTerminalChanged?.(sessionId),
       threads: {
         structuredManagerFor: (type) => this.structuredManagerFor(type),
@@ -260,7 +266,15 @@ export class SessionService {
         startedHere: (id) => !!this.structuredManagerForTerminal(id)?.isAlive(id) || this.spawner.waitsToStart(id),
       },
     });
+    // The account of a CLI process goes with that process (plan 2026-12-21, 2.6): only its own pid clears it, so a late
+    // exit of a process an account switch replaced leaves the new one's entry.
+    (ptyManager as Partial<Pick<PTYManager, 'on'>>).on?.('exit', (id: string, _code: number, pid?: number) => this.spawner.running.exited(id, pid));
   }
+
+  /** The account the thread's process runs on now (null: none), or undefined for an unknown thread (ThreadSpawner.runningAccount). */
+  runningAccount(terminalId: string): string | null | undefined { return this.spawner.runningAccount(terminalId); }
+  /** The account a live CLI (PTY) process of the thread was started on, or undefined when none was started in this daemon. */
+  ptyAccount(terminalId: string): string | null | undefined { return this.spawner.running.get(terminalId)?.accountId; }
 
   /** What a process is started with (sessions/spawn-injection.ts). */
   private readonly injection: SpawnInjection;
@@ -1235,6 +1249,8 @@ export class SessionService {
   switchTransport(terminalId: string, target: 'structured' | 'pty', opts?: { force?: boolean }): Promise<terminalsDb.Terminal> { return this.settings.switchTransport(terminalId, target, opts); }
 
   switchAccount(terminalId: string, accountId: string, opts?: { force?: boolean }): Promise<terminalsDb.Terminal> { return this.settings.switchAccount(terminalId, accountId, opts); }
+  /** switchAccount, with what it did to a pause on a usage limit (plan 2026-12-21, 2.8.4). */
+  switchAccountWithOutcome(terminalId: string, accountId: string, opts?: { force?: boolean }): ReturnType<ThreadSettings['switchAccountWithOutcome']> { return this.settings.switchAccountWithOutcome(terminalId, accountId, opts); }
 
   activeModel(terminalId: string): string | undefined { return this.settings.activeModel(terminalId); }
 

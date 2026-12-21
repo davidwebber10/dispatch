@@ -41,7 +41,7 @@ const thread = (id: string, type = 'claude-code') => {
   terminalsDb.create(db, { id, sessionId: 'proj', type, label: `T ${id}` });
 };
 const park = (id: string, o: Partial<parksDb.ParkRow> = {}) => parksDb.upsert(db, {
-  terminal_id: id, provider: 'claude-code', kind: 'session', resets_at: RESET, wake_at: RESET + 90_000, message: 'm', parsed: 1, attempts: 0, state: 'parked', parked_at: clock, ...o,
+  terminal_id: id, provider: 'claude-code', kind: 'session', resets_at: RESET, wake_at: RESET + 90_000, message: 'm', parsed: 1, attempts: 0, state: 'parked', parked_at: clock, account_id: 'cli', ...o,
 }, clock);
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe('summary', () => {
     parksDb.upsert(db, { terminal_id: 'w', provider: 'claude-code', kind: 'session', resets_at: RESET, wake_at: RESET, message: 'm', parsed: 1, attempts: 1, state: 'woken', parked_at: T0 }, T0);
     const p = gauge.summary().paused;
     const c = p.find((g) => g.provider === 'claude-code')!;
-    expect(c).toEqual({ provider: 'claude-code', kind: 'session', earliestResetsAt: RESET, threads: 3, capped: 1, chat: true, firstTerminalId: 'b', firstSessionId: 'proj', episodeStartedAt: T0 + 1, latestStartedAt: T0 + 9, activeUntil: RESET + 10 * MIN });
+    expect(c).toEqual({ provider: 'claude-code', accountId: 'cli', label: 'Claude', kind: 'session', earliestResetsAt: RESET, threads: 3, capped: 1, chat: true, firstTerminalId: 'b', firstSessionId: 'proj', episodeStartedAt: T0 + 1, latestStartedAt: T0 + 9, activeUntil: RESET + 10 * MIN });
     expect(p.find((g) => g.provider === 'codex')).toMatchObject({ kind: 'weekly', threads: 1, firstSessionId: null });
   });
 

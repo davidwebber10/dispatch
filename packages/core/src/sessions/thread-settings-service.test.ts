@@ -53,6 +53,8 @@ beforeEach(() => {
     configStore: new ThreadConfigStore(db),
     pty: pty as any,
     accountDirectory: () => undefined,
+    usageLimits: () => undefined,
+    runningAccount: () => undefined,
     onTerminalChanged: (sessionId) => { changed.push(sessionId); },
     threads: {
       structuredManagerFor: (type) => (type === 'claude-code' ? (mgr as any) : undefined),

@@ -443,6 +443,12 @@ export interface IStructuredManager extends EventEmitter {
    */
   getModel?(terminalId: string): string | undefined;
   /**
+   * The account the live process of the thread runs on (StructuredSpawnOpts.accountId; null: none, as a company-model
+   * thread), or undefined when no process of the thread runs. An account switch reads it after its spawn (plan
+   * 2026-12-21, 2.8.4). Absent: the harness cannot say, and the spawn rule answers instead.
+   */
+  accountOf?(terminalId: string): string | null | undefined;
+  /**
    * Switch the live session to `model` for the next turn, keeping the conversation, by the
    * harness's own mechanism (see each manager). Resolves with the model id the harness reports
    * (or `model` when it reports none); rejects when the harness refuses it. On success it pushes
@@ -1315,6 +1321,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
   }
 
   getModel(terminalId: string): string | undefined { return this.sessions.get(terminalId)?.model; }
+  accountOf(terminalId: string): string | null | undefined { const s = this.sessions.get(terminalId); return s ? s.accountId ?? null : undefined; }
 
   /**
    * Switch the running CLI's model with the stream-json `set_model` control request — the same

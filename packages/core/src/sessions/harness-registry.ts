@@ -70,8 +70,9 @@ export class HarnessRegistry {
     manager.on('process-restarted', (terminalId: string, pid: number) => {
       try { if (pid > 0 && terminalsDb.getById(this.db, terminalId)) terminalsDb.updatePid(this.db, terminalId, pid); } catch { /* best effort */ }
     });
-    manager.on('usage-limit', (terminalId: string, limit: import('../limits/detect.js').UsageLimit) => {
-      try { this.wiring.usageLimits?.park(terminalId, type, limit); } catch (err) { console.warn('[usage-limit] park failed:', err); }
+    // The pause belongs to the account the process ran on (its session's, on the event: plan 2026-12-21, 2.7). Null: none.
+    manager.on('usage-limit', (terminalId: string, limit: import('../limits/detect.js').UsageLimit, accountId?: string | null) => {
+      try { this.wiring.usageLimits?.park(terminalId, type, limit, accountId ?? null); } catch (err) { console.warn('[usage-limit] park failed:', err); }
     });
     for (const edge of ['idle', 'needs-help', 'failed']) manager.on(edge, (terminalId: string) => this.wiring.usageLimits?.onTurnEnded(terminalId));
     // A model or effort the harness refused LATE (Codex: on the turn that first carries it): the saved pick goes back.
