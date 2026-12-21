@@ -68,9 +68,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # compared with the SHA-256 written HERE. No installer script runs. To move the version: take the
 # `checksum` of `linux-arm64` and `linux-x64` from
 # https://downloads.claude.ai/claude-code-releases/<version>/manifest.json and change all three values.
-ARG CLAUDE_VERSION=2.1.322
-ARG CLAUDE_SHA256_ARM64=f220ca50ea4f3222043ff83cc224a1262e0196e9897acc0871efa94235b0c1fd
-ARG CLAUDE_SHA256_AMD64=bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478
+ARG CLAUDE_VERSION=2.1.354
+ARG CLAUDE_SHA256_ARM64=55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef
+ARG CLAUDE_SHA256_AMD64=90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5
 ARG TARGETARCH
 RUN set -eu; \
     case "${TARGETARCH}" in \
@@ -186,7 +186,7 @@ COPY --from=build --chown=root:root --chmod=0644 /out/libexec/dispatch-nodump.so
 
 # The agent CLIs, root-owned, outside $HOME ($HOME is the EFS mount in production and would shadow them).
 # Claude Code keeps the layout its own installer makes (versions/<v> and a link in .local/bin).
-ARG CLAUDE_VERSION=2.1.322
+ARG CLAUDE_VERSION=2.1.354
 COPY --from=agents --chown=root:root /out/claude/claude /opt/agents/.local/share/claude/versions/${CLAUDE_VERSION}
 COPY --from=agents --chown=root:root /out/agent-clis /opt/agent-clis
 RUN mkdir -p /opt/agents/.local/bin \

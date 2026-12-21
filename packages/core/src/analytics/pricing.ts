@@ -138,6 +138,8 @@ const HAIKU_5_5: ModelPrice = { input: 0.1, output: 0.5, cacheRead: 0.01, cacheC
  */
 const PREFIXES: ReadonlyArray<readonly [string, ModelPrice]> = [
   ['claude-fable-5-2', FABLE_5_2],
+  // The same rates as Opus 5.5 (Anthropic's pricing page, read 2026-12-21).
+  ['claude-opus-5-6', OPUS_5_5],
   ['claude-opus-5-5', OPUS_5_5],
   ['claude-sonnet-5-5', SONNET_5_5],
   ['claude-fable-5-1', FABLE_5_1],
@@ -175,6 +177,7 @@ const EXACT: ReadonlyMap<string, ModelPrice> = new Map([
   ['opus', OPUS_5_5],
   ['sonnet', SONNET_5_5],
   ['haiku', HAIKU],
+  ['claude-opus-5-6[1m]', OPUS_5_5],
   ['claude-opus-5-5[1m]', OPUS_5_5],
   ['claude-fable-5-2[1m]', FABLE_5_2],
   ['claude-sonnet-5-5[1m]', SONNET_5_5],
