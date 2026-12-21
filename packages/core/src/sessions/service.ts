@@ -257,6 +257,7 @@ export class SessionService {
       threads: {
         structuredManagerFor: (type) => this.structuredManagerFor(type),
         sendStructuredMessage: (id, content) => this.sendStructuredMessage(id, content),
+        startedHere: (id) => !!this.structuredManagerForTerminal(id)?.isAlive(id) || this.spawner.waitsToStart(id),
       },
     });
   }
@@ -1380,6 +1381,8 @@ export class SessionService {
 
   ensureStructuredAlive(terminalId: string): boolean { return this.spawner.ensureStructuredAlive(terminalId); }
 
+  /** True while a thread waits for its start (sessions/thread-spawner.ts): it has no process yet, and it is not a dead thread. */
+  waitsToStart(terminalId: string): boolean { return this.spawner.waitsToStart(terminalId); }
   kickstartInterruptedAgents(settleMs?: number): Promise<{ kicked: string[]; skipped: string[]; completed: string[] }> { return this.bootRecovery.kickstartInterruptedAgents(settleMs); }
 
   shutdownPreservingInterruptedTurns(stopAll: () => void): string[] { return this.bootRecovery.shutdownPreservingInterruptedTurns(stopAll); }

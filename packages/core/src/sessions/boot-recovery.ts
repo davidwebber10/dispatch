@@ -46,6 +46,8 @@ export interface BootRecoveryDeps {
     structuredManagerFor(type: string): IStructuredManager | undefined;
     /** Starts the thread if it is dead, then sends the text (the facade send, so an override is reached). */
     sendStructuredMessage(terminalId: string, content: string): void;
+    /** This daemon already runs the thread, or holds it for its start (a message came after the restart). */
+    startedHere?(terminalId: string): boolean;
   };
 }
 
@@ -118,6 +120,10 @@ export class BootRecovery {
         delete config.interruptedAt;
         this.configStore.patch(row.id, { interruptedAt: null });
       }
+
+      // A thread that this daemon already runs, or holds for its start, got a message after the
+      // restart (a new thread's first message among them): that message is its work now, so no re-prompt.
+      if (this.deps.threads.startedHere?.(row.id)) { skipped.push(row.id); continue; }
 
       // (c) Idempotency. Compare against the thread's own record of the turn, which advances as
       // it works: the claude transcript, or the Codex rollout (keyed by the thread id).
