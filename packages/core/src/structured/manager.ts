@@ -824,7 +824,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       // A usage limit shows in its own frame before the error `result` (the synthetic assistant
       // frame carries the structured reset time); remember it for the boundary below.
       // The account's current limit figures (Details panel); sent on every turn.
-      if (event?.type === 'rate_limit_event') this.fire('rate-limit', terminalId, event.rate_limit_info ?? event.rateLimitInfo);
+      if (event?.type === 'rate_limit_event') this.fire('rate-limit', terminalId, event.rate_limit_info ?? event.rateLimitInfo, session.accountId ?? null);
       if (event?.parent_tool_use_id == null && event?.type !== 'result') {
         const hit = detectClaudeLimit(event, Date.now());
         if (hit) session.limit = hit;
@@ -874,7 +874,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           // A usage limit is a pause, not a failure: the thread shows as dormant until it resets,
           // and the limit service parks it and wakes it (limits/service.ts).
           this.fire('scheduled', terminalId, pauseLabel(limit.kind, limit.resetsAt, Date.now(), undefined, 30 * 60_000));
-          this.fire('usage-limit', terminalId, limit);
+          this.fire('usage-limit', terminalId, limit, session.accountId ?? null);
         } else if (event.is_error === true) {
           // A resume of a conversation Claude no longer has. Name the id, so the service stops
           // reviving it with the same doomed `-r` (#76).

@@ -881,6 +881,44 @@ describe('accounts (multi-account spec 2026-11-06)', () => {
   });
 });
 
+describe('the CLI login named by its plan (owner decision N44)', () => {
+  const STOCK = 'CLI login (this computer)';
+  const gaugeWith = (refs: () => { provider: string; accountId: string; label: string; stockLabel?: boolean }[]) => new UsageGauge({
+    db, snapshots: snaps, accountFor: (_p, id) => `${account}:${id ?? 'cli'}`, now: () => clock, zone: ZONE, broadcast: () => {},
+    push: { notifyAccount: async (i) => { pushes.push(i); } }, accounts: refs,
+  });
+  const figures = (id: string, plan: string | undefined, five: number) =>
+    snaps.record('claude-code', `${account}:${id}`, { five_hour: { usedPercent: five, resetsAt: RESET } }, clock, plan, true, undefined, id);
+
+  it('with a second account, a stock-named CLI login is its plan; alone or renamed, it keeps its name; pushes say the plan', () => {
+    gauge.stop();
+    let refs = [{ provider: 'claude-code', accountId: 'cli', label: STOCK, stockLabel: true }, { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra' }];
+    const g = gaugeWith(() => refs);
+    snaps.addRecordListener((p, id) => g.onRecord(p, id));
+    figures('cli', 'Team', 10);
+    figures('u1', 'Ultra', 5);
+    expect(g.summary().providers.map((p) => [p.accountId, p.label, p.plan])).toEqual([['cli', 'Team', 'Team'], ['u1', 'Personal Ultra', 'Ultra']]);
+    // A push for the CLI login names it by the plan now that two accounts are listed.
+    figures('cli', 'Team', 100);
+    expect(pushes.map((x) => x.title)).toContain('Claude (Team) usage at 100%');
+    // Alone: the stock name stays (one entry is just "Claude" in the views).
+    refs = [refs[0]];
+    expect(g.summary().providers.map((p) => p.label)).toEqual([STOCK]);
+    // Renamed by the owner: never replaced.
+    refs = [{ provider: 'claude-code', accountId: 'cli', label: 'Work laptop' }, { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra' }];
+    expect(g.summary().providers.map((p) => p.label)).toEqual(['Work laptop', 'Personal Ultra']);
+    g.stop();
+  });
+
+  it('with no plan known, the stock name stays', () => {
+    gauge.stop();
+    const g = gaugeWith(() => [{ provider: 'claude-code', accountId: 'cli', label: STOCK, stockLabel: true }, { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra' }]);
+    figures('cli', undefined, 10);
+    expect(g.summary().providers[0].label).toBe(STOCK);
+    g.stop();
+  });
+});
+
 describe('added Claude accounts show without use (2026-11-07)', () => {
   // A `claude setup-token` token may only run a model: the usage read answers 429 and the profile 403.
   const two = () => [{ provider: 'claude-code', accountId: 'cli', label: 'Ultra 1' }, { provider: 'claude-code', accountId: 'w1', label: 'Team' }];

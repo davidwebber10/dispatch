@@ -278,3 +278,20 @@ describe('the stand-in endpoint for a manual check (W1-H)', () => {
     expect(USAGE_URL).toBe('https://api.anthropic.com/api/oauth/usage?cedar_ember=1'); // the test run itself uses the real name
   });
 });
+
+describe('parseClaudeUsage reset times (plan 2026-12-21, 2.4)', () => {
+  it('takes a reset time in epoch seconds or ms as well as an ISO string, in the windows and in limits[]', () => {
+    const { windows } = parseClaudeUsage({
+      five_hour: { utilization: 13, resets_at: 1_900_000_000 },
+      seven_day: { utilization: 40, resets_at: 1_900_000_000_000 },
+      limits: [
+        { kind: 'weekly_scoped', percent: 18, resets_at: 1_900_000_000, scope: { model: { display_name: 'Fable' } } },
+        { kind: 'weekly_scoped', percent: 3, resets_at: '2030-01-01T00:00:00Z', scope: { model: { display_name: 'Opus' } } },
+      ],
+    });
+    expect(windows.five_hour).toEqual({ usedPercent: 13, resetsAt: 1_900_000_000_000 });
+    expect(windows.seven_day.resetsAt).toBe(1_900_000_000_000);
+    expect(windows.seven_day_fable.resetsAt).toBe(1_900_000_000_000);
+    expect(windows.seven_day_opus.resetsAt).toBe(Date.parse('2030-01-01T00:00:00Z'));
+  });
+});

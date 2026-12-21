@@ -81,7 +81,7 @@ describe('the test build and the production build', () => {
     expect(t.filter((n) => !p.includes(n))).toEqual([]);
     // The list is not empty by accident: these wires were absent from createApp before W3-A.
     for (const must of [
-      'SessionService.setUsageLimitService', 'SessionService.setWakeWorkingMarker', 'SessionService.setAccountEnv', 'SessionService.setAccountDirectory',
+      'SessionService.setUsageLimitService', 'SessionService.setWakeWorkingMarker', 'SessionService.setAccountLogin', 'SessionService.setAccountDirectory',
       'SessionService.setKeyRegistry', 'SessionService.setUserPromptListener', 'SessionService.setDeliveryOutbox', 'SessionService.setRestoredQuestions',
       'SessionService.registerStructuredManager', 'SessionService.setTerminalStatusWriter', 'SessionService.setLedgerChangeListener',
       'StatusService.addThreadSettledListener', 'StatusService.setHookListener', 'StatusService.onHarnessCommitted',

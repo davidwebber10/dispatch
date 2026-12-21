@@ -17,7 +17,7 @@ const PUBLIC_AT_WAVE_BASE = [
   'removeTerminal', 'renameTerminal', 'reorderSessions', 'reorderTabs', 'reportStatus',
   'resolveTerminalFilePath', 'restartTerminal', 'restoreTerminal', 'resumeAfterUsageLimit', 'revokeEveryKey',
   'routeAgentQuestionToCoordinator', 'searchConversation', 'sendFileReference', 'sendInterimRecapNotice', 'sendStructuredMessage',
-  'sendThreadMessage', 'setAccountDirectory', 'setAccountEnv', 'setAlertsEnabled', 'setAutoArchive',
+  'sendThreadMessage', 'setAccountDirectory', 'setAccountLogin', 'setAlertsEnabled', 'setAutoArchive',
   'setAutonomy', 'setBoardState', 'setCodexStructuredManager', 'setDaemonApi', 'setDaemonPort',
   'setDeliveryOutbox', 'setGrokStructuredManager', 'setIntegrationsSpecs', 'setKeyRegistry', 'setLedgerChangeListener',
   'setOpencodeStructuredManager', 'setOverseerMemoryHome', 'setPluginInjection', 'setRestoredQuestions', 'setSecretsServerSpec',

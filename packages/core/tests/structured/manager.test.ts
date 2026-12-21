@@ -938,6 +938,22 @@ it("a rate_limit_event is emitted as 'rate-limit' with its info, and is not a pa
   expect(usageLimit).not.toHaveBeenCalled();
 });
 
+it('the rate-limit and usage-limit events carry the account the process was spawned on (plan 2026-12-21, 2.3)', async () => {
+  m.spawn('t1', { command: process.execPath, args: [fake], workDir: process.cwd(), accountId: 'u1' });
+  spawnFake(m, 't2'); // no account: the events say null, never a guess
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  await waitForEvent(m, 't2', (e) => e.type === 'system' && e.subtype === 'init');
+  const rate1 = waitForManagerEvent(m, 'rate-limit', 't1');
+  const rate2 = waitForManagerEvent(m, 'rate-limit', 't2');
+  m.sendMessage('t1', 'TRIGGER_RATE_EVENT');
+  m.sendMessage('t2', 'TRIGGER_RATE_EVENT');
+  expect((await rate1)[1]).toBe('u1');
+  expect((await rate2)[1]).toBeNull();
+  const limit1 = waitForManagerEvent(m, 'usage-limit', 't1');
+  m.sendMessage('t1', 'TRIGGER_LIMIT:five_hour:1792818600');
+  expect((await limit1)[1]).toBe('u1');
+});
+
 it('a rate_limit_event below any warning level still carries unifiedWindows (CLI 2.1.316, #127)', async () => {
   spawnFake(m, 't1');
   await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');

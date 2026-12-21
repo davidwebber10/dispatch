@@ -39,10 +39,10 @@ export interface ProviderLimits extends ProviderExtras {
 
 import { addSamples, type ProviderHistory, type Sample } from './forecast.js';
 
-const KEY = 'usage_limit_snapshots';
+export const KEY = 'usage_limit_snapshots';
 // Full precision (to 6 decimals, which only removes float noise): 0.9996 is 99.96, not 100. Display rounding happens later.
 const pct = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v * 1e8) / 1e6)) : null);
-const HISTORY_KEY = 'usage_limit_history';
+export const HISTORY_KEY = 'usage_limit_history';
 const ms = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v * 1000 : null);
 
 /**
@@ -100,6 +100,16 @@ export class LimitSnapshots {
   constructor(private readonly db: Database.Database) {
     try { this.byProvider = JSON.parse(appState.get(db, KEY) ?? '{}') ?? {}; } catch { this.byProvider = {}; }
     try { this.historyByProvider = JSON.parse(appState.get(db, HISTORY_KEY) ?? '{}') ?? {}; } catch { this.historyByProvider = {}; }
+  }
+
+  /** Every login this store holds figures or history for. The bare provider key is the CLI login (`cli`). */
+  keys(): { provider: string; accountId: string }[] {
+    const out = new Map<string, { provider: string; accountId: string }>();
+    for (const k of [...Object.keys(this.byProvider), ...Object.keys(this.historyByProvider)]) {
+      const at = k.indexOf('@');
+      out.set(k, at < 0 ? { provider: k, accountId: CLI_ACCOUNT_ID } : { provider: k.slice(0, at), accountId: k.slice(at + 1) });
+    }
+    return [...out.values()];
   }
 
   /** Forget the figures and history of one login (a sign-out). */

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { claudeAccountId, codexAccountId, tokenAccountId, codexLoginChangedAt } from './account.js';
+import { claudeAccountId, codexAccountId, tokenAccountId, codexLoginChangedAt, claudePlanName } from './account.js';
 
 describe('account ids', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acct-'));
@@ -40,5 +40,22 @@ describe('account ids', () => {
     fs.mkdirSync(path.join(home, 'cx2'), { recursive: true }); fs.writeFileSync(path.join(home, 'cx2', 'auth.json'), '{}');
     expect(codexLoginChangedAt({ CODEX_HOME: path.join(home, 'cx2') }, home)).toBeGreaterThan(0);
     expect(codexLoginChangedAt({}, path.join(home, 'none'))).toBe(0);
+  });
+});
+
+describe('claudePlanName (plan 2026-12-21, 2.5)', () => {
+  it('reads planDisplayName, else the organization type; "" when the file cannot be read; kept apart from the account id', () => {
+    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'acct-plan-'));
+    const f = path.join(cfg, '.claude.json');
+    fs.writeFileSync(f, JSON.stringify({ oauthAccount: { accountUuid: 'p1', planDisplayName: 'Ultra', organizationType: 'claude_max' } }));
+    // Both reads of the one file, in either order: each keeps its own cached answer.
+    expect(claudeAccountId({ CLAUDE_CONFIG_DIR: cfg })).toBe('p1');
+    expect(claudePlanName({ CLAUDE_CONFIG_DIR: cfg })).toBe('Ultra');
+    expect(claudeAccountId({ CLAUDE_CONFIG_DIR: cfg })).toBe('p1');
+    fs.writeFileSync(f, JSON.stringify({ oauthAccount: { accountUuid: 'p1', organizationType: 'claude_team' } }));
+    expect(claudePlanName({ CLAUDE_CONFIG_DIR: cfg })).toBe('Team');
+    fs.writeFileSync(f, '{ half written');
+    expect(claudePlanName({ CLAUDE_CONFIG_DIR: cfg })).toBe('');
+    expect(claudePlanName({ CLAUDE_CONFIG_DIR: path.join(cfg, 'none') })).toBe('');
   });
 });

@@ -66,10 +66,13 @@ export interface StructuredManagerEvents {
   exit: [terminalId: string, code: number, detail?: string];
   /** The result of a tagged turn landed: persist who sent it. Claude only. */
   'message-source': [terminalId: string, source: MessageSource, viewerName?: string];
-  /** A turn stopped on a usage limit. */
-  'usage-limit': [terminalId: string, limit: UsageLimit];
-  /** The account's current limit figures (a Claude rate_limit_event). */
-  'rate-limit': [terminalId: string, info: unknown];
+  /**
+   * A turn stopped on a usage limit. `accountId`: the account the process was spawned on (its session's), or
+   * null when the manager cannot tell (a company-model thread, or a process started with no account).
+   */
+  'usage-limit': [terminalId: string, limit: UsageLimit, accountId: string | null];
+  /** The account's current limit figures (a Claude rate_limit_event), with the account as on 'usage-limit'. */
+  'rate-limit': [terminalId: string, info: unknown, accountId: string | null];
   /** The login is signed out or expired; `frame` is the system/auth_required event. */
   'auth-required': [terminalId: string, frame: unknown];
   /** A resume named a conversation that Claude no longer has. */

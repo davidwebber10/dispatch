@@ -6,21 +6,27 @@ import os from 'os';
 import path from 'path';
 import { createHash } from 'crypto';
 import { codexHome } from '../platform/codex-home.js';
+import { ORG_PLANS } from './claude-usage.js';
 
 const cache = new Map<string, { sig: string; id: string }>();
 
-function readId(file: string, pick: (json: any) => unknown): string {
+/** One string from a JSON file, cached by the file's mtime and size. `what` keeps two reads of one file apart. '' when it cannot be read. */
+function readId(file: string, pick: (json: any) => unknown, what = 'id'): string {
   try {
     const st = fs.statSync(file);
     const sig = `${st.mtimeMs}:${st.size}`;
-    const hit = cache.get(file);
+    const key = `${what}\0${file}`;
+    const hit = cache.get(key);
     if (hit?.sig === sig) return hit.id;
     const v = pick(JSON.parse(fs.readFileSync(file, 'utf-8')));
     const id = typeof v === 'string' ? v : '';
-    cache.set(file, { sig, id });
+    cache.set(key, { sig, id });
     return id;
   } catch { return ''; }
 }
+
+const claudeJson = (env: NodeJS.ProcessEnv, home: string): string =>
+  env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(home, '.claude.json');
 
 /**
  * Claude Code: `oauthAccount.accountUuid` in `.claude.json`, with the `organizationUuid` when there is one.
@@ -29,13 +35,25 @@ function readId(file: string, pick: (json: any) => unknown): string {
  * the CLI moved from personal Ultra to the POLYWOOD Team seat and the card kept "Ultra"). '' when it cannot be told.
  */
 export function claudeAccountId(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
-  const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(home, '.claude.json');
-  return readId(file, (j) => {
+  return readId(claudeJson(env, home), (j) => {
     const o = j?.oauthAccount;
     const person = o?.accountUuid ?? o?.emailAddress;
     if (typeof person !== 'string' || !person) return person;
     return typeof o?.organizationUuid === 'string' && o.organizationUuid ? `${person}:${o.organizationUuid}` : person;
   });
+}
+
+/**
+ * The plan of a Claude Code login, from its own `.claude.json` (plan 2026-12-21, 2.5): `oauthAccount.planDisplayName`
+ * (`Ultra`), else the organization type through the same names as the profile (`claude_team` is `Team`). '' when the
+ * file cannot be read or names no plan: a caller keeps the plan it had (a failed read must not rename the plan).
+ */
+export function claudePlanName(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
+  return readId(claudeJson(env, home), (j) => {
+    const o = j?.oauthAccount;
+    if (typeof o?.planDisplayName === 'string' && o.planDisplayName) return o.planDisplayName;
+    return typeof o?.organizationType === 'string' ? ORG_PLANS[o.organizationType] : undefined;
+  }, 'plan');
 }
 
 /** Codex: `tokens.account_id` in `auth.json`. '' when it cannot be told. */

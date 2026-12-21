@@ -984,7 +984,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         case 'usage-limit':
           session.turnActive = false;
           this.fire('scheduled', session.terminalId, pauseLabel(action.limit.kind, action.limit.resetsAt, Date.now(), undefined, 30 * 60_000));
-          this.fire('usage-limit', session.terminalId, action.limit);
+          this.fire('usage-limit', session.terminalId, action.limit, session.accountId ?? null);
           break;
         case 'busy':
           session.subagents.turnStarted();

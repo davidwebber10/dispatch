@@ -83,7 +83,7 @@ function useAccountsFile(text: string | null) {
   fs.mkdirSync(data, { recursive: true });
   if (text !== null) fs.writeFileSync(path.join(data, 'accounts.json'), text);
   accounts = new AccountsStore(data, path.join(sandbox, 'home'));
-  svc.setAccountEnv((type, config) => accounts.threadEnv(type, config));
+  svc.setAccountLogin((type, config) => accounts.threadLogin(type, config));
   svc.setAccountDirectory(accounts.directory());
 }
 
@@ -113,7 +113,7 @@ beforeEach(() => {
   changedSessions = [];
   svc.setTerminalChangedListener((sessionId) => { changedSessions.push(sessionId); });
   accounts = new AccountsStore(path.join(sandbox, 'data'), home);
-  svc.setAccountEnv((type, config) => accounts.threadEnv(type, config));
+  svc.setAccountLogin((type, config) => accounts.threadLogin(type, config));
   svc.setAccountDirectory(accounts.directory());
   work = accounts.addFolderAccount('codex', 'Work');
 });
@@ -482,7 +482,7 @@ describe('an account that was removed', () => {
     accounts.addClaude({ token: 'fake-token-1', label: 'Second' });
     spoil(path.join(sandbox, 'data', 'accounts.json'));
     const reread = new AccountsStore(path.join(sandbox, 'data'), path.join(sandbox, 'home'));
-    svc.setAccountEnv((type, config) => reread.threadEnv(type, config));
+    svc.setAccountLogin((type, config) => reread.threadLogin(type, config));
     svc.setAccountDirectory(reread.directory());
     older('t1', 'claude-code', { accountId: 'mine' }, null);
     svc.relaunchTerminal('t1');
