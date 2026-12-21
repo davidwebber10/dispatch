@@ -511,13 +511,20 @@ export class OsToolCatalog {
   private readonly connectCheckMs: number;
   private readonly connectWindowMs: number;
   private readonly changeListeners = new Set<(systems: string[]) => void>();
+  private asked = false;
+  private askTimer: NodeJS.Timeout | null = null;
+  private readonly askedListeners = new Set<() => void>();
+  private readonly firstAskMs: number;
   private readonly watches = new Map<string, { timer: NodeJS.Timeout; until: number; busy: boolean }>();
   constructor(private readonly deps: Pick<OsToolsProxyDeps, 'provider' | 'fetchImpl' | 'timeoutMs'> & {
     ttlMs?: number;
     /** After a `connect` call: how often that system is checked (default 5 s) and for how long (default 5 min). */
     connectCheckMs?: number;
     connectWindowMs?: number;
+    /** The longest a spawn waits for the first ask of OS (default 15 s). */
+    firstAskMs?: number;
   }) {
+    this.firstAskMs = deps.firstAskMs ?? 15_000;
     this.ttlMs = deps.ttlMs ?? 5 * 60_000;
     this.connectCheckMs = deps.connectCheckMs ?? 5_000;
     this.connectWindowMs = deps.connectWindowMs ?? 5 * 60_000;
@@ -532,6 +539,35 @@ export class OsToolCatalog {
   private emit(systems: string[]): void {
     if (systems.length === 0) return;
     for (const fn of this.changeListeners) { try { fn(systems); } catch { /* a listener never breaks a refresh */ } }
+  }
+
+  /**
+   * True while a thread start must wait: OS has tools for this box and the first ask for them has not
+   * ended. A thread that starts in that time gets no copy of the gateway's text in its prompt
+   * (sessions/spawn-injection.ts finalizeOsServers), and Claude Code cuts the text an MCP server gives.
+   * The ask starts here when none runs. It ends with an answer, a failure, or after `firstAskMs`.
+   */
+  pendingFirstAsk(): boolean {
+    if (this.asked || !this.deps.provider.osToolsUrl()) return false;
+    if (!this.askTimer) {
+      this.askTimer = setTimeout(() => this.markAsked(), this.firstAskMs);
+      this.askTimer.unref?.();
+    }
+    void this.refresh();
+    return true;
+  }
+
+  /** Called once, when the first ask of OS has ended (see `pendingFirstAsk`). */
+  onFirstAsk(fn: () => void): () => void {
+    this.askedListeners.add(fn);
+    return () => { this.askedListeners.delete(fn); };
+  }
+
+  private markAsked(): void {
+    if (this.asked) return;
+    this.asked = true;
+    if (this.askTimer) { clearTimeout(this.askTimer); this.askTimer = null; }
+    for (const fn of this.askedListeners) { try { fn(); } catch { /* a listener never breaks a refresh */ } }
   }
 
   /**
@@ -567,7 +603,10 @@ export class OsToolCatalog {
   }
 
   /** Stop every watch (daemon stop, tests). */
-  stop(): void { for (const s of [...this.watches.keys()]) this.stopWatch(s); }
+  stop(): void {
+    for (const s of [...this.watches.keys()]) this.stopWatch(s);
+    if (this.askTimer) { clearTimeout(this.askTimer); this.askTimer = null; }
+  }
 
   /**
    * Ask OS for ONE system's tools (`x-dispatch-systems: <system>`) and keep them. True when they changed
@@ -654,7 +693,7 @@ export class OsToolCatalog {
         for (const s of changed) this.stopWatch(s);
         this.emit(changed);
         return changed;
-      } catch { return []; /* OS away: keep the last list */ }
+      } catch { return []; /* OS away: keep the last list */ } finally { this.markAsked(); }
     })();
     try { return await this.inFlight; } finally { this.inFlight = null; }
   }

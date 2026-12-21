@@ -464,6 +464,68 @@ describe('live tool changes (a system connected mid-thread)', () => {
 });
 
 describe('built-in systems and the gateway instructions', () => {
+  describe('a thread start waits for the first ask of OS', () => {
+    const world = async (gatewayAnswer: (m: any) => Promise<unknown>, firstAskMs?: number) => {
+      const osFetch = vi.fn(async (url: string, init: any) => (String(url).endsWith('/api/dispatch/connections')
+        ? { ok: true, status: 200, json: async () => CONNECTIONS }
+        : gatewayAnswer(JSON.parse(init.body))));
+      const provider = new OsConnectionsProvider({ baseUrl: 'https://os.internal', boxToken: 'os-box-token', fetchImpl: osFetch as any, retryMinMs: 60_000 });
+      const catalog = new OsToolCatalog({ provider, fetchImpl: osFetch as any, firstAskMs });
+      return { provider, catalog };
+    };
+    const answer = async (m: any) => (m.method === 'initialize'
+      ? json({ jsonrpc: '2.0', id: m.id, result: { instructions: 'WRITING SQL. Column names cannot be guessed.' } })
+      : json({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'data_guide', system: 'data' }] } }));
+    const clean = (w: { provider: OsConnectionsProvider; catalog: OsToolCatalog }) => { w.catalog.stop(); w.provider.stop(); setGatewayInfo({ instructions: null, tools: new Map() }); };
+
+    test('nothing waits before OS has named its tools', async () => {
+      const w = await world(answer);
+      try { expect(w.catalog.pendingFirstAsk()).toBe(false); } finally { clean(w); }
+    });
+
+    test('it waits until the gateway text is on the box, then never again', async () => {
+      const w = await world(answer);
+      try {
+        await w.provider.refresh();
+        const done = new Promise<void>((r) => { w.catalog.onFirstAsk(r); });
+        expect(w.catalog.pendingFirstAsk()).toBe(true); // this call starts the ask
+        expect(gatewayInfo().instructions).toBeNull();
+        await done;
+        expect(gatewayInfo().instructions).toContain('WRITING SQL');
+        expect(w.catalog.pendingFirstAsk()).toBe(false);
+      } finally { clean(w); }
+    });
+
+    test('a failed ask ends the wait (the thread starts without the copy, as before)', async () => {
+      const w = await world(async () => { throw new Error('OS away'); });
+      try {
+        await w.provider.refresh();
+        const done = new Promise<void>((r) => { w.catalog.onFirstAsk(r); });
+        expect(w.catalog.pendingFirstAsk()).toBe(true);
+        await done;
+        expect(w.catalog.pendingFirstAsk()).toBe(false);
+        expect(w.catalog.loaded).toBe(false);
+      } finally { clean(w); }
+    });
+
+    test('an ask that does not answer ends the wait after firstAskMs', async () => {
+      const w = await world(() => new Promise(() => {}), 2_000);
+      await w.provider.refresh();
+      vi.useFakeTimers();
+      try {
+        let ended = false;
+        w.catalog.onFirstAsk(() => { ended = true; });
+        expect(w.catalog.pendingFirstAsk()).toBe(true);
+        await vi.advanceTimersByTimeAsync(1_900);
+        expect(ended).toBe(false);
+        expect(w.catalog.pendingFirstAsk()).toBe(true);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(ended).toBe(true);
+        expect(w.catalog.pendingFirstAsk()).toBe(false);
+      } finally { vi.useRealTimers(); clean(w); }
+    });
+  });
+
   test('a started catalog asks OS again once per ttl, so the copy a prompt gets is never much older', async () => {
     let inits = 0;
     const osFetch = vi.fn(async (url: string, init: any) => {
