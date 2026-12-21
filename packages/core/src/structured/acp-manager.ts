@@ -318,7 +318,7 @@ export class AcpStructuredSessionManager extends StructuredEmitter implements IS
           session.turnActive = false;
           session.limitSettled = true;
           this.fire('scheduled', session.terminalId, pauseLabel(action.limit.kind, action.limit.resetsAt, Date.now(), undefined, 30 * 60_000));
-          this.fire('usage-limit', session.terminalId, action.limit);
+          this.fire('usage-limit', session.terminalId, action.limit, session.accountId ?? null);
           break;
         case 'busy':
           this.fire('busy', session.terminalId);
@@ -416,7 +416,7 @@ export class AcpStructuredSessionManager extends StructuredEmitter implements IS
       session.turnActive = false;
       if (limit) {
         this.fire('scheduled', session.terminalId, pauseLabel(limit.kind, limit.resetsAt, Date.now(), undefined, 30 * 60_000));
-        this.fire('usage-limit', session.terminalId, limit);
+        this.fire('usage-limit', session.terminalId, limit, session.accountId ?? null);
       } else this.fire('failed', session.terminalId);
       return;
     }

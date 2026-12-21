@@ -22,7 +22,7 @@ import {
   type AccountProvider, type FolderAccountProvider,
 } from '../providers/account-providers.js';
 import { codexHomeHolds } from '../analytics/codex-locate.js';
-import type { AccountDirectory } from '../sessions/thread-account.js';
+import type { AccountDirectory, AccountLogin } from '../sessions/thread-account.js';
 import { refreshAgyAccountHome } from '../providers/agy-account-home.js';
 import { writeGrokAccountHome } from '../providers/grok-home.js';
 
@@ -203,9 +203,12 @@ export class AccountsStore {
     };
   }
 
-  /** Every account of a provider, `cli` first: for the usage gauge. */
-  list(provider: AccountProvider): { id: string; label: string }[] {
-    return this.view()[provider].map((a) => ({ id: a.id, label: a.label }));
+  /**
+   * Every account of a provider, `cli` first: for the usage gauge. `stockLabel`: the CLI login still has its
+   * stock name (the owner did not name it), so the gauge may name it by its plan (owner decision N44).
+   */
+  list(provider: AccountProvider): { id: string; label: string; stockLabel?: true }[] {
+    return this.view()[provider].map((a) => ({ id: a.id, label: a.label, ...(a.isCli && !this.data.cliLabels?.[provider] ? { stockLabel: true as const } : {}) }));
   }
 
   /** The added accounts of a provider (not `cli`). */
@@ -220,6 +223,17 @@ export class AccountsStore {
   /** True when an account is gone for certain: the list was read and does not hold it. */
   removed(provider: AccountProvider, id: string): boolean {
     return this.listed.has(provider) && !this.has(provider, id);
+  }
+
+  /**
+   * True when the whole list of a provider is known: the file was read with every row usable, or this
+   * install had no file at start (then there are no added accounts to miss). A file that could not be read,
+   * or a row that could not be used: false.
+   */
+  loadedWhole(provider: AccountProvider): boolean {
+    // `uncertain` is set only when a file was unreadable or a row unusable. A file with no key for this provider
+    // (a `{ codex: [] }` of an older install) holds no added account of it, so it is whole too.
+    return this.listed.has(provider) || !this.uncertain.has(provider);
   }
 
   defaultId(provider: AccountProvider): string {
@@ -275,12 +289,22 @@ export class AccountsStore {
     return a;
   }
 
-  /** Fill in what the profile call learned. */
+  /**
+   * Fill in what the profile call or a usage read learned. Saves only when a value changed: a save tells
+   * every listener, and the usage gauge reads again on that (a write on every read would loop).
+   */
   updateClaude(id: string, patch: { email?: string; accountUuid?: string; plan?: string; label?: string }): void {
     const a = this.data.claude.find((x) => x.id === id);
     if (!a) return;
-    Object.assign(a, Object.fromEntries(Object.entries(patch).filter(([, v]) => typeof v === 'string' && v)));
+    const changes = Object.entries(patch).filter(([k, v]) => typeof v === 'string' && v && (a as unknown as Record<string, unknown>)[k] !== v);
+    if (!changes.length) return;
+    Object.assign(a, Object.fromEntries(changes));
     this.save();
+  }
+
+  /** The plan name the list holds for an added Claude account, or undefined. */
+  claudePlan(id: string): string | undefined {
+    return this.data.claude.find((x) => x.id === id)?.plan || undefined;
   }
 
   /**
@@ -514,9 +538,27 @@ export class AccountsStore {
    * which makes the CLI use its own login even when the daemon's default env holds a saved token.
    */
   spawnEnv(type: string, config: Record<string, unknown> | null | undefined): Record<string, string> {
+    return this.loginOf(type, config).env;
+  }
+
+  /**
+   * The account a thread runs on and its environment, from one answer (plan 2026-12-21, 2.2): the env is
+   * built for exactly the id returned, so a figure the process reports can be filed under that id.
+   * `accountId` is null for a type with no accounts. Makes the account's files first, as threadEnv does.
+   */
+  threadLogin(type: string, config: Record<string, unknown> | null | undefined): AccountLogin {
+    this.prepare(type, config);
+    return this.loginOf(type, config);
+  }
+
+  private loginOf(type: string, config: Record<string, unknown> | null | undefined): AccountLogin {
     const provider = this.providerFor(type, config);
-    if (!provider) return {};
+    if (!provider) return { accountId: null, env: {} };
     const id = this.accountIdFor(provider, config);
+    return { accountId: id, env: this.envOf(provider, id) };
+  }
+
+  private envOf(provider: AccountProvider, id: string): Record<string, string> {
     if (provider === 'claude') {
       if (id === CLI_ACCOUNT_ID) return { CLAUDE_CODE_OAUTH_TOKEN: '' };
       // A hosted account: Claude Code's own login in its own config dir, never a token.
@@ -567,8 +609,7 @@ export class AccountsStore {
 
   /** The environment of a thread's account, with its files made first (`prepare`, then `spawnEnv`). */
   threadEnv(type: string, config: Record<string, unknown> | null | undefined): Record<string, string> {
-    this.prepare(type, config);
-    return this.spawnEnv(type, config);
+    return this.threadLogin(type, config).env;
   }
 }
 

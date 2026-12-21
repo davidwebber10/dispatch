@@ -27,6 +27,9 @@ export interface ConversationHolders {
 
 type Config = Record<string, any>;
 
+/** The account a process starts on and the env built for exactly that account. Null: no account (a type without accounts). */
+export interface AccountLogin { accountId: string | null; env: Record<string, string> }
+
 /** The account saved on a thread, or null. An account that was removed counts as not saved. */
 export function savedAccount(type: string, config: Config, directory: AccountDirectory | undefined): string | null {
   const id = typeof config.accountId === 'string' && config.accountId ? config.accountId : null;

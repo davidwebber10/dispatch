@@ -1,4 +1,4 @@
-import type { AccountDirectory } from './thread-account.js';
+import type { AccountDirectory, AccountLogin } from './thread-account.js';
 import { expandHome, hostedProjectDir } from './project-dir.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { StatusService } from '../status/service.js';
@@ -150,7 +150,7 @@ export class SessionService {
     this.promptInputs.set(terminalId, input);
     for (const prompt of input.feed(data)) this.noteUserPrompt(terminalId, prompt);
   }
-  setAccountEnv(fn: (type: string, config: Record<string, unknown>) => Record<string, string>): void { this.wiring.accountEnv = fn; }
+  setAccountLogin(fn: (type: string, config: Record<string, unknown>) => AccountLogin): void { this.wiring.accountLogin = fn; }
   setAccountDirectory(d: AccountDirectory): void { this.wiring.accountDirectory = d; }
   /** The service's clock. Tests replace it to pin times (message log, interim recap timer). */
   clock: () => number = () => Date.now();

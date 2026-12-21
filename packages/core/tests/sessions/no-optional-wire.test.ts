@@ -25,7 +25,7 @@ const CYCLE: Record<string, string> = {
   setTerminalChangedListener: 'the broadcast is built after SessionService',
   setUsageLimitService: 'the usage-limit service resumes threads through SessionService',
   setWakeWorkingMarker: 'the status service is built from SessionService',
-  setAccountEnv: 'the account store is built after SessionService',
+  setAccountLogin: 'the account store is built after SessionService',
   setAccountDirectory: 'the account store is built after SessionService',
   setSecretsServerSpec: 'the secrets service is built after SessionService',
   setOsPrompt: 'the OS connections provider is built after SessionService',

@@ -153,7 +153,7 @@ export interface SessionServiceInputs {
   onTerminalChanged: Setter<'setTerminalChangedListener'>[0];
   usageLimits: UsageLimitService;
   wakeWorkingMarker: Setter<'setWakeWorkingMarker'>[0];
-  accountEnv: Setter<'setAccountEnv'>[0];
+  accountLogin: Setter<'setAccountLogin'>[0];
   accountDirectory: Setter<'setAccountDirectory'>[0];
   secretsServerSpec: Setter<'setSecretsServerSpec'>[0];
   osPrompt: Setter<'setOsPrompt'>[0];
@@ -175,7 +175,7 @@ export function wireSessionService(s: SessionService, i: SessionServiceInputs): 
   s.setTerminalChangedListener(i.onTerminalChanged);
   s.setUsageLimitService(i.usageLimits);
   s.setWakeWorkingMarker(i.wakeWorkingMarker);
-  s.setAccountEnv(i.accountEnv);
+  s.setAccountLogin(i.accountLogin);
   s.setAccountDirectory(i.accountDirectory);
   s.setSecretsServerSpec(i.secretsServerSpec);
   s.setOsPrompt(i.osPrompt);

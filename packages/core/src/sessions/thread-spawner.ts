@@ -57,7 +57,7 @@ import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyL
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
-import { knownAccount, savedAccount } from './thread-account.js';
+import { knownAccount, savedAccount, type AccountLogin } from './thread-account.js';
 import { harnessFeatures } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
@@ -95,6 +95,28 @@ export function claudeLoginEnv(
   const rest = { ...accountEnv };
   delete rest.CLAUDE_CONFIG_DIR;
   return { ...rest, ...companyClaudeEnv(relay.daemonApi, relay.key, config.model) };
+}
+
+/**
+ * The account one process starts on and its env, from one answer (plan 2026-12-21, 2.2). Both transports use it,
+ * so the id a figure is filed under is always the id the env was built for.
+ *   - A Pretty thread of a harness whose Pretty threads share one process (Codex's app-server): that process runs
+ *     on the CLI login, whatever account the thread names, and has no env of the thread's own. The rule holds for
+ *     Pretty only (as knownAccount in thread-account.ts): a CLI (PTY) thread of that harness runs on its own account.
+ *   - A company-model thread runs on the relay, not on an account: no account, and the relay env.
+ *   - Otherwise the wiring's answer (AccountsStore.threadLogin): the saved account when it exists, else the default.
+ */
+export function spawnLogin(
+  type: string,
+  config: Record<string, any>,
+  pretty: boolean,
+  accountLogin: ((type: string, config: Record<string, unknown>) => AccountLogin) | undefined,
+  relay: { daemonApi: string | null; key: string | null },
+): AccountLogin {
+  if (pretty && harnessFeatures(type).sharedPrettyProcess) return { accountId: 'cli', env: {} };
+  const login = accountLogin?.(type, config) ?? { accountId: null, env: {} };
+  const env = claudeLoginEnv(type, config, login.env, relay);
+  return { accountId: isCompanyClaudeThread(type, config) ? null : login.accountId, env };
 }
 
 /** A company-model Claude thread may not use the tools the platform refuses (hosted web search). */
@@ -352,6 +374,11 @@ export class ThreadSpawner {
     return account;
   }
 
+  /** The account and env this start runs on (spawnLogin), with the thread's relay key. */
+  private spawnLogin(terminal: terminalsDb.TerminalRow, config: Record<string, any>, pretty: boolean, key: string | null): AccountLogin {
+    return spawnLogin(terminal.type, config, pretty, this.wiring.accountLogin, { daemonApi: this.wiring.daemonApi, key });
+  }
+
   /** Save what accountAtStart answered, after the process started: a later change of the default cannot move the thread. */
   private saveAccount(terminal: terminalsDb.TerminalRow, account: string | null): void {
     if (!account) return;
@@ -389,8 +416,8 @@ export class ThreadSpawner {
     let assignedSessionId: string | undefined;
     /** Set for Grok: the per-thread config home carrying its hooks and MCP servers. */
     let grokHomeDir: string | undefined;
-    /** The account overlay, when it was read before the start (a CLI Grok thread needs it for its home). */
-    let ptyAccountEnv: Record<string, string> | undefined;
+    /** The account and its env, when read before the start (a CLI Grok thread needs it for its home). */
+    let ptyLogin: AccountLogin | undefined;
     /** The account to save once the process runs (accountAtStart). */
     let account: string | null = null;
     /** The model the CLI is started with (`--model`); undefined: the CLI's own default. For the box log. */
@@ -458,8 +485,8 @@ export class ThreadSpawner {
         envDefaults = runner.envDefaults;
       } else {
         // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
-        ptyAccountEnv = this.wiring.accountEnv?.(terminal.type, config) ?? {};
-        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyAccountEnv.GROK_AUTH_PATH });
+        ptyLogin = this.spawnLogin(terminal, config, false, sk && !sk.keyFile ? sk.key : null);
+        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyLogin.env.GROK_AUTH_PATH });
         grokHomeDir = statusHooks?.grokHomeDir;
         const branchFrom: string | undefined = typeof config.branchFrom === 'string' ? config.branchFrom : undefined;
         // Honor a per-thread model pick (config.model) for CLI (PTY) threads too, not
@@ -495,9 +522,7 @@ export class ThreadSpawner {
     // them for the top-level command. Everything but `plugins` links back to the real home.
     // The account overlay first, so a thread's own Claude token or Codex home rides every launch
     // (new, resume, relaunch), and the per-process keys below can never be shadowed by it.
-    const accountEnv = ptyAccountEnv ?? this.wiring.accountEnv?.(terminal.type, config) ?? {};
-    const loginEnv = terminal.type === 'shell' ? accountEnv
-      : claudeLoginEnv(terminal.type, config, accountEnv, { daemonApi: this.wiring.daemonApi, key: sk && !sk.keyFile ? sk.key : null });
+    const loginEnv = (ptyLogin ?? this.spawnLogin(terminal, config, false, sk && !sk.keyFile ? sk.key : null)).env;
     const spawnEnv: Record<string, string> = { ...loginEnv, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), ...(terminal.type === 'claude-code' ? { MCP_TIMEOUT: dispatchClaudeSettings().env.MCP_TIMEOUT } : {}), [TERMINAL_ID_ENV_VAR]: terminalId };
     // On an added Grok account the account's own home (no auth.json) stays when no per-thread home was made.
     if (grokHomeDir) spawnEnv.GROK_HOME = grokHomeDir;
@@ -872,6 +897,7 @@ export class ThreadSpawner {
       } catch { /* best-effort — a thread without injections still runs */ }
     }
 
+    const login = this.spawnLogin(terminal, config, true, sk?.key ?? null);
     const pid = manager.spawn(terminal.id, {
       command: sc.command,
       args: sc.args,
@@ -885,11 +911,10 @@ export class ThreadSpawner {
       resumeId: resumeSessionId,
       model: resolvedModel,
       effort: terminal.type === 'codex' ? this.codexEffortFor(config, resolvedModel) : undefined,
-      // Named on a system/auth_required event, so the chat can say WHICH login is signed out.
-      // A harness whose Pretty threads share one process runs them all on the CLI login (see `env` below).
-      accountId: harnessFeatures(terminal.type).sharedPrettyProcess ? 'cli' : accountProviderOfType(terminal.type) !== null
-        ? (typeof config.accountId === 'string' && config.accountId ? config.accountId : this.wiring.accountDirectory?.defaultId(terminal.type) ?? 'cli')
-        : undefined,
+      // The account the env below was built for (spawnLogin): named on a system/auth_required event, so the chat
+      // can say WHICH login is signed out, and carried on each rate-limit and usage-limit event, so a figure is
+      // filed under the login that reported it. None for a company-model thread (it runs on the relay).
+      accountId: login.accountId ?? undefined,
       // Codex delivers this via thread/start's `developerInstructions` (see codex-manager.ts) — the
       // ONLY per-thread prompt channel it has, so it must carry the persona AND the peer/tools
       // block (structuredMcp.systemPrompt: roster, own id, secrets/tools note), exactly like the
@@ -932,7 +957,7 @@ export class ThreadSpawner {
       // thread always runs on the CLI login; an added Codex account is for CLI-mode threads.
       env: terminal.type === 'codex'
         ? {}
-        : { ...claudeLoginEnv(terminal.type, config, this.wiring.accountEnv?.(terminal.type, config) ?? {}, { daemonApi: this.wiring.daemonApi, key: sk?.key ?? null }), ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key } : {}), ...(opencodeEnv ?? {}) },
+        : { ...login.env, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key } : {}), ...(opencodeEnv ?? {}) },
       // A hosted Claude Code thread: the box logs the servers its init frame names and warns about any
       // it did not pass (os/hosted-mcp-policy.ts).
       ...(isHostedBox() && terminal.type === 'claude-code' ? { mcpExpected: specs.map((s) => s.name) } : {}),

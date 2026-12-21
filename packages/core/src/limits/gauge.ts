@@ -78,8 +78,8 @@ const DEFAULTS = {
 export interface SummaryWindow { usedPercent: number | null; resetsAt: number | null; forecast?: Forecast | null }
 /** One account of one tool in the summary. `accountId` is `cli` for the CLI's own login; `label` names the account for the sheet and the rings. */
 export interface SummaryProvider extends ProviderExtras { provider: string; accountId: string; label: string; plan?: string; asOf: number; windows: Record<string, SummaryWindow>; resetCredits?: ResetCredits }
-/** An account the gauge tracks (multi-account spec 2026-11-06). */
-export interface AccountRef { provider: string; accountId: string; label: string }
+/** An account the gauge tracks (multi-account spec 2026-11-06). `stockLabel`: the CLI login still has its stock name (the owner did not name it). */
+export interface AccountRef { provider: string; accountId: string; label: string; stockLabel?: boolean }
 export interface PausedGroup {
   provider: string;
   kind: string;
@@ -164,6 +164,9 @@ export interface GaugeDeps {
 }
 
 /** A window that still holds a figure: past its reset it shows `–` and never counts. */
+/** "business" -> "Business" (Codex names its plan in lower case); "Ultra" and "Max_20x" stay as they are. */
+const titleCase = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
 const live = (w: SummaryWindow, now: number): boolean => w.usedPercent !== null && (w.resetsAt === null || w.resetsAt > now);
 
 export class UsageGauge {
@@ -299,11 +302,21 @@ export class UsageGauge {
     return out;
   }
 
+  /**
+   * The name of an account in the summary and the pushes. Owner decision N44: when a tool has more than one
+   * account, the CLI login that still has its stock name ("CLI login (this computer)") is named by its plan
+   * ("Team" beside "Personal Ultra"). A name the owner gave is kept, and one account keeps its name.
+   */
+  private nameOf(a: AccountRef, refs: AccountRef[], plan: string | undefined): string {
+    return a.stockLabel && plan && refs.filter((x) => x.provider === a.provider).length > 1 ? titleCase(plan) : a.label;
+  }
+
   summary(): UsageSummary {
     const providers: SummaryProvider[] = [];
-    for (const a of this.accountRefs()) {
+    const refs = this.accountRefs();
+    for (const a of refs) {
       const s = this.providerSummary(a.provider, a.accountId, a.label);
-      if (s) { const { account: _account, figureAt: _figureAt, raw: _raw, ...rest } = s; providers.push(rest); }
+      if (s) { const { account: _account, figureAt: _figureAt, raw: _raw, ...rest } = s; providers.push({ ...rest, label: this.nameOf(a, refs, s.plan) }); }
     }
     const settings = this.settings();
     const at = this.now();
@@ -389,8 +402,12 @@ export class UsageGauge {
 
   private sendPushes(provider: string, list: { type: string; w: SummaryWindow }[], accountId = 'cli'): void {
     if (!list.length || !this.settings().pushOnWarn || !this.d.push) return;
-    const label = this.accountRefs().find((a) => a.provider === provider && a.accountId === accountId)?.label;
-    const who = accountId === 'cli' || !label ? (PROVIDER_NAME[provider] ?? provider) : `${PROVIDER_NAME[provider] ?? provider} (${label})`;
+    const refs = this.accountRefs();
+    const ref = refs.find((a) => a.provider === provider && a.accountId === accountId);
+    const plan = ref?.stockLabel ? this.d.snapshots.get(provider, this.d.accountFor(provider, accountId), accountId)?.plan : undefined;
+    const label = ref ? this.nameOf(ref, refs, plan) : undefined;
+    // The CLI login is named only when N44 named it by its plan; with its stock name it is the tool alone.
+    const who = (accountId === 'cli' && label === ref?.label) || !label ? (PROVIDER_NAME[provider] ?? provider) : `${PROVIDER_NAME[provider] ?? provider} (${label})`;
     for (const { type, w } of list) {
       // Template only: no model content ever goes into a push.
       const title = `${who} usage at ${w.usedPercent}%`;

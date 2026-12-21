@@ -123,7 +123,7 @@ interface ManagerLike {
 
 /**
  * The threads that Chat started: an `auth-required` of such a thread puts it in the record, under the
- * account its frame names (the thread's config.accountId, else the default, stamped by the manager). The
+ * account its frame names (the account the process was spawned on, stamped by the manager). The
  * end of the failed turn itself (`failed` for Claude, `idle` for Codex and ACP) comes right after it and
  * is not a good turn; the next end that is not `failed` is, and takes the thread out of the record.
  */

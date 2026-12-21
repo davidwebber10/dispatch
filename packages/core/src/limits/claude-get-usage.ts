@@ -6,14 +6,19 @@
 // Code answers a control request on a `--input-format stream-json` session with no turn at all:
 //   → {"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}
 //   ← {"type":"control_response","response":{"subtype":"success","request_id":"u1","response":{
-//        "subscription_type":"max","rate_limits":{"five_hour":{"utilization":13,"resets_at":…},"seven_day":{…}},"limits":[…]}}}
-// `utilization` is 0-100 here (the stream's rate_limit_event uses 0-1). The schema marks this
-// request Experimental: anything we do not recognise gives no figures, never an error.
+//        "subscription_type":"max","rate_limits":{"five_hour":null,"seven_day":{"utilization":2,"resets_at":"…"},
+//        "limits":[…],"extra_usage":{…}},"behaviors":null,"session":{…}}}}
+// The windows, `limits[]` and `extra_usage` all sit INSIDE `rate_limits` (2026-12-21, both logins read): the same
+// fields as the `/api/oauth/usage` body, so the same parser reads them (claude-usage.ts, parseClaudeUsage). A window
+// the account does not have is `null` (an Ultra account has no `five_hour`). `utilization` is 0-100 here (the
+// stream's rate_limit_event uses 0-1). The schema marks this request Experimental: anything we do not recognise
+// gives no figures, never an error.
 // The other source on a hosted box is the `rate_limit_event` every structured turn already emits
 // (wire-limits.ts), so this child runs only when the figures are stale.
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import os from 'node:os';
-import type { LimitSnapshots, LimitWindows } from './snapshot.js';
+import type { LimitSnapshots, LimitWindows, ProviderExtras } from './snapshot.js';
+import { parseClaudeUsage } from './claude-usage.js';
 
 export type GetUsageSpawn = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; cwd: string }) => ChildProcessWithoutNullStreams;
 
@@ -22,30 +27,33 @@ export const GET_USAGE_ARGS = [
   '--strict-mcp-config', '--setting-sources', '', '--tools', '', '--no-session-persistence',
 ];
 
-const resetMs = (v: unknown): number | null => {
-  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
-  if (typeof v === 'string' && v) { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }
-  return null;
-};
+/**
+ * Windows and spend of a get_usage answer: its `rate_limits` object, read as an `/api/oauth/usage` body. `limits[]`
+ * and `extra_usage` are read from beside `rate_limits` when they are not inside it (an older shape). Unknown shapes give {}.
+ */
+export function usageFromGetUsage(resp: any): { windows: LimitWindows; extras: ProviderExtras } {
+  const rl = resp?.rate_limits && typeof resp.rate_limits === 'object' ? resp.rate_limits : {};
+  const body = { ...rl };
+  if (body.limits == null && resp?.limits != null) body.limits = resp.limits;
+  if (body.extra_usage == null && resp?.extra_usage != null) body.extra_usage = resp.extra_usage;
+  return parseClaudeUsage(body);
+}
 
-/** The windows of a get_usage answer (`rate_limits`, utilization 0-100). Unknown shapes give {}. */
-export function windowsFromGetUsage(resp: any): LimitWindows {
-  const out: LimitWindows = {};
-  const rl = resp?.rate_limits;
-  if (!rl || typeof rl !== 'object') return out;
-  for (const [type, w] of Object.entries(rl)) {
-    const u = (w as any)?.utilization;
-    const usedPercent = typeof u === 'number' && Number.isFinite(u) ? Math.min(100, Math.max(0, u)) : null;
-    const resetsAt = resetMs((w as any)?.resets_at ?? (w as any)?.resetsAt);
-    if (usedPercent !== null || resetsAt !== null) out[type] = { usedPercent, resetsAt };
-  }
-  return out;
+/** `subscription_type` as a plan name (`max` is `Max`), or undefined. The last choice for a plan name. */
+export function planOfSubscription(v: unknown): string | undefined {
+  return typeof v === 'string' && v ? v.charAt(0).toUpperCase() + v.slice(1) : undefined;
 }
 
 export interface GetUsageDeps {
-  snapshots: LimitSnapshots;
+  snapshots: Pick<LimitSnapshots, 'record' | 'get'>;
   accountFor: (provider: string, accountId?: string) => string;
   env: (accountId?: string) => Record<string, string>;
+  /** The plan named in the account's own login folder (`.claude.json`); '' when it cannot be read. */
+  folderPlan?: (accountId: string) => string;
+  /** The plan the account list holds for an account, or undefined. */
+  listedPlan?: (accountId: string) => string | undefined;
+  /** The plan a read settled on. The account list saves it only when it changed (AccountsStore.updateClaude). */
+  onPlan?: (accountId: string, plan: string) => void;
   spawn?: GetUsageSpawn;
   bin?: string;
   timeoutMs?: number;
@@ -87,9 +95,19 @@ export function createClaudeGetUsageProbe(d: GetUsageDeps): (accountId?: string)
           const r = ev?.response;
           if (ev?.type !== 'control_response' || r?.request_id !== 'dispatch-usage') continue;
           if (r.subtype !== 'success') return finish(false);
-          const windows = windowsFromGetUsage(r.response);
+          const { windows, extras } = usageFromGetUsage(r.response);
+          // Nothing parsed (a reshaped answer): record nothing. A full read below replaces, so it must never wipe.
           if (!Object.keys(windows).length) return finish(false);
-          d.snapshots.record('claude-code', d.accountFor('claude-code', accountId), windows, (d.now ?? Date.now)(), undefined, false, undefined, accountId);
+          const account = d.accountFor('claude-code', accountId);
+          // The plan: the login folder's own name; else the one already known; only for an account with none yet,
+          // `subscription_type`. A failed folder read gives '' and must not flip a known "Ultra" to "Max".
+          const known = d.snapshots.get('claude-code', account, accountId)?.plan ?? d.listedPlan?.(accountId);
+          const plan = d.folderPlan?.(accountId) || known || planOfSubscription(r.response?.subscription_type);
+          // A full read lists every window the account has (a null one is a window it does not have): replace, so a
+          // window that went away, or one filed here by mistake, does not linger. The stream still merges.
+          d.snapshots.record('claude-code', account, windows, (d.now ?? Date.now)(), plan, true, extras, accountId);
+          // Its own guard: a failed save of accounts.json must not turn a read that worked into a failed probe.
+          if (plan) { try { d.onPlan?.(accountId, plan); } catch { /* the figures are recorded; the plan name is saved at the next read */ } }
           return finish(true);
         } catch { /* a partial or foreign line */ }
       }

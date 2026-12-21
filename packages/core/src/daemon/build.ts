@@ -997,9 +997,10 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     onTerminalChanged: (sessionId) => broadcaster.broadcast({ type: 'session:tabs-changed', sessionId }),
     usageLimits,
     wakeWorkingMarker: (id) => statusService.markWorking(id, 'Thinking…'),
-    // `threadEnv` makes the account's files first (an Antigravity account's home folder, made again at
-    // each start: spec 5.3), then gives its environment.
-    accountEnv: (type, config) => ({ ...accounts.threadEnv(type, config), ...secretsService.getThreadTokenEnv(config) }),
+    // `threadLogin` makes the account's files first (an Antigravity account's home folder, made again at
+    // each start: spec 5.3), then gives the account and its environment from one answer, so a figure the
+    // process reports is filed under the account its env was built for (plan 2026-12-21, 2.2).
+    accountLogin: (type, config) => { const l = accounts.threadLogin(type, config); return { accountId: l.accountId, env: { ...l.env, ...secretsService.getThreadTokenEnv(config) } }; },
     accountDirectory: accounts.directory(),
     secretsServerSpec: () => ({ spec: secretsService.getServerSpec(), prompt: secretsService.getSystemPrompt() }),
     // OS's standing instruction (systemPrompt of /api/dispatch/connections) goes into every thread's

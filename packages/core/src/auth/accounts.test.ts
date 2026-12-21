@@ -558,3 +558,84 @@ describe('Antigravity accounts (plan Task 13)', () => {
     expect(fs.readdirSync(odd)).toEqual([]);
   });
 });
+
+describe('threadLogin: the account and its env from one answer (plan 2026-12-21, 2.2)', () => {
+  it('names exactly the account its env was built for: saved, removed, none saved, and a type with no accounts', () => {
+    const a = new AccountsStore(dir);
+    const team = a.addClaude({ token: 'tok-team', label: 'Team' }).id;
+    const gone = a.addClaude({ token: 'tok-gone', label: 'Gone' }).id;
+    a.remove('claude', gone);
+    // A saved account.
+    expect(a.threadLogin('claude-code', { accountId: team })).toEqual({ accountId: team, env: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-team' } });
+    // None saved: the default, today the CLI login.
+    expect(a.threadLogin('claude-code', {})).toEqual({ accountId: 'cli', env: { CLAUDE_CODE_OAUTH_TOKEN: '' } });
+    // A removed account: the default it falls back to, never the removed id.
+    expect(a.threadLogin('claude-code', { accountId: gone })).toEqual({ accountId: 'cli', env: { CLAUDE_CODE_OAUTH_TOKEN: '' } });
+    a.setDefault('claude', team);
+    expect(a.threadLogin('claude-code', { accountId: gone })).toEqual({ accountId: team, env: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-team' } });
+    expect(a.threadLogin('claude-code', {})).toEqual({ accountId: team, env: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-team' } });
+    // A type with no accounts.
+    expect(a.threadLogin('opencode', { accountId: team })).toEqual({ accountId: null, env: {} });
+    expect(a.threadLogin('shell', {})).toEqual({ accountId: null, env: {} });
+    // spawnEnv and threadEnv give the same env.
+    for (const cfg of [{ accountId: team }, {}, { accountId: gone }]) {
+      expect(a.spawnEnv('claude-code', cfg)).toEqual(a.threadLogin('claude-code', cfg).env);
+      expect(a.threadEnv('claude-code', cfg)).toEqual(a.threadLogin('claude-code', cfg).env);
+    }
+  });
+
+  it('a Codex account: its id and its CODEX_HOME', () => {
+    const a = new AccountsStore(dir);
+    const c = a.addCodex('Work');
+    expect(a.threadLogin('codex', { accountId: c.id })).toEqual({ accountId: c.id, env: { CODEX_HOME: c.dir } });
+    expect(a.threadLogin('codex', {})).toEqual({ accountId: 'cli', env: {} });
+  });
+});
+
+describe('updateClaude saves only a change (plan 2026-12-21, 2.5)', () => {
+  it('the same value again writes nothing and tells no listener', () => {
+    const a = new AccountsStore(dir);
+    const id = a.upsertClaudeConfigDir({ id: 'u1', label: 'Personal Ultra', configDir: path.join(dir, 'u1'), plan: 'Max_20x' }).id;
+    let changes = 0;
+    a.onChange(() => { changes += 1; });
+    a.updateClaude(id, { plan: 'Ultra' });
+    expect(changes).toBe(1);
+    const stamp = fs.statSync(path.join(dir, 'accounts.json')).mtimeMs;
+    a.updateClaude(id, { plan: 'Ultra' });
+    a.updateClaude(id, { plan: '' });
+    a.updateClaude('nope', { plan: 'Team' });
+    expect(changes).toBe(1);
+    expect(fs.statSync(path.join(dir, 'accounts.json')).mtimeMs).toBe(stamp);
+    expect(a.claudePlan(id)).toBe('Ultra');
+  });
+});
+
+describe('loadedWhole and the stock CLI name', () => {
+  it('a list read whole, no file at all, and a file with a row that cannot be used', () => {
+    expect(new AccountsStore(dir).loadedWhole('claude')).toBe(true); // no file: no added account to miss
+    fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ claude: [{ id: 'a', label: 'A', token: 't' }], codex: [], defaults: {} }));
+    expect(new AccountsStore(dir).loadedWhole('claude')).toBe(true);
+    fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ claude: [{ id: 'a', label: 'A', token: 't' }, { id: 'b' }], codex: [], defaults: {} }));
+    const partial = new AccountsStore(dir);
+    expect(partial.loadedWhole('claude')).toBe(false);
+    expect(partial.loadedWhole('codex')).toBe(true);
+    fs.writeFileSync(path.join(dir, 'accounts.json'), '{ not json');
+    expect(new AccountsStore(dir).loadedWhole('claude')).toBe(false);
+  });
+
+  it('a file with no `claude` key holds no added Claude account: loaded whole, so the cleanup does not warn at every boot', () => {
+    fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ codex: [{ id: 'x', label: 'X', dir: path.join(dir, 'x') }], defaults: {} }));
+    const a = new AccountsStore(dir);
+    expect(a.loadedWhole('claude')).toBe(true);
+    expect(a.loadedWhole('grok')).toBe(true);
+    expect(a.loadedWhole('codex')).toBe(true);
+  });
+
+  it('list() marks the CLI login that still has its stock name', () => {
+    const a = new AccountsStore(dir);
+    a.addClaude({ token: 't', label: 'Personal Ultra' });
+    expect(a.list('claude').map((x) => x.stockLabel ?? false)).toEqual([true, false]);
+    a.rename('claude', 'cli', 'Work laptop');
+    expect(a.list('claude')[0]).toEqual({ id: 'cli', label: 'Work laptop' });
+  });
+});

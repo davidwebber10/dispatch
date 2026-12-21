@@ -169,3 +169,26 @@ describe('record listener (#127)', () => {
     expect(s.get('codex', 'a')).not.toBeNull();
   });
 });
+
+describe('a full read and the keys of the store (plan 2026-12-21)', () => {
+  it('a replace read with five_hour null removes a stored five_hour', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)');
+    const s = new LimitSnapshots(db);
+    s.record('claude-code', 'acct:u1', { five_hour: { usedPercent: 100, resetsAt: NOW + 3600_000 }, seven_day: { usedPercent: 11, resetsAt: NOW + 86_400_000 } }, NOW, undefined, false, undefined, 'u1');
+    // The get_usage answer had `five_hour: null`, so the parsed windows hold no five_hour.
+    s.record('claude-code', 'acct:u1', { seven_day: { usedPercent: 2, resetsAt: NOW + 86_400_000 } }, NOW + 1000, 'Ultra', true, undefined, 'u1');
+    expect(Object.keys(s.get('claude-code', 'acct:u1', 'u1')!.windows)).toEqual(['seven_day']);
+    expect(new LimitSnapshots(db).get('claude-code', 'acct:u1', 'u1')!.windows.five_hour).toBeUndefined();
+  });
+
+  it('keys() names every login it holds, the bare key as the CLI login', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)');
+    const s = new LimitSnapshots(db);
+    s.record('claude-code', 'a', { seven_day: { usedPercent: 1, resetsAt: NOW + 1 } }, NOW);
+    s.record('claude-code', 'b', { seven_day: { usedPercent: 1, resetsAt: NOW + 1 } }, NOW, undefined, false, undefined, 'u1');
+    s.record('codex', 'c', { seven_day: { usedPercent: 1, resetsAt: NOW + 1 } }, NOW, undefined, false, undefined, 'x9');
+    expect(s.keys()).toEqual([{ provider: 'claude-code', accountId: 'cli' }, { provider: 'claude-code', accountId: 'u1' }, { provider: 'codex', accountId: 'x9' }]);
+  });
+});

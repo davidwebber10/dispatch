@@ -71,7 +71,7 @@ beforeEach(() => {
   svc.setStatusContext({ serverUrl: 'http://127.0.0.1:41999', hooksDir: path.join(root, 'hooks'), codexHelperPath: '/x/codex-notify.mjs', grokHelperPath: '/x/grok-hook.mjs' });
   accounts = new AccountsStore(path.join(sandbox, 'data'), fakeHome);
   // As build.ts wires it: the account home is built first, then the environment is read.
-  svc.setAccountEnv((type, config) => accounts.threadEnv(type, config));
+  svc.setAccountLogin((type, config) => accounts.threadLogin(type, config));
 });
 
 afterEach(() => {

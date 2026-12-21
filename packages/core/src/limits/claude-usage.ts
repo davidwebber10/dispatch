@@ -46,6 +46,15 @@ const PROFILE_TTL_MS = 60 * 60_000;
 
 const pct = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null);
 const iso = (v: unknown): number | null => { if (typeof v !== 'string') return null; const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
+/**
+ * A reset time in ms: a number in seconds or in ms, or an ISO string. `/api/oauth/usage` sends ISO strings;
+ * Claude Code's get_usage has sent epoch seconds as well (claude-get-usage.ts). Anything else: null.
+ */
+export const resetMs = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === 'string' && v) { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }
+  return null;
+};
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
 /** The window key of one `limits[]` entry: `seven_day` for the all-models weekly, `seven_day_<model>` for a scoped one. */
@@ -72,7 +81,7 @@ export function parseClaudeUsage(body: any): { windows: LimitWindows; extras: Pr
   for (const [key, w] of Object.entries(body)) {
     if (!w || typeof w !== 'object' || !/^(five_hour|seven_day(_[a-z_]+)?)$/.test(key)) continue;
     const used = pct((w as any).utilization);
-    const resetsAt = iso((w as any).resets_at);
+    const resetsAt = resetMs((w as any).resets_at);
     if (used !== null || resetsAt !== null) windows[key] = { usedPercent: used, resetsAt };
   }
   if (Array.isArray(body.limits)) {
@@ -80,7 +89,7 @@ export function parseClaudeUsage(body: any): { windows: LimitWindows; extras: Pr
       const key = limitKey(l);
       if (!key) continue;
       const used = pct(l.percent);
-      const resetsAt = iso(l.resets_at);
+      const resetsAt = resetMs(l.resets_at);
       if (used !== null || resetsAt !== null) windows[key] = { usedPercent: used, resetsAt };
     }
   }
@@ -150,7 +159,7 @@ export async function readClaudeToken(opts: TokenSourceOpts = {}): Promise<strin
   return live[0]?.token ?? file?.token ?? kc?.token ?? null;
 }
 
-const ORG_PLANS: Record<string, string> = { claude_team: 'Team', claude_enterprise: 'Enterprise', claude_max: 'Max', claude_pro: 'Pro' };
+export const ORG_PLANS: Record<string, string> = { claude_team: 'Team', claude_enterprise: 'Enterprise', claude_max: 'Max', claude_pro: 'Pro' };
 
 /**
  * The plan name of a `/api/oauth/profile` body: `organization.plan_display_name`, else the organization
