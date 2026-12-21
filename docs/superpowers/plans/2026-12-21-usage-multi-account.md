@@ -4,6 +4,9 @@ Date: 2026-12-21. Base: origin/main 06046b43 (live daemon 4.27.2).
 Status: plan only. No code changed. No change to the live daemon.
 Revision 2: applies the design review (agent 37e2a504, "approve with changes") and the owner decisions
 N44 and N45. Decision ids: N42 was UM-1, N43 was UM-2, N44 was UM-3, N45 was UM-4.
+Revision 3 (PR 2 only): the owner decided N42 B, N43 A and N47 A. This revision folds in the design
+review's re-check items for PR 2 and designs N47 (section 2.9, 3.6). PR 1 (sections 2.2 to 2.5, 4.1, 5.1
+and "PR 1" in section 6) is unchanged; it is being built on `fix/usage-attribution`.
 
 ## The report
 
@@ -228,6 +231,13 @@ carries `session.accountId` (2.3).
 1. `sessions/running-account.ts`: an in-memory map, `terminalId -> { accountId: string | null, pid }`.
    **PTY path only.** The structured managers use `session.accountId`.
 2. The PTY spawn sets it from `spawnLogin(...).accountId` and the pid `ptyManager.spawn` returns.
+   **The transport flag (re-check item).** The entry must come from the PTY call, with `pretty = false`.
+   PR 1 builds `spawnLogin(type, config, pretty, accountLogin, relay)`, and its `sharedPrettyProcess`
+   rule (`accountId = 'cli'`) applies only when `pretty` is true. A CLI-view Codex thread on an added
+   account runs on that account, so its park must not be filed under `cli`. PR 2 reads the value only
+   from `ptyLogin` (`thread-spawner.ts`, the PTY branch), never from a second call that guesses the
+   transport. If PR 1 lands without the flag, PR 2 adds it first. Test: a Codex PTY thread pinned to an
+   added account puts that account in the map; a Codex Pretty thread's session says `cli`.
 3. The `exit` handler clears it **only when the exit's pid matches the stored pid**. The PTY `exit` event
    already carries the pid (`pty/manager.ts:74`). `switchAccount` kills, then spawns
    (`thread-settings-service.ts:262-273`). A late exit of the old process must not wipe the new entry.
@@ -255,12 +265,243 @@ carries `session.accountId` (2.3).
    thread's pause, and a backfilled row whose account is unknown, land here.
 7. `rowEnd` / `freshClearEnd` read the row's own account: `providerSummary(r.provider, r.account_id)`.
    A row with no account has no figures to read, so it ends at its stored reset time only.
+   **The null short-circuit (re-check item).** `providerSummary(provider, accountId = 'cli')` defaults
+   its account. Passing `r.account_id ?? undefined` would read the CLI login's figures for a row with no
+   account, the D4 bug again. So `rowEnd` returns right after its two existing checks:
+
+   ```ts
+   if (r.resets_at !== null) return r.resets_at;
+   if (r.cleared_at !== null && r.cleared_at > r.detected_at) return r.cleared_at;
+   if (r.account_id === null) return null; // no account, no figures: the end is unknown
+   const end = this.freshClearEnd(r);
+   ```
+
+   `freshClearEnd` takes `accountId: string` (not optional), so the compiler refuses a null. Test: a
+   no-account row with no reset time stays active while the CLI login reads clear.
 8. `nearLimit(provider, accountId)` and `activePauses(provider, accountId?)` take the account. Callers that
    mean "the account a new thread would use" pass the default. With no account given, `activePauses`
    returns every row of the provider, as today.
-9. Switching a parked thread's account (D9) ends the pause on the old account. Chat's account change
-   (`endless.setChatSettings` with `accountId`) does the same for the `CHAT_ID` row. What happens next is
-   N43 (section 6, PR 2).
+9. Switching a parked thread's account (D9) ends the pause on the old account and resumes the thread on
+   the new one (N43 A). Chat's account change (`endless.setChatSettings` with `accountId`) does the same
+   for the `CHAT_ID` row. Section 2.8.
+
+### 2.8 N43 decided A: a switched paused thread resumes at once (PR 2)
+
+Today `switchAccount` (`thread-settings-service.ts:235-271`) leaves the park row alone (D9). Chat's
+account change calls `onOwnerAction`, which removes the `CHAT_ID` row and resumes nothing
+(`endless/service.ts:631-635`, `wire-limits.ts:190`).
+
+**One service method for both.** `UsageLimitService.reassign(terminalId, accountId, opts)`:
+
+1. Compare and set: `UPDATE usage_limit_parks SET ... WHERE terminal_id = ? AND state IN ('parked',
+   'capped') AND account_id IS NOT ?`. No row matches: return false and change nothing. That makes a
+   second call a no-op (section 2.9, idempotence).
+2. The row becomes: `account_id` the new account, `state` parked, `wake_at` now plus `opts.wakeInMs`,
+   `attempts` 0, `resets_at` null, `parsed` 0, `cleared_at` null, `detected_at` now. `parked_at` stays,
+   so the banner's episode does not restart.
+   - `attempts` 0: the switch is the owner's own act, like a message, which today ends the chain.
+     The retry cap (5) then counts wakes on the new account only.
+   - `resets_at` null: the old account's reset says nothing about the new one. Until the wake,
+     `rowEnd` reads the new account's figures (2.7 step 7).
+3. The thread's paused label changes (re-check item, below).
+4. `changed()` fires, so the gauge broadcasts.
+
+The next `tick` wakes the row through the existing path (`wakeDue`, `service.ts:149-183`). So the
+`RESUME_TEXT` send, the attempt count, the stagger, the note to Chat and Chat's busy check all apply. No
+new send. The stagger keys on `provider|account_id` (2.7 step 4), so moved rows wake 20 s apart on the
+new account.
+
+`opts.wakeInMs`: 15 s by default (`moveWakeMs`, a service option). A PTY thread was just killed and
+spawned again. Typing the resume text before its TUI is ready loses it. The implementer checks whether
+the PTY spawn has a "ready" signal (the boot-resume path types into a new TUI too) and uses it if it
+exists; otherwise the 15 s delay stands. A structured send relaunches its process on its own, so the
+delay costs it nothing.
+
+**The paused label (re-check item).** A parked thread shows status `scheduled` with the label
+`markPaused` gave it, "Paused: session limit, resumes 8:10 PM", and `config.scheduledWake` holds the
+same text (`status/service.ts:477-491`). Nothing clears `scheduledWake` today. Under N43 that label is
+wrong the moment the thread moves.
+
+- `reassign` calls `markPaused(id, 'Resuming on <account label>')`. The wake's send flips the thread to
+  working (structured: its stream; PTY: `wakeWorkingMarker`), which ends `scheduled`.
+- A new dep, `clearPaused(terminalId)`, for a pause that ends with no wake. The wiring sets the status
+  to `waiting` through `StatusService.setTerminalState` and deletes `config.scheduledWake` with one
+  `configStore.patch`. **It must not fire the thread-settled hook**: that would send a coordinator a
+  false "finished" notice. The implementer confirms `setTerminalState` fires no settled listener, and a
+  test asserts no completion notice. `removePark` calls `clearPaused` only when the removal is a move
+  that cannot wake (below). Other removals keep today's behavior.
+- The wake path clears `scheduledWake` too, once the send succeeds. A stale key misleads any later
+  "resumes when..." tooltip.
+
+**The switch.** `ThreadSettingsService.switchAccount` gets a wiring hook, `usageLimits.accountSwitch`:
+
+1. Before the kill: `usageLimits.beginMove(terminalId)` when the thread has a park row in `parked` or
+   `capped`. While a terminal is moving, `onTurnSettled` and `onTurnEnded` ignore it. The kill of the
+   old process can raise a settle or a failure for it, and `onTurnSettled` removes a row in any state.
+   `onStopped` and `onUserMessage` still act: they are the owner's own acts.
+2. The early return `config.accountId === accountId` (`:247`) is skipped when a park row exists on
+   another account. Example: `c772079f`, whose pin moved before PR 2 while its row was left behind.
+   The thread then restarts on the account it is pinned to.
+3. After the spawn: `reassign(terminalId, accountId)`. The moving mark stays until the wake is sent or
+   the row is removed.
+4. **A thread that cannot be woken.** A PTY thread whose process was not running is not restarted by
+   `switchAccount` (`:266-269`), and a PTY wake into no process throws (`thread-messages.ts:181`). For
+   it, the row is removed and `clearPaused` runs. The thread shows as waiting, and the owner starts it.
+   The move reports it as "not running".
+
+**Chat.** `setChatSettings` with a changed `accountId` stops calling `onOwnerAction` for the account
+part. It calls a new hook, `onAccountChanged(effective)`, wired to `usageLimits.reassign(CHAT_ID,
+effective)`. `effective` is the new pin, or the default when the pin is cleared. A Chat turn is a new
+process each time, so there is nothing to kill. The busy check at wake still applies.
+
+### 2.9 N47 decided A: offer to move paused agents to the new default (PR 2)
+
+N46 is the context. When an account runs out, the owner makes another account the default, then
+restarts each paused agent by hand so it continues. N47 A: Dispatch offers one tap, "Move N paused
+agents to <account> and resume?", in Settings and on the paused banner. Nothing moves without the tap.
+
+#### 2.9.1 Which agents qualify
+
+The offer is computed from state, per account provider, every time the summary is built. A paused agent
+qualifies when all of these hold:
+
+1. Its park row is `parked` or `capped`. A `woken` row is already resuming.
+2. Its `account_id` is a listed account of the same provider, and **not** the provider's current
+   default. A row with no account (a company-model thread, an unknown backfill) never qualifies: it may
+   already be on the default.
+3. The thread's harness has the `accounts` feature, and it is a thread, a Control Plane or Chat.
+4. It passes the pinned rule (owner decision UM-5, below).
+
+**Pinned or following.** Since #236 (4.27.1) every new thread saves the account it starts on
+(`thread-spawner.ts:330-352`, `accountAtStart`). Only older threads and Chat with no account set still
+follow the default. So "pinned" covers nearly every paused agent, and a rule that skips pinned threads
+would move almost nothing. Dispatch also cannot tell a pin the owner chose from a pin it saved at
+start: both are `config.accountId`. The plan builds the recommendation, UM-5 A: **pinned and following
+agents both qualify**. A move pins the agent to the new account (`switchAccount` writes
+`config.accountId`), so it stays there after the old account resets.
+
+Because the rule reads state, the offer also covers a thread still pinned to the old account that pauses
+after the default changed. It also covers a thread pinned on purpose to a third account. The offer lists
+every agent by name, so the owner sees what moves before the tap.
+
+**Coordinators and Chat.**
+
+- A Control Plane thread (`role: 'coordinator'`) parks through its structured manager like any thread
+  (`harness-registry.ts:73-74`). It moves through `switchAccount` like any thread. The restart goes
+  through the governed spawn, so its persona and tool policy apply as on any restart. Test it.
+- Chat's row is `CHAT_ID`. It qualifies only while Chat runs on the provider of the row (Chat on Codex
+  runs on the Codex CLI login, `endless/service.ts:604`). Following the default: the move only
+  reassigns the row. Chat's next turn starts on the new default by itself. Pinned to the old account:
+  the move sets Chat's account to the new default through `setChatSettings`, which reassigns (2.8).
+
+#### 2.9.2 Harness neutrality
+
+The rule reads the provider table and the harness feature flags only. No `type === ...` test anywhere,
+core or web. Each thread is checked per flag:
+
+| Check | Source | A thread that fails it |
+|---|---|---|
+| The harness has accounts | `features.accounts` | is not listed |
+| The conversation survives the switch | `features.accountSwitchResumes`, and `conversationStays(...)` as `switchAccount` uses it | is **skipped**, reason "would start a new conversation" |
+| A shared Pretty process can run on the target | `features.sharedPrettyProcess` with a structured transport: only `cli` | is **skipped**, reason "Pretty runs on the CLI login only" |
+
+What that means today, from the flags, not from a list:
+
+- **Claude** threads and Chat move.
+- **Grok** threads move (`accountSwitchResumes: true`).
+- **Codex** CLI threads are skipped (their session lives in the old `CODEX_HOME`). Codex Pretty threads
+  move only when the new default is `cli`. A Codex offer often has no movable agent, so it is not shown.
+- **Antigravity** threads are skipped until its C1 test sets `resumeSurvivesSwitch`.
+
+A new harness gets the feature by setting its flags. No change to the offer code or the views.
+
+Moving a thread with a fresh conversation is not offered. A one-tap mass move that silently drops each
+thread's context and then types "Continue where you left off" would do harm. The owner can still use
+"Switch account..." on one thread, which warns first (`AccountSwitchModal.tsx:71`).
+
+#### 2.9.3 The summary carries the offer
+
+`UsageSummary` gets `moveOffers?: MoveOffer[]`, built in `gauge.ts` beside `pausedGroups`:
+
+```ts
+interface MoveOffer {
+  provider: string;            // terminal type, e.g. 'claude-code'
+  to: string;                  // the provider's default account id
+  toLabel: string;             // its label, with the N44 plan rule
+  threads: { terminalId: string; label: string; fromAccountId: string }[]; // movable, Chat as CHAT_ID
+  skipped: { terminalId: string; label: string; reason: 'new-conversation' | 'pretty-cli-only' }[];
+  blocked: { until: number | null } | null; // the target is at its limit (2.9.5)
+  key: string;                 // `${provider}|${to}|${latest parked_at}`: the dismiss key
+}
+```
+
+- An offer is sent only when `threads` is not empty.
+- The gauge needs to know the movable rule's inputs. It gets a dep, `moveCandidates(provider)`, built in
+  `wire-limits.ts` from the accounts store, the terminals table, `harnessFeatures`, and Chat's settings.
+  The gauge stays free of session code.
+- A default change saves `accounts.json`, `onChange` calls `accountsChanged()`, and the summary
+  broadcasts (3.3). So the offer appears the moment the owner taps "Make default".
+- An older web ignores the field.
+
+#### 2.9.4 The move
+
+`limits/move-paused.ts`, `createPausedMover(deps)`, built in `wire-limits.ts`. Route:
+`POST /api/usage-limits/move-paused` with `{ provider, to }` (`routes/usage-limits.ts`).
+
+1. Refuse with 409 when `to` is not the provider's default **now**. The default changed between the
+   render and the tap: "The default account changed. Look at the offer again."
+2. Refuse with 409 when the target is blocked (2.9.5). Nothing moves.
+3. Recompute the candidates from the DB. Never trust a list from the client.
+4. For each thread, in `parked_at` order: `await sessionService.switchAccount(id, to)`. Section 2.8 does
+   the rest: the moving mark, the restart, `reassign`, the label, or the "not running" removal. For Chat:
+   the Chat path in 2.9.1.
+5. A failure on one thread is caught and reported. The others still move. A failed thread keeps its old
+   row, so it stays on the next offer.
+6. Answer `{ moved: string[], notRunning: string[], skipped: [...], failed: { terminalId, error }[] }`.
+
+The wakes go through `tick`, staggered per target account (2.8). The tick runs every 30 s and wakes one
+row per account per tick, so five moved threads wake over about 2.5 minutes. They never land on the new
+account as a burst.
+
+#### 2.9.5 When the new account is at its limit too
+
+The gauge gets `limitedNow(provider, accountId): { until: number | null } | null`. The target counts as
+limited when either holds:
+
+- it has a park row in `parked` or `capped` whose `rowEnd` is null or in the future; or
+- a live counted window of its snapshot is at 100% or more (`raw`, unrounded, as `freshClearEnd`
+  compares).
+
+`until` is the latest known end, or null.
+
+- Limited: the offer is sent with `blocked`. The banner shows no move button. Settings shows the offer
+  greyed: "Personal Ultra is at its limit too, until 9:40 PM. Nothing was moved."
+- The route refuses a blocked target (2.9.4 step 2). The check runs again at the tap.
+- Near the limit (`nearLimit`, over the warn percent): the offer shows a warning line, and the tap
+  still works.
+- Unknown (no figures): the move goes ahead. If a moved thread hits the limit on the new account, it
+  parks there with that account's reset, through the normal path. The row is then on the default, so
+  it does not qualify again. No loop.
+
+#### 2.9.6 Idempotence, a tap made twice
+
+- **Sequential.** The second call recomputes the candidates. The moved rows now hold `account_id = to`,
+  so they do not qualify. The call moves nothing and answers `moved: []`.
+- **Concurrent.** The mover keeps one in-flight promise per provider. A second call while one runs
+  waits for it and returns its answer. It starts no second switch.
+- **Per row.** `reassign` is a compare and set on `account_id` (2.8 step 1). `switchAccount` returns
+  early for a thread already pinned and restarted on `to` with no other-account row.
+- **Web.** The button is disabled from the tap until the answer, as other async buttons are.
+- **Two devices.** The route rules above cover them. The second device's tap answers `moved: []`, and the
+  broadcast summary has no offer left.
+
+#### 2.9.7 What the owner sees after the tap
+
+- Settings: the offer row turns into a one-line result, "Moved 4 agents to Personal Ultra. 1 was not
+  running." It stays until the next summary that has no offer.
+- Each moved thread shows "Resuming on Personal Ultra", then works.
+- Chat gets the existing per-wake note, "[name] resumed after the session limit (attempt 1 of 5)".
+  The note's text is unchanged; the move adds no new note.
 
 ## 3. UI with two Claude accounts (PR 2)
 
@@ -288,28 +529,29 @@ harness type.
   current figure.
 - `accountUsageMeta.ts:48-50` already skips a missing window.
 
-### 3.3 Which entry drives the chip (N42)
+### 3.3 Which entry drives the chip (N42 decided: B, the default account)
 
 Today the chip takes the worst entry over every account (`chipModel` score, `usageGauge.ts:75`), and the
 overall tone is red if any ring is paused (`chipTone`, `usageGauge.ts:366-370`). With the Team login
 paused, that stays red even when every new thread goes to the personal account.
 
-Built so either answer is one function (`chipEntry`):
+The owner switches the default when an account runs out (N42, N46). So the chip follows the default
+account, and it follows a change of default at once. One web function, `chipEntry`:
 
-- **N42 A.** The worst account of each tool, as today, now per account. Needs nothing from the daemon.
-- **N42 B.** The tool's default account. Needs the daemon to say which entry is the default (review
-  change 8):
+- **N42 B, built.** The tool's default account. Needs the daemon to say which entry is the default
+  (review change 8):
   - `SummaryProvider` gets `isDefault?: boolean`. `AccountRef` gets it from `accounts.defaultId(p)`.
   - A default change saves `accounts.json`, which fires `accountsChanged()`, which flushes a summary.
     `send()` drops a payload equal to the last one (`gauge.ts:789-791`). The key includes `providers`, so a
     changed `isDefault` makes a new key and broadcasts. Test it: a default change with no figure change
     sends a summary.
-  - An entry from an older daemon has no `isDefault`. The web then falls back to A.
+  - An entry from an older daemon has no `isDefault`. The web then falls back to the worst entry of the
+    tool, today's rule, now per account.
+- The overall tone (`chipTone`) follows the picked entries, so a paused account that is not the default
+  no longer turns the whole chip red. Its own ring in the sheet still is red, and the banner still lists
+  it.
 
-The flag ships in PR 2 whatever the answer. It costs one boolean and lets the answer change later in the
-web only.
-
-Whatever N42 picks, these hold:
+These also hold:
 
 - `activePaused` returns `provider|accountId` keys. A pause reddens only its own account's ring, row and card.
 - A paused group with `accountId: null` reddens no account ring. It shows in the banner only.
@@ -335,6 +577,45 @@ Whatever N42 picks, these hold:
 
 Already per account (`gauge.ts:390-400`, tag `usage-<provider>-<accountId>-<type>`). With 2.3 in place a
 push can only name the account that crossed. The alert keys do not change in this plan (section 4).
+The move offer (3.6) sends no push. The owner is in Settings when the default changes.
+
+### 3.6 The move offer (N47)
+
+The web reads `summary.moveOffers` (2.9.3). It shows an offer by its fields alone, with no harness test.
+Labels come from the offer (`toLabel`, thread labels). The tool's name comes from the provider table.
+
+**On the paused banner** (`UsageBanner.tsx`). The banner line of a paused group whose account appears as
+a `fromAccountId` in an offer gets one button between the text and the ×. The button reads "Move to
+Personal Ultra". The existing line stays as it is: its text button opens the thread, and the × hides
+the line. The new button uses the same row and the same small-button style as the ×, with a label.
+With a narrow layout (`compact`) it wraps under the text. The line text does not change.
+
+- Tap: `POST /api/usage-limits/move-paused`. The button shows a spinner and is disabled until the
+  answer. A 409 shows its message in the line for a few seconds.
+- A `blocked` offer shows no button on the banner. Settings explains why.
+- The offer's count can span several paused lines (two old accounts). The button moves every agent in
+  the offer, so its label names the count when it is more than the line's own: "Move all 5 to
+  Personal Ultra".
+
+**In Settings → Accounts** (`AccountsSection.tsx`). At the top of the tool's account list, a
+`SettingsGroup` with one `SettingsRow`:
+
+- Title: "4 agents are paused on Team".
+- Hint: the thread names, as the remove confirm lists them (`removeMessage`, six names, then "and N
+  more"), and one line per skipped reason ("1 Codex thread stays: moving it would start a new
+  conversation").
+- Control: a solid button "Move to Personal Ultra and resume", and a ghost button "Not now".
+- `blocked`: the solid button is disabled, and the hint says "Personal Ultra is at its limit too, until
+  9:40 PM."
+- After the tap: the result line of 2.9.7.
+
+The group appears right after "Make default", because the default change broadcasts a summary with the
+offer (2.9.3).
+
+**Not now and the ×.** "Not now" stores the offer's `key` in `dismissedNotices` (a new scope,
+`usage-move`). The banner button hides too. A new pause or another change of default makes a new key, so
+the offer comes back. The banner's × keeps its own key (3.4) and hides the whole line, button included.
+Nothing moves either way.
 
 ## 4. Migrations
 
@@ -435,20 +716,67 @@ Run the touched files, then the full suite once. Output to a file, then read the
   park carries the running-account map's account.
 - `db/usage-limits-migration.test.ts`: the column add and the backfill (saved account, removed account,
   no account, Chat), run twice.
-- `sessions/thread-settings-service` tests: switching a parked thread's account ends its pause, and per
-  N43 resumes it or not. Chat's account change does the same for `CHAT_ID`.
+- `sessions/running-account.test.ts` or the spawner tests: the transport flag. A Codex PTY thread pinned
+  to an added account puts that account in the map. A Codex Pretty thread's session says `cli`.
+- `limits/gauge.test.ts`, the null short-circuit: a no-account row with no reset time stays active
+  while the CLI login reads clear. A no-account row with a reset time ends at it.
+- `limits/service.test.ts`, `reassign` (N43):
+  - the row takes the new account, `parked`, attempts 0, `resets_at` null, wake in `moveWakeMs`;
+    `parked_at` is kept;
+  - a second call with the same account returns false and changes nothing;
+  - a `capped` row is reassigned and woken too;
+  - the label becomes "Resuming on <account>", and the wake's send clears `scheduledWake`;
+  - while moving, `onTurnSettled` and `onTurnEnded` leave the row; `onStopped` and `onUserMessage`
+    remove it;
+  - two reassigned rows on one account wake a stagger apart; a row on another account is not held back.
+- `sessions/thread-settings-service` tests (N43):
+  - switching a parked thread's account resumes it on the new account through the wake path;
+  - a settle raised by the kill does not remove the reassigned row (reproduce it with the fake manager);
+  - a thread whose pin already names the target, with a row on another account, still restarts and
+    reassigns (the `c772079f` case);
+  - a PTY thread with no process: its row is removed, `clearPaused` runs, and no completion notice goes
+    to a coordinator;
+  - Chat's account change reassigns `CHAT_ID` to the new pin, or to the default when the pin is
+    cleared. It no longer removes the row.
+- New `limits/move-paused.test.ts` (N47), with a real DB, fake managers and a fake `switchAccount`:
+  - which agents: rows paused on a listed non-default account qualify, pinned and following (UM-5 A);
+    a row on the default, a no-account row, a removed account's row and a `woken` row do not;
+  - a Control Plane thread moves, and its respawn is governed;
+  - Chat following the default: the row is reassigned and no setting is written. Chat pinned to the old
+    account: its account becomes the target;
+  - the flags: `accountSwitchResumes: false` is skipped as "new-conversation"; a shared Pretty thread
+    with a non-`cli` target is skipped as "pretty-cli-only"; both use a made-up harness entry in the
+    test, not a real type name, so the test proves the rule reads flags;
+  - a target that is not the default now answers 409 and moves nothing;
+  - a limited target (a live paused row, or a live counted window at 100%) gives `blocked` and a 409,
+    and moves nothing; a near-limit target still moves;
+  - a target with no figures moves; a moved thread that hits the limit parks on the target and does not
+    qualify again;
+  - idempotence: a second call moves nothing; two calls at once run `switchAccount` once per thread;
+  - one thread's switch throws: the others move, the failed one keeps its row and stays in the offer;
+  - the answer lists moved, not running, skipped and failed.
+- `limits/gauge.test.ts`, the offer: `moveOffers` appears after a default change with no figure change,
+  and the broadcast goes out; no offer when nothing is movable; the `key` changes on a new pause and on
+  another default change.
 - `tests/routes/usage-limits-keys.test.ts`: the summary's `paused[]` carries `accountId` and `label`;
-  `providers[]` carries `isDefault`.
+  `providers[]` carries `isDefault`; `moveOffers[]` has the 2.9.3 shape. The POST route validates its
+  body and answers 409 for a stale default.
 
 Web:
 
 - `layout/usageGauge.test.ts`: `activePaused` per account; `chipRings` reddens only the paused account; a
-  no-account group reddens no ring; `ringModels` and `usageTables` paused per entry; the chip pick per
-  N42, and the fallback to A when no entry has `isDefault`; no 5h line for an entry without `five_hour`.
-  **A summary from an older daemon with no `accountId` on a paused group still renders**, as the whole
-  provider paused.
+  no-account group reddens no ring; `ringModels` and `usageTables` paused per entry; the chip follows
+  the `isDefault` entry (N42 B), and a paused non-default account leaves the chip's tone alone; the
+  fallback to the worst entry when no entry has `isDefault`; no 5h line for an entry without
+  `five_hour`. **A summary from an older daemon with no `accountId` on a paused group still renders**,
+  as the whole provider paused.
 - `layout/UsageBanner.test.tsx`: two lines for two paused accounts; a no-account line; per-account
-  dismiss; an old provider-only dismiss key still hides the CLI login line.
+  dismiss; an old provider-only dismiss key still hides the CLI login line. The move button: shown on the
+  line of a `fromAccountId`; absent for a `blocked` offer; disabled while the POST runs, so two taps send
+  one request; "Not now" in Settings hides it; a new `key` shows it again.
+- `settings/AccountsSection.test.tsx`: the offer group appears after "Make default" when the summary
+  carries an offer; names and skipped reasons in the hint; the blocked text; the result line after the
+  tap; "Not now" stores the key.
 
 ### 5.3 End to end
 
@@ -479,34 +807,30 @@ reported.
 6. The snapshot cleanup through `forget()`, with the backup. (4.1)
 7. Release note.
 
-### PR 2: per-account pauses
+### PR 2: per-account pauses, resume on switch, and the move offer
 
-Waits on N42 and N43 for its last two steps only. Steps 1 to 6 are the same under either answer.
+N42 (B), N43 (A), N44 (B) and N47 (A) are decided. UM-5 (which pinned agents move) is open. The plan
+builds its recommendation, A, and the rule is one function (`qualifies` in `move-paused.ts`), so B or C
+changes that function and its tests only. PR 2 starts after PR 1 merges, on a branch from `main`.
 
-1. The running-account map, PTY path only, pid-guarded clear. (2.6)
-2. The park column, its backfill, `park(..., accountId)`, the three park sites with Chat, the stagger.
-   (2.7 steps 1-4, 4.2)
-3. Gauge per account: groups, the no-account group, the clear check, the spawn-guard helpers, the
-   `isDefault` flag, the N44 label. (2.7 steps 5-8, 3.1, 3.3 flag)
-4. Account switch and Chat account change end the pause. (2.7 step 9)
-5. Web: per-account pause keys, rings, banner lines and dismiss keys, the 5h line, labels. (3.1, 3.2,
-   3.3 invariants, 3.4)
-6. Release note.
-7. **N42**: `chipEntry` picks the worst entry (A) or the `isDefault` entry (B). One web function.
-8. **N43**: after step 4, either resume on the new account at once (A) or wait for the owner (B). One
-   branch in `switchAccount` and in Chat's account change.
+1. The running-account map, PTY path only, pid-guarded clear, filled from the PTY `spawnLogin` call
+   (`pretty = false`). (2.6)
+2. The park column, its backfill, `park(..., accountId)`, the three park sites with Chat, the stagger
+   per `provider|account_id`. (2.7 steps 1-4, 4.2)
+3. Gauge per account: groups, the no-account group, the clear check with the null short-circuit, the
+   spawn-guard helpers, `limitedNow`, the `isDefault` flag, the N44 label. (2.7 steps 5-8, 2.9.5, 3.1,
+   3.3 flag)
+4. N43: `reassign`, the moving mark, `clearPaused`, the `switchAccount` hook, and Chat's account change
+   through `onAccountChanged`. (2.7 step 9, 2.8)
+5. Web: per-account pause keys, rings, banner lines and dismiss keys, the 5h line, labels, and
+   `chipEntry` on the `isDefault` entry (N42 B). (3.1 to 3.4)
+6. N47 core: the candidate rule with its flag checks, `moveOffers` in the summary, the mover and its
+   route. (2.9)
+7. N47 web: the banner button and the Settings group. (3.6)
+8. Release note. It says: the chip follows the default account; switching a paused thread's account
+   resumes it; the move offer; which harnesses' threads it skips and why; the backfill guess of 4.2.
 
-N43 A resumes through the existing wake path, not a new send (open question 4): it sets the row's
-`account_id` to the new account, `wake_at` to now and `state` to parked. The next tick wakes it, so the
-attempt count, the stagger, the note and Chat's busy check all apply. N43 B removes the row.
-
-**Defaults if no answer has come when PR 2 is ready:**
-
-- **N42: B, the default account drives the chip.** It is the recommendation, the flag ships anyway, and
-  a red chip for a login new threads do not use is what the owner reported.
-- **N43: B, end the pause and wait for the owner.** It is not the recommendation. It is the safe
-  default: B sends nothing the owner did not ask for, and A is B plus one wake call, so moving to A
-  later is a one-line change. If N43 is answered A before merge, build A.
+Steps 1 to 5 can be reviewed as one unit before steps 6 and 7. The N14 reviews run once on the whole PR.
 
 ### Follow-ups, not in either PR
 
@@ -543,6 +867,18 @@ attempt count, the stagger, the note and Chat's busy check all apply. N43 B remo
 - The PR 1 cleanup loses the added accounts' forecast history. It refills from reads.
 - Between PR 1 and PR 2, a pause still reddens every Claude entry (D3, D10). PR 1 does not make this
   worse.
+- **PR 2, a settle during a move.** The kill inside `switchAccount` can raise a settle or a failure for
+  the old process, and `onTurnSettled` removes a row in any state. The moving mark (2.8) covers it.
+  If the mark is missed, the thread is restarted on the new account but not woken. That is the old
+  behavior, not a wrong send. A test reproduces the settle.
+- **PR 2, a PTY wake too early.** A resume typed into a TUI that is not ready is lost, and the row then
+  waits for the turn-end signal that never comes. `moveWakeMs` (15 s) or a ready signal covers it. If it
+  still happens, the thread waits for the owner, and any message from the owner ends the pause.
+- **PR 2, a mass move onto a limit the gauge cannot see.** A target with no figures is moved to. Each
+  moved thread then parks on the target with its own reset, staggered. Cost: one wasted turn start per
+  thread. No loop, because a row on the default never qualifies.
+- **PR 2, a moved thread stays moved.** After the old account resets, the moved threads stay on the new
+  one. That is what a pin means, and the offer says "move". Moving back is "Switch account...".
 
 ## 8. Open questions from the review
 
@@ -558,8 +894,25 @@ attempt count, the stagger, the note and Chat's busy check all apply. N43 B remo
 3. **A token-added Claude account has no full read.** Answered: enough. After PR 1 nothing new is
    misfiled, the PR 1 cleanup forgets what was, and a stale window expires one hour past its reset
    (`snapshot.ts:152`).
-4. **Should N43 A resume through the existing wake path?** Answered: yes. See section 6, PR 2.
+4. **Should N43 A resume through the existing wake path?** Answered: yes. See section 2.8.
 5. **Is the end-to-end step feasible?** Answered: not as written. See 5.3. The in-process wiring test is
    the gate. The `verify` daemon checks the summary shape and the migration on a copy of the data.
 
-Still open for the owner: N42 and N43, in the ledger. Defaults in section 6.
+## 9. Owner decisions
+
+Decided: N42 B (the chip follows the default account), N43 A (a switched paused thread resumes at
+once), N44 B (the CLI login is named by its plan), N45 A (two PRs), N47 A (offer to move paused agents
+to the new default).
+
+Open:
+
+- **UM-5. Which paused agents does the move offer include?** Since 4.27.1 every new thread saves the
+  account it starts on, so nearly every paused agent is "pinned". Dispatch cannot tell a pin you chose
+  from one it saved at start.
+  - A. Every agent paused on another account of the tool, pinned or following the default, Chat and
+    Control Planes included. The offer lists them by name. Recommended.
+  - B. Only agents that follow the default. In practice: older threads, and Chat when it has no account
+    set. Most paused agents stay where they are.
+  - C. All except the pins you chose by hand. Dispatch starts marking a pin made by "Switch account..."
+    or by the New Thread account pick. Pins made before PR 2 count as saved at start.
+  - Default if not answered: PR 2 builds A. B or C changes one function and its tests.
