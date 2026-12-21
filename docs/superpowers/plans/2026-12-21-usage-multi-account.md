@@ -2,6 +2,8 @@
 
 Date: 2026-12-21. Base: origin/main 06046b43 (live daemon 4.27.2).
 Status: plan only. No code changed. No change to the live daemon.
+Revision 2: applies the design review (agent 37e2a504, "approve with changes") and the owner decisions
+N44 and N45. Decision ids: N42 was UM-1, N43 was UM-2, N44 was UM-3, N45 was UM-4.
 
 ## The report
 
@@ -23,6 +25,10 @@ same request `limits/claude-get-usage.ts` sends):
 |---|---|---|---|---|
 | CLI login (Team) | `team` | 100%, resets 2026-12-21 20:10 UTC | 11% | `session` 100% critical, `weekly_all` 11%, Fable 8% |
 | Personal Ultra | `max` | **`null`** | 2%, resets 2026-12-26 07:00 UTC | `weekly_all` 2%, Fable 0%. **No `session` entry.** |
+
+The shape of the answer matters (review change 1). The `response` object has the top-level keys
+`behaviors`, `rate_limits`, `rate_limits_available`, `session` and `subscription_type`. The windows,
+`limits[]` and `extra_usage` are all **inside `rate_limits`**. It is not the `/api/oauth/usage` body.
 
 The personal folder's `.claude.json` names the plan: `oauthAccount.planDisplayName` is `"Ultra"`,
 `organizationType` is `claude_max`, `organizationRateLimitTier` is `default_claude_max_20x`.
@@ -63,8 +69,10 @@ The full sequence, from the DB, the lifecycle events, the transcripts and `/proc
    const acc = own ?? accounts.defaultId('claude');
    ```
 
-   No saved account, so `acc` = the **current** default = `5c1f2b6d`. The Team window was recorded under
+   No saved account, so `acc` = the **current** default = `5c1f2b6d`. The Team figures were recorded under
    `claude-code@5c1f2b6d`. Its `figureAt.five_hour` is 1797878608908 = 18:43:28.9, the same instant.
+   The event carries `unifiedWindows`, so **every** Team window went in, the weekly one too, not only
+   `five_hour`. The Team weekly samples are in the personal forecast history as well.
 7. Every later read of the personal account (`get_usage`, about every 2 minutes) reported `seven_day`
    only. That read merges (`replace = false`, `limits/claude-get-usage.ts:92`), and
    `windowsFromGetUsage` (`claude-get-usage.ts:32-43`) silently skips a `null` window. So the wrong
@@ -77,19 +85,20 @@ The two entries have the same `resetsAt` to the millisecond because they are the
 
 ### 1.3 The defects, by file
 
-| # | Defect | Where |
-|---|---|---|
-| D1 | A stream figure is filed by the thread's saved account or the **current** default, not by the account the process was spawned on. | `daemon/wire-limits.ts:106-112` |
-| D2 | A usage-limit stop is parked with no account. The park table has no account column. | `limits/service.ts:108-120`, `db/usage-limits.ts:31`, `db/schema.ts:207` |
-| D3 | The paused banner groups by provider only. All Claude accounts share one pause. | `limits/gauge.ts:274-300` (`pausedGroups`) |
-| D4 | The "has the limit cleared" check reads the CLI login's figures for every row. | `limits/gauge.ts:256-257` (`freshClearEnd` calls `providerSummary(r.provider)`, default `cli`) |
-| D5 | `nearLimit` and `activePauses` (the future spawn guard, ledger N8) read the CLI login only. | `limits/gauge.ts:315-331` |
-| D6 | The `get_usage` read merges, and drops `null` windows, so a window the account does not have is never removed. It also skips `limits[]`, so the Fable weekly window is missing for a folder account. | `limits/claude-get-usage.ts:32-43`, `:92` |
-| D7 | A folder account never gets a plan name. `get_usage` passes `plan = undefined`. Only the token reader reads the profile. | `limits/claude-get-usage.ts:92`, `limits/claude-usage.ts:321-329` |
-| D8 | A folder account's identity is `acct:<id>`, not its login. A re-login of that folder into another organization is not noticed. | `daemon/wire-limits.ts:91-99` |
-| D9 | Switching a parked thread to another account leaves its park row. It stays "paused" on the old account's limit. | `sessions/thread-settings-service.ts:235-275` (`switchAccount`) |
-| D10 | The web treats a pause as per provider. Every Claude entry turns red in the sheet and the chip. | `web/src/components/layout/usageGauge.ts:41-43` (`activePaused`), `:75`, `:136`, `:251`, `:288`, `:346` |
-| D11 | The banner and its dismiss key are per provider. | `web/src/components/layout/UsageBanner.tsx:21`, `stores/dismissedNotices` |
+| # | Defect | Where | Fixed in |
+|---|---|---|---|
+| D1 | A stream figure is filed by the thread's saved account or the **current** default, not by the account the process was spawned on. | `daemon/wire-limits.ts:106-112` | PR 1 |
+| D2 | A usage-limit stop is parked with no account. The park table has no account column. | `limits/service.ts:108-120`, `db/usage-limits.ts:31`, `db/schema.ts:207` | PR 2 |
+| D3 | The paused banner groups by provider only. All Claude accounts share one pause. | `limits/gauge.ts:274-300` (`pausedGroups`) | PR 2 |
+| D4 | The "has the limit cleared" check reads the CLI login's figures for every row. | `limits/gauge.ts:256-257` (`freshClearEnd` calls `providerSummary(r.provider)`, default `cli`) | PR 2 |
+| D5 | `nearLimit` and `activePauses` (the future spawn guard, ledger N8) read the CLI login only. | `limits/gauge.ts:315-331` | PR 2 |
+| D6 | The `get_usage` read merges, and drops `null` windows, so a window the account does not have is never removed. It skips `limits[]`, so the Fable weekly window is missing for a folder account. | `limits/claude-get-usage.ts:32-43`, `:92` | PR 1 |
+| D7 | A folder account never gets a plan name. `get_usage` passes `plan = undefined`. Only the token reader reads the profile. | `limits/claude-get-usage.ts:92`, `limits/claude-usage.ts:321-329` | PR 1 |
+| D8 | A folder account's identity is `acct:<id>`, not its login. A re-login of that folder into another organization is not noticed. | `daemon/wire-limits.ts:91-99` | Follow-up F1 |
+| D9 | Switching a parked thread to another account leaves its park row. It stays "paused" on the old account's limit. Chat has the same gap under `CHAT_ID`. | `sessions/thread-settings-service.ts:235-275` (`switchAccount`), `daemon/wire-limits.ts:192` | PR 2 |
+| D10 | The web treats a pause as per provider. Every Claude entry turns red in the sheet and the chip. | `web/src/components/layout/usageGauge.ts:41-43` (`activePaused`), `:75`, `:136`, `:251`, `:288`, `:346` | PR 2 |
+| D11 | The banner and its dismiss key are per provider. | `web/src/components/layout/UsageBanner.tsx:21`, `stores/dismissedNotices` | PR 2 |
+| D12 | The structured spawn names its account with its own rule (`thread-spawner.ts:890-891`), not the rule the env uses. A thread pinned to a removed account, or a company-model thread, is named wrong. | `sessions/thread-spawner.ts:890-891` vs `auth/accounts.ts:539-542`, `:93-97` | PR 1 |
 
 Not a cause here, but found on the way:
 
@@ -98,6 +107,9 @@ Not a cause here, but found on the way:
   (`gauge.ts:306`). The per-account keying of snapshots works. The attribution in front of it does not.
 - A removed account's snapshot lingers: `claude-code@d701965d` (account `token:16c0ff…`, last figure
   2026-12-10) is still in `usage_limit_snapshots`. It is not shown, because that account is not listed.
+- `windowsFromGetUsage` walks every key of `rate_limits`. A key like `extra_usage` that carries a
+  `utilization` would be recorded as a window named `extra_usage`. The new parser (2.3) reads only the
+  window keys it knows, so this goes away with D6.
 
 ### 1.4 Codex "credits 100%" is real
 
@@ -106,8 +118,8 @@ Not a cause here, but found on the way:
 2027-01-01 00:00 UTC. The 100% is correct.
 
 One small bug: the answer has `credits: { hasCredits: true, balance: null }`, and `codex-poll.ts:124`
-turns `Number(null)` into `0`. The sheet shows "0 credits" when Codex gave no balance. Fix it in the same
-change (step 9).
+turns `Number(null)` into `0`. The sheet shows "0 credits" when Codex gave no balance. It is unrelated to
+this change. Follow-up F3.
 
 ## 2. Fix design
 
@@ -115,93 +127,158 @@ change (step 9).
 
 Every figure, every stop and every pause belongs to the account **the process ran on**. That is the
 account the spawn env was built for. It is never the thread's config read later, and never the current
-default.
+default. A process that runs on no account (a company-model thread) has no account. Its figures are
+dropped and its pause has no account.
 
-### 2.2 The running account (core, harness-neutral)
+### 2.2 One resolver for the account and the env (PR 1, review change 2)
 
-The spawner already resolves this account once per spawn: `sessions/thread-spawner.ts:890-891`
-(`config.accountId`, else `accountDirectory.defaultId(type)`, else `cli`; `cli` for a harness with a shared
-Pretty process). Each structured manager stores it on its session (`structured/manager.ts:161, 635`,
-`codex-manager.ts:225`, `acp-manager.ts:113`). Chat already does the right thing with
-`endless.accountOfProcess` (`endless/service.ts:604-611`).
+Today the env and the account name come from two rules:
 
-1. Pull the resolution at `thread-spawner.ts:890-891` into one function, `spawnAccountFor(terminal, config)`,
-   used by the structured spawn **and** the PTY spawn. The PTY spawn must use the same answer for its env
-   (`accounts.spawnEnv` / `threadEnv`).
-2. Add `sessions/running-account.ts`: a small in-memory registry, `terminalId -> { accountId, since }`.
-   The spawner sets it when a process starts (both transports). It is cleared on process exit. One
-   process per thread, so the newest start wins.
-3. Carry the account on the manager events. In `structured/shared/events.ts:72` the `'rate-limit'` and
-   `'usage-limit'` events get a third argument, `accountId?: string`, from `session.accountId`. Every
-   manager has that field, so no harness test is needed. A manager that cannot tell leaves it undefined.
-4. `wire-limits.ts` files a `rate-limit` by, in order: the event's account; the running-account registry;
-   Chat's `accountOfProcess`. If none answers, **drop the figure** and log once. Never fall back to the
-   current default. A dropped figure costs nothing: the gauge's own read refills the account within minutes.
-5. The PTY banner path (`daemon/wire-pty.ts:182-185`) and the structured path
-   (`sessions/harness-registry.ts:73-74`) pass the account to `park` from the registry or the event.
+- The env: `AccountsStore.spawnEnv` / `threadEnv` (`auth/accounts.ts:514-572`), through the private
+  `accountIdFor` (`:539-542`). It falls back to the default when the saved account no longer exists.
+- The name: `thread-spawner.ts:890-891` (`config.accountId`, else the default, else `cli`). It does not
+  check the account exists. It names an account for a company-model thread, whose `CLAUDE_CONFIG_DIR`
+  `claudeLoginEnv` strips (`thread-spawner.ts:87-98`).
 
-### 2.3 Parks per account
+The plan does **not** promote line 890. One call returns both:
 
-1. Migration: `ALTER TABLE usage_limit_parks ADD COLUMN account_id TEXT` (same pattern as
-   `db/schema.ts:458-466`).
-2. `UsageLimitService.park(terminalId, provider, limit, accountId)` stores it (`limits/service.ts:108`).
-   `ParkRow` gets `account_id: string | null`.
-3. The stagger between wakes (`service.ts:157-159`) keys on `provider|account`. Two accounts' threads do
-   not wait on each other.
-4. `gauge.ts` `pausedGroups` groups by `provider|account_id`. `PausedGroup` gets `accountId` and `label`
-   (from `accountRefs()`).
-5. `rowEnd` / `freshClearEnd` read the row's own account: `providerSummary(r.provider, r.account_id ?? 'cli')`.
-6. `nearLimit(provider, accountId)` and `activePauses(provider, accountId?)` take the account. Callers that
-   mean "the account a new thread would use" pass the default.
-7. Switching a parked thread's account (D9) ends the pause on the old account. See owner decision UM-2 for
-   what happens next.
+1. `AccountsStore.threadLogin(type, config): { accountId: string | null; env: Record<string, string> }`.
+   It runs `prepare`, then `accountIdFor` once, then builds the env from that same id (the body of
+   `spawnEnv`, given the id). `accountId` is null for a type that is not an account provider.
+   `spawnEnv` and `threadEnv` become thin wrappers over it, so their callers do not change.
+2. The spawner's wiring `accountEnv(type, config)` (`daemon/build.ts:1002`) becomes
+   `accountLogin(type, config)`, returning `{ accountId, env }` with the thread's secret env merged into
+   `env`.
+3. One spawner function, `spawnLogin(terminal, config, relay)`, used by the PTY spawn
+   (`thread-spawner.ts:461`, `:498-500`) **and** the structured spawn (`:890-891`, `:935`):
+   - calls `accountLogin`;
+   - applies `claudeLoginEnv` to the env;
+   - sets `accountId = null` when `isCompanyClaudeThread(type, config)`;
+   - sets `accountId = 'cli'` when `harnessFeatures(type).sharedPrettyProcess` (the shared process runs
+     on the CLI login, as today).
+4. The structured spawn passes `spawnLogin(...).accountId` to `manager.spawn` (replacing `:890-891`).
+   Each structured manager already keeps it on its session (`structured/manager.ts:161, 635`,
+   `codex-manager.ts:225`, `acp-manager.ts:113`). The `auth_required` naming that uses it today gets the
+   same, more correct, answer.
 
-### 2.4 Windows only when the account reports them
+### 2.3 Figures filed by the account on the event (PR 1)
 
-1. `get_usage` answers with the same body as `/api/oauth/usage` (it has `five_hour`, `seven_day`,
-   `limits[]`, `extra_usage`). Parse it with `parseClaudeUsage` (`claude-usage.ts:68`) instead of
-   `windowsFromGetUsage`. Folder accounts then get the Fable weekly window and the spend line too.
-2. Record a `get_usage` read with `replace = true`, as the token reader does (`claude-usage.ts:329`). A
+1. In `structured/shared/events.ts:72` the `'rate-limit'` and `'usage-limit'` events get a third argument,
+   `accountId: string | null`, from `session.accountId`. Every manager has that field, so no harness test
+   is needed. A manager that cannot tell passes null.
+2. `wire-limits.ts:106-112` files a `rate-limit` by, in order: the event's account; for Chat,
+   `endless.accountOfProcess(id)`. If neither answers, **drop the figure** and log once per thread. Never
+   fall back to the thread's config or the current default. A dropped figure costs nothing: the gauge's
+   own read refills the account within minutes.
+3. A company-model thread's event carries null, so its figure is dropped. Its figures are the relay's,
+   not any login's.
+4. The PTY path carries no figures (it has no `rate_limit_event`). It needs an account only for its park,
+   which is PR 2 (2.6).
+
+### 2.4 `get_usage` parsed from `rate_limits` and recorded as a full read (PR 1, review change 1)
+
+1. Parse `response.rate_limits`. Call it `rl`. Read the windows, `limits[]` and `extra_usage` from `rl`.
+   For tolerance, when `rl.limits` or `rl.extra_usage` is absent, read `response.limits` /
+   `response.extra_usage` (the shape of the existing test fixture). Feed that object to
+   `parseClaudeUsage` (`claude-usage.ts:68`) in place of `windowsFromGetUsage`. Folder accounts then get
+   the Fable weekly window and the spend line too.
+2. `parseClaudeUsage` reads reset times through `iso()`, which takes ISO strings only. Replace it with the
+   `resetMs()` of `claude-get-usage.ts:25-29`, moved to `claude-usage.ts` and shared: a number in seconds
+   or milliseconds, or an ISO string. The existing test uses epoch seconds (`resets_at: 1_900_000_000`).
+   The `/api/oauth/usage` body sends ISO strings, so the token reader does not change.
+3. Record a `get_usage` read with `replace = true`, as the token reader does (`claude-usage.ts:329`). A
    full read lists every window the account has, so a window it omits or nulls is gone. That alone
    removes the wrong `five_hour` from the personal snapshot on the first read after deploy.
-3. The stream path keeps merging. A `rate_limit_event` may carry one window only. After 2.2 it can only
+4. Keep the "no windows parsed, record nothing" guard (`claude-get-usage.ts:91`). With `replace = true`,
+   a malformed or reshaped answer must never wipe windows.
+5. The stream path keeps merging. A `rate_limit_event` may carry one window only. After 2.3 it can only
    merge into the right account.
-4. The probe path (`claude-probe.ts:67`, a tiny turn) also keeps merging. It reads the stream.
-5. No harness rule is added. "This account has no 5-hour window" is a fact of the data. The web already
+6. The probe path (`claude-probe.ts:67`, a tiny turn) also keeps merging. It reads the stream.
+7. No harness rule is added. "This account has no 5-hour window" is a fact of the data. The web already
    draws only the windows a provider entry has.
 
-### 2.5 Plan names
+Dedupe: the review checked that the reset tolerance (`sameWindowMs`) covers figures from the new parser,
+so no window pushes twice. A new Fable weekly window for a folder account pushes once, correctly.
+
+### 2.5 Plan names (PR 1)
 
 Order for a Claude account's `plan`:
 
 1. The token reader's profile, as today (`planOfProfile`, `claude-usage.ts:161`).
 2. For a folder account (no token): `oauthAccount.planDisplayName` from the folder's `.claude.json`, read
-   with the cached reader in `limits/account.ts` (`readId` already caches by mtime and size). Fallback:
+   with the cached reader in `limits/account.ts` (it caches by mtime and size). Fallback:
    `organizationType` through the same `ORG_PLANS` map.
 3. Last: `get_usage`'s `subscription_type`, title-cased (`max` -> `Max`, `team` -> `Team`).
 
-`get_usage` passes that plan to `record`. The account list's own `plan` (`accounts.json`, now the stale
-`Max_20x`) is refreshed from the same answer when it differs, through `AccountsStore.updateClaude`.
+`get_usage` passes that plan to `record`.
 
-### 2.6 A folder account's identity (D8)
+The account list's own `plan` (`accounts.json`, now the stale `Max_20x`) is refreshed from the same answer
+through `AccountsStore.updateClaude` **only when the value differs** (review change 9). `updateClaude`
+saves, `save` fires `onChange`, `onChange` calls `usageGauge.accountsChanged()`
+(`wire-limits.ts:178`), and that can start another read. An unconditional write would make a read loop.
+Today `updateClaude` (`auth/accounts.ts:279-284`) saves on every call. Change it to save only when a
+field's value changed, so the guard holds for every caller.
+Test: two reads with the same plan write `accounts.json` once and start no third read.
 
-`limitAccount('claude-code', id)` for an account with a `configDir` becomes
-`claudeAccountId({ CLAUDE_CONFIG_DIR: dir })` (person uuid plus organization uuid, as for `cli`), with
-`acct:<id>` only when that file cannot be read. A re-login into another organization then starts a fresh
-snapshot, as it already does for the CLI login. The migration (section 4) rewrites stored identities so
-history is not lost.
+### 2.6 The account of a PTY process (PR 2, review change 3)
 
-## 3. UI with two Claude accounts
+A PTY thread's park needs the account its process runs on. A structured thread does not: its event
+carries `session.accountId` (2.3).
+
+1. `sessions/running-account.ts`: an in-memory map, `terminalId -> { accountId: string | null, pid }`.
+   **PTY path only.** The structured managers use `session.accountId`.
+2. The PTY spawn sets it from `spawnLogin(...).accountId` and the pid `ptyManager.spawn` returns.
+3. The `exit` handler clears it **only when the exit's pid matches the stored pid**. The PTY `exit` event
+   already carries the pid (`pty/manager.ts:74`). `switchAccount` kills, then spawns
+   (`thread-settings-service.ts:262-273`). A late exit of the old process must not wipe the new entry.
+   Note: `pty/manager.ts:70-71` already drops an exit of a process replaced under the same id. The pid
+   check costs one comparison and does not depend on that.
+4. A PTY process does not outlive a daemon restart (open question 1, answered in section 8), so an empty
+   map at boot is correct.
+
+### 2.7 Parks per account (PR 2)
+
+1. Migration: `ALTER TABLE usage_limit_parks ADD COLUMN account_id TEXT` (same pattern as
+   `db/schema.ts:458-466`). Null means "no account".
+2. `UsageLimitService.park(terminalId, provider, limit, accountId: string | null)` stores it
+   (`limits/service.ts:108`). `ParkRow` gets `account_id: string | null`.
+3. Each park site passes its account:
+   - structured: `sessions/harness-registry.ts:73-74`, from the event's third argument;
+   - PTY: `daemon/wire-pty.ts:182-185`, from the running-account map;
+   - **Chat**: `daemon/wire-limits.ts:192`, from `endless.accountOfProcess(id)` (review change 6).
+4. The stagger between wakes (`service.ts:157-159`) keys on `provider|account_id`. Two accounts' threads
+   do not wait on each other.
+5. `gauge.ts` `pausedGroups` groups by `provider|account_id`. `PausedGroup` gets `accountId: string | null`
+   and `label: string | null` (from `accountRefs()`).
+6. **A park with no account gets its own group** (review change 7). Its key is `provider|` (empty
+   account). It has `accountId: null` and no account name. It is never folded into `cli`. A company-model
+   thread's pause, and a backfilled row whose account is unknown, land here.
+7. `rowEnd` / `freshClearEnd` read the row's own account: `providerSummary(r.provider, r.account_id)`.
+   A row with no account has no figures to read, so it ends at its stored reset time only.
+8. `nearLimit(provider, accountId)` and `activePauses(provider, accountId?)` take the account. Callers that
+   mean "the account a new thread would use" pass the default. With no account given, `activePauses`
+   returns every row of the provider, as today.
+9. Switching a parked thread's account (D9) ends the pause on the old account. Chat's account change
+   (`endless.setChatSettings` with `accountId`) does the same for the `CHAT_ID` row. What happens next is
+   N43 (section 6, PR 2).
+
+## 3. UI with two Claude accounts (PR 2)
 
 Everything below reads the summary's entries by `provider` + `accountId` and their flags. No view tests a
 harness type.
 
-### 3.1 Labels
+### 3.1 Labels (N44 decided: B, use the plan)
 
 - An entry is named `entryName` (`usageGauge.ts:108`): the tool, plus the account label when the tool has
-  more than one entry. Today: "Claude · CLI login (this computer)" and "Claude · Personal Ultra".
-- The plan shows beside it: "Team", "Ultra".
-- The CLI login label is unhelpful next to a named account. See owner decision UM-3.
+  more than one entry.
+- **N44.** When a tool has more than one account, and the CLI login still has its default label
+  (`auth/accounts.ts:89`, "CLI login (this computer)"), and its plan is known, the CLI login is named by its
+  plan: "Claude · Team" beside "Claude · Personal Ultra". The daemon sets the entry's `label` in the
+  summary (`gauge.ts`, where `accountRefs()` meets the snapshot's plan). Pushes then use it too. A label the
+  owner set is never replaced. With one account, the label is unchanged.
+- The plan shows beside the label as today: "Team", "Ultra". When the label already is the plan, the
+  plan is not shown twice.
+- No dependency on N42 or N43. It can land first in PR 2.
 
 ### 3.2 Windows
 
@@ -211,135 +288,278 @@ harness type.
   current figure.
 - `accountUsageMeta.ts:48-50` already skips a missing window.
 
-### 3.3 Which entry drives the chip
+### 3.3 Which entry drives the chip (N42)
 
 Today the chip takes the worst entry over every account (`chipModel` score, `usageGauge.ts:75`), and the
 overall tone is red if any ring is paused (`chipTone`, `usageGauge.ts:366-370`). With the Team login
-paused, that stays red even when every new thread goes to the personal account. Owner decision UM-1.
+paused, that stays red even when every new thread goes to the personal account.
 
-Whatever UM-1 picks, these hold:
+Built so either answer is one function (`chipEntry`):
+
+- **N42 A.** The worst account of each tool, as today, now per account. Needs nothing from the daemon.
+- **N42 B.** The tool's default account. Needs the daemon to say which entry is the default (review
+  change 8):
+  - `SummaryProvider` gets `isDefault?: boolean`. `AccountRef` gets it from `accounts.defaultId(p)`.
+  - A default change saves `accounts.json`, which fires `accountsChanged()`, which flushes a summary.
+    `send()` drops a payload equal to the last one (`gauge.ts:789-791`). The key includes `providers`, so a
+    changed `isDefault` makes a new key and broadcasts. Test it: a default change with no figure change
+    sends a summary.
+  - An entry from an older daemon has no `isDefault`. The web then falls back to A.
+
+The flag ships in PR 2 whatever the answer. It costs one boolean and lets the answer change later in the
+web only.
+
+Whatever N42 picks, these hold:
 
 - `activePaused` returns `provider|accountId` keys. A pause reddens only its own account's ring, row and card.
+- A paused group with `accountId: null` reddens no account ring. It shows in the banner only.
 - `chipRings` drops its "CLI login only" special case (`usageGauge.ts:345-346`).
 - A paused account with no figures still gets a ring (today's fallback at `usageGauge.ts:357-361`), keyed
   by its account.
+- A summary from an older daemon has no `accountId` on a paused group. The web reads it as the whole
+  provider paused, the behavior of today.
 
 ### 3.4 The paused banner
 
-- One line per paused account. With one account of a tool, the text is unchanged ("Claude agents paused:
+- One line per paused group. With one account of a tool, the text is unchanged ("Claude agents paused:
   session limit, resumes 8:10 PM (2 threads)").
-- With more than one, the line names the account: "Claude · CLI login agents paused: session limit,
-  resumes 8:10 PM (2 threads)".
-- Click opens that account's first paused thread.
-- The × hides that account's line only. The dismiss key becomes `provider|accountId`. An old key
-  (`provider`) reads as `provider|cli`.
+- With more than one, the line names the account: "Claude · Team agents paused: session limit, resumes
+  8:10 PM (2 threads)".
+- A group with no account names no account: "Claude agents paused: ...". If the tool also has named
+  groups, it says "Claude (no account) agents paused: ...", so the two lines differ.
+- Click opens that group's first paused thread.
+- The × hides that group's line only. The dismiss key becomes `provider|accountId`, and `provider|` for
+  the no-account group. An old key (`provider`) reads as `provider|cli`.
 
 ### 3.5 Pushes
 
-Already per account (`gauge.ts:390-400`, tag `usage-<provider>-<accountId>-<type>`). With 2.2 in place a
-push can only name the account that crossed.
+Already per account (`gauge.ts:390-400`, tag `usage-<provider>-<accountId>-<type>`). With 2.3 in place a
+push can only name the account that crossed. The alert keys do not change in this plan (section 4).
 
-### 3.6 Pre-existing harness tests in views
+## 4. Migrations
 
-`UsageRings.tsx:287` and `:298-300` test `provider === 'claude-code'` for the sign-in access card. This
-breaks the AGENTS.md rule. This change touches that file, so move it to a flag: the account view already
-carries `usageAccess` (`auth/accounts.ts:56`). Show the card from that flag alone.
+### 4.1 PR 1: the snapshot cleanup (review change 4)
 
-## 4. Migration
+`LimitSnapshots` reads both blobs into memory in its constructor (`snapshot.ts:100-103`), built at
+`wire-limits.ts:86`. A rewrite of `app_state` behind it is lost at the next `record`. So the cleanup runs
+**through the live `LimitSnapshots`**, right after it is built and before any reader, listener or manager
+event is wired (all of them register below line 86, and boot is synchronous up to there).
 
-One boot step, guarded by an app_state flag `usage_limit_multi_account_v1`, in `wire-limits.ts` after the
-accounts load:
+One boot step, `migrateLimitSnapshots(limitSnapshots, accounts, db)`, guarded by the app_state flag
+`usage_limit_multi_account_v1`:
 
-1. **Parks.** Add `account_id`. Backfill each row: the running account of its thread if a process is
-   alive, else the thread's saved `accountId`, else `cli`. This guess can be wrong for a thread whose
-   account was switched after it parked (today: `c772079f`). Rows live a few hours at most. Both of
-   today's rows end at 20:10 UTC. Accept it and say so in the release note.
-2. **Snapshots.** For each added Claude account with a `configDir`, rewrite the stored `account` from
-   `acct:<id>` to the new identity (2.6), in `usage_limit_snapshots` and `usage_limit_history`. Then drop
-   `five_hour` from every added-account Claude snapshot and its history. The next full read (2.4) puts it
-   back where it is real. A wrong figure is worse than a missing one for two minutes.
-3. **Orphans.** Delete snapshot and history keys of accounts that are no longer listed (today
-   `claude-code@d701965d`). Only when the accounts list loaded whole (`AccountsStore.listed`).
-4. **Alert keys.** Rewrite the identity part of `usage_limit_alerts` keys the same way as step 2. Drop
-   `five_hour` keys of added Claude accounts. Keys expire at their reset anyway (`gauge.ts:358`).
-5. **Web.** Dismissed-banner keys `provider` are read as `provider|cli`. No stored rewrite.
+1. **Backup.** Copy the two blobs (`KEY`, `HISTORY_KEY`) to `<key>.bak.multi-account-v1`, only when that
+   backup key is absent. Two rows. Never read again by code. A later release can drop them.
+2. **Forget misfiled figures.** For each added Claude account (`accounts.list('claude')` minus `cli`),
+   call `limitSnapshots.forget('claude-code', id)`. This drops the snapshot **and** its history. The Team
+   weekly samples went in with the `five_hour` one (1.2 step 6), so dropping only `five_hour` is not enough.
+   The next read refills it: `get_usage` for a folder account, the probe for a token account.
+   Cost: the added accounts' forecast history starts over. A forecast needs a few samples, so it is blank
+   for a short while.
+3. **Orphans.** Delete snapshot and history keys whose account is no longer listed (today
+   `claude-code@d701965d`):
+   - only when the accounts list loaded whole (`AccountsStore.listed`, private today: add a read-only
+     `loadedWhole(provider)`);
+   - only for a provider that is an account provider (`ACCOUNT_PROVIDER_SPECS[*].type`). Any other key is
+     kept;
+   - never the bare provider key (`cli`).
+   `LimitSnapshots` gets a `keys(): { provider: string; accountId: string }[]` for this. The delete goes
+   through `forget()`.
+4. Set the flag. Every step is safe to run twice.
 
-Downgrade: an older daemon ignores the new column and the rewritten identity. It would show the added
-account's figures as missing until its next read. No data loss.
+No alert key changes. The wrong key `claude-code|acct:5c1f2b6d|five_hour|1797883800000` has already
+pushed, and it expires at its reset (`gauge.ts:358`).
+
+Downgrade: an older daemon reads the cleaned blobs. It shows the added accounts' figures as missing until
+their next read. No data loss, and the backup holds the old blobs.
+
+### 4.2 PR 2: the park column
+
+1. `ALTER TABLE usage_limit_parks ADD COLUMN account_id TEXT`.
+2. **Backfill** each row (review change 4): the thread's saved `config.accountId` when that account is
+   still listed; Chat's row from Chat's saved account setting the same way; otherwise null (unknown).
+   No "running process" lookup: the running-account map is empty at boot.
+   A non-account provider's row stays null.
+   The guess is wrong for a thread whose account was switched after it parked (today `c772079f`). Rows
+   live a few hours at most. Say so in the release note.
+3. **Web.** Dismissed-banner keys `provider` are read as `provider|cli`. No stored rewrite.
+
+Downgrade: an older daemon ignores the column.
 
 ## 5. Tests
 
 Run the touched files, then the full suite once. Output to a file, then read the file.
 
-Core:
+### 5.1 PR 1
 
+- `limits/claude-get-usage.test.ts`:
+  - The real `get_usage` bodies from 2026-12-21, **with the `rate_limits` nesting**, for both accounts.
+    Ultra records `seven_day` and `seven_day_fable`, no `five_hour`, plan "Ultra". Team records
+    `five_hour` 100%, `seven_day`, Fable. The read replaces.
+  - A numeric `resets_at` (epoch seconds) and an ISO one both parse.
+  - The old fixture shape (`limits` beside `rate_limits`) still parses.
+  - An `extra_usage` key inside `rate_limits` is not recorded as a window.
+  - An answer with no window parsed records nothing and wipes nothing.
+- `limits/claude-usage.test.ts`: `parseClaudeUsage` with a numeric `resets_at`.
 - `limits/snapshot.test.ts`: a `replace` read with `five_hour: null` removes a stored `five_hour`.
-- `limits/claude-get-usage.test.ts`: the real `get_usage` bodies from 2026-12-21 (Ultra: `five_hour`
-  null, `limits[]` weekly and Fable; Team: session 100%) as fixtures. Ultra records `seven_day` and
-  `seven_day_fable`, no `five_hour`, plan "Ultra". The read replaces.
-- New `daemon/wire-limits.test.ts` (or extend `tests/endless/chat-account.test.ts`): the regression of
-  1.2. A thread with no saved account spawns on `cli`. The default changes to an added account. A
-  `rate_limit_event` from the old process is filed under `cli`. With no account known, the figure is dropped,
-  never filed under the default.
-- `limits/service.test.ts`: `park` stores the account. The stagger is per account.
-- `limits/gauge.test.ts`: two accounts, one paused. `pausedGroups` gives one group per account.
-  `freshClearEnd` reads the row's account. A clear figure on account B does not end account A's pause.
-  `nearLimit` and `activePauses` per account.
-- `db/usage-limits-migration.test.ts`: the column add, the backfill, and the boot migration steps 2 to 4,
-  run twice (idempotent).
-- `sessions/thread-settings-service` tests: switching a parked thread's account ends its pause (and,
-  per UM-2, resumes it or not).
-- `limits/codex-poll.test.ts`: `hasCredits: true, balance: null` gives no balance, not 0.
-- `tests/routes/usage-limits-keys.test.ts`: the summary's `paused[]` carries `accountId` and `label`.
+- New `tests/daemon/wire-limits-attribution.test.ts` (or extend `tests/endless/chat-account.test.ts`):
+  - The regression of 1.2. A thread with no saved account spawns on `cli`. The default changes to an added
+    account. A `rate_limit_event` from the old process is filed under `cli`.
+  - An event with no account is dropped, never filed under the default.
+  - A thread pinned to a **removed** account files under the account its env used (the default).
+  - A **company-model** thread's figure is dropped.
+  - Chat's figure files under Chat's process account.
+- `auth/accounts.test.ts`: `threadLogin` returns the same id the env was built for, for a saved account,
+  a removed one, no saved one, and a non-account type.
+- `sessions/thread-spawner` tests: `spawnLogin` gives null for a company thread and `cli` for a shared
+  Pretty process. The structured spawn passes it to `manager.spawn`.
+- `limits/claude-get-usage.test.ts` or `auth/accounts.test.ts`: two reads with the same plan write
+  `accounts.json` once and start no third read (the no-loop test).
+- New `limits/snapshot-migration.test.ts`: the migration run against a **live `LimitSnapshots`**, then a
+  `record`, then a new `LimitSnapshots` on the same DB (a reload). The forgotten accounts stay forgotten,
+  the recorded figure is there, the backup holds the old blobs, an orphan of an account provider is gone,
+  a key of a non-account provider is kept. Run twice: same result.
+
+### 5.2 PR 2
+
+- `sessions/running-account.test.ts`: set, then a **late exit of the old pid after a switch** does not
+  clear the new entry. An exit with the matching pid clears it.
+- `limits/service.test.ts`: `park` stores the account, null included. The stagger is per account.
+- `limits/gauge.test.ts`: two accounts, one paused. `pausedGroups` gives one group per account. A row with
+  no account is its own group with `accountId: null`, never `cli`. `freshClearEnd` reads the row's
+  account. A clear figure on account B does not end account A's pause. `nearLimit` and `activePauses` per
+  account. A default change with no figure change broadcasts (the `isDefault` flag). N44: the CLI login
+  with its default label and a known plan is labeled by the plan when a second account exists, and keeps
+  its label when it is alone or renamed.
+- Park sites: a company-model thread's park has no account. **Chat's park carries Chat's account.** A PTY
+  park carries the running-account map's account.
+- `db/usage-limits-migration.test.ts`: the column add and the backfill (saved account, removed account,
+  no account, Chat), run twice.
+- `sessions/thread-settings-service` tests: switching a parked thread's account ends its pause, and per
+  N43 resumes it or not. Chat's account change does the same for `CHAT_ID`.
+- `tests/routes/usage-limits-keys.test.ts`: the summary's `paused[]` carries `accountId` and `label`;
+  `providers[]` carries `isDefault`.
 
 Web:
 
-- `layout/usageGauge.test.ts`: `activePaused` per account; `chipRings` reddens only the paused account;
-  `ringModels` and `usageTables` paused per entry; the chip pick per UM-1; no 5h line for an entry
-  without `five_hour`.
-- `layout/UsageBanner.test.tsx`: two lines for two paused accounts; per-account dismiss; an old
-  provider-only dismiss key still hides the CLI login line.
-- `layout/UsageRings.test.tsx`: the access card shows from the flag, for any harness.
+- `layout/usageGauge.test.ts`: `activePaused` per account; `chipRings` reddens only the paused account; a
+  no-account group reddens no ring; `ringModels` and `usageTables` paused per entry; the chip pick per
+  N42, and the fallback to A when no entry has `isDefault`; no 5h line for an entry without `five_hour`.
+  **A summary from an older daemon with no `accountId` on a paused group still renders**, as the whole
+  provider paused.
+- `layout/UsageBanner.test.tsx`: two lines for two paused accounts; a no-account line; per-account
+  dismiss; an old provider-only dismiss key still hides the CLI login line.
 
-End to end: the `verify` skill, an isolated daemon with two fake Claude accounts, a scripted
-`rate_limit_event` from each, a default change between them, and a park on one.
+### 5.3 End to end
 
-## 6. Order of work
+The gate is the in-process wiring test in 5.1 (fake managers, a real DB, the real `wire-limits`). The
+`verify` skill's isolated daemon has a fake HOME and no Claude login, so it cannot produce a real
+`rate_limit_event`. Use it for what it can check: the summary shape over HTTP, and the PR 1 migration run
+on a copy of the live `app_state` rows put into the fake HOME's DB. A fake `claude` shim on `PATH` that
+replays a recorded stream is possible but costs more than it proves. Not planned.
 
-1. `spawnAccountFor` and the running-account registry. Both transports use it. (2.2 steps 1-2)
-2. Account on the manager events, and the attribution in `wire-limits.ts`. Regression test first. (2.2 steps 3-4)
-3. Park account: column, service, wiring, stagger. (2.2 step 5, 2.3 steps 1-3)
-4. Gauge per account: groups, clear check, spawn-guard helpers. (2.3 steps 4-6)
-5. `get_usage` parse and replace. Plan names. Folder identity. (2.4, 2.5, 2.6)
-6. Account switch ends the pause, per UM-2. (2.3 step 7)
-7. Boot migration. (4)
-8. Web: per-account pause, chip per UM-1, banner, labels per UM-3, the access-card flag. (3)
-9. Codex null balance. (1.4)
-10. Release note.
+## 6. Order of work: two PRs (N45 decided: A)
 
-Process (ledger N14): this is a non-trivial code PR in the dispatch repo. It gets two independent
+Process (ledger N14): each PR is a non-trivial code PR in the dispatch repo. Each gets two independent
 reviewers who are not the build thread, a Fable code-reviewer and a GPT 6 Astra reviewer on the Codex
 harness, then a fix pass on their findings, before merge.
 
+### PR 1: attribution
+
+No schema change. No web change. Independent of N42 and N43. It fixes the wrong 5-hour figure the owner
+reported.
+
+1. `AccountsStore.threadLogin`, the `accountLogin` wiring, and `spawnLogin` in the spawner. Both
+   transports use it. (2.2)
+2. The account on the `rate-limit` and `usage-limit` events, from `session.accountId`. (2.3 step 1)
+3. Attribution in `wire-limits.ts`: the event's account, Chat's process account, else drop. Regression
+   test first. (2.3 steps 2-3)
+4. `get_usage` parsed from `rate_limits`, shared `resetMs`, recorded with `replace = true`. (2.4)
+5. Plan names, and the `accounts.json` plan write only on a change. (2.5)
+6. The snapshot cleanup through `forget()`, with the backup. (4.1)
+7. Release note.
+
+### PR 2: per-account pauses
+
+Waits on N42 and N43 for its last two steps only. Steps 1 to 6 are the same under either answer.
+
+1. The running-account map, PTY path only, pid-guarded clear. (2.6)
+2. The park column, its backfill, `park(..., accountId)`, the three park sites with Chat, the stagger.
+   (2.7 steps 1-4, 4.2)
+3. Gauge per account: groups, the no-account group, the clear check, the spawn-guard helpers, the
+   `isDefault` flag, the N44 label. (2.7 steps 5-8, 3.1, 3.3 flag)
+4. Account switch and Chat account change end the pause. (2.7 step 9)
+5. Web: per-account pause keys, rings, banner lines and dismiss keys, the 5h line, labels. (3.1, 3.2,
+   3.3 invariants, 3.4)
+6. Release note.
+7. **N42**: `chipEntry` picks the worst entry (A) or the `isDefault` entry (B). One web function.
+8. **N43**: after step 4, either resume on the new account at once (A) or wait for the owner (B). One
+   branch in `switchAccount` and in Chat's account change.
+
+N43 A resumes through the existing wake path, not a new send (open question 4): it sets the row's
+`account_id` to the new account, `wake_at` to now and `state` to parked. The next tick wakes it, so the
+attempt count, the stagger, the note and Chat's busy check all apply. N43 B removes the row.
+
+**Defaults if no answer has come when PR 2 is ready:**
+
+- **N42: B, the default account drives the chip.** It is the recommendation, the flag ships anyway, and
+  a red chip for a login new threads do not use is what the owner reported.
+- **N43: B, end the pause and wait for the owner.** It is not the recommendation. It is the safe
+  default: B sends nothing the owner did not ask for, and A is B plus one wake call, so moving to A
+  later is a one-line change. If N43 is answered A before merge, build A.
+
+### Follow-ups, not in either PR
+
+- **F1. A folder account's identity (D8, was section 2.6).** `limitAccount('claude-code', id)` for an
+  account with a `configDir` would become `claudeAccountId({ CLAUDE_CONFIG_DIR: dir })`, so a re-login
+  into another organization starts a fresh snapshot. Removed from this change: it is not a cause of the
+  bug, and it is most of the migration and all of the alert-key risk. **Hazard to design around:**
+  `readId` returns `''` on any failed read (`limits/account.ts:22`). The identity would then flip to
+  `acct:<id>`, `snapshots.get` returns null, the next `record` starts a fresh snapshot, and every alert key
+  misses, so the owner gets every push again. F1 must hold the last good identity and ship with a
+  no-second-push test.
+- **F2. The sign-in access card in views.** `UsageRings.tsx:287` and `:298-300` test
+  `provider === 'claude-code'`, which breaks the AGENTS.md rule. Move it to the `usageAccess` flag the
+  account view already carries (`auth/accounts.ts:56`). Its own commit or PR.
+- **F3. Codex null balance (1.4).** `hasCredits: true, balance: null` must give no balance, not 0
+  (`codex-poll.ts:124`). Test in `limits/codex-poll.test.ts`.
+- **F4. Codex refresh attribution (`gauge.ts:661`).** Out of scope. `accountIdOf(row.config)` (saved
+  account, else `cli`) is the D1 pattern for Codex. It can only miss a figure, never misfile one: the
+  refresh looks for the session file under that account's own folder (`codexRootsFor`), and a session id
+  run under another folder is not found there. Fix it with the session's account when a Codex thread
+  shows missing figures.
+- **F5. Pin older threads.** Older threads with no saved account still move with the default (#236's
+  known limit). Saving their account at the next start is a separate question.
+
 ## 7. Risks
 
-- Dropping a figure with no known account (2.2 step 4) can leave an account with no stream figures for a
-  thread type that never says its account. Every manager has `session.accountId`, and the gauge's reads
-  cover each account on their own. Low risk.
-- `get_usage` is marked Experimental in the CLI schema. With `replace = true`, a malformed answer must not
-  wipe windows. Keep the "no windows parsed -> record nothing" guard (`claude-get-usage.ts:91`).
-- Older threads still move with the default (#236's known limit). This plan fixes what the gauge shows.
-  It does not pin those threads. Saving the account of an older thread at its next start is a separate
-  question, out of scope.
+- Dropping a figure with no known account (2.3) can leave an account with no stream figures for a thread
+  type that never says its account. Every manager has `session.accountId`, and the gauge's reads cover
+  each account on their own. Low risk.
+- `get_usage` is marked Experimental in the CLI schema. With `replace = true`, a reshaped answer must not
+  wipe windows. The "no windows parsed, record nothing" guard stays, and a test covers it. A reshaped
+  answer that still parses some windows but drops one would remove that window until the next stream
+  figure. Accepted: a missing figure is better than a wrong one.
+- The PR 1 cleanup loses the added accounts' forecast history. It refills from reads.
+- Between PR 1 and PR 2, a pause still reddens every Claude entry (D3, D10). PR 1 does not make this
+  worse.
 
-## Owner decisions
+## 8. Open questions from the review
 
-UM-1, UM-2, UM-3. Full text in the block at the end of the planner's report and below.
+1. **Can a PTY process outlive a daemon restart?** Answered: no, in practice. Dispatch runs PTY children
+   through node-pty with no tmux or detach layer. The PTY master belongs to the daemon. When the daemon
+   exits, the child gets a hang-up. A CLI that ignores it is cut off from Dispatch and sends nothing the
+   daemon reads, so it can neither record a figure nor park. An empty map at boot is correct. Boot resume
+   spawns a new process, which sets the map.
+2. **A parked thread with no saved account wakes on today's default.** Answered: accepted under #236's
+   known limit. The wake types into the running process when it is alive, so it is the same account. Only
+   a respawn (after a restart) moves it to today's default. Its row then waits for the old account's reset
+   at worst. F5 removes the cause.
+3. **A token-added Claude account has no full read.** Answered: enough. After PR 1 nothing new is
+   misfiled, the PR 1 cleanup forgets what was, and a stale window expires one hour past its reset
+   (`snapshot.ts:152`).
+4. **Should N43 A resume through the existing wake path?** Answered: yes. See section 6, PR 2.
+5. **Is the end-to-end step feasible?** Answered: not as written. See 5.3. The in-process wiring test is
+   the gate. The `verify` daemon checks the summary shape and the migration on a copy of the data.
 
-- **UM-1. Which account drives the chip.** A: the worst account of each tool, as today, now per account.
-  B: the account new threads use (the tool's default). Another account's pause shows on its own red ring
-  and in the banner. Recommended: B.
-- **UM-2. A parked thread switched to another account.** A: end the pause and send the resume message on
-  the new account at once. B: end the pause and wait for the owner. Recommended: A.
-- **UM-3. The CLI login's name in the usage display.** A: keep "CLI login (this computer)". B: show the
-  plan in its place ("Claude · Team") until the owner renames it. Recommended: B.
+Still open for the owner: N42 and N43, in the ledger. Defaults in section 6.
