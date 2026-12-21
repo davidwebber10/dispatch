@@ -406,6 +406,16 @@ Test: the mark is gone after `switchAccount` throws, and a later settle removes 
 **Release at the first wake attempt (item 4).** `wakeDue` deletes the mark after the first try of a
 resuming row, whether the send went through or not. A failed send is retried as today, with no mark.
 
+**Every removal site releases the mark (design re-check, PR 2a item 2).** `wakeDue` removes a row with
+`parksDb.remove` directly, not through `removePark`, when Chat is busy or the thread is working
+(`service.ts:155`). A site that misses the release leaves `park` ignored for that thread until a
+restart. So the release lives in one private helper, `dropRow(id)`, which every removal calls: `removePark`,
+both `wakeDue` removals (busy Chat, working thread), the cap removal, `onStopped`, `onUserMessage`, and the
+"not running" removal of 2.8.4 step 5. The implementer greps for `parksDb.remove` and `parksDb.delete`
+and routes each through it. Also, in the `wakeDue` loop the `switching` skip is the first check, before
+the "gone" test, so a row that a move is about to reassign is never removed under it.
+Test: Chat busy at the first wake removes the row, and a later usage-limit stop of Chat parks it again.
+
 #### 2.8.3 The paused label
 
 A parked thread shows status `scheduled` with the label `markPaused` gave it, "Paused: session limit,
@@ -470,6 +480,23 @@ clears `scheduledWake` today. Under N43 that label is wrong the moment the threa
    and the owner starts it. The move reports it as "not running".
 6. `finally`: release the mark when step 4 did not move the row (item 4).
 
+**Edges of `reassign` (design re-check, PR 2a item 4, an implementer note).**
+
+- `runningAccount` can answer `undefined` (no process and no saved login to read). `reassign` treats it
+  as "unknown": it returns false, the row keeps its pause and its old wake, and the mark is released.
+  The compare and set never binds `undefined`, which the SQLite driver would throw on.
+- "Resuming on <label>" needs a text for a null account (a company-model thread that moved): "Resuming".
+- The `park` upsert writes `account_id` on conflict as well as on insert, so a park after a move
+  carries the account the thread then ran on.
+
+**The hook's result (design re-check, PR 2b item 2).** `switchAccount` returns a `Terminal`, so a caller
+cannot tell moved, not running and unchanged apart. The hook defines the outcome in PR 2a, so PR 2b does
+not reopen `switchAccount`: `usageLimits.accountSwitch` returns `'moved' | 'notRunning' | 'unchanged'`,
+and `ThreadSettingsService.switchAccount` hands it back beside the `Terminal` (a second field on its
+result, not a changed return type for old callers). `moved` is step 4 true. `notRunning` is step 5.
+`unchanged` is the early return or step 4 false. The 2b mover reads it and nothing else.
+Test: each of the three outcomes from a real `switchAccount` call.
+
 **Chat.** `setChatSettings` with a changed `accountId` stops calling `onOwnerAction` for the account
 part. It calls a new hook, `onAccountChanged(effective)`, wired to `usageLimits.reassign(CHAT_ID,
 effective)`. `effective` is the account Chat's next turn will run on, by the same rule
@@ -501,6 +528,14 @@ tests all call it. A paused agent qualifies when all of these hold:
    Control Plane or Chat.
 4. N48 decided A: pinned and following agents both qualify (below). N49 decided A: no other condition
    (below).
+5. **Its thread is not working (design re-check, PR 2b item 1).** A peer or coordinator message does not
+   end a pause (`sessions/service.ts:132`), so a row can be `parked` while its thread works. The mover
+   would mark it, its real settle would be ignored, and `switchAccount` would settle and kill a structured
+   turn, then type "Continue where you left off". So a thread whose status is `working` does not qualify.
+   The per-thread re-check of 2.9.4 step 6 applies the same test. Test: a parked row whose thread is
+   working is not a candidate, and one that starts working during the run is reported `alreadyResumed`.
+   (This is a fact about the thread, not the row, so it comes from the status service through `ctx`, one
+   source like the others.)
 
 **Pinned or following (N48 A).** Since #236 (4.27.1) every new thread saves the account it starts on
 (`thread-spawner.ts:330-352`, `accountAtStart`). Only older threads and Chat with no account set still
@@ -526,6 +561,13 @@ edits that function and its tests only.
   runs on the Codex CLI login, `endless/service.ts:604`). Following the default: the move only
   reassigns the row. Chat's next turn starts on the new default by itself. Pinned to the old account:
   the move sets Chat's account to the new default through `setChatSettings`, which reassigns (2.8.4).
+
+**Threads with no process are listed as skipped up front (design re-check, PR 2b item 3).** After a daemon
+restart every CLI thread has no process, and `switchAccount` would remove its row and report "not
+running". The offer instead lists such a thread under `skipped` with the reason "not running, start it
+yourself", and the mover leaves its row alone. The test is `runningAccount`-style: the process map says
+whether the thread has one. Test: after a simulated restart, CLI threads are skipped and keep their
+rows, and the tap moves the rest.
 
 #### 2.9.2 Harness neutrality
 
@@ -600,11 +642,12 @@ interface MoveOffer {
 6. For each candidate, in `parked_at` order:
    - **Re-check the default (review item 7).** If `to` is no longer the provider's default, stop the
      run. The rest are reported as `stopped`, and their marks are released.
-   - **Re-check the row (review item 3).** It must still be `parked` or `capped`, not resuming, and on
-     an account other than `to`. Otherwise skip it, release its mark, and report it as
+   - **Re-check the row (review item 3).** It must still be `parked` or `capped`, not resuming, on an
+     account other than `to`, and its thread must not be `working` (2.9.1 rule 5). Otherwise skip it, release its mark, and report it as
      `alreadyResumed`. Without this check, a thread the owner messaged during the run would have its
      new turn killed and would never be woken.
-   - `await sessionService.switchAccount(id, to)`. Section 2.8.4 does the rest: the restart,
+   - `await sessionService.switchAccount(id, to)`. It answers the outcome of 2.8.4 (`moved`,
+     `notRunning`, `unchanged`), which fills `moved`, `notRunning` and `alreadyResumed`. Section 2.8.4 does the rest: the restart,
      `reassign`, the label, or the "not running" removal. For Chat: the Chat path in 2.9.1.
    - A `try/finally` per thread releases the mark when the row was not reassigned (review item 4).
      A failure is caught and reported. The others still move. A failed thread keeps its old row, so it
@@ -619,8 +662,9 @@ about 2.5 minutes. They never land on the new account as a burst.
 there with the target's reset, through the normal path. Before `wakeDue` wakes a resuming row, it looks
 for a non-resuming `parked` or `capped` row on the same `provider|account_id` with `resets_at` in the
 future. When one exists, the resuming row becomes an ordinary pause on that account: its `resets_at`
-from that row, `wake_at` that reset plus the buffer, `moved_at` null, the pause label, and the mark
-released. No wasted turn. A reset that could not be read holds nothing: the row wakes, and costs one
+from that row, `wake_at` that reset plus the buffer, and also its `kind`, `parsed` and message (design
+re-check, PR 2b item 4: otherwise the label names the old account's limit), `moved_at` null, the pause
+label, and the mark released. No wasted turn. A reset that could not be read holds nothing: the row wakes, and costs one
 turn start, as revision 3 accepted. The check reads the park table only, not the gauge, so the service
 stays free of figures. Test: three moved threads; the first parks with a reset; the other two take that
 reset and are not woken.
@@ -713,6 +757,19 @@ account, and it follows a change of default at once. One web function, `chipEntr
     sends a summary.
   - An entry from an older daemon has no `isDefault`. The web then falls back to the worst entry of the
     tool, today's rule, now per account.
+  - **The default with no figures (design re-check, PR 2a item 1).** `summary()` adds an entry only when
+    the account has a snapshot (`gauge.ts:315-316`). A default with no snapshot would have no entry, so no
+    `isDefault`, and the web would fall back to the worst entry: the old paused account, red. That is
+    N42's own case. The owner picks a fresh account when one runs out. It also holds for minutes after PR
+    1's cleanup forgets an added account, and for a sign-in with no usage access. So `summary()` always
+    emits an entry for each tool's default account, with `isDefault: true` and empty `windows` when it
+    has no snapshot. The worst-entry fallback is for an older daemon only.
+  - **What the chip shows for it (overseer choice under N42, see section 9).** A neutral dash, no number
+    and no tone. It is not green and not red, because nothing is known. The ring in the sheet shows the
+    same dash. A pause on that account still reddens its own ring (below).
+  - Test: two accounts, the default has no snapshot and the other is paused. The summary carries the
+    default's entry with `isDefault` and no windows. The chip reads the dash in the neutral tone, not the
+    paused account's red.
 - The overall tone (`chipTone`) follows the picked entries, so a paused account that is not the default
   no longer turns the whole chip red. Its own ring in the sheet still is red, and the banner still lists
   it.
@@ -781,7 +838,11 @@ account that is not the default.
 
 **Not now and the ×.** "Not now" stores the offer's `key` in `dismissedNotices` (a new scope,
 `usage-move`). The banner button hides too. A new pause or another change of default makes a new key, so
-the offer comes back. The banner's × keeps its own key (3.4) and hides the whole line, button included.
+the offer comes back. **The key must not move by itself (design re-check, PR 2b item 5).** It is built
+from the target account and the sorted set of paused thread ids, not from the latest `parked_at`. With
+`parked_at` the key changes when the newest paused thread resumes, and a dismissed offer returns with no
+new pause. Test: a paused thread resuming changes the key only through the set, and a dismissed offer stays hidden
+when the set is unchanged; a new paused thread makes a new key. The banner's × keeps its own key (3.4) and hides the whole line, button included.
 Nothing moves either way.
 
 ## 4. Migrations
@@ -838,6 +899,11 @@ their next read. No data loss, and the backup holds the old blobs.
      (`accounts.loadedWhole(provider)`, added in PR 1). A partial list cannot prove that an account is
      still listed.
    - A non-account provider's row stays null.
+   - **The spawn rule (design re-check, PR 2a item 3, an implementer note).** The saved pin alone is not
+     enough. Apply the rule `spawnLogin` applies: a company-model thread gets null even with an older pin,
+     and a shared Pretty thread gets `cli`. With one listed account of the provider, an unpinned thread
+     can only have run on it, so it gets that account. Null there would make a "no account" group that
+     reddens nothing on a single-account install.
    - Set the flag. The flag matters: a second run would overwrite a genuine null (a company-model
      thread's park, written by PR 2a) with the thread's pin.
    - No "running process" lookup: the running-account map is empty at boot.
@@ -847,6 +913,11 @@ their next read. No data loss, and the backup holds the old blobs.
 3. **Web.** Dismissed-banner keys `provider` are read as `provider|cli`. No stored rewrite.
 
 Downgrade: an older daemon ignores both columns. It reads a resuming row as a pause with no reset.
+
+Downgrade, then upgrade again (design re-check, PR 2a item 5): the older daemon's upsert leaves
+`moved_at` set on a row that stopped for real, so the newer daemon would read a real pause as resuming and
+drop it from the banner. `restore()` clears `moved_at` on every row where `detected_at` is later than
+`moved_at`. Test: such a row is a pause again after restore.
 
 ## 5. Tests
 
@@ -1049,7 +1120,9 @@ N42 B, N43 A and N44 B. PR 2a starts after PR 1 merges, on a branch from `main`.
    4.2. Review item 5.)
 3. Gauge per account: groups, the no-account group, the clear check with the null short-circuit, the
    spawn-guard helpers, resuming rows left out of `pausedGroups` and `activePauses`, the `isDefault`
-   flag, the N44 label. (2.7 steps 5-8, 2.8.1, 3.1, 3.3 flag. Review item 1.)
+   flag, and an entry with empty windows for a default with no figures (3.3). The N44 label is already
+   in PR 1 (`nameOf`, `stockLabel` in `gauge.ts`), so 2a only reads it. (2.7 steps 5-8, 2.8.1, 3.3 flag.
+   Review item 1.)
 4. N43, the single switch (2.8):
    - `reassign` with `moved_at`, its account from `runningAccount`, the post-spawn `spawnLogin`
      result (review item 6);
@@ -1063,7 +1136,8 @@ N42 B, N43 A and N44 B. PR 2a starts after PR 1 merges, on a branch from `main`.
    - `clearPaused` in the `resetStatus` style (review item 7);
    - Chat's account change through `onAccountChanged`.
 5. Web: per-account pause keys, rings, banner lines and dismiss keys, the 5h line, labels, and
-   `chipEntry` on the `isDefault` entry (N42 B). (3.1 to 3.4)
+   `chipEntry` on the `isDefault` entry (N42 B), and the neutral dash for a default with no figures.
+   (3.3, 3.4)
 6. Implementer checks, results in the PR description:
    - the TUI repaint with a real Claude CLI and a real Codex CLI (2.8.2);
    - the Claude and Codex TUI start time against `moveWakeMs` (section 8, question 7);
@@ -1189,4 +1263,9 @@ once), N44 B (the CLI login is named by its plan), N45 A (two PRs), N47 A (offer
 to the new default), N48 A (pinned and following agents both move; was UM-5), N49 A (the offer shows whenever
 agents are paused on a non-default account), N50 A (PR 2 splits into PR 2a and PR 2b).
 
-Open: none for this plan.
+Overseer choice under N42, not an owner decision: a default account with no figures shows a neutral dash
+on the chip and its ring, with no number and no tone (3.3). Nothing is hidden and nothing reads green or
+red on no data. The owner can reverse it by one line in `chipEntry`.
+
+Open: none for this plan. Questions 6 and 7 of section 8 (the TUI repaint, and whether the structured
+session exists when `spawnTerminal` returns) stay implementer checks in PR 2a.
