@@ -776,7 +776,8 @@ With a narrow layout (`compact`) it wraps under the text. The line text does not
 - After the tap: the result line of 2.9.7.
 
 The group appears right after "Make default", because the default change broadcasts a summary with the
-offer (2.9.3).
+offer (2.9.3). Under N49 A it also appears with no default change, whenever an agent pauses on an
+account that is not the default.
 
 **Not now and the ×.** "Not now" stores the offer's `key` in `dismissedNotices` (a new scope,
 `usage-move`). The banner button hides too. A new pause or another change of default makes a new key, so
