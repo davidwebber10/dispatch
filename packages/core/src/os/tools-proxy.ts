@@ -591,12 +591,19 @@ export class OsToolCatalog {
     } catch { return false; }
   }
 
-  /** Follow OS: refresh when its answer changes; forget the list when OS turns the tools off. */
+  /**
+   * Follow OS: refresh when its answer changes; forget the list when OS turns the tools off. Also ask
+   * again once per ttl, so the copy a spawn puts in a prompt (the gateway's text names the day and
+   * what is connected) is never much older than the ttl.
+   */
   start(): () => void {
-    return this.deps.provider.onChange((s) => {
+    const off = this.deps.provider.onChange((s) => {
       if (!s.osTools) { this.bySystem.clear(); this.loadedAt = null; return; }
       if (s.reachable) void this.refresh();
     });
+    const timer = setInterval(() => { this.refreshIfStale(); }, this.ttlMs);
+    timer.unref?.();
+    return () => { off(); clearInterval(timer); };
   }
 
   get loaded(): boolean { return this.loadedAt !== null; }

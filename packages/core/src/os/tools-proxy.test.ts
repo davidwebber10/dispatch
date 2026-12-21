@@ -8,7 +8,7 @@ import { OsConnectionsProvider } from '../integrations/os-provider.js';
 import { createOsToolsRouter, osSystemServerSpecs, OsToolCatalog, systemsForSpawn, parseMcpBody, OS_UNREACHABLE_NOTICE, OS_TOOL_CALL_TIMEOUT_MS, OsCallTimeoutError, forwardToOs, toolTimeoutMessage, connectFollowUp, REFRESH_TOOL_DEF } from './tools-proxy.js';
 import { createBridge, takeSseMessages } from './os-mcp-bridge.js';
 import { composeInjection } from '../mcp/injection.js';
-import { setInstructionsInPrompt } from './os-servers.js';
+import { gatewayInfo, setGatewayInfo, setInstructionsInPrompt } from './os-servers.js';
 import { PLATFORM_NAME } from './platform-name.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -464,6 +464,31 @@ describe('live tool changes (a system connected mid-thread)', () => {
 });
 
 describe('built-in systems and the gateway instructions', () => {
+  test('a started catalog asks OS again once per ttl, so the copy a prompt gets is never much older', async () => {
+    let inits = 0;
+    const osFetch = vi.fn(async (url: string, init: any) => {
+      if (String(url).endsWith('/api/dispatch/connections')) return { ok: true, status: 200, json: async () => CONNECTIONS };
+      const m = JSON.parse(init.body);
+      if (m.method === 'initialize') return json({ jsonrpc: '2.0', id: m.id, result: { instructions: `Today: day ${++inits}` } });
+      return json({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'data_guide', system: 'data' }] } });
+    });
+    const provider = new OsConnectionsProvider({ baseUrl: 'https://os.internal', boxToken: 'os-box-token', fetchImpl: osFetch as any, retryMinMs: 60_000 });
+    await provider.refresh();
+    vi.useFakeTimers();
+    const catalog = new OsToolCatalog({ provider, fetchImpl: osFetch as any, ttlMs: 60_000 });
+    const off = catalog.start();
+    try {
+      await catalog.refresh();
+      expect(gatewayInfo().instructions).toBe('Today: day 1');
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      expect(gatewayInfo().instructions).not.toBe('Today: day 1');
+      const seen = inits;
+      off();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(inits).toBe(seen); // stopped with the catalog
+    } finally { vi.useRealTimers(); off(); catalog.stop(); provider.stop(); setGatewayInfo({ instructions: null, tools: new Map() }); }
+  });
+
   test('data and display become servers from tools/list; instructions ride data only, renamed; results pass byte for byte', async () => {
     const TEXT = 'Call data_guide first. Put the marker from display_chart on its own line.';
     const RESULT = { content: [{ type: 'text', text: 'Chart ready.\n[[chart:abc-123]]\n' }], structuredContent: { id: 'abc-123', kind: 'chart', rows: 3 } };
