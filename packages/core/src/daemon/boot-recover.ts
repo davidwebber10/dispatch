@@ -59,7 +59,9 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
   }
   if (!db.open) return;
   try {
-    const alive = (id: string) => ptyManager.isAlive(id) || !!sessionService.structuredManagerForTerminal(id)?.isAlive(id);
+    // A thread that waits for its start (a message came right after the start) counts as alive here:
+    // the checks below must not settle it as a thread the restart stopped.
+    const alive = (id: string) => ptyManager.isAlive(id) || !!sessionService.structuredManagerForTerminal(id)?.isAlive(id) || sessionService.waitsToStart(id);
     // W2-C: a scheduled wake that the restart killed is flagged, and a thread that waits on a saved
     // question keeps waiting: the process check below must not turn it into an error, nor close its run.
     const reconciled = reconcileAtBoot({ db, isAlive: alive, markIdle: (id, activity) => statusService.markIdle(id, activity), outbox, startedAt });

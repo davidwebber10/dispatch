@@ -187,6 +187,9 @@ export class ThreadSpawner {
    */
   private readonly companyWaits = new Map<string, { after: Array<() => void> }>();
 
+  /** True while the thread waits for its start (the wait above). */
+  waitsToStart(terminalId: string): boolean { return this.companyWaits.has(terminalId); }
+
   /** Run `fn` once the waiting thread has started (dropped when it fails). False: the thread does not wait. */
   afterCompanyStart(terminalId: string, fn: () => void): boolean {
     const w = this.companyWaits.get(terminalId);

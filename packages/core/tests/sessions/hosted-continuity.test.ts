@@ -62,6 +62,24 @@ describe('hosted continuity', () => {
     expect((await br2.kickstartInterruptedAgents(0)).kicked).toEqual([]);
   });
 
+  it('the kickstart leaves alone a thread that got a message after the restart (it runs, or waits for its start)', async () => {
+    const { db, add } = setup();
+    add('interrupted', 'claude-code', 'working', { transport: 'structured', interruptedAt: '2026-11-11T00:00:00Z' });
+    add('new-and-waiting', 'claude-code', 'working', { transport: 'structured' });
+    add('running-again', 'claude-code', 'working', { transport: 'structured', interruptedAt: '2026-11-11T00:00:00Z' });
+    const sent: Array<[string, string]> = [];
+    const here = new Set(['new-and-waiting', 'running-again']);
+    const br = new BootRecovery({ db, configStore: new ThreadConfigStore(db), threads: {
+      structuredManagerFor: () => ({}) as any, sendStructuredMessage: (id, t) => { sent.push([id, t]); }, startedHere: (id) => here.has(id),
+    } });
+    const out = await br.kickstartInterruptedAgents(0);
+    expect(out.kicked).toEqual(['interrupted']);
+    expect(out.skipped.sort()).toEqual(['new-and-waiting', 'running-again']);
+    expect(sent).toEqual([['interrupted', CHAT_CONTINUE_PROMPT]]);
+    // The shutdown's stamp is used up either way, so it cannot re-prompt the thread at a later start.
+    expect(JSON.parse(terminalsDb.getById(db, 'running-again')!.config || '{}').interruptedAt).toBeUndefined();
+  });
+
   it('a thread whose process the restart replaced is settled idle, never error', () => {
     const { db, add } = setup();
     add('shell', 'shell', 'working', {});
