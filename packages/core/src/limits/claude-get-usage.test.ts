@@ -225,4 +225,16 @@ describe('the plan name of a folder account (plan 2026-12-21, 2.5)', () => {
     expect(snapshots.get('claude-code', 'acct:u2', 'u2')?.plan).toBe('Max');
     expect(fresh.claudePlan('u2')).toBe('Max');
   });
+
+  test('a failed save of the plan name does not fail the read: the figures stay and the probe answers true', async () => {
+    const fresh = new AccountsStore(path.join(root, 'data3'), path.join(root, 'home'));
+    fresh.upsertClaudeConfigDir({ id: 'u3', label: 'New', configDir: path.join(root, 'none3') });
+    const probe = createClaudeGetUsageProbe({
+      snapshots, accountFor: () => 'acct:u3', env: () => ({}), now: () => NOW, spawn: answerWith(ULTRA).spawn as any,
+      folderPlan: () => '', listedPlan: (id) => fresh.claudePlan(id),
+      onPlan: () => { throw new Error('EACCES: accounts.json is read-only'); },
+    });
+    expect(await probe('u3')).toBe(true);
+    expect(snapshots.get('claude-code', 'acct:u3', 'u3')?.windows.seven_day?.usedPercent).toBeGreaterThan(0);
+  });
 });

@@ -324,19 +324,22 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
     mount('/api/accounts', createAccountsRouter(accounts, d.claudeLogin, {
       // The CLI login's profile comes from its own token (keychain or credentials file) and is
       // only shown; an added account's is written back so the next list needs no call.
+      // The plan of an account is named by the usage read (limits/claude-get-usage.ts, from the login's own display
+      // name) and wins: a profile that finds a plan already saved leaves it, so the two never take turns writing it.
       claudeProfile: async (accountId) => {
+        const withoutKnownPlan = (id: string, p: { email?: string; plan?: string }) => (accounts.claudePlan(id) ? { ...p, plan: undefined } : p);
         // The clean login (hosted): `claude auth status` in the account's own config dir; no token is read.
         if (d.claudeLogin.usesCleanLogin) {
           const st = await d.claudeLogin.cliStatus({ configDir: accountId === 'cli' ? null : accounts.claudeConfigDir(accountId) });
           if (!st?.loggedIn) return null;
           const p = { ...(st.email ? { email: st.email } : {}), ...(st.planTier || st.subscriptionType ? { plan: st.planTier || st.subscriptionType } : {}) };
-          if (accountId !== 'cli') accounts.updateClaude(accountId, p);
+          if (accountId !== 'cli') accounts.updateClaude(accountId, withoutKnownPlan(accountId, p));
           return p;
         }
         const token = accountId === 'cli' ? await readClaudeToken({}) : accounts.claudeToken(accountId);
         if (!token) return null;
         const p = await fetchClaudeProfile(token);
-        if (p && accountId !== 'cli') accounts.updateClaude(accountId, p);
+        if (p && accountId !== 'cli') accounts.updateClaude(accountId, withoutKnownPlan(accountId, p));
         return p;
       },
       threads: {

@@ -114,6 +114,16 @@ describe('a usage figure is filed under the account the process ran on', () => {
     expect(snapshotOf(gone)).toBeNull();
   });
 
+  it('a figure of an account removed while its process ran is dropped, and no key is made for it', () => {
+    const gone = accounts.addClaude({ token: 'tok-gone2', label: 'Gone' }).id;
+    older('t1', { accountId: gone });
+    svc.relaunchTerminal('t1');
+    expect(claude.starts[0].accountId).toBe(gone);
+    accounts.remove('claude', gone); // the process is still running on it
+    claude.report('t1', TEAM_FIGURE);
+    expect(limits.limitSnapshots.keys()).toEqual([]);
+  });
+
   it('a company-model thread\'s figure is dropped: its process names no account', () => {
     // The structured start passes no account for a company-model thread (tests/sessions/spawn-login.test.ts),
     // so the manager's event carries null.

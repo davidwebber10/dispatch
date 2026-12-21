@@ -320,8 +320,10 @@ export interface StructuredSpawnOpts {
    */
   approvalsReviewer?: 'user';
   /**
-   * The account the thread runs on (config.accountId, else the harness default). Only stamped on a
-   * `system/auth_required` event, so the chat can name the signed-out account. Absent for Grok/OpenCode.
+   * The account the process is spawned on (config.accountId, else the harness default). Stamped on the events
+   * that belong to an account: `system/auth_required` (so the chat can name the signed-out account) and, for
+   * Claude, `rate-limit` and `usage-limit` (so a figure is filed under the account that ran, plan 2026-12-21).
+   * Absent for a company-model thread, Grok and OpenCode.
    */
   accountId?: string;
 }

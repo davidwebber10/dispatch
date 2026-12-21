@@ -117,6 +117,9 @@ export function wireLimits(i: LimitInputs): LimitServices {
         }
         return;
       }
+      // The account was removed while its process ran: filing the figure would create a key for an account that
+      // is gone. Only a list read whole says so (`removed`); an unreadable list never drops a figure.
+      if (accounts.removed('claude', acc)) return;
       limitSnapshots.record('claude-code', limitAccount('claude-code', acc), parseClaudeRateLimit(info), now(), undefined, false, undefined, acc);
     });
   }

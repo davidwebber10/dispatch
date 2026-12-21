@@ -623,6 +623,14 @@ describe('loadedWhole and the stock CLI name', () => {
     expect(new AccountsStore(dir).loadedWhole('claude')).toBe(false);
   });
 
+  it('a file with no `claude` key holds no added Claude account: loaded whole, so the cleanup does not warn at every boot', () => {
+    fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ codex: [{ id: 'x', label: 'X', dir: path.join(dir, 'x') }], defaults: {} }));
+    const a = new AccountsStore(dir);
+    expect(a.loadedWhole('claude')).toBe(true);
+    expect(a.loadedWhole('grok')).toBe(true);
+    expect(a.loadedWhole('codex')).toBe(true);
+  });
+
   it('list() marks the CLI login that still has its stock name', () => {
     const a = new AccountsStore(dir);
     a.addClaude({ token: 't', label: 'Personal Ultra' });

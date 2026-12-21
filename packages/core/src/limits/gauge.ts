@@ -164,6 +164,9 @@ export interface GaugeDeps {
 }
 
 /** A window that still holds a figure: past its reset it shows `–` and never counts. */
+/** "business" -> "Business" (Codex names its plan in lower case); "Ultra" and "Max_20x" stay as they are. */
+const titleCase = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
 const live = (w: SummaryWindow, now: number): boolean => w.usedPercent !== null && (w.resetsAt === null || w.resetsAt > now);
 
 export class UsageGauge {
@@ -305,7 +308,7 @@ export class UsageGauge {
    * ("Team" beside "Personal Ultra"). A name the owner gave is kept, and one account keeps its name.
    */
   private nameOf(a: AccountRef, refs: AccountRef[], plan: string | undefined): string {
-    return a.stockLabel && plan && refs.filter((x) => x.provider === a.provider).length > 1 ? plan : a.label;
+    return a.stockLabel && plan && refs.filter((x) => x.provider === a.provider).length > 1 ? titleCase(plan) : a.label;
   }
 
   summary(): UsageSummary {

@@ -231,7 +231,9 @@ export class AccountsStore {
    * or a row that could not be used: false.
    */
   loadedWhole(provider: AccountProvider): boolean {
-    return this.listed.has(provider) || (!this.hadStore && !this.uncertain.has(provider));
+    // `uncertain` is set only when a file was unreadable or a row unusable. A file with no key for this provider
+    // (a `{ codex: [] }` of an older install) holds no added account of it, so it is whole too.
+    return this.listed.has(provider) || !this.uncertain.has(provider);
   }
 
   defaultId(provider: AccountProvider): string {

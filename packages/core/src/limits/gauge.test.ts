@@ -910,6 +910,17 @@ describe('the CLI login named by its plan (owner decision N44)', () => {
     g.stop();
   });
 
+  it('a lower-case plan (Codex) is named in title case; a display name is left alone', () => {
+    gauge.stop();
+    const g = new UsageGauge({
+      db, snapshots: snaps, accountFor: (_p, id) => `${account}:${id ?? 'cli'}`, now: () => clock, zone: ZONE, broadcast: () => {},
+      accounts: () => [{ provider: 'codex', accountId: 'cli', label: STOCK, stockLabel: true }, { provider: 'codex', accountId: 'c1', label: 'Work Codex' }],
+    });
+    snaps.record('codex', `${account}:cli`, { five_hour: { usedPercent: 10, resetsAt: RESET } }, clock, 'business', true, undefined, 'cli');
+    expect(g.summary().providers.find((p) => p.accountId === 'cli')?.label).toBe('Business');
+    g.stop();
+  });
+
   it('with no plan known, the stock name stays', () => {
     gauge.stop();
     const g = gaugeWith(() => [{ provider: 'claude-code', accountId: 'cli', label: STOCK, stockLabel: true }, { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra' }]);

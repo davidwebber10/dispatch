@@ -106,7 +106,8 @@ export function createClaudeGetUsageProbe(d: GetUsageDeps): (accountId?: string)
           // A full read lists every window the account has (a null one is a window it does not have): replace, so a
           // window that went away, or one filed here by mistake, does not linger. The stream still merges.
           d.snapshots.record('claude-code', account, windows, (d.now ?? Date.now)(), plan, true, extras, accountId);
-          if (plan) d.onPlan?.(accountId, plan);
+          // Its own guard: a failed save of accounts.json must not turn a read that worked into a failed probe.
+          if (plan) { try { d.onPlan?.(accountId, plan); } catch { /* the figures are recorded; the plan name is saved at the next read */ } }
           return finish(true);
         } catch { /* a partial or foreign line */ }
       }
