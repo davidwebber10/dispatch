@@ -320,7 +320,7 @@ when the thread would need the company model (`409`: start a new thread).
 | Variable | Value |
 | --- | --- |
 | `ANTHROPIC_BASE_URL` | `http://127.0.0.1:<port><base path>/api/os-model/anthropic` |
-| `ANTHROPIC_AUTH_TOKEN` | the thread's own per-thread key (the `dtk_` key it already has as `DISPATCH_AUTH`) |
+| `ANTHROPIC_AUTH_TOKEN` | the thread's own per-thread key (the `dtk_` key it already has as `DISPATCH_AUTH`). Its Bash commands do not get it ("The thread key and Bash commands") |
 | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` | empty |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the granted id (also `--model`) |
 | `CLAUDE_CODE_DISABLE_FAST_MODE`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
@@ -403,6 +403,55 @@ The fix (all hosted only, `daemon/build.ts`; a local install sets no gate and no
   minute."), never the harness's text. One wait per thread: a second send joins the first wait, so
   the starts are not repeated. A PTY (CLI) company thread does not wait: it fails at once with the
   same sentence. A thread that does not use the company model never waits.
+
+## The thread key and Bash commands
+
+A Claude Code process holds its thread's key in `DISPATCH_AUTH` and, on the company model, in
+`ANTHROPIC_AUTH_TOKEN`. It needs both itself: it puts the key in the headers of its MCP servers and
+hooks, and it calls the relay with it. Claude Code gives its whole environment to every Bash command,
+so a command that listed the environment (`env`, `printenv`) put the key into the tool result: the
+model read it, and Claude Code's transcript kept it.
+
+On a hosted box a Claude Code thread, Pretty or CLI, therefore starts with two more variables
+(`hostedClaudeShell`, `packages/core/src/sessions/thread-spawner.ts`):
+
+| Variable | Value |
+| --- | --- |
+| `CLAUDE_CODE_SHELL` | `/usr/local/libexec/dispatch-claude-shell/bash` (`docker/hosted/claude-shell.sh`, root-owned). It starts `/bin/bash` without `DISPATCH_AUTH` and `ANTHROPIC_AUTH_TOKEN`. Claude Code starts every Bash command through it |
+| `DISPATCH_AUTH_FILE` | the path of the thread's key file (mode `0600`; with privilege separation, root-owned and readable by the agent group), deleted when the key is revoked |
+
+A Bash command and every program it starts then have no key in their environment. `dispatch` and the
+browser relay read the key file instead (`auth/credential.ts`); the daemon accepts the key only from
+the thread's own processes, as before (`thread-keys-v1`). Hooks, stdio MCP servers and the HTTP MCP and
+hook headers do not go through that shell: they get the key as before. An image without the file, a
+local install and every other harness: unchanged.
+
+What this does not do:
+
+- A command can still read the key file on purpose (`cat "$DISPATCH_AUTH_FILE"`), and a hook or an MCP
+  server still has the key. The fix stops the key from being in a list of the environment; it is not a
+  boundary against a command that looks for the key.
+- Without privilege separation, a command can read the environment of the Claude Code process itself
+  (`/proc/<pid>/environ`). With it, every workload process is non-dumpable and that read is refused.
+- A `claude` that a Bash command of a company-model thread starts gets no `ANTHROPIC_AUTH_TOKEN`, so it
+  cannot call the relay.
+- A project or user `.claude/settings.json` with `env.CLAUDE_CODE_SHELL` replaces the shell at the
+  thread's next start.
+- A Codex Pretty thread gives its shell commands the key as `DISPATCH_AUTH` (the browser relay needs
+  it there); a Codex CLI thread gives them the key file's path only.
+
+Claude Code's own `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` is not used. Measured with Claude Code 2.1.354 in
+a Linux container, with a local stand-in for the model:
+
+- It needs `bubblewrap` and `socat`, and the image has neither. Without `bubblewrap` Claude Code does
+  not start; without `socat` every Bash command is refused.
+- It runs every Bash command in a new user and PID namespace. A box refuses user namespaces (the reason
+  Codex runs with no sandbox of its own), so every Bash command fails. In a container with Docker's
+  default limits the failure is `bwrap: Can't mount proc on /proc: Operation not permitted`.
+- It removes `DISPATCH_AUTH` from Claude Code's own `${DISPATCH_AUTH}` expansion too: the HTTP MCP
+  servers and the HTTP hooks of Dispatch then send `Authorization: Bearer` with no key, and a stdio
+  server gets `DISPATCH_AUTH=""`. Command hooks and stdio servers also lose `DISPATCH_AUTH_FILE` and
+  `CLAUDE_CONFIG_DIR`.
 
 ## The two tokens
 
