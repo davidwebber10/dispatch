@@ -417,26 +417,52 @@ On a hosted box a Claude Code thread, Pretty or CLI, therefore starts with two m
 
 | Variable | Value |
 | --- | --- |
-| `CLAUDE_CODE_SHELL` | `/usr/local/libexec/dispatch-claude-shell/bash` (`docker/hosted/claude-shell.sh`, root-owned). It starts `/bin/bash` without `DISPATCH_AUTH` and `ANTHROPIC_AUTH_TOKEN`. Claude Code starts every Bash command through it |
-| `DISPATCH_AUTH_FILE` | the path of the thread's key file (mode `0600`; with privilege separation, root-owned and readable by the agent group), deleted when the key is revoked |
+| `CLAUDE_CODE_SHELL` | `/usr/local/libexec/dispatch-claude-shell/bash` (`docker/hosted/claude-shell.pl`, root-owned). It replaces itself with `/bin/bash` without `DISPATCH_AUTH` and `ANTHROPIC_AUTH_TOKEN`. Claude Code starts every Bash command through it |
+| `DISPATCH_AUTH_FILE` | the path of the thread's key file, deleted when the key is revoked. Mode `0600`; with privilege separation `0640`, owner root, group of the agent, in a `0750` folder |
 
 A Bash command and every program it starts then have no key in their environment. `dispatch` and the
-browser relay read the key file instead (`auth/credential.ts`); the daemon accepts the key only from
-the thread's own processes, as before (`thread-keys-v1`). Hooks, stdio MCP servers and the HTTP MCP and
-hook headers do not go through that shell: they get the key as before. An image without the file, a
-local install and every other harness: unchanged.
+browser relay read the key file instead (`auth/credential.ts`). Hooks, stdio MCP servers and the HTTP
+MCP and hook headers do not go through that shell: they get the key as before. A local install and
+every other harness: unchanged.
+
+The shell is a Perl program (`perl-base`, part of the base system), not a shell script, because it must
+change nothing else. Measured in the image's base distribution (bash 5.2): a `#!/bin/sh` script (dash)
+drops every variable whose name is not an identifier (`my.var`) and every exported bash function; a
+`#!/bin/bash` script runs the `BASH_ENV` file two times; `bash -p` and `bash --posix` pass their own
+option to the real bash when `SHELLOPTS` is in the environment. The exit code and a signal of the
+command are bash's own, because the program replaces itself.
+
+**When a thread does not get the shell.** The thread starts as before, with the key in the environment
+of its Bash commands, and the box log has one line for each start:
+`{"event":"thread.shell.unprotected","level":"warn","thread":"<thread id>","reason":"…"}`.
+
+| `reason` | The state |
+| --- | --- |
+| `no-shell-in-image` | the image has no file at that path (an image from before this change) |
+| `keys-not-bound` | privilege separation is on and the daemon does not bind keys to their thread (no `SYS_PTRACE`; the box does not report `thread-keys-v1`). Every workload is the one agent user and can read every key file. Only the binding makes a key that another thread read useless, so without it the daemon writes no key file. The environment of a workload is not readable to another one, so the variable is the smaller exposure there |
+
+The image proof (`docker/hosted/privsep-proof/run-proof.sh`) runs the image's own Claude Code with a
+stand-in for the model and a made-up key: with the shell, `env` in a Bash command shows no key; a
+control run without it shows the key. `thread-spawner.test.ts` pins the path of the `COPY` in the
+Dockerfile to the path the daemon looks for.
 
 What this does not do:
 
 - A command can still read the key file on purpose (`cat "$DISPATCH_AUTH_FILE"`), and a hook or an MCP
   server still has the key. The fix stops the key from being in a list of the environment; it is not a
   boundary against a command that looks for the key.
+- Another thread of the box can read the key file (with privilege separation: the agent group; without
+  it: the one user). With `thread-keys-v1` the daemon refuses that key from any process outside its own
+  thread (`key_not_bound`). Without privilege separation nothing refuses it, as before: there, a thread
+  can also read the environment of another thread's processes.
 - Without privilege separation, a command can read the environment of the Claude Code process itself
   (`/proc/<pid>/environ`). With it, every workload process is non-dumpable and that read is refused.
 - A `claude` that a Bash command of a company-model thread starts gets no `ANTHROPIC_AUTH_TOKEN`, so it
   cannot call the relay.
 - A project or user `.claude/settings.json` with `env.CLAUDE_CODE_SHELL` replaces the shell at the
   thread's next start.
+- Chat's turns (`endless/turn-runner.ts`) are not threads and do not get the shell: a Bash command of a
+  Chat turn still has Chat's key (`dck_`) in `DISPATCH_AUTH`. A chat key is not bound to a process.
 - A Codex Pretty thread gives its shell commands the key as `DISPATCH_AUTH` (the browser relay needs
   it there); a Codex CLI thread gives them the key file's path only.
 

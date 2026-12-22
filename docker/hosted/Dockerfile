@@ -184,7 +184,7 @@ COPY --from=build --chown=root:root /app /app
 COPY --from=build --chown=root:root --chmod=0755 /out/libexec/dispatch-workload /usr/local/libexec/dispatch-workload
 COPY --from=build --chown=root:root --chmod=0644 /out/libexec/dispatch-nodump.so /usr/local/libexec/dispatch-nodump.so
 # The shell of a Claude Code thread's Bash commands: bash without the thread's key in its environment.
-COPY --chown=root:root --chmod=0755 docker/hosted/claude-shell.sh /usr/local/libexec/dispatch-claude-shell/bash
+COPY --chown=root:root --chmod=0755 docker/hosted/claude-shell.pl /usr/local/libexec/dispatch-claude-shell/bash
 
 # The agent CLIs, root-owned, outside $HOME ($HOME is the EFS mount in production and would shadow them).
 # Claude Code keeps the layout its own installer makes (versions/<v> and a link in .local/bin).
