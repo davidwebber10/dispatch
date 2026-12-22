@@ -297,7 +297,8 @@ A model is a company Claude model when it is in `models` and `modelHarness[id]` 
 `modelAccess` to the page. It never shows `modelProxy`.
 
 **Which threads run on the company model.** Decided when a Claude Code thread is created
-(`POST /api/sessions/:id/terminals`) and saved as `config.modelSource`, so a resume keeps it:
+(`POST /api/sessions/:id/terminals`) and saved as `config.modelSource`, so a resume keeps the source
+(the model itself follows the platform, see "A company thread follows the platform's order" below):
 
 | The request | The thread runs on |
 | --- | --- |
@@ -314,6 +315,56 @@ company thread to another model is refused (`409`, or `403` when the target is n
 switch of a personal thread to a company model is refused when the model is not granted (`403`) or
 when the thread would need the company model (`409`: start a new thread).
 
+**A company thread follows the platform's order.** A person cannot switch a company thread (`409`
+"You cannot change the model of this thread. Start a new thread to use another model."), but the
+thread is not fixed to the model it was created with. Each time its process STARTS AGAIN (a box
+restart, a wake, a start after the idle stop, a restart of the thread), a company thread with a
+conversation runs the platform's current company Claude model of its own family
+(`currentCompanyClaude` in `os/company-model.ts`, `followCompanyModel` in
+`sessions/thread-spawner.ts`). The family is the word after `claude-` (`claude-opus-5-6`: `opus`).
+The current model is:
+
+1. `default`, when it is a granted company Claude model of the thread's family. This is the model a
+   new thread gets, so a new thread and a thread that starts again agree.
+2. Else the first granted company Claude model of the family in `models`. This applies when
+   `default` is a model of another harness or of another family, or is not granted.
+
+No version is read. With `["gpt-6.1-sol", "claude-opus-5-6", "claude-opus-5-5"]` and the default
+`gpt-6.1-sol`, a thread on `claude-opus-5-5` starts again on `claude-opus-5-6`, and a platform that
+puts `claude-opus-5-5` first moves threads back the same way. A thread that a person started on an
+older model of the family on purpose moves too: a company thread is not pinned.
+
+- The daemon saves the new id in `config.model` before the process starts and builds the env and
+  `--model` from it, so the relay (which accepts only the model the config names) agrees. The
+  conversation (`--resume`), the effort, the label and every other setting stay. `GET /api/chats` and
+  the page show the new model. The box log line is `thread.company-model` (`from`, `to`).
+- Nothing changes while a process runs or a turn is in progress. A turn that a restart interrupted
+  continues on the new model when the thread starts again.
+- No change when the platform has not answered since the daemon started, when it grants no model of
+  the family, or when the thread is on the first one already. A thread whose model is no longer
+  granted moves to the granted one of its family.
+- A new thread starts on the model it was created with. It follows the platform from its second
+  start. A thread that is created to resume an existing conversation
+  (`POST /api/sessions/:id/terminals` with `externalId`) has a conversation, so it follows the
+  platform at its first start. This is intended.
+- A start that fails after the new id is saved leaves the new id in the config. The next start
+  builds its env from that config, so the two agree.
+- A thread on the person's own login, a thread of another harness and a local install never change.
+- On a hosted box a company thread does not start before the platform's answer of this daemon run
+  grants a company Claude model (see "A company thread in the first minute after a start"), so the
+  order is known when the thread starts. The exception is the model-gateway mode
+  (`DISPATCH_ALLOW_MODEL_GATEWAY=1`), which has no such wait: a thread that starts before the first
+  answer keeps its model until its next start.
+- The new model gets the messages and the tool results of the conversation, not the reasoning of
+  the turns before the move. Measured offline with Claude Code 2.1.354 and a local dummy model
+  server, in both directions (`claude-opus-5-5` to `claude-opus-5-6` and back), for a finished turn
+  and for a turn that stopped in its tool loop: on `--resume` with another `--model`, Claude Code
+  leaves every thinking block of the earlier turns out of the request (on the same model it sends
+  them back with their signatures), sends the top-level `system` and `tools` byte for byte as in the
+  session's first request, and adds a `system` message that names the new model. So no
+  signed thinking block of one model goes to another one. Not proved offline: that the platform's
+  proxy and the model accept this request, which needs a real model behind the proxy.
+
 **The relay.** A company thread's Claude Code process gets this env (and no account
 `CLAUDE_CONFIG_DIR`):
 
@@ -322,7 +373,7 @@ when the thread would need the company model (`409`: start a new thread).
 | `ANTHROPIC_BASE_URL` | `http://127.0.0.1:<port><base path>/api/os-model/anthropic` |
 | `ANTHROPIC_AUTH_TOKEN` | the thread's own per-thread key (the `dtk_` key it already has as `DISPATCH_AUTH`). Its Bash commands do not get it ("The thread key and Bash commands") |
 | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` | empty |
-| `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the granted id (also `--model`) |
+| `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | the thread's `config.model` at this start: a granted id (also `--model`) |
 | `CLAUDE_CODE_DISABLE_FAST_MODE`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
 
 `CLAUDE_CODE_ATTRIBUTION_HEADER` is not set: Claude Code's attribution block (the first system block)

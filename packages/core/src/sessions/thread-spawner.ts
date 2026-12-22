@@ -55,6 +55,7 @@ import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
+import { companyModels, currentCompanyClaude } from '../os/company-model.js';
 import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyLoginDecision } from '../os/company-login-gate.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
@@ -418,6 +419,23 @@ export class ThreadSpawner {
     return spawnLogin(terminal.type, config, pretty, this.wiring.accountLogin, { daemonApi: this.wiring.daemonApi, key });
   }
 
+  /**
+   * A company-model thread that starts AGAIN (it has a conversation) runs the platform's current model
+   * of its family (os/company-model.ts currentCompanyClaude). Called right before the process starts,
+   * never for a live one: the saved config and the env built from it change together, because the relay
+   * accepts only the model the config names. No answer from the platform yet: no change.
+   */
+  private followCompanyModel(terminal: terminalsDb.TerminalRow, config: Record<string, any>): void {
+    if (!terminal.external_id || !isCompanyClaudeThread(terminal.type, config)) return;
+    const from = config.model as string;
+    const to = currentCompanyClaude(companyModels().access(), from);
+    if (!to || to === from) return;
+    config.model = to;
+    this.configStore.patch(terminal.id, { model: to });
+    boxLog('thread.company-model', { thread: terminal.id, from, to });
+    try { this.deps.threads.onTerminalChanged(terminal.session_id); } catch { /* a listener's own problem */ }
+  }
+
   /** Save what accountAtStart answered, after the process started: a later change of the default cannot move the thread. */
   private saveAccount(terminal: terminalsDb.TerminalRow, account: string | null): void {
     if (!account) return;
@@ -515,6 +533,7 @@ export class ThreadSpawner {
         const d = companyLoginGate()?.decision();
         if (d && d.state !== 'ready') throw new Error(d.state === 'refused' ? d.reason : COMPANY_NOT_READY);
       }
+      this.followCompanyModel(terminal, config);
       account = this.accountAtStart(terminal, config, false);
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
@@ -671,6 +690,7 @@ export class ThreadSpawner {
     // starts when the decision permits the company model (os/company-login-gate.ts).
     if (this.holdForCompanyLogin(terminal, config)) return;
 
+    this.followCompanyModel(terminal, config);
     // Mint right before the process starts (this also covers the revive path, ensureStructuredAlive).
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).
     const sk = this.mintSpawnKey(terminal.id, 'thread', { codexPretty: terminal.type === 'codex', claudeShell: hostedClaudeShell(terminal.type) });

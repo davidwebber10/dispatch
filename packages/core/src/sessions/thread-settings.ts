@@ -29,7 +29,8 @@ export function adoptTranscriptSettings(
   // A model picked with the Pretty switcher (config.modelSetAt) AFTER the last turn the
   // transcript shows is newer than that turn: a relaunch before the next turn must keep it.
   const pickedLater = typeof config.modelSetAt === 'number' && typeof seen.at === 'number' && seen.at < config.modelSetAt;
-  if (seen.model && !pickedLater) {
+  // A thread on a company model runs the model the platform gives it (os/company-model.ts), not the one its transcript shows.
+  if (seen.model && !pickedLater && config.modelSource !== 'company') {
     const saved = typeof config.model === 'string' ? config.model.trim() : '';
     const family = FAMILY_RE.exec(seen.model)?.[1];
     const target = family ?? seen.model;

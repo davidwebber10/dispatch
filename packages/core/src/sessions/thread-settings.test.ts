@@ -7,6 +7,13 @@ describe('adoptTranscriptSettings', () => {
     expect(adoptTranscriptSettings(cfg, { model: 'claude-opus-5-5', effort: 'high', effortChanged: true })).toBe(true);
     expect(cfg).toEqual({ model: 'opus', effort: 'high' });
   });
+  it('a thread on a company model keeps the model the platform gave it; its effort is still adopted', () => {
+    // After a move to the platform's current model the transcript still shows the model before it.
+    const cfg: Record<string, any> = { model: 'claude-opus-5-6', modelSource: 'company' };
+    expect(adoptTranscriptSettings(cfg, { model: 'claude-opus-5-5', effort: 'high', effortChanged: true })).toBe(true);
+    expect(cfg).toEqual({ model: 'claude-opus-5-6', modelSource: 'company', effort: 'high' });
+    expect(adoptTranscriptSettings({ model: 'claude-opus-5-6', modelSource: 'company' }, { model: 'claude-opus-5-5' })).toBe(false);
+  });
   it('keeps other config keys', () => {
     const cfg: Record<string, any> = { model: 'fable', pinned: true, transport: 'structured' };
     adoptTranscriptSettings(cfg, { model: 'claude-opus-5-5' });
