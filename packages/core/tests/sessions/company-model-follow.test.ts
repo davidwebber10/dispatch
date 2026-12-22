@@ -1,6 +1,6 @@
 // A Claude Code thread on a company model follows the platform when its process STARTS AGAIN (a box
-// restart, a wake, any later start): it runs the first granted company Claude model of its family, in
-// the platform's order (os/company-model.ts currentCompanyClaude). The saved config and the env change
+// restart, a wake, any later start): it runs the platform's current company Claude model of its family
+// (its default, else the first in its order: os/company-model.ts currentCompanyClaude). The saved config and the env change
 // together, before the process starts, because the relay accepts only the model the config names.
 // A live process, a new thread, a personal thread, a Codex thread and a local install do not change.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -8,12 +8,18 @@ import { EventEmitter } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import express from 'express';
+import http from 'node:http';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
 import * as sessionsDb from '../../src/db/sessions.js';
 import * as terminalsDb from '../../src/db/terminals.js';
 import { SessionService } from '../../src/sessions/service.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
+import { createPrincipalMiddleware } from '../../src/auth/request-principal.js';
+import { nullKeyScope } from '../../src/auth/key-scope.js';
+import { createJsonBody } from '../../src/http/json-body.js';
+import { createModelRelayRouter } from '../../src/os/model-relay.js';
 import { listChats } from '../../src/routes/chats.js';
 import { clearTranscriptPathCache } from '../../src/sessions/transcript-path.js';
 import { encodeClaudeProjectDir } from '../../src/platform/encode.js';
@@ -25,8 +31,8 @@ import type { IStructuredManager } from '../../src/structured/manager.js';
 const OLD = 'claude-opus-5-5';
 const NEW = 'claude-opus-5-6';
 const HARNESS = { [NEW]: 'claude-code', [OLD]: 'claude-code', 'claude-sonnet-5-6': 'claude-code', 'gpt-6.1-sol': 'codex' };
-const grants = (models: string[]): ModelAccess => parseModelAccess({
-  models, default: models[0] ?? null, subscriptionsAllowed: false, subscriptions: { claude: false, codex: false },
+const grants = (models: string[], def: string | null = models[0] ?? null): ModelAccess => parseModelAccess({
+  models, default: def, subscriptionsAllowed: false, subscriptions: { claude: false, codex: false },
   harnesses: ['claude-code', 'codex'], seatFirst: false, modelHarness: HARNESS,
 })!;
 const PINNED = ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'];
@@ -45,7 +51,9 @@ class FakeStructured extends EventEmitter {
   live = new Set<string>();
   setDefaultEnv() {}
   isAlive(id: string) { return this.live.has(id); }
+  failNext: Error | null = null;
   spawn(id: string, o: { command: string; args: string[]; env?: Record<string, string>; model?: string; resumeId?: string }) {
+    if (this.failNext) { const e = this.failNext; this.failNext = null; throw e; }
     this.starts.push({ id, command: o.command, args: o.args, env: o.env ?? {}, model: o.model, resumeId: o.resumeId });
     this.live.add(id);
     return 200;
@@ -59,7 +67,14 @@ class FakeStructured extends EventEmitter {
 }
 
 let sandbox: string; let proj: string;
-let db: Database.Database; let pty: FakePty; let claude: FakeStructured; let svc: SessionService;
+let db: Database.Database; let pty: FakePty; let claude: FakeStructured; let svc: SessionService; let registry: KeyRegistry;
+const servers: http.Server[] = [];
+async function listen(handler: http.RequestListener): Promise<string> {
+  const server = http.createServer(handler);
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
 let access: ModelAccess | null;
 let changed: string[];
 const saved = { base: process.env.OS_BASE_URL, token: process.env.OS_BOX_TOKEN };
@@ -92,7 +107,8 @@ beforeEach(() => {
   svc = new SessionService(db, pty as never, path.join(sandbox, 'mcp.json'));
   svc.setStructuredManager(claude as unknown as IStructuredManager);
   svc.setStructuredCommandOverride({ command: 'true', args: [] });
-  svc.setKeyRegistry(new KeyRegistry(), { keyDir: path.join(sandbox, 'keys') });
+  registry = new KeyRegistry();
+  svc.setKeyRegistry(registry, { keyDir: path.join(sandbox, 'keys') });
   svc.setDaemonApi('http://127.0.0.1:1');
   changed = [];
   svc.setTerminalChangedListener((sessionId) => changed.push(sessionId));
@@ -101,6 +117,7 @@ beforeEach(() => {
   setCompanyModelSource({ access: () => access, proxy: () => null, personalClaudeSignedIn: async () => false });
 });
 afterEach(() => {
+  for (const srv of servers.splice(0)) { srv.closeAllConnections?.(); srv.close(); }
   setCompanyModelSource(null);
   setCompanyLoginGate(null);
   setProfileSource(() => fallbackProfile(process.env));
@@ -166,6 +183,72 @@ describe('a company thread whose process starts again', () => {
     expect(config('t1').model).toBe(NEW);
   });
 
+  it('the platform\'s default of the family wins over the order, as for a new thread', () => {
+    access = grants([OLD, NEW], NEW);
+    thread('t1', company(OLD));
+    svc.ensureStructuredAlive('t1');
+    expect(claude.starts[0].model).toBe(NEW);
+    expect(config('t1').model).toBe(NEW);
+  });
+
+  it('a thread created to resume an existing conversation has a conversation: it moves at its first start', () => {
+    // POST /api/sessions/:id/terminals with `externalId` (routes/terminals.ts) ends here.
+    const t = svc.createTerminal('s1', 'claude-code', 'Resumed', false, undefined, 'conv-old', company(OLD));
+    expect(claude.starts).toHaveLength(1);
+    expect(claude.starts[0].model).toBe(NEW);
+    expect(claude.starts[0].env.ANTHROPIC_MODEL).toBe(NEW);
+    expect(claude.starts[0].resumeId).toBe('conv-old');
+    expect(config(t.id).model).toBe(NEW);
+    expect((t.config as { model?: string }).model).toBe(NEW);
+  });
+
+  it('the relay accepts the new id from the moved process and refuses the old one', async () => {
+    const seen: string[] = [];
+    const platform = await listen((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => { seen.push(JSON.parse(body).model); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"id":"msg_1"}'); });
+    });
+    const app = express();
+    app.use(createJsonBody());
+    app.use(createPrincipalMiddleware({
+      registry, getToken: () => 'owner-token',
+      scope: { ...nullKeyScope, caller: (id) => ({ id, sessionId: 's1', type: 'claude-code', role: null, depth: 0, spawnedBy: null, origin: null, roleRun: false, archived: false, overseer: false }) },
+    }));
+    // The relay reads the thread's saved config, as the daemon wires it.
+    app.use('/api', createModelRelayRouter({
+      access: () => access, proxy: () => ({ anthropicBaseUrl: platform, openaiBaseUrl: null, usageUrl: null }), boxHeaders: () => ({}),
+      thread: (id) => { const row = terminalsDb.getById(db, id); return row ? { type: row.type, config: JSON.parse(row.config || '{}') } : null; },
+    }));
+    const daemon = await listen(app);
+    thread('t1', company(OLD));
+    svc.ensureStructuredAlive('t1');
+    // What the process holds: its key and its model, from the same start.
+    const env = claude.starts[0].env;
+    const ask = (model: string) => fetch(`${daemon}/api/os-model/anthropic/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}` }, body: JSON.stringify({ model, messages: [] }),
+    });
+    expect(env.ANTHROPIC_MODEL).toBe(NEW);
+    expect((await ask(env.ANTHROPIC_MODEL)).status).toBe(200);
+    // The old id is still granted, but it is not this thread's model any more.
+    expect((await ask(OLD)).status).toBe(403);
+    expect(seen).toEqual([NEW]);
+  });
+
+  it('a start that fails after the save leaves a config the next start agrees with', () => {
+    thread('t1', company(OLD));
+    claude.failNext = new Error('the process did not start');
+    expect(svc.ensureStructuredAlive('t1')).toBe(false);
+    expect(claude.starts).toEqual([]);
+    expect(config('t1')).toEqual(company(NEW));
+    expect(svc.ensureStructuredAlive('t1')).toBe(true);
+    expect(claude.starts).toHaveLength(1);
+    expect(claude.starts[0].model).toBe(NEW);
+    for (const name of PINNED) expect(claude.starts[0].env[name]).toBe(NEW);
+    expect(claude.starts[0].resumeId).toBe('conv-t1');
+    expect(config('t1')).toEqual(company(NEW));
+  });
+
   it('a CLI (PTY) thread moves too', () => {
     thread('t1', { modelSource: 'company', model: OLD });
     svc.relaunchTerminal('t1');
@@ -218,6 +301,7 @@ describe('no move', () => {
   it('a new thread starts on the model it was created with', () => {
     thread('t1', company(OLD), { externalId: null });
     svc.ensureStructuredAlive('t1');
+    expect(claude.starts[0].resumeId).toBeUndefined();
     expect(claude.starts[0].model).toBe(OLD);
     expect(claude.starts[0].env.ANTHROPIC_MODEL).toBe(OLD);
     expect(config('t1').model).toBe(OLD);

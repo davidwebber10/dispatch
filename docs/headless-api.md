@@ -107,9 +107,11 @@ With `company-claude-v1`: a Claude Code thread may run on a company model. Optio
 `config.modelSource` is `company` or `subscription`; the daemon saves the source it decided in
 `config.modelSource` (`docs/hosted.md`, "Company models"). A company model that is not granted gets
 `403 {"error":"This model is not available to you."}`. The `model` of a company thread is not fixed:
-each time its process starts again it becomes the first granted company Claude model of its family
-in the platform's order, and `GET /api/chats` reports the new id (`docs/hosted.md`, "A company thread
-follows the platform's order").
+each time its process starts again it becomes the platform's current company Claude model of its
+family (`default` when that is one, else the first of the family in `models`), and `GET /api/chats`
+reports the new id (`docs/hosted.md`, "A company thread follows the platform's order"). A person's
+own switch of such a thread gets `409 {"error":"You cannot change the model of this thread. Start a
+new thread to use another model."}`.
 
 ## 4. Send, stop, rename, archive
 

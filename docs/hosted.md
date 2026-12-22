@@ -315,16 +315,24 @@ company thread to another model is refused (`409`, or `403` when the target is n
 switch of a personal thread to a company model is refused when the model is not granted (`403`) or
 when the thread would need the company model (`409`: start a new thread).
 
-**A company thread follows the platform's order.** A person cannot switch a company thread, but the
+**A company thread follows the platform's order.** A person cannot switch a company thread (`409`
+"You cannot change the model of this thread. Start a new thread to use another model."), but the
 thread is not fixed to the model it was created with. Each time its process STARTS AGAIN (a box
 restart, a wake, a start after the idle stop, a restart of the thread), a company thread with a
-conversation runs the first granted company Claude model of its own family in `models`
+conversation runs the platform's current company Claude model of its own family
 (`currentCompanyClaude` in `os/company-model.ts`, `followCompanyModel` in
 `sessions/thread-spawner.ts`). The family is the word after `claude-` (`claude-opus-5-6`: `opus`).
-Only the order of `models` decides, and no version is read: with
-`["gpt-6.1-sol", "claude-opus-5-6", "claude-opus-5-5"]` a thread on `claude-opus-5-5` starts again on
-`claude-opus-5-6`, and a platform that puts `claude-opus-5-5` first moves threads back the same way.
-`default` does not decide (it can be a model of another harness).
+The current model is:
+
+1. `default`, when it is a granted company Claude model of the thread's family. This is the model a
+   new thread gets, so a new thread and a thread that starts again agree.
+2. Else the first granted company Claude model of the family in `models`. This applies when
+   `default` is a model of another harness or of another family, or is not granted.
+
+No version is read. With `["gpt-6.1-sol", "claude-opus-5-6", "claude-opus-5-5"]` and the default
+`gpt-6.1-sol`, a thread on `claude-opus-5-5` starts again on `claude-opus-5-6`, and a platform that
+puts `claude-opus-5-5` first moves threads back the same way. A thread that a person started on an
+older model of the family on purpose moves too: a company thread is not pinned.
 
 - The daemon saves the new id in `config.model` before the process starts and builds the env and
   `--model` from it, so the relay (which accepts only the model the config names) agrees. The
@@ -335,7 +343,12 @@ Only the order of `models` decides, and no version is read: with
 - No change when the platform has not answered since the daemon started, when it grants no model of
   the family, or when the thread is on the first one already. A thread whose model is no longer
   granted moves to the granted one of its family.
-- A new thread starts on the model it was created with. It follows the order from its second start.
+- A new thread starts on the model it was created with. It follows the platform from its second
+  start. A thread that is created to resume an existing conversation
+  (`POST /api/sessions/:id/terminals` with `externalId`) has a conversation, so it follows the
+  platform at its first start. This is intended.
+- A start that fails after the new id is saved leaves the new id in the config. The next start
+  builds its env from that config, so the two agree.
 - A thread on the person's own login, a thread of another harness and a local install never change.
 - On a hosted box a company thread does not start before the platform's answer of this daemon run
   grants a company Claude model (see "A company thread in the first minute after a start"), so the

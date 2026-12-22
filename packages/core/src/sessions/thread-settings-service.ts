@@ -422,7 +422,7 @@ export class ThreadSettings {
     // start a turn or move to the CLI meanwhile, so the checks run again once the answer is in, and everything after uses the
     // settings as they are THEN.
     const first = this.settingsTarget(terminalId, 'model');
-    // Company models (os/company-model.ts): a company thread keeps its model, and a company model the
+    // Company models (os/company-model.ts): a person cannot switch a company thread, and a company model the
     // platform does not grant is refused.
     if (first.terminal.type === 'claude-code') {
       const src = companyModels();

@@ -101,12 +101,14 @@ describe('a new Claude Code thread', () => {
 });
 
 describe('a model switch', () => {
-  test('a company thread keeps its model; a revoked or other model is refused', () => {
+  test('a person cannot switch a company thread; a revoked or other model is refused', () => {
     const cfg = { model: 'claude-opus-5-5', modelSource: 'company' };
     expect(checkClaudeModelSwitch(access(), cfg, 'claude-opus-5-5', false)).toBeNull();
     expect(checkClaudeModelSwitch(access(), cfg, 'sonnet', false)).toEqual({ status: 403, message: MODEL_NOT_AVAILABLE });
     expect(checkClaudeModelSwitch(access({ models: ['claude-opus-5-5', 'claude-x'], modelHarness: { 'claude-opus-5-5': 'claude-code', 'claude-x': 'claude-code' } }), cfg, 'claude-x', false))
       .toEqual({ status: 409, message: COMPANY_MODEL_FIXED });
+    // The sentence is true for a thread that the platform itself may move at its next start.
+    expect(COMPANY_MODEL_FIXED).toBe('You cannot change the model of this thread. Start a new thread to use another model.');
     expect(checkClaudeModelSwitch(null, cfg, 'claude-opus-5-5', false)).toEqual({ status: 403, message: MODEL_NOT_AVAILABLE });
   });
   test('a personal thread: today, unless the target is a company model', () => {
@@ -120,9 +122,9 @@ describe('a model switch', () => {
 
 describe('the company model of a thread whose process starts again', () => {
   const CLAUDE = { 'claude-opus-5-6': 'claude-code', 'claude-opus-5-5': 'claude-code', 'claude-sonnet-5-6': 'claude-code', 'gpt-6.1-sol': 'codex' };
-  const order = (models: string[]) => access({ models, default: models[0] ?? null, modelHarness: CLAUDE });
+  const order = (models: string[], def: string | null = models[0] ?? null) => access({ models, default: def, modelHarness: CLAUDE });
   test('the first granted company Claude model of the same family, in the platform\'s order', () => {
-    // `default` is the first of ALL harnesses (a Codex model here): it does not decide.
+    // `default` is a model of another harness here: the order decides.
     const a = order(['gpt-6.1-sol', 'claude-opus-5-6', 'claude-opus-5-5']);
     expect(currentCompanyClaude(a, 'claude-opus-5-5')).toBe('claude-opus-5-6');
     expect(currentCompanyClaude(a, 'claude-opus-5-6')).toBe('claude-opus-5-6');
@@ -131,6 +133,20 @@ describe('the company model of a thread whose process starts again', () => {
     const a = order(['claude-opus-5-5', 'claude-opus-5-6']);
     expect(currentCompanyClaude(a, 'claude-opus-5-6')).toBe('claude-opus-5-5');
     expect(currentCompanyClaude(a, 'claude-opus-5-5')).toBe('claude-opus-5-5');
+  });
+  test('the platform\'s `default` wins when it is a granted company Claude model of the family', () => {
+    // Not first in the list: a new thread gets the default, so a thread that starts again gets it too.
+    const a = order(['claude-opus-5-5', 'claude-opus-5-6'], 'claude-opus-5-6');
+    expect(currentCompanyClaude(a, 'claude-opus-5-5')).toBe('claude-opus-5-6');
+    expect(currentCompanyClaude(a, 'claude-opus-5-6')).toBe('claude-opus-5-6');
+    // A default of another family does not decide for this one: the order does.
+    const b = order(['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'], 'claude-sonnet-5-6');
+    expect(currentCompanyClaude(b, 'claude-opus-5-6')).toBe('claude-opus-5-5');
+    expect(currentCompanyClaude(b, 'claude-sonnet-5-6')).toBe('claude-sonnet-5-6');
+    // A default that `models` does not grant does not decide: the order does.
+    const c = order(['claude-opus-5-5'], 'claude-opus-5-6');
+    expect(currentCompanyClaude(c, 'claude-opus-5-6')).toBe('claude-opus-5-5');
+    expect(currentCompanyClaude(c, 'claude-opus-5-5')).toBe('claude-opus-5-5');
   });
   test('a model that is no longer granted moves to the granted one of its family', () => {
     expect(currentCompanyClaude(order(['claude-opus-5-6']), 'claude-opus-5-5')).toBe('claude-opus-5-6');
