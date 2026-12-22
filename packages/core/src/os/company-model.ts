@@ -42,7 +42,7 @@ export type ModelSource = 'company' | 'subscription';
 export const MODEL_NOT_AVAILABLE = 'This model is not available to you.';
 /** The plain sentence of a refused personal login. */
 export const SUBSCRIPTION_NOT_ALLOWED = 'Your own Claude login is turned off for you. Use the company model.';
-/** A company thread keeps its model. */
+/** A company thread keeps its model while its process runs (the platform's order moves it when the process starts again). */
 export const COMPANY_MODEL_FIXED = 'A thread on a company model keeps its model. Start a new thread to use another model.';
 /** A thread on the person's own login cannot move to the company model while it runs. */
 export const START_NEW_FOR_COMPANY = 'Start a new thread to use the company model.';
@@ -129,6 +129,23 @@ export function defaultCompanyClaude(access: ModelAccess): string | null {
   return access.models.find((m) => isGrantedCompanyClaude(access, m)) ?? null;
 }
 
+/** The family word of a Claude model id (`claude-opus-5-6`: `opus`). Null when the id has none. No version is read. */
+function claudeFamily(id: string): string | null {
+  return /^claude-([a-z]+)-/.exec(id.trim().toLowerCase())?.[1] ?? null;
+}
+
+/**
+ * The company Claude model a thread on `model` runs when its process STARTS AGAIN: the first granted
+ * company Claude model of the same family, in the platform's order (`models`). The order alone decides,
+ * never a version, so a platform that puts an older model first moves threads back the same way.
+ * Null: the platform has not answered, the id has no family, or no model of the family is granted.
+ */
+export function currentCompanyClaude(access: ModelAccess | null, model: string): string | null {
+  const family = access ? claudeFamily(model) : null;
+  if (!access || !family) return null;
+  return access.models.find((m) => isGrantedCompanyClaude(access, m) && claudeFamily(m) === family) ?? null;
+}
+
 /** Whether the platform allows the person's own Claude login: `subscriptions.claude`, else `subscriptionsAllowed`, else yes. */
 export function claudeSubscriptionAllowed(access: ModelAccess): boolean {
   return access.subscriptions.claude ?? access.subscriptionsAllowed ?? true;
@@ -186,7 +203,8 @@ export function decideClaudeSource(access: ModelAccess | null, config: Record<st
 
 /**
  * A model switch inside a Claude Code thread. A company thread keeps its model (its env pins every
- * model Claude Code may call to it); a switch to a company model the platform does not grant is
+ * model Claude Code may call to it; only a new start of its process moves it, to the platform's
+ * current model: `currentCompanyClaude`); a switch to a company model the platform does not grant is
  * refused; a personal thread cannot move onto the company model (its process has no relay env).
  * Null: allowed.
  */

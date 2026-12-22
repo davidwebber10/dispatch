@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
-  checkClaudeModelSwitch, companyClaudeEnv, companyModelId, decideClaudeSource, defaultCompanyClaude, isCompanyClaudeThread,
+  checkClaudeModelSwitch, companyClaudeEnv, companyModelId, currentCompanyClaude, decideClaudeSource, defaultCompanyClaude, isCompanyClaudeThread,
   isGrantedCompanyClaude, parseModelAccess, parseModelProxy, MODEL_NOT_AVAILABLE, SUBSCRIPTION_NOT_ALLOWED, COMPANY_MODEL_FIXED, START_NEW_FOR_COMPANY,
 } from './company-model.js';
 import { OsConnectionsProvider } from '../integrations/os-provider.js';
@@ -115,6 +115,34 @@ describe('a model switch', () => {
     expect(checkClaudeModelSwitch(access({ models: [] }), {}, 'claude-opus-5-5', true)).toEqual({ status: 403, message: MODEL_NOT_AVAILABLE });
     expect(checkClaudeModelSwitch(access(), {}, 'claude-opus-5-5', false)).toEqual({ status: 409, message: START_NEW_FOR_COMPANY });
     expect(checkClaudeModelSwitch(access({ subscriptions: { claude: true } }), {}, 'claude-opus-5-5', true)).toBeNull();
+  });
+});
+
+describe('the company model of a thread whose process starts again', () => {
+  const CLAUDE = { 'claude-opus-5-6': 'claude-code', 'claude-opus-5-5': 'claude-code', 'claude-sonnet-5-6': 'claude-code', 'gpt-6.1-sol': 'codex' };
+  const order = (models: string[]) => access({ models, default: models[0] ?? null, modelHarness: CLAUDE });
+  test('the first granted company Claude model of the same family, in the platform\'s order', () => {
+    // `default` is the first of ALL harnesses (a Codex model here): it does not decide.
+    const a = order(['gpt-6.1-sol', 'claude-opus-5-6', 'claude-opus-5-5']);
+    expect(currentCompanyClaude(a, 'claude-opus-5-5')).toBe('claude-opus-5-6');
+    expect(currentCompanyClaude(a, 'claude-opus-5-6')).toBe('claude-opus-5-6');
+  });
+  test('the order decides, never a version: a platform that puts the older model first moves threads back', () => {
+    const a = order(['claude-opus-5-5', 'claude-opus-5-6']);
+    expect(currentCompanyClaude(a, 'claude-opus-5-6')).toBe('claude-opus-5-5');
+    expect(currentCompanyClaude(a, 'claude-opus-5-5')).toBe('claude-opus-5-5');
+  });
+  test('a model that is no longer granted moves to the granted one of its family', () => {
+    expect(currentCompanyClaude(order(['claude-opus-5-6']), 'claude-opus-5-5')).toBe('claude-opus-5-6');
+  });
+  test('another family, a model with no family, a model that is only named, or no answer: nothing', () => {
+    expect(currentCompanyClaude(order(['claude-sonnet-5-6']), 'claude-opus-5-5')).toBeNull();
+    expect(currentCompanyClaude(order(['claude-opus-5-6', 'claude-sonnet-5-6']), 'claude-sonnet-5-6')).toBe('claude-sonnet-5-6');
+    expect(currentCompanyClaude(order(['claude-opus-5-6']), 'opus')).toBeNull();
+    expect(currentCompanyClaude(order(['claude-opus-5-6']), 'gpt-6.1-sol')).toBeNull();
+    // `modelHarness` names claude-opus-5-6, but `models` does not grant it.
+    expect(currentCompanyClaude(order(['gpt-6.1-sol']), 'claude-opus-5-5')).toBeNull();
+    expect(currentCompanyClaude(null, 'claude-opus-5-5')).toBeNull();
   });
 });
 
