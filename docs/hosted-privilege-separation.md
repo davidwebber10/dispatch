@@ -261,6 +261,16 @@ act as each other, but none of them is trusted.
 On a box whose workloads are proven non-dumpable (below), a key also counts only from a NON-dumpable
 process: a request from a dumpable process of the right thread (a statically linked program) is refused.
 
+A Claude Code thread on a hosted box has its key in a key file too (`docs/hosted.md`, "The thread key
+and Bash commands"): its Bash commands start without the key in their environment, and `dispatch` reads
+the file. That file is in the agent run dir (`keys/`, `0750`; the file `0640`, owner root, group of the
+agent), so every workload can read it, like the key file of the Codex CLI view. The binding is what
+makes that harmless for a Claude thread: the key of thread A, read from the file by thread B, gets
+`key_not_bound`. So the daemon writes the file, and sets the shell, only while the binding is active.
+Without it (no `SYS_PTRACE`) a Claude thread starts as before, with the key in the environment of its
+Bash commands, where another workload cannot read it, and the box log has
+`thread.shell.unprotected` with `reason: "keys-not-bound"`.
+
 What it does not cover (section 12): a process that left its thread's tree (a double fork) loses the
 key; a thread that can make another thread's process run its code (a file that thread runs, or a
 dumpable process of that thread, see below) acts as that thread.
@@ -640,6 +650,10 @@ platform and a stand-in for the Claude CLI. It prints:
   (`agent-work.mjs`) with the harness's own arguments and key; it starts the Inbox server from the
   thread's MCP config and sends a CSV file and a secret; the owner route lists the drop and serves
   the file byte for byte; the thread's own key gets 403 on the owner routes and on the file;
+- the thread key and Bash commands: the image's own Claude Code, as the agent user and through the
+  workload program, runs one Bash command (`env`) for a stand-in model (`claude-shell-model.mjs`) with
+  a made-up key; with the image's shell the tool result has no key and the model call keeps its token;
+  a control run without the shell has the key in both variables;
 - live tools: a system that is not connected has a server with the one tool `connect`; the person
   connects it on the stand-in platform; `list_changed` reaches the harness's client on the event
   stream and through the stdio bridge; the same thread then lists the real tools;

@@ -1,5 +1,7 @@
 // ThreadSpawner and SpawnInjection alone: built from their typed inputs, with no SessionService.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import os from 'os';
@@ -13,10 +15,13 @@ import { ThreadConfigStore } from './thread-config.js';
 import { ThreadKeys } from './thread-keys.js';
 import { emptySessionWiring, type SessionWiring } from './session-wiring.js';
 import { SpawnInjection, AGENCY_MCP_SERVER } from './spawn-injection.js';
-import { ThreadSpawner, disallowedToolsFor, CONVERSATION_LOST_NOTICE } from './thread-spawner.js';
+import { ThreadSpawner, disallowedToolsFor, CONVERSATION_LOST_NOTICE, HOSTED_CLAUDE_SHELL, hostedClaudeShell } from './thread-spawner.js';
 import { clearTranscriptPathCache } from './transcript-path.js';
 import { encodeClaudeProjectDir } from '../platform/encode.js';
 import { gatewayInfo, instructionsInPromptOnly, osServerSpecs, setGatewayInfo, setInstructionsInPrompt } from '../os/os-servers.js';
+import { setBoxLogForTest } from '../os/box-log.js';
+import { setPrivsepForTest } from '../privsep/config.js';
+import { setKeyBindingActiveForTest } from '../privsep/key-binding.js';
 
 class FakePty {
   alive = new Set<string>();
@@ -359,6 +364,197 @@ describe('a hosted chat thread: no status tool, the reply rule', () => {
       if (saved.base === undefined) delete process.env.OS_BASE_URL; else process.env.OS_BASE_URL = saved.base;
       if (saved.token === undefined) delete process.env.OS_BOX_TOKEN; else process.env.OS_BOX_TOKEN = saved.token;
     }
+  });
+});
+
+// A Bash command of a Claude Code thread inherited the whole environment of its harness, so `env`
+// printed the thread's key into the transcript. On a hosted box the image's shell starts bash without it.
+describe('a hosted Claude Code thread: its Bash commands get no key in their environment', () => {
+  const saved = { base: process.env.OS_BASE_URL, token: process.env.OS_BOX_TOKEN, profile: process.env.DISPATCH_PROFILE };
+  // The developer profile: a CLI thread may start, and the image's harness policy is not read.
+  const hosted = (on: boolean) => {
+    if (on) { process.env.OS_BASE_URL = 'http://platform.invalid'; process.env.OS_BOX_TOKEN = 'proof-token'; process.env.DISPATCH_PROFILE = 'developer'; }
+    else { delete process.env.OS_BASE_URL; delete process.env.OS_BOX_TOKEN; delete process.env.DISPATCH_PROFILE; }
+  };
+  /** The image has the shell (true) or is an older one without it (false). */
+  const image = (has: boolean) => {
+    const real = fs.existsSync;
+    vi.spyOn(fs, 'existsSync').mockImplementation((f) => (f === HOSTED_CLAUDE_SHELL ? has : real(f)));
+  };
+  /** Privilege separation, with this process's own user and group as the agent's (a chown to them needs no root). */
+  const separated = (bound: boolean) => {
+    setPrivsepForTest({ agentUid: process.getuid!(), agentGid: process.getgid!(), stateDir: tmp, agentRunDir: tmp, agentDataDir: tmp, agentHome: tmp } as never);
+    setKeyBindingActiveForTest(bound);
+  };
+  let log: any[];
+  beforeEach(() => { log = []; setBoxLogForTest({ sink: (l) => log.push(JSON.parse(l)) }); });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setBoxLogForTest();
+    setPrivsepForTest(undefined);
+    setKeyBindingActiveForTest(false);
+    if (saved.base === undefined) delete process.env.OS_BASE_URL; else process.env.OS_BASE_URL = saved.base;
+    if (saved.token === undefined) delete process.env.OS_BOX_TOKEN; else process.env.OS_BOX_TOKEN = saved.token;
+    if (saved.profile === undefined) delete process.env.DISPATCH_PROFILE; else process.env.DISPATCH_PROFILE = saved.profile;
+  });
+  const unprotected = () => log.filter((l) => l.event === 'thread.shell.unprotected');
+
+  it('hostedClaudeShell: only on a hosted box, only for Claude Code; off, with the reason, when the image has no file', () => {
+    image(true);
+    expect(hostedClaudeShell('claude-code', true)).toEqual({ shell: HOSTED_CLAUDE_SHELL });
+    expect(hostedClaudeShell('claude-code', false)).toBeNull();
+    expect(hostedClaudeShell('codex', true)).toBeNull();
+    expect(hostedClaudeShell('opencode', true)).toBeNull();
+    vi.restoreAllMocks();
+    image(false);
+    expect(hostedClaudeShell('claude-code', true)).toEqual({ off: 'no-shell-in-image' });
+  });
+
+  // Every workload is the one agent user and the key file is readable by its group. Only the key
+  // binding makes a key another thread read useless, so without it there is no key file.
+  it.skipIf(process.platform === 'win32')('privilege separation: the shell only while keys are bound to their thread', () => {
+    image(true);
+    separated(false);
+    expect(hostedClaudeShell('claude-code', true)).toEqual({ off: 'keys-not-bound' });
+    separated(true);
+    expect(hostedClaudeShell('claude-code', true)).toEqual({ shell: HOSTED_CLAUDE_SHELL });
+    setPrivsepForTest(null); // one user, no separation: the environment is already readable to that user
+    setKeyBindingActiveForTest(false);
+    expect(hostedClaudeShell('claude-code', true)).toEqual({ shell: HOSTED_CLAUDE_SHELL });
+  });
+
+  it.skipIf(process.platform === 'win32')('privilege separation, keys not bound: the thread starts as before, with no key file, and the box log says why', () => {
+    hosted(true); image(true); separated(false);
+    terminalsDb.create(db, { id: 'p', sessionId: 's1', type: 'claude-code', label: 'p', config: { transport: 'structured' } });
+    spawner.spawnTerminal('p');
+    const env = mgr.spawns[0].opts.env;
+    expect(env.DISPATCH_AUTH).toMatch(/^dtk_/);
+    expect(env.CLAUDE_CODE_SHELL).toBeUndefined();
+    expect(env.DISPATCH_AUTH_FILE).toBeUndefined();
+    expect(fs.existsSync(path.join(tmp, 'keys'))).toBe(false);
+    expect(unprotected()).toEqual([expect.objectContaining({ level: 'warn', thread: 'p', reason: 'keys-not-bound' })]);
+    expect(JSON.stringify(log)).not.toContain(env.DISPATCH_AUTH);
+  });
+
+  it.skipIf(process.platform === 'win32')('privilege separation, keys bound: the key file is for the agent group to read (0640), nobody else', () => {
+    hosted(true); image(true); separated(true);
+    terminalsDb.create(db, { id: 'p', sessionId: 's1', type: 'claude-code', label: 'p', config: { transport: 'structured' } });
+    spawner.spawnTerminal('p');
+    const env = mgr.spawns[0].opts.env;
+    expect(env.CLAUDE_CODE_SHELL).toBe(HOSTED_CLAUDE_SHELL);
+    const st = fs.statSync(env.DISPATCH_AUTH_FILE);
+    expect(st.mode & 0o777).toBe(0o640);
+    expect(st.gid).toBe(process.getgid!());
+    expect(unprotected()).toEqual([]);
+  });
+
+  it('a Pretty thread keeps the key itself, and gets the shell and a 0600 key file that goes with the key', () => {
+    hosted(true); image(true);
+    terminalsDb.create(db, { id: 'p', sessionId: 's1', type: 'claude-code', label: 'p', config: { transport: 'structured' } });
+    spawner.spawnTerminal('p');
+    const env = mgr.spawns[0].opts.env;
+    expect(env.DISPATCH_AUTH).toMatch(/^dtk_/); // Claude Code expands it in its MCP and hook headers
+    expect(env.CLAUDE_CODE_SHELL).toBe(HOSTED_CLAUDE_SHELL);
+    expect(path.dirname(env.DISPATCH_AUTH_FILE)).toBe(path.join(tmp, 'keys'));
+    expect(fs.readFileSync(env.DISPATCH_AUTH_FILE, 'utf8')).toBe(`${env.DISPATCH_AUTH}\n`);
+    if (process.platform !== 'win32') expect(fs.statSync(env.DISPATCH_AUTH_FILE).mode & 0o777).toBe(0o600);
+    expect(unprotected()).toEqual([]);
+    expect(reg.size()).toBe(1);
+    wiring.threadKeys!.onStructuredExit('p');
+    expect(reg.size()).toBe(0);
+    expect(fs.existsSync(env.DISPATCH_AUTH_FILE)).toBe(false);
+  });
+
+  it('a company-model thread: the relay token stays in the process, with the shell and the key file', () => {
+    hosted(true); image(true);
+    terminalsDb.create(db, { id: 'c', sessionId: 's1', type: 'claude-code', label: 'c', config: { transport: 'structured', modelSource: 'company', model: 'claude-opus-5-5' } });
+    spawner.spawnTerminal('c');
+    const env = mgr.spawns[0].opts.env;
+    expect(env.ANTHROPIC_AUTH_TOKEN).toMatch(/^dtk_/);
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBe(env.DISPATCH_AUTH); // one key, in the two variables the shell removes
+    expect(env.CLAUDE_CODE_SHELL).toBe(HOSTED_CLAUDE_SHELL);
+    expect(fs.readFileSync(env.DISPATCH_AUTH_FILE, 'utf8').trim()).toBe(env.DISPATCH_AUTH);
+  });
+
+  it('a CLI thread: the same three variables', () => {
+    hosted(true); image(true);
+    terminalsDb.create(db, { id: 'a', sessionId: 's1', type: 'claude-code', label: 'a' });
+    spawner.spawnTerminal('a');
+    const env = pty.spawns[0].env!;
+    expect(env.DISPATCH_AUTH).toMatch(/^dtk_/);
+    expect(env.CLAUDE_CODE_SHELL).toBe(HOSTED_CLAUDE_SHELL);
+    expect(fs.readFileSync(env.DISPATCH_AUTH_FILE, 'utf8').trim()).toBe(env.DISPATCH_AUTH);
+  });
+
+  it('a spawn that throws removes the key file with the key', () => {
+    hosted(true); image(true);
+    terminalsDb.create(db, { id: 'a', sessionId: 's1', type: 'claude-code', label: 'a' });
+    pty.spawn = () => { throw new Error('spawn ENOENT'); };
+    expect(() => spawner.spawnTerminal('a')).toThrow('spawn ENOENT');
+    expect(reg.size()).toBe(0);
+    expect(fs.readdirSync(path.join(tmp, 'keys'))).toEqual([]);
+  });
+
+  it('a local install is unchanged and silent; an image without the shell is unchanged and the box log says so', () => {
+    for (const [isHosted, hasFile] of [[false, true], [true, false]] as const) {
+      vi.restoreAllMocks();
+      hosted(isHosted); image(hasFile);
+      const id = `t${Number(isHosted)}${Number(hasFile)}`;
+      terminalsDb.create(db, { id, sessionId: 's1', type: 'claude-code', label: id, config: { transport: 'structured' } });
+      spawner.spawnTerminal(id);
+      const env = mgr.spawns[mgr.spawns.length - 1].opts.env;
+      expect(env.DISPATCH_AUTH).toMatch(/^dtk_/);
+      expect(env.CLAUDE_CODE_SHELL).toBeUndefined();
+      expect(env.DISPATCH_AUTH_FILE).toBeUndefined();
+    }
+    expect(fs.existsSync(path.join(tmp, 'keys'))).toBe(false);
+    expect(unprotected()).toEqual([expect.objectContaining({ level: 'warn', thread: 't10', reason: 'no-shell-in-image' })]);
+  });
+
+  // The daemon looks for the shell at one path; an image that installs it somewhere else would leave
+  // every thread unprotected (only the log line would say so).
+  it('the image installs the shell at the path the daemon looks for', () => {
+    const dockerfile = fs.readFileSync(fileURLToPath(new URL('../../../../docker/hosted/Dockerfile', import.meta.url)), 'utf8');
+    expect(dockerfile).toContain(`COPY --chown=root:root --chmod=0755 docker/hosted/claude-shell.pl ${HOSTED_CLAUDE_SHELL}\n`);
+    expect(path.basename(HOSTED_CLAUDE_SHELL)).toBe('bash'); // Claude Code takes no other name (or zsh)
+  });
+
+  describe.skipIf(process.platform === 'win32')('the shell itself (docker/hosted/claude-shell.pl)', () => {
+    const script = fileURLToPath(new URL('../../../../docker/hosted/claude-shell.pl', import.meta.url));
+    const key = `dtk_${'A'.repeat(43)}`; // not a real key
+    // No socket as stdin: bash then takes itself for a remote shell and reads ~/.bashrc in place of BASH_ENV.
+    const run = (args: string[], env: Record<string, string> = {}) => spawnSync(script, args, {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: '/usr/bin:/bin', HOME: tmp, DISPATCH_AUTH: key, ANTHROPIC_AUTH_TOKEN: key, ...env },
+    });
+
+    it('starts bash without the two key variables and keeps the rest, the arguments too', () => {
+      const r = run(['-c', 'env; echo "args=$0 $1"', 'zero', 'one'], { DISPATCH_AUTH_FILE: '/run/keys/t.abc', DISPATCH_API: 'http://127.0.0.1:1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1/relay' });
+      expect(r.status).toBe(0);
+      expect(r.stdout).not.toContain(key);
+      expect(r.stdout).not.toMatch(/^(DISPATCH_AUTH|ANTHROPIC_AUTH_TOKEN)=/m);
+      expect(r.stdout).toContain('DISPATCH_AUTH_FILE=/run/keys/t.abc');
+      expect(r.stdout).toContain('DISPATCH_API=http://127.0.0.1:1');
+      expect(r.stdout).toContain('ANTHROPIC_BASE_URL=http://127.0.0.1:1/relay');
+      expect(r.stdout).toContain('args=zero one');
+    });
+
+    it('keeps a variable whose name is not an identifier, and runs the BASH_ENV file once', () => {
+      const count = path.join(tmp, 'bash-env-runs');
+      const bashEnv = path.join(tmp, 'bash-env.sh');
+      fs.writeFileSync(bashEnv, `echo ran >> '${count}'\n`);
+      const r = run(['-c', 'env'], { 'my.var': 'dot', 'my-var': 'dash', BASH_ENV: bashEnv });
+      expect(r.stdout).toContain('my.var=dot');
+      expect(r.stdout).toContain('my-var=dash');
+      expect(fs.readFileSync(count, 'utf8')).toBe('ran\n');
+    });
+
+    it('the exit code and a signal of the command are the shell\'s own', () => {
+      expect(run(['-c', 'exit 7']).status).toBe(7);
+      const killed = run(['-c', 'kill -TERM $$']);
+      expect(killed.status).toBeNull();
+      expect(killed.signal).toBe('SIGTERM');
+    });
   });
 });
 
