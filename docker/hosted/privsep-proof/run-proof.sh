@@ -188,6 +188,30 @@ echo "$DOCS" | grep -q 'python ok' && [ "$(echo "$DOCS" | grep -c .)" -ge 10 ] &
 inbox grep -q '"disableBypassPermissionsMode"' /etc/claude-code/managed-settings.json && fok "the Claude Code policy turns the approval bypass off" || fbad "the Claude Code policy turns the approval bypass off"
 docker logs "$NAME" 2>&1 | grep -q "PATH: the image's" && fok "the daemon keeps the image's PATH (no login shell of the agent is asked)" || fbad "the daemon keeps the image's PATH"
 
+# ── The thread key and Bash commands (docs/hosted.md) ─────────────────────────────────────────────
+# The image's pinned Claude Code runs one Bash command, `env`, as the agent user and through the workload
+# program, in a container of its own with no network. The model is a stand-in on loopback
+# (claude-shell-model.mjs) and the key is made up. The two policy files are empty for this run only:
+# they refuse a tool nobody approves and a process with ANTHROPIC_AUTH_TOKEN, which is not the question
+# here. The control run has no CLAUDE_CODE_SHELL: it shows that the step sees a key when there is one.
+CS=/usr/local/libexec/dispatch-claude-shell/bash
+[ "$(inbox stat -c '%U:%G %a' "$CS" 2>/dev/null)" = "root:root 755" ] && fok "the shell of Claude Code's Bash commands belongs to root, mode 755" "$CS" || fbad "the shell of Claude Code's Bash commands belongs to root, mode 755" "$(inbox stat -c '%U:%G %a' "$CS" 2>&1)"
+echo '{}' > "$WORK/no-policy.json"
+CSR="$(docker run --rm --network none --security-opt no-new-privileges --cap-drop ALL --entrypoint sh \
+  -v "$HERE/claude-shell-model.mjs:/proof-model.mjs:ro" -v "$WORK/no-policy.json:/etc/claude-code/managed-settings.json:ro" --tmpfs /run/dispatch/claude-policy \
+  -e CS="$CS" "$IMAGE" -c '
+    node /proof-model.mjs 9999 & sleep 1
+    K="dtk_$(head -c 32 /dev/urandom | base64 | tr "+/" "-_" | tr -d "=\n")"   # made up: no daemon knows it
+    mkdir -p /tmp/cs && cd /tmp/cs
+    run() { env PROOF_CASE="$1" DISPATCH_AUTH="$K" ANTHROPIC_AUTH_TOKEN="$K" ANTHROPIC_API_KEY= ANTHROPIC_BASE_URL=http://127.0.0.1:9999 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 $2 \
+      timeout 90 /usr/local/libexec/dispatch-workload claude claude -p go --allowedTools Bash --strict-mcp-config </dev/null >/dev/null 2>&1; }
+    run shell "CLAUDE_CODE_SHELL=$CS"; run control PROOF_UNUSED=1
+    kill %1 2>/dev/null' 2>/dev/null)"
+echo "$CSR" | grep '"case":"shell"' | grep '"listed":true' | grep "\"shell\":\"$CS\"" | grep '"keyVars":0' | grep '"keyText":false' | grep -q '"relayToken":true' \
+  && fok "Claude Code runs a Bash command through the shell: \`env\` shows no key, and the model call keeps its token" || fbad "Claude Code runs a Bash command through the shell: \`env\` shows no key" "$CSR"
+echo "$CSR" | grep '"case":"control"' | grep '"listed":true' | grep -q '"keyVars":2' \
+  && fok "control: without the shell, \`env\` shows the key in both variables" || fbad "control: without the shell, \`env\` shows the key in both variables" "$CSR"
+
 SID="$(api POST /api/sessions '{"name":"proj1"}' | jget id)"
 [ -n "$SID" ] && fok "create a project" "$(inbox stat -c '%U:%G %a' /home/dispatch/projects/proj1 2>/dev/null) (owned by the agent)" || fbad "create a project"
 TID="$(api POST "/api/sessions/$SID/terminals" '{"type":"claude-code","label":"chat","config":{"transport":"structured"}}' | jget id)"

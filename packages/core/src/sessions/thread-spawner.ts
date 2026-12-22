@@ -2,6 +2,7 @@ import { expandHome } from './project-dir.js';
 import { noteResumeAsked } from '../os/process-reaper.js';
 import { redactKeys } from '../auth/redact-keys.js';
 import { clientMessage } from '../http/client-message.js';
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type Database from 'better-sqlite3';
@@ -23,6 +24,7 @@ import { currentProfile } from '../os/profile.js';
 import { businessMayDrive, NOT_A_CHAT } from '../profile/business-gate.js';
 import { harnessPolicyIsStrict, NOT_A_BUSINESS_IMAGE } from '../os/harness-policy.js';
 import { isHostedBox } from '../os/hosted-mode.js';
+import { keyBindingActive } from '../privsep/key-binding.js';
 import { boxLog } from '../os/box-log.js';
 import { hostedCodexDefaultModel } from '../structured/codex-fast.js';
 import { CLAUDE_HOSTED_MCP_ARGS, CLAUDE_HOSTED_MCP_ENV } from '../os/hosted-mcp-policy.js';
@@ -62,8 +64,11 @@ import { harnessFeatures } from '../providers/catalog.js';
 
 type IStructuredManager = import('../structured/manager.js').IStructuredManager;
 
-/** The key minted for one process start. `keyFile` is set for the Codex CLI view only. */
-export interface SpawnKey { key: string; handle: KeyHandle; keyFile?: string }
+/**
+ * The key minted for one process start. `keyFile` is set for the Codex CLI view only. `shellEnv` is set
+ * for a hosted Claude Code thread (hostedClaudeShell): the process keeps the key, and gets these too.
+ */
+export interface SpawnKey { key: string; handle: KeyHandle; keyFile?: string; shellEnv?: Record<string, string> }
 
 /** Tools stripped from a structured Claude thread's toolset at spawn (--disallowedTools): the
  *  coordinator's native orchestration, and a role run's Dispatch delegation/steering tools. The
@@ -148,6 +153,34 @@ export function hostedClaudeEnv(type: string, hosted: boolean = isHostedBox()): 
   if (type === 'claude-code') return { ...CLAUDE_HOSTED_MCP_ENV };
   if (type === 'opencode') return { ...OPENCODE_HOSTED_ENV };
   return {};
+}
+
+/** Where the hosted image installs docker/hosted/claude-shell.pl. The file must be named `bash`. */
+export const HOSTED_CLAUDE_SHELL = '/usr/local/libexec/dispatch-claude-shell/bash';
+
+/** `shell`: the thread gets it. `off`: a hosted Claude Code thread that starts without it, and why. */
+export type HostedClaudeShell = { shell: string } | { off: 'no-shell-in-image' | 'keys-not-bound' };
+
+/**
+ * The shell of a hosted Claude Code thread's Bash commands. Claude Code gives its whole environment to
+ * every Bash command, so `env` in a command printed the thread's key (DISPATCH_AUTH, and
+ * ANTHROPIC_AUTH_TOKEN on the company model) into the transcript. The image's shell starts bash without
+ * those two; Dispatch's commands in a Bash command read the key file of DISPATCH_AUTH_FILE instead.
+ * Claude Code's own CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is not usable here (docs/hosted.md, "The thread
+ * key and Bash commands"). null on a local install and for another harness.
+ *
+ * `off`, and the key stays in the environment as before:
+ *  - an image without the file;
+ *  - privilege separation with no key binding (the daemon has no CAP_SYS_PTRACE). Every workload is the
+ *    one agent user and the key file is readable by its group, so a file would hand the key to every
+ *    other thread, and nothing would refuse it there. The environment of a workload is not readable
+ *    to another one (non-dumpable), so in this state the variable is the smaller exposure.
+ */
+export function hostedClaudeShell(type: string, hosted: boolean = isHostedBox()): HostedClaudeShell | null {
+  if (!hosted || type !== 'claude-code') return null;
+  if (!fs.existsSync(HOSTED_CLAUDE_SHELL)) return { off: 'no-shell-in-image' };
+  if (privsep() !== null && !keyBindingActive()) return { off: 'keys-not-bound' };
+  return { shell: HOSTED_CLAUDE_SHELL };
 }
 
 // The business auto-compact window lives beside the other Claude settings Dispatch pins (providers/claude-code.ts).
@@ -289,13 +322,19 @@ export class ThreadSpawner {
    * the harness config and `keyFile` (Codex CLI view only) into DISPATCH_AUTH_FILE. null when no
    * registry is set.
    */
-  private mintSpawnKey(terminalId: string, kind: 'thread' | 'shell', opts: { codexPretty?: boolean; keyFile?: boolean } = {}): SpawnKey | null {
+  private mintSpawnKey(terminalId: string, kind: 'thread' | 'shell', opts: { codexPretty?: boolean; keyFile?: boolean; claudeShell?: HostedClaudeShell | null } = {}): SpawnKey | null {
     const tk = this.wiring.threadKeys;
     if (!tk) return null;
     const minted = opts.codexPretty ? tk.codexKey(terminalId) : tk.mintForSpawn(terminalId, kind);
-    if (!opts.keyFile) return minted;
+    const cs = opts.claudeShell;
+    // The box log says when a thread's Bash commands still get the key, so this never happens in silence.
+    if (cs && 'off' in cs) boxLog('thread.shell.unprotected', { thread: terminalId, reason: cs.off }, 'warn');
+    const shell = cs && 'shell' in cs ? cs.shell : null;
+    if (!opts.keyFile && !shell) return minted;
     try {
-      return { ...minted, keyFile: tk.writeKeyFile(terminalId, minted.key, minted.handle) };
+      const file = tk.writeKeyFile(terminalId, minted.key, minted.handle);
+      // A hosted Claude Code thread keeps the key in its own environment; its Bash commands get the file.
+      return shell ? { ...minted, shellEnv: { CLAUDE_CODE_SHELL: shell, DISPATCH_AUTH_FILE: file } } : { ...minted, keyFile: file };
     } catch (err) {
       tk.spawnFailed(minted.handle);
       throw err;
@@ -338,7 +377,7 @@ export class ThreadSpawner {
       if (!structured && !(cfg.role === 'coordinator')) {
         // The Codex CLI view writes its environment to a snapshot file, so its key travels as a
         // 0600 key file and only the path goes into the environment (probe results, Finding 1).
-        sk = this.mintSpawnKey(terminalId, row.type === 'shell' ? 'shell' : 'thread', { keyFile: row.type === 'codex' });
+        sk = this.mintSpawnKey(terminalId, row.type === 'shell' ? 'shell' : 'thread', { keyFile: row.type === 'codex', claudeShell: hostedClaudeShell(row.type) });
       }
     }
     try {
@@ -532,6 +571,7 @@ export class ThreadSpawner {
     if (sk) {
       if (sk.keyFile) spawnEnv.DISPATCH_AUTH_FILE = sk.keyFile;
       else spawnEnv.DISPATCH_AUTH = sk.key;
+      Object.assign(spawnEnv, sk.shellEnv);
     }
     const pid = this.ptyManager.spawn(terminalId, command, args, workDir, spawnEnv, envDefaults);
     // `model`: what the CLI was started with; null = its own default (the log line then cannot say which ran).
@@ -633,7 +673,7 @@ export class ThreadSpawner {
 
     // Mint right before the process starts (this also covers the revive path, ensureStructuredAlive).
     // A Codex Pretty thread keeps one sticky key for its life on this daemon (probe results, Finding 3).
-    const sk = this.mintSpawnKey(terminal.id, 'thread', { codexPretty: terminal.type === 'codex' });
+    const sk = this.mintSpawnKey(terminal.id, 'thread', { codexPretty: terminal.type === 'codex', claudeShell: hostedClaudeShell(terminal.type) });
     try {
       const lost = terminal.type === 'claude-code' && !!terminal.external_id && !this.wiring.structuredCommandOverride && transcriptIsGone(workDir, terminal.external_id);
       const account = this.accountAtStart(terminal, config, true, lost);
@@ -957,7 +997,7 @@ export class ThreadSpawner {
       // thread always runs on the CLI login; an added Codex account is for CLI-mode threads.
       env: terminal.type === 'codex'
         ? {}
-        : { ...login.env, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key } : {}), ...(opencodeEnv ?? {}) },
+        : { ...login.env, ...hostedClaudeEnv(terminal.type), ...businessClaudeEnv(terminal.type), [TERMINAL_ID_ENV_VAR]: terminal.id, ...(sk ? { DISPATCH_AUTH: sk.key, ...sk.shellEnv } : {}), ...(opencodeEnv ?? {}) },
       // A hosted Claude Code thread: the box logs the servers its init frame names and warns about any
       // it did not pass (os/hosted-mcp-policy.ts).
       ...(isHostedBox() && terminal.type === 'claude-code' ? { mcpExpected: specs.map((s) => s.name) } : {}),
