@@ -76,11 +76,16 @@
 //                   collapse id start with the tag's first 8 characters: an iPhone app paired with several daemons
 //                   knows which one sent a notification, and no daemon can pass as another. Left out with apns-v1
 //                   while the profile is business.
+//   memory-guard-v1 (a fact of THIS MOMENT) the memory guard runs (os/memory-guard-host.ts, on when the host sets
+//                   DISPATCH_MEMORY_GUARD=1): a command that fills the box's memory is stopped before the box
+//                   stops answering, the agent is told why, and the heartbeat carries `memory`
+//                   (`limitMb`, `usedMb`, `peakMb`, `kills`, `lastKillAt`).
 // Served by GET /api/host-context (OS reads it at provisioning) and sent on every heartbeat.
 import { execNodumpProven, privsepProven } from '../privsep/selfcheck.js';
 import { companyClaudePermitted } from '../os/login-policy.js';
 import { keyBindingActive } from '../privsep/key-binding.js';
 import { currentProfile } from '../os/profile.js';
+import { memoryGuardActive } from '../os/memory-guard-host.js';
 
 export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
@@ -109,6 +114,9 @@ export const THREAD_KEYS_CAPABILITY = 'thread-keys-v1';
 /** `turn-source-v1`: the turn source header (sessions/turn-source.ts). Reported only with `privsep-v1`. */
 export const TURN_SOURCE_CAPABILITY = 'turn-source-v1';
 
+/** `memory-guard-v1`: the memory guard runs and reads the box's memory (os/memory-guard-host.ts). Reported only then. */
+export const MEMORY_GUARD_CAPABILITY = 'memory-guard-v1';
+
 /**
  * `thread-keys-v1` now: privsep proven, the key binding on, and the workload filter, the non-dumpable
  * library and the closed exec window (exec-nodump: the dynamic loader is 0711) proven. Box-wide: a thread whose harness cannot have its key bound (Codex, `keyBound: false`)
@@ -120,7 +128,7 @@ export function threadKeysBound(): boolean {
 
 /**
  * What this daemon reports now: the build's list, `company-claude-v1` while the policy permits it, `privsep-v1`
- * when this start proved it. `apns-v1` is left out while the live profile (os/profile.ts) is business: that
+ * when this start proved it, `memory-guard-v1` while the memory guard runs. `apns-v1` is left out while the live profile (os/profile.ts) is business: that
  * profile refuses the six APNs routes (profile/business-routes.ts, D12), so a client must not offer them.
  */
 export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -130,5 +138,6 @@ export function boxCapabilities(env: NodeJS.ProcessEnv = process.env): string[] 
     ...(companyClaudePermitted(env) ? [COMPANY_CLAUDE_CAPABILITY] : []),
     ...(privsepProven() ? [PRIVSEP_CAPABILITY, TURN_SOURCE_CAPABILITY] : []),
     ...(threadKeysBound() ? [THREAD_KEYS_CAPABILITY] : []),
+    ...(memoryGuardActive() ? [MEMORY_GUARD_CAPABILITY] : []),
   ];
 }

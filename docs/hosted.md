@@ -21,6 +21,9 @@ below turns it on.
 | `DISPATCH_RESUME_CHATS` | optional | `1`: resume ordinary chat threads after a restart on a local install; `0`: off when hosted. |
 | `DISPATCH_IDLE_PROCESS_MINUTES` | provisioner | Minutes of idle time before a thread's process is stopped (the thread goes dormant; the next message resumes it). Unset or `0`: off, as on every local install. See "Idle thread processes". |
 | `DISPATCH_MAX_LIVE_PROCESSES` | provisioner | Live thread processes on the host before the least recently used idle one is stopped. Unset or `0`: off. About `floor((memory MB - 1024) / 200)`: `12` for 4 GB. |
+| `DISPATCH_MEMORY_GUARD` | provisioner | `1`: the memory guard runs (Linux only). Unset or `0`: off, as on every local install. See "Memory guard". |
+| `DISPATCH_MEMORY_LIMIT_MB` | provisioner | The memory the platform gave the box, in MB (`4096`). The guard takes the smallest of this, the cgroup limit and the machine's memory; set it, because a managed platform can report no cgroup limit. |
+| `DISPATCH_MEMORY_GUARD_PERCENT` | optional | The share of the limit at which the guard acts (default `85`, accepted `50` to `95`). |
 | `DISPATCH_MAX_EXPORT_BYTES` | optional | Largest data export the box saves into a thread's workspace (default 256 MiB). See "Data exports". |
 | `DISPATCH_ALLOW_MODEL_GATEWAY` | optional (image) | `1`: `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_CUSTOM_HEADERS` and model variables pass through, and the forced-login drop-in is not written. Tests and a later phase only. |
 
@@ -263,6 +266,100 @@ neither and nothing changes there.
 - **Log lines.** `thread.process_stopped` (`reason`: `idle` | `lru`), `thread.process_resumed`
   (`startMs`), `live_cap_exceeded`, and `host.live_processes` (`count`, `rssMb`) when the count changes
   and every 5 minutes.
+
+## Memory guard
+
+A box has no swap. A command that fills the memory (a script that loads a large file whole) is not
+ended by the kernel for a long time: the kernel first drops the file cache, the program code of every
+process with it, and the box stops answering while it still counts as running. A restart does not help:
+the resumed turn runs the same command again. So the box ends the command itself, before that state.
+`packages/core/src/os/memory-guard.ts` is the logic, `memory-guard-helper.ts` the process that runs it,
+`memory-guard-host.ts` the daemon's side. It runs only when the host sets `DISPATCH_MEMORY_GUARD=1`; a
+local install does not and nothing changes there.
+
+- **What it reads.** The working set of the box: what it uses without what the kernel can drop.
+  cgroup v2: `memory.current` minus `inactive_file`, `active_file` and `slab_reclaimable` of
+  `memory.stat`. cgroup v1: `total_rss` + `total_shmem` of `memory.stat`, because
+  `memory.usage_in_bytes` counts all kernel memory there and v1 has no line for the part the kernel can
+  drop. Kernel memory that cannot be dropped is not counted on v1 (some tens of MB). The limit is the
+  smallest of the cgroup limit (v2 `memory.max`; v1 `memory.limit_in_bytes` or
+  `hierarchical_memory_limit`) and `DISPATCH_MEMORY_LIMIT_MB`. A managed container platform can show no
+  limit in the group (it sits on a parent group that is not mounted): there the variable is the limit,
+  so the host must set it. The machine's numbers in `/proc/meminfo` are not used while the limit is
+  below the machine's memory: such a platform runs the task in a virtual machine larger than the task,
+  and those numbers count the machine's own memory. They count only when the machine is smaller than
+  the limit, or when no other limit is known.
+- **When it acts.** At 85 % of the limit one command gets SIGTERM, and SIGKILL one second later
+  if it is still there. At 92 %, or when the growth of the last 300 ms would reach 92 % within that
+  second, it gets SIGKILL at once. 15 % left is more than the file cache the running programs need, so
+  the box does not reach the state where it only reads its own code back from disk.
+- **How often it reads.** Every (distance to 85 %) / 32 GB per second, between 10 ms and 100 ms: ten
+  readings a second on an idle box, a hundred near the limit. One process fills about 9 to 20 GB per
+  second on a fast machine (measured), so a reading once a second loses the race. While the memory
+  fills fast the interval follows the measured growth, down to 2 ms.
+- **A process of its own.** The readings and the signals are done by a small helper process, not by a
+  timer of the daemon: the daemon's event loop can be busy for longer than a fast command needs. With
+  privilege separation the helper runs as the agent user, like every child of the daemon: it can signal
+  the workloads and it cannot signal the daemon. It gets no secret and an empty environment. The daemon
+  starts it again when it ends, and ends it when it sends nothing for 15 seconds (seen at two checks
+  one second apart, so a pause of the daemon itself does not end a healthy helper). A new helper waits
+  up to one second for the daemon's list of thread processes before it acts.
+- **Which process.** A process tree that a thread's process started (a Bash command and what it
+  started), or that belongs to no thread. From 70 % used on, the guard keeps the sizes of the processes
+  (one scan in ten seconds, the last two). At the decision it takes the tree that grew most since, when
+  that growth is 2 % of the limit or more and a third or more of what the box lost in that time. So a
+  large job that only holds its memory stays, and the command that fills the memory goes. With no such
+  growth it takes the largest tree. Inside the tree the guard goes down while one child tree holds
+  80 % of it, so the shell of a command stays and the program goes. Never the daemon, the helper or
+  pid 1, and not a thread's own process (the harness) while a command is large enough to help (10 % of
+  the limit, between 128 and 512 MB). Only when no command is that large and a thread's process itself
+  is, that process is stopped with everything below it: nothing smaller would free the memory, and a
+  frozen box stops every thread. The thread keeps its conversation and starts again on its next message.
+  Each signal goes to one pid whose start time was read again just before, so a reused pid is not signalled.
+- **The agent learns why.** A command that got SIGKILL cannot say anything, and the harness tells the
+  model only an exit code. So the daemon sends the thread a plain message by its normal send path: "The
+  command that was running was stopped because it used too much of the workspace's memory (X of Y MB).
+  Do not run it again as it is. Do the work in smaller parts: read only the needed columns, use chunks,
+  or aggregate in SQL." Claude Code gives the model a message that arrives during a turn together with
+  the command's result, in the same turn (measured with the pinned version). There is no hook, gate or
+  check on commands. When one process serves several threads, each of them with an open turn gets the
+  message in words that fit ("If it was your command, ...").
+  A thread with no open turn gets no message (it would start a turn nobody asked for): the person
+  sees a line in the thread.
+- **No loop.** A command that is the victim again within 60 seconds (its shell or supervisor started
+  the program again) goes as a whole, with its top process. The third kill in one thread within ten
+  minutes stops that turn, and the person sees a line in the thread; the agent is not told a third
+  time. A thread gets at most three lines in any ten minutes; more kills in that time are only
+  logged. After a restart the guard runs before the start-up resume sends a thread back to work.
+- **Nothing to stop.** When a decision sends no signal, the guard reads the process list again one
+  second later, or at once when the use rises by 2 % of the limit. The memory itself is still read
+  every 10 ms.
+- **Second line.** The daemon writes `oom_score_adj` 500 on each thread's process (every command below
+  it inherits the value). If the kernel's own killer runs first, it takes a workload and not the daemon.
+- **What the platform sees.** The capability `memory-guard-v1` while the guard runs, and `memory` in each
+  heartbeat: `limitMb`, `usedMb` (working set), `peakMb` (the highest since the last heartbeat the
+  platform accepted), `kills` (since the daemon started), `lastKillAt`. Numbers and a time only.
+- **Logs.** `memory.guard_started`, `memory.kill` (thread id, sizes, number of processes, signal, how
+  late the reading ran), `memory.kill_forced`, `memory.turn_stopped` (only when a turn was stopped),
+  `memory.no_victim` (short memory and nothing large enough to stop, once a minute),
+  `memory.oom_score`, `memory.guard_helper_ended`.
+  No command line and no file name.
+
+Not covered: memory in files on a memory file system (`/dev/shm`) belongs to no process, so no kill
+frees it (`memory.no_victim`); many small processes with none above the minimum size; a workload that
+signals the helper (it runs as the same user; the daemon starts it again). When the use goes from
+below 70 % to 85 % between two readings, the guard has no earlier sizes and takes the largest tree. A
+program that is started again by something outside its command (a job scheduler under another parent)
+is stopped each time it fills the memory; every kill is in the log.
+
+The proof is `docker/hosted/memguard-proof/run-proof.sh`: a box from a local image with a 4 GB limit, no
+swap and one processor, commands that fill the memory fast, slowly, in six children, and in a script
+that starts again, a 1.5 GB job that must finish, a restart in the middle of a turn, and the pinned
+Claude Code with a stand-in model. Measured on a laptop (34 checks): a command that took 3.4 GB in
+under half a second was stopped at 86 % of the limit, the highest use was 89 %, the kernel's own killer
+never ran, and every one of 464 health calls was answered within 30 ms. With four processors and six
+processes that fill the memory at once, the command was stopped at 86 % too. The helper takes about
+50 MB and 0.5 % of one processor.
 
 ## Data exports
 

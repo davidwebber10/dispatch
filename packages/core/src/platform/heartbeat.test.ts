@@ -94,6 +94,21 @@ describe('HeartbeatService', () => {
     expect(body.boxId).toBe('box1');
   });
 
+  test('memory: the guard\'s object is in the body, and only an accepted beat is reported back', async () => {
+    const memory = { limitMb: 4096, usedMb: 700, peakMb: 3600, kills: 1, lastKillAt: '2026-01-01T00:00:00.000Z' };
+    const accepted: unknown[] = [];
+    const f = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true });
+    const svc = new HeartbeatService(db(), () => ({ authenticated: true, toolsReachable: true, memory }),
+      { ...opts, fetchImpl: f as any, onAccepted: (beat) => { accepted.push(beat.memory); throw new Error('a listener that fails'); } });
+    expect(await svc.send()).toBe(false);
+    expect(accepted).toEqual([]); // the platform refused it: the peak is not started again
+    expect(await svc.send()).toBe(true);
+    expect(accepted).toEqual([memory]);
+    expect(JSON.parse(f.mock.calls[1][1].body).memory).toEqual(memory);
+    // No guard (every local install, an older image): no key.
+    expect('memory' in new HeartbeatService(db(), () => ({ authenticated: true, toolsReachable: true }), opts).current()).toBe(false);
+  });
+
   test('a failed beat resolves false instead of throwing', async () => {
     const svc = new HeartbeatService(db(), () => ({ authenticated: true, toolsReachable: true }),
       { ...opts, fetchImpl: vi.fn().mockRejectedValue(new Error('down')) as any });

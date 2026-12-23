@@ -61,6 +61,7 @@ const SPAWN_SITES = [
   'limits/claude-usage.ts',
   'limits/codex-poll.ts',
   'memory/log-sql.ts', // memory_sql: node with one read-only statement, under CPU and file rlimits (child_process.spawn); refused under privsep
+  'os/memory-guard-host.ts', // the memory guard's helper (child_process.fork of os/memory-guard-helper.js: an empty env, a small heap)
   'overseer/github-link.ts',
   'overseer/ledger-checks.ts',
   'overseer/memory-scope.ts',

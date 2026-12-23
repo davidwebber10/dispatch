@@ -22,6 +22,9 @@ export interface DaemonTimer {
  */
 export function daemonTimers(s: DaemonServices, opts: { network: boolean }): DaemonTimer[] {
   const all: DaemonTimer[] = [
+    // The memory guard (os/memory-guard-host.ts): only on a host that turned it on. First, so it runs
+    // before the start-up resume sends an interrupted thread back to a command that filled the memory.
+    { name: 'memory-guard', start: () => { s.memoryGuard?.start(); return () => s.memoryGuard?.stop(); } },
     {
       // Keepalive: Cloudflare drops idle proxied WebSockets at ~100s. Ping clients
       // every 30s so terminal/events sockets survive quiet periods through the tunnel.

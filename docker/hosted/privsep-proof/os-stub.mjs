@@ -41,7 +41,9 @@ const handler = (req, res) => {
     const token = req.headers['x-dispatch-box-token'];
     const tokenOk = !!outbound && token === outbound;
     let j = null; try { j = JSON.parse(body); } catch { /* not JSON */ }
-    log({ m: req.method, p: u.pathname, tokenPresent: !!token, tokenOk, thread: req.headers['x-dispatch-thread-id'] ?? null, turn: req.headers['x-dispatch-turn-source'] ?? null, systems: req.headers['x-dispatch-systems'] ?? null, rpc: j?.method ?? null, tool: j?.params?.name ?? null });
+    log({ m: req.method, p: u.pathname, tokenPresent: !!token, tokenOk, thread: req.headers['x-dispatch-thread-id'] ?? null, turn: req.headers['x-dispatch-turn-source'] ?? null, systems: req.headers['x-dispatch-systems'] ?? null, rpc: j?.method ?? null, tool: j?.params?.name ?? null,
+      // A heartbeat's memory figures (numbers and a time only) and whether the memory guard is reported: the memory-guard proof reads them.
+      ...(u.pathname === '/api/dispatch/heartbeat' ? { memory: j?.memory ?? null, memoryGuard: Array.isArray(j?.capabilities) && j.capabilities.includes('memory-guard-v1') } : {}) });
     res.setHeader('content-type', 'application/json');
     if (!tokenOk) { res.statusCode = 401; res.end(JSON.stringify({ detail: 'unauthorized' })); return; }
     if (u.pathname === '/api/dispatch/connections') {

@@ -1,0 +1,9 @@
+#!/bin/bash
+# A stand-in for the `claude` CLI in the memory-guard proof (run-proof.sh): no model, no network.
+# It answers the probes the daemon makes and otherwise runs harness.mjs, which starts commands the
+# way a Bash tool does.
+case " $* " in
+  *" --version "*) echo "2.1.354 (Claude Code)"; exit 0 ;;
+  *" auth status "*) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"person@example.com","subscriptionType":"max"}'; exit 0 ;;
+esac
+exec node /opt/proof/harness.mjs "$@"

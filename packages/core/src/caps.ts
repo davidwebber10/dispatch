@@ -96,3 +96,16 @@ export const maxExportBytes = (): number => fromEnv('DISPATCH_MAX_EXPORT_BYTES',
  */
 export const idleProcessMinutes = (): number => fromEnv('DISPATCH_IDLE_PROCESS_MINUTES', 0);
 export const maxLiveProcesses = (): number => Math.floor(fromEnv('DISPATCH_MAX_LIVE_PROCESSES', 0));
+
+/**
+ * The memory guard (os/memory-guard.ts). OFF unless the host turns it on: a local install never stops a
+ * command for its memory.
+ *   DISPATCH_MEMORY_GUARD          `1`: on (unset or 0: off).
+ *   DISPATCH_MEMORY_LIMIT_MB       the memory the host gave this box, in MB (unset or 0: not known). The guard
+ *                                  uses the smallest limit it knows: this one, the cgroup's, the machine's.
+ *   DISPATCH_MEMORY_GUARD_PERCENT  used memory, in percent of the limit, at which the largest command is stopped
+ *                                  (default 85; kept between 50 and 95).
+ */
+export const memoryGuardOn = (): boolean => fromEnv('DISPATCH_MEMORY_GUARD', 0) > 0;
+export const memoryLimitMb = (): number => Math.floor(fromEnv('DISPATCH_MEMORY_LIMIT_MB', 0));
+export const memoryGuardPercent = (): number => Math.min(95, Math.max(50, fromEnv('DISPATCH_MEMORY_GUARD_PERCENT', 85) || 85));
