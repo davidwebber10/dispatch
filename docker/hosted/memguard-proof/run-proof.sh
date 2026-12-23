@@ -10,7 +10,7 @@
 #
 # SAFE FOR THE HOST: every memory-heavy program runs in the container, which gets --memory and
 # --memory-swap of the same 4 GB. hog.py refuses to run where there is no memory limit.
-# Exit code 0 only when every check passed. About five minutes.
+# Exit code 0 only when every check passed. About nine minutes.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IMAGE=dispatch-box-memguard:latest; BOX_PORT=3974; STUB_PORT=3924; DIST=""; CPUS="--cpuset-cpus=0"   # one processor, as the smallest box
@@ -235,6 +235,66 @@ FOLD="$(docker run --rm --platform linux/arm64 --network none --memory=1g --memo
   -e NOTICE="$NOTICE" "$IMAGE" -c 'node /fold-probe.mjs 9999 "$NOTICE" 2>/dev/null | tail -1' 2>/dev/null)"
 [ "$(echo "$FOLD" | jget guardMessageInSameCall)" = true ] && [ "$(echo "$FOLD" | jget turnsUntilRead)" = 1 ] && ok "the model reads the message with the command's result, in the same turn" "$FOLD" || bad "the model reads the message in the same turn" "$FOLD"
 ! echo "$FOLD" | jget toolResult | grep -qi 'memory' && ok "without the message the model reads only this about the stopped command" "\"$(echo "$FOLD" | jget toolResult)\"" || bad "the tool result alone says nothing about memory" "$FOLD"
+
+echo
+echo "################ M. a command that starts its program again each time (a loop, a supervisor)"
+hogs() { inbox sh -c 'cat /proc/[0-9]*/cmdline' | tr '\0' ' ' | grep -c 'hog.py'; }
+SINCE="$(now_ms)"; probe_start
+T="$(thread again)"; sleep 2
+BEFORE="$(kills)"
+tell "$T" "RUN while true; do $HOG 6000; done"
+sleep 30
+N=$(( $(kills) - BEFORE )); TOLD="$(journal "$T" | grep -c 'assistant heard:The command that was running was stopped')"
+[ "$N" = 2 ] && [ "$(last_kill processes)" -ge 2 ] && [ "$(hogs)" = 0 ] && ok "the second kill takes the loop too: 2 kills in 30 s, nothing left" "kills $N, the second one $(last_kill processes) processes" || bad "the second kill takes the loop too" "kills=$N processes=$(last_kill processes) left=$(hogs)"
+[ "$TOLD" -le 2 ] && journal "$T" | tail -1 | grep -q 'result success' && ok "the agent is told at most twice, and its turn ends" "$TOLD messages" || bad "the agent is told at most twice, and its turn ends" "told=$TOLD $(journal "$T" | tail -1 | cut -c1-120)"
+# The same loop, started so that it outlives its command (its parent becomes the daemon; it belongs to no thread).
+T="$(thread orphan)"; sleep 2
+BEFORE="$(kills)"
+tell "$T" "RUN nohup bash -c 'while true; do $HOG 6000; done' >/dev/null 2>&1 &"
+sleep 30
+N=$(( $(kills) - BEFORE ))
+[ "$N" = 2 ] && [ "$(hogs)" = 0 ] && [ "$(last_kill thread)" = null ] && ! journal "$T" | grep -q 'used too much' && ok "a loop that left its thread ends the same way; no thread gets a message" "kills $N" || bad "a loop that left its thread ends the same way" "kills=$N left=$(hogs) thread=$(last_kill thread)"
+
+echo
+echo "################ N. a large steady job in a thread with no open turn, and a command that grows in another thread"
+TB="$(thread steady)"; sleep 2
+tell "$TB" "RUN $HOG 2000 --hold 300"
+wait_journal "$TB" 'tool-started' 10; sleep 5
+SP="$(journal "$TB" | grep -o 'tool-started pid=[0-9]*' | cut -d= -f2)"
+api POST "/api/terminals/$TB/interrupt" >/dev/null; wait_journal "$TB" 'turn-interrupted' 10; sleep 2
+LINES="$(journal "$TB" | grep -c .)"
+BEFORE="$(kills)"
+TA="$(thread grower)"; sleep 2
+tell "$TA" "RUN $HOG 6000 --rate 300"
+wait_journal "$TA" 'tool-ended' 40
+[ $(( $(kills) - BEFORE )) = 1 ] && [ "$(last_kill thread)" = "$TA" ] && [ "$(last_kill rssMb)" -lt 2000 ] && inbox test -d "/proc/$SP" && ok "the command that grew goes (300 MB each second); the larger steady job stays" "stopped $(last_kill rssMb) MB at $(last_kill usedMb) MB; the steady job holds 2000 MB" || bad "the command that grew goes; the larger steady job stays" "kills=$(( $(kills) - BEFORE )) thread=$(last_kill thread) rss=$(last_kill rssMb)"
+wait_journal "$TA" 'result success' 10
+TA="$(thread grower-fast)"; sleep 2
+tell "$TA" "RUN $HOG 6000"
+wait_journal "$TA" 'tool-ended' 40
+[ $(( $(kills) - BEFORE )) = 2 ] && [ "$(last_kill thread)" = "$TA" ] && [ "$(last_kill rssMb)" -lt 2000 ] && inbox test -d "/proc/$SP" && ok "the same with a command that fills the memory as fast as it can" "stopped $(last_kill rssMb) MB at $(last_kill usedMb) MB, $(last_kill signal)" || bad "the same with a command that fills the memory as fast as it can" "kills=$(( $(kills) - BEFORE )) thread=$(last_kill thread) rss=$(last_kill rssMb)"
+[ "$(journal "$TB" | grep -c .)" = "$LINES" ] && ok "the thread of the steady job gets nothing: no message, no turn" "status $(api GET "/api/terminals/$TB" | jget status)" || bad "the thread of the steady job gets nothing" "$(journal "$TB" | tail -2 | cut -c1-200)"
+inbox kill -TERM "$SP" 2>/dev/null; sleep 2   # the steady job, by its pid
+# A command of a thread with no open turn is the one that grows: the person gets a line, the agent no message.
+TI="$(thread idle)"; sleep 2
+tell "$TI" "RUN sleep 6; $HOG 6000 --rate 300"
+wait_journal "$TI" 'tool-started' 10
+api POST "/api/terminals/$TI/interrupt" >/dev/null; wait_journal "$TI" 'turn-interrupted' 10
+wait_journal "$TI" 'A command of this thread was stopped because it used too much' 40
+sleep 3
+[ $(( $(kills) - BEFORE )) = 3 ] && [ "$(last_kill thread)" = "$TI" ] && journal "$TI" | grep -q 'A command of this thread was stopped because it used too much' && ! journal "$TI" | grep -q 'heard:' \
+  && ok "a thread with no open turn: a line for the person, no message that starts the agent" "$(journal "$TI" | grep -o 'A command of this thread.\{0,80\}')" || bad "a thread with no open turn: a line for the person, no message for the agent" "$(journal "$TI" | tail -3 | cut -c1-160)"
+probe_stop
+H="$(health "$SINCE")"
+[ "$(oom_kills)" = 0 ] && [ "$(echo "$H" | jget failed)" = 0 ] && [ "$(echo "$H" | jget maxMs)" -lt 1000 ] && ok "the box answered during M and N, and the kernel's own killer did not run" "$H" || bad "the box answered during M and N" "$H oom_kill $(oom_kills)"
+
+echo
+echo "################ O. short memory and nothing to stop: what the helper costs"
+# A container of its own with a 1 GB limit and no swap. The memory is filled through /dev/shm (no process holds it).
+NV="$(docker run --rm --platform linux/arm64 --memory=1024m --memory-swap=1024m --shm-size=1g --cpuset-cpus=0 --user 1000 --network none --cap-drop ALL --entrypoint node \
+  -v "$HERE/no-victim-probe.mjs:/no-victim-probe.mjs:ro" ${DIST:+-v "$DIST:/app/packages/core/dist:ro"} "$IMAGE" /no-victim-probe.mjs 2>&1 | tail -1)"
+[ "$(echo "$NV" | jget kills)" = 0 ] && [ "$(echo "$NV" | jget shortMb)" -ge 880 ] && node -e 'process.exit(Number(process.argv[1]) < 10 ? 0 : 1)' "$(echo "$NV" | jget shortPercent)" \
+  && ok "at 88 % used with no victim the helper takes less than a tenth of one processor" "$NV" || bad "at 88 % used with no victim the helper takes less than a tenth of one processor" "$NV"
 
 echo
 echo "################ result: $pass passed, $fail failed"

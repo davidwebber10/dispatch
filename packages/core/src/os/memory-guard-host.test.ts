@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
-  createMemoryGuardHost, killMessage, memoryGuardActive, memoryGuardSettings, parseGuardEvent, resetMemoryGuardForTest,
-  HARNESS_STOPPED_NOTICE, LOOP_STOPPED_NOTICE, WORKLOAD_OOM_SCORE_ADJ, type GuardHelper, type MemoryGuardThread,
+  createMemoryGuardHost, killMessage, killNotice, memoryGuardActive, memoryGuardSettings, parseGuardEvent, resetMemoryGuardForTest,
+  HARNESS_STOPPED_NOTICE, LOOP_QUIET_NOTICE, LOOP_STOPPED_NOTICE, WORKLOAD_OOM_SCORE_ADJ, type GuardHelper, type MemoryGuardThread,
 } from './memory-guard-host.js';
 import { boxCapabilities, MEMORY_GUARD_CAPABILITY } from '../platform/capabilities.js';
 
@@ -17,13 +17,13 @@ function kit(threads: MemoryGuardThread[] = [{ id: T1, pid: 100, working: true }
   const interrupts: string[] = [];
   const logs: Array<[string, Record<string, unknown>]> = [];
   const writes: Array<[string, string]> = [];
-  const state = { threads, tellFails: false, writeFails: false };
+  const state = { threads, tellFails: false, writeFails: false, canInterrupt: true };
   const host = createMemoryGuardHost({
     settings: { limitMb: 4096, actPercent: 85 },
     threads: () => state.threads,
     tell: (id, text) => { if (state.tellFails) throw new Error('no agent'); told.push([id, text]); },
     notice: (id, message) => { notices.push([id, message]); },
-    interrupt: (id) => { interrupts.push(id); },
+    interrupt: (id) => { interrupts.push(id); return state.canInterrupt; },
     log: (event, fields) => { logs.push([event, fields]); },
     writeFile: (file, text) => { if (state.writeFails) throw new Error('EACCES'); writes.push([file, text]); },
     now: () => now,
@@ -47,10 +47,12 @@ function kit(threads: MemoryGuardThread[] = [{ id: T1, pid: 100, working: true }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); resetMemoryGuardForTest(); });
 
 describe('the memory guard is off unless the host turns it on', () => {
-  test('no variable: no settings, no host', () => {
+  test('no variable, or 0: no settings, no host', () => {
+    vi.stubEnv('DISPATCH_MEMORY_GUARD', '0');
+    expect(memoryGuardSettings('linux')).toBeNull();
     vi.stubEnv('DISPATCH_MEMORY_GUARD', '');
     expect(memoryGuardSettings('linux')).toBeNull();
-    expect(createMemoryGuardHost({ threads: () => [], tell: () => {}, notice: () => {}, interrupt: () => {}, log: () => {} })).toBeNull();
+    expect(createMemoryGuardHost({ threads: () => [], tell: () => {}, notice: () => {}, interrupt: () => false, log: () => {} })).toBeNull();
     expect(boxCapabilities({})).not.toContain(MEMORY_GUARD_CAPABILITY);
   });
 
@@ -152,10 +154,65 @@ describe('MemoryGuardHost', () => {
     expect(k.interrupts).toEqual([T1]);
     expect(k.notices).toEqual([[T1, LOOP_STOPPED_NOTICE]]);
     expect(k.logs).toContainEqual(['memory.turn_stopped', { thread: T1, kills: 3 }]);
-    // The count starts again; kills more than ten minutes apart never add up.
+    // Kills more than ten minutes apart never add up.
     k.advance(11 * 60_000); k.kill(); k.advance(11 * 60_000); k.kill(); k.advance(11 * 60_000); k.kill();
     expect(k.told).toHaveLength(5);
     expect(k.interrupts).toHaveLength(1);
+    k.host.stop();
+  });
+
+  test('a program that starts again and again: after the third kill the thread gets nothing more, the log has every kill', () => {
+    const k = kit();
+    k.host.start();
+    for (let i = 0; i < 300; i++) { k.kill(); k.advance(100); } // 30 seconds of kills
+    expect(k.told).toHaveLength(2);
+    expect(k.interrupts).toEqual([T1]);
+    expect(k.notices).toEqual([[T1, LOOP_STOPPED_NOTICE]]);
+    expect(k.logs.filter((l) => l[0] === 'memory.kill')).toHaveLength(300);
+    expect(k.logs.filter((l) => l[0] === 'memory.turn_stopped')).toHaveLength(1);
+    // Still nothing while the kills go on: every kill keeps the ten minutes open.
+    for (let i = 0; i < 20; i++) { k.advance(60_000); k.kill(); }
+    expect(k.told).toHaveLength(2);
+    expect(k.notices).toHaveLength(1);
+    // Ten quiet minutes later a kill is news again.
+    k.advance(10 * 60_000 + 1); k.kill();
+    expect(k.told).toHaveLength(3);
+    k.host.stop();
+  });
+
+  test('a thread with no open turn: the person gets a line, the agent gets no message (it would start a turn)', () => {
+    const k = kit([{ id: T1, pid: 100, working: false }]);
+    k.host.start();
+    k.kill();
+    expect(k.told).toEqual([]);
+    expect(k.notices).toEqual([[T1, killNotice(3400, 4096)]]);
+    expect(k.notices[0][1]).toBe("A command of this thread was stopped because it used too much of the workspace's memory (3400 of 4096 MB).");
+    // A program of that idle thread that starts again: three lines in ten minutes, no turn is stopped.
+    for (let i = 0; i < 30; i++) { k.advance(2_000); k.kill(); }
+    expect(k.told).toEqual([]);
+    expect(k.notices.map((n) => n[1])).toEqual([killNotice(3400, 4096), killNotice(3400, 4096), LOOP_QUIET_NOTICE]);
+    expect(k.interrupts).toEqual([]);
+    expect(k.logs.filter((l) => l[0] === 'memory.turn_stopped')).toEqual([]);
+    k.host.stop();
+  });
+
+  test('a turn that cannot be stopped (a terminal thread): no log line says that it was', () => {
+    const k = kit();
+    k.state.canInterrupt = false;
+    k.host.start();
+    k.kill(); k.kill(); k.kill(); k.kill();
+    expect(k.interrupts).toEqual([T1]);
+    expect(k.logs.filter((l) => l[0] === 'memory.turn_stopped')).toEqual([]);
+    expect(k.notices).toEqual([[T1, LOOP_QUIET_NOTICE]]);
+    k.host.stop();
+  });
+
+  test('a thread process that is stopped again and again counts the same way', () => {
+    const k = kit();
+    k.host.start();
+    for (let i = 0; i < 10; i++) { k.kill({ harness: true }); k.advance(5_000); }
+    expect(k.told).toEqual([]);
+    expect(k.notices).toHaveLength(3);
     k.host.stop();
   });
 
@@ -206,13 +263,31 @@ describe('MemoryGuardHost', () => {
     expect(k.helpers).toHaveLength(2); // stopped: no new helper
   });
 
-  test('a helper that sends nothing for 15 seconds is ended (its exit starts a new one)', () => {
+  test('a helper that sends nothing for 15 seconds is ended, when the next check a second later agrees', () => {
     vi.useFakeTimers();
     const k = kit();
     k.host.start();
     k.advance(16_000);
     vi.advanceTimersByTime(1000);
+    expect(k.helpers[0].killed).toBe(false); // the first check only notes it
+    k.advance(1_000);
+    vi.advanceTimersByTime(1000);
     expect(k.helpers[0].killed).toBe(true);
+    k.host.stop();
+  });
+
+  test('the daemon itself was busy for 16 seconds: the helper\'s waiting messages are read first, it is not ended', () => {
+    vi.useFakeTimers();
+    const k = kit();
+    k.host.start();
+    k.sample(800);
+    k.advance(16_000); // the event loop did not run: no message was read, no timer ran
+    vi.advanceTimersByTime(1000); // the timer runs before the messages
+    k.sample(810); // then the messages that waited
+    k.advance(1_000);
+    vi.advanceTimersByTime(1000);
+    expect(k.helpers[0].killed).toBe(false);
+    expect(k.helpers).toHaveLength(1);
     k.host.stop();
   });
 

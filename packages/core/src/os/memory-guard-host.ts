@@ -15,7 +15,10 @@
 //   - keeps the figures of the heartbeat's `memory` object, and the capability `memory-guard-v1`.
 //
 // A loop is closed here: the third kill in one thread within ten minutes stops that turn and tells the
-// person, instead of telling the agent a third time.
+// person, instead of telling the agent a third time. A thread gets at most three lines in any ten
+// minutes, whatever starts again; more kills in that time are only logged.
+// Only a thread with an open turn gets the message for the agent: in an idle thread it would start a
+// turn nobody asked for, so there the person gets a line.
 import { fork } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -57,8 +60,14 @@ export function killMessage(rssMb: number, limitMb: number, shared = false): str
     : `The command that was running was stopped because it used too much of the workspace's memory (${rssMb} of ${limitMb} MB). Do not run it again as it is.`;
   return `${start} Do the work in smaller parts: read only the needed columns, use chunks, or aggregate in SQL.`;
 }
+/** What the person reads when a command of an idle thread was stopped (no agent is working there to tell). */
+export function killNotice(rssMb: number, limitMb: number): string {
+  return `A command of this thread was stopped because it used too much of the workspace's memory (${rssMb} of ${limitMb} MB).`;
+}
 export const HARNESS_STOPPED_NOTICE = 'This thread was stopped because the workspace was almost out of memory. Send a message to continue.';
 export const LOOP_STOPPED_NOTICE = `Commands in this thread used too much memory ${STRIKES} times in ten minutes, so the turn was stopped. Ask for the work in smaller parts.`;
+/** The same count in a thread where no turn could be stopped (an idle thread, a terminal). */
+export const LOOP_QUIET_NOTICE = `Commands in this thread used too much memory ${STRIKES} times in ten minutes. More stops in this time are not shown here.`;
 
 /** The helper process, as the host uses it (a test gives a stand-in). */
 export interface GuardHelper {
@@ -78,8 +87,8 @@ export interface MemoryGuardHostDeps {
   tell: (threadId: string, text: string) => void;
   /** A line the person sees in the thread. */
   notice: (threadId: string, message: string) => void;
-  /** Stop the open turn of a thread. */
-  interrupt: (threadId: string) => void;
+  /** Stop the open turn of a thread. False: nothing was stopped (no open turn that can be stopped). */
+  interrupt: (threadId: string) => boolean;
   log: (event: string, fields: Record<string, unknown>, level?: 'info' | 'warn') => void;
   /** Test seams. */
   startHelper?: (settings: MemoryGuardSettings) => GuardHelper | null;
@@ -132,6 +141,7 @@ export class MemoryGuardHost {
   private fails = 0;
   private helperSince = 0;
   private lastMessageAt = 0;
+  private silentSeen = false;
   private reading: { usedMb: number; limitMb: number } | null = null;
   private peakMb = 0;
   private kills = 0;
@@ -173,6 +183,7 @@ export class MemoryGuardHost {
     }
     this.helper = helper;
     this.helperSince = this.lastMessageAt = this.now();
+    this.silentSeen = false;
     helper.onMessage((m) => { if (this.helper === helper) this.onEvent(parseGuardEvent(m)); });
     helper.onExit((code) => {
       if (this.helper !== helper) return;
@@ -193,7 +204,12 @@ export class MemoryGuardHost {
   private sendRoots(): void {
     const helper = this.helper;
     if (!helper) return;
-    if (this.now() - this.lastMessageAt > SILENT_MS) { helper.kill(); return; } // its exit starts a new one
+    // A helper that sent nothing for too long is ended (its exit starts a new one), but only when the
+    // next check, a second later, still has nothing: after a pause of the daemon itself its messages
+    // wait unread, and this timer runs before they are read.
+    const silent = this.now() - this.lastMessageAt > SILENT_MS;
+    if (silent && this.silentSeen) { this.silentSeen = false; helper.kill(); return; }
+    this.silentSeen = silent;
     const pids = [...new Set(this.deps.threads().map((t) => t.pid).filter((p) => Number.isInteger(p) && p > 1))];
     for (const pid of this.marked) if (!pids.includes(pid)) this.marked.delete(pid);
     for (const pid of pids) {
@@ -246,24 +262,29 @@ export class MemoryGuardHost {
       processes: ev.processes, signal: ev.signal, lagMs: ev.lagMs,
     }, 'warn');
     for (const t of threads) {
-      try { this.tellThread(t.id, ev, threads.length > 1, now); } catch { /* the kill is done and logged */ }
+      try { this.tellThread(t, ev, threads.length > 1, now); } catch { /* the kill is done and logged */ }
     }
   }
 
-  private tellThread(id: string, ev: Extract<GuardEvent, { type: 'kill' }>, shared: boolean, now: number): void {
-    // The thread's own process is gone: a message would start it again. The person gets a line instead.
-    if (ev.harness) { this.deps.notice(id, HARNESS_STOPPED_NOTICE); return; }
-    const recent = (this.strikes.get(id) ?? []).filter((t) => now - t < STRIKE_WINDOW_MS);
-    recent.push(now);
+  private tellThread(thread: MemoryGuardThread, ev: Extract<GuardEvent, { type: 'kill' }>, shared: boolean, now: number): void {
+    const id = thread.id;
+    // The brake, before everything else: each kill of the last ten minutes counts (one more than the
+    // limit is enough to know), and past the limit a thread gets nothing more. The log has every kill.
+    const recent = [...(this.strikes.get(id) ?? []).filter((t) => now - t < STRIKE_WINDOW_MS), now].slice(-(STRIKES + 1));
     this.strikes.set(id, recent);
-    if (recent.length >= STRIKES) {
+    if (recent.length > STRIKES) return;
+    if (recent.length === STRIKES) {
       // The agent was told twice and ran a too-large command again: stop the turn, tell the person.
-      this.strikes.delete(id);
-      try { this.deps.interrupt(id); } catch { /* the notice still tells the person */ }
-      this.deps.log('memory.turn_stopped', { thread: id, kills: STRIKES }, 'warn');
-      this.deps.notice(id, LOOP_STOPPED_NOTICE);
+      let stopped = false;
+      if (thread.working) { try { stopped = this.deps.interrupt(id); } catch { /* the notice still tells the person */ } }
+      if (stopped) this.deps.log('memory.turn_stopped', { thread: id, kills: STRIKES }, 'warn');
+      this.deps.notice(id, stopped ? LOOP_STOPPED_NOTICE : LOOP_QUIET_NOTICE);
       return;
     }
+    // The thread's own process is gone: a message would start it again. The person gets a line instead.
+    if (ev.harness) { this.deps.notice(id, HARNESS_STOPPED_NOTICE); return; }
+    // No open turn: a message would start one (a model call nobody asked for). The person gets the line.
+    if (!thread.working) { this.deps.notice(id, killNotice(ev.rssMb, ev.limitMb)); return; }
     const text = killMessage(ev.rssMb, ev.limitMb, shared);
     try { this.deps.tell(id, text); } catch { this.deps.notice(id, text); }
   }

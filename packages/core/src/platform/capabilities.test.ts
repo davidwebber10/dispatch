@@ -84,7 +84,7 @@ describe('the advertised capabilities are true of this tree', () => {
     expect(boxCapabilities({})).not.toContain(MEMORY_GUARD_CAPABILITY);
     let reading: (m: unknown) => void = () => {};
     const host = createMemoryGuardHost({
-      settings: { limitMb: 4096, actPercent: 85 }, threads: () => [], tell: () => {}, notice: () => {}, interrupt: () => {}, log: () => {},
+      settings: { limitMb: 4096, actPercent: 85 }, threads: () => [], tell: () => {}, notice: () => {}, interrupt: () => false, log: () => {},
       startHelper: () => ({ send: () => {}, onMessage: (cb) => { reading = cb; }, onExit: () => {}, kill: () => {} }),
     })!;
     try {

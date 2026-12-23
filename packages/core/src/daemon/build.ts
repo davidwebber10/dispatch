@@ -657,7 +657,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       .map((t) => ({ id: t.id, pid: t.pid, working: WITH_TURN.has(t.status) })),
     tell: (id, text) => { sessionService.sendThreadMessage(id, text); },
     notice: (id, message) => { sessionService.structuredManagerForTerminal(id)?.postEvent?.(id, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message }); },
-    interrupt: (id) => { sessionService.interrupt(id); },
+    interrupt: (id) => sessionService.interrupt(id),
     log: (event, fields, level) => { if (isHostedBox(env)) boxLog(event, fields, level); else console.log(`[memory-guard] ${event} ${JSON.stringify(fields)}`); },
     ...(opts.clock ? { now: opts.clock } : {}),
   });
