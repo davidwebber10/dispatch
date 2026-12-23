@@ -5,6 +5,7 @@ import type Database from 'better-sqlite3';
 import { getReportedVersion } from '../update/version.js';
 import { collectIdleInfo, type IdleInfo, type PluginJobsInfo } from '../os/idle-info.js';
 import type { HeartbeatDisk, HeartbeatLimits } from './fleet-stats.js';
+import type { HeartbeatMemory } from '../os/memory-guard-host.js';
 
 /**
  * Publishes a small per-box state projection to OS.
@@ -76,6 +77,11 @@ export interface BoxHeartbeat {
   usageLimits?: HeartbeatLimits;
   /** The home's use in bytes; `state`: the state volume's, when it is another file system. */
   disk?: HeartbeatDisk;
+  /**
+   * The box's memory, from the memory guard (os/memory-guard-host.ts); absent when the guard is off.
+   * `usedMb` leaves out the file cache; `peakMb` is the highest since the last beat the platform accepted.
+   */
+  memory?: HeartbeatMemory;
 }
 
 export interface HeartbeatOptions {
@@ -86,6 +92,8 @@ export interface HeartbeatOptions {
   intervalMs?: number;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Called with a beat the platform accepted (the memory guard starts its peak again). */
+  onAccepted?: (beat: BoxHeartbeat) => void;
 }
 
 /** Collect the projection from the terminals table. Cheap: one small scan. */
@@ -135,6 +143,7 @@ export class HeartbeatService {
   private readonly intervalMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly onAccepted?: (beat: BoxHeartbeat) => void;
 
   constructor(
     private readonly db: Database.Database,
@@ -146,10 +155,12 @@ export class HeartbeatService {
       usage24h?: BoxHeartbeat['usage24h'];
       usageLimits?: BoxHeartbeat['usageLimits'];
       disk?: BoxHeartbeat['disk'];
+      memory?: BoxHeartbeat['memory'];
       pluginJobs?: PluginJobsInfo;
     },
     opts: HeartbeatOptions = {},
   ) {
+    this.onAccepted = opts.onAccepted;
     this.baseUrl = (opts.baseUrl ?? process.env.OS_BASE_URL)?.replace(/\/+$/, '') || undefined;
     this.boxToken = opts.boxToken ?? osBoxToken();
     this.ownerEmail = opts.ownerEmail ?? process.env.DISPATCH_OWNER_EMAIL;
@@ -176,6 +187,7 @@ export class HeartbeatService {
       ...(probe.usage24h ? { usage24h: probe.usage24h } : {}),
       ...(probe.usageLimits ? { usageLimits: probe.usageLimits } : {}),
       ...(probe.disk ? { disk: probe.disk } : {}),
+      ...(probe.memory ? { memory: probe.memory } : {}),
     };
   }
 
@@ -185,13 +197,15 @@ export class HeartbeatService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
+      const beat = this.current();
       const res = await this.fetchImpl(`${this.baseUrl}/api/dispatch/heartbeat`, {
         method: 'POST',
         // The owner header, like the other box → OS calls (contract 2026-11-11). The body also carries it.
         headers: { 'Content-Type': 'application/json', 'x-dispatch-box-token': this.boxToken!, ...(this.ownerEmail ? { 'x-dispatch-owner': this.ownerEmail } : {}) },
-        body: JSON.stringify(this.current()),
+        body: JSON.stringify(beat),
         signal: controller.signal,
       });
+      if (res.ok) { try { this.onAccepted?.(beat); } catch { /* a beat is never lost to a listener */ } }
       return res.ok;
     } catch {
       return false;

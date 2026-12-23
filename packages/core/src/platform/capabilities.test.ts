@@ -77,6 +77,25 @@ describe('the advertised capabilities are true of this tree', () => {
     expect(relaySrc).toContain('[TURN_SOURCE_HEADER]: turn');
     expect(new TurnSources().get('none')).toBe('system');
   });
+  test('memory-guard-v1 is a fact of the moment: reported only while the memory guard runs', async () => {
+    const { boxCapabilities, MEMORY_GUARD_CAPABILITY } = await import('./capabilities.js');
+    const { createMemoryGuardHost, resetMemoryGuardForTest } = await import('../os/memory-guard-host.js');
+    expect(MEMORY_GUARD_CAPABILITY).toBe('memory-guard-v1');
+    expect(boxCapabilities({})).not.toContain(MEMORY_GUARD_CAPABILITY);
+    let reading: (m: unknown) => void = () => {};
+    const host = createMemoryGuardHost({
+      settings: { limitMb: 4096, actPercent: 85 }, threads: () => [], tell: () => {}, notice: () => {}, interrupt: () => {}, log: () => {},
+      startHelper: () => ({ send: () => {}, onMessage: (cb) => { reading = cb; }, onExit: () => {}, kill: () => {} }),
+    })!;
+    try {
+      host.start();
+      expect(boxCapabilities({})).not.toContain(MEMORY_GUARD_CAPABILITY); // started, but no reading yet
+      reading({ type: 'sample', usedMb: 500, limitMb: 4096, peakMb: 500 });
+      expect(boxCapabilities({})).toContain(MEMORY_GUARD_CAPABILITY);
+      host.stop();
+      expect(boxCapabilities({})).not.toContain(MEMORY_GUARD_CAPABILITY);
+    } finally { host.stop(); resetMemoryGuardForTest(); }
+  });
   test('thread-keys-v1 is a fact of the start: reported only with privsep-v1 and an active binding', async () => {
     const { boxCapabilities, THREAD_KEYS_CAPABILITY } = await import('./capabilities.js');
     const { setKeyBindingActiveForTest } = await import('../privsep/key-binding.js');

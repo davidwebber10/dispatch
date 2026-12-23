@@ -65,6 +65,7 @@ import { claudeLiveServers } from '../structured/claude-live-servers.js';
 import { ClaudeCliLogin, planOf } from '../auth/claude-cli-login.js';
 import { useCleanClaudeLogin, isHostedBox } from '../os/hosted-mode.js';
 import { boxLog } from '../os/box-log.js';
+import { createMemoryGuardHost, type MemoryGuardHost } from '../os/memory-guard-host.js';
 import { createProcessReaper, type ProcessReaper } from '../os/process-reaper.js';
 import { wireStopOnAuthFailure, wireRestartOnAuthFailure } from '../os/auth-stop.js';
 import { createApprovalsRouter } from '../os/approvals-routes.js';
@@ -262,6 +263,8 @@ export interface DaemonServices {
   stallWatchdog: StallWatchdog;
   /** Stops idle thread processes on a host that asks for it (os/process-reaper.ts). Null on every local install. */
   processReaper: ProcessReaper | null;
+  /** Stops a command that fills the box's memory, on a host that asks for it (os/memory-guard-host.ts). Null on every local install. */
+  memoryGuard: MemoryGuardHost | null;
   // Agents and roles
   agentService: AgentService;
   rolesService: RolesService;
@@ -644,6 +647,20 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     ...(opts.clock ? { now: opts.clock } : {}),
   });
   processReaper?.attach();
+  // The memory guard (os/memory-guard-host.ts): only when the host sets DISPATCH_MEMORY_GUARD=1. A local
+  // install does not: no guard, no helper process, nothing changes. Started by the timers.
+  const WITH_TURN = new Set(['working', 'needs_input']);
+  const memoryGuard = createMemoryGuardHost({
+    threads: () => (db.prepare('SELECT id, pid, status FROM terminals WHERE archived_at IS NULL AND pid > 1').all() as Array<{ id: string; pid: number; status: string }>)
+      // The saved pid of a thread that is not running here can name another process by now.
+      .filter((t) => ptyManager.isAlive(t.id) || !!sessionService.structuredManagerForTerminal(t.id)?.isAlive(t.id))
+      .map((t) => ({ id: t.id, pid: t.pid, working: WITH_TURN.has(t.status) })),
+    tell: (id, text) => { sessionService.sendThreadMessage(id, text); },
+    notice: (id, message) => { sessionService.structuredManagerForTerminal(id)?.postEvent?.(id, { type: 'system', subtype: 'dispatch_notice', level: 'warning', message }); },
+    interrupt: (id) => { sessionService.interrupt(id); },
+    log: (event, fields, level) => { if (isHostedBox(env)) boxLog(event, fields, level); else console.log(`[memory-guard] ${event} ${JSON.stringify(fields)}`); },
+    ...(opts.clock ? { now: opts.clock } : {}),
+  });
   wireRestoredQuestions(db, sessionService, harnesses.managers.values(), statusService); // a pending question survives a restart (W2-C)
   agentService.setLifecycleService(statusService);
   statusService.onHarnessCommitted((event) => { if (event.type === 'process.exited') rolesService.handleTerminalExit(event.terminalId); });
@@ -1062,8 +1079,9 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     usage24h: bestEffort(() => usage.total(1)),
     usageLimits: bestEffort(() => compactLimits(usageGauge.summary())),
     disk: bestEffort(() => diskUse(os.homedir(), dataDir)),
+    memory: bestEffort(() => memoryGuard?.snapshot()),
     pluginJobs: pluginWorkers.scheduledJobs(),
-  }));
+  }), { onAccepted: (beat) => { if (beat.memory) memoryGuard?.heartbeatAccepted(beat.memory); } });
 
   // Company tools (os/tools-proxy.ts): the loopback route of each company-system server, and the
   // state the Company connections panel reads. On a local install OS is not configured, so the routes
@@ -1235,7 +1253,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   const services: DaemonServices = {
     db, dataDir, keys, noCredentialStats: auth.noCredentialStats, accessGate: auth.accessGate, pairCodes: auth.pairCodes, devices: auth.devices,
     authRequestService, claudeLogin, codexLogin, accounts, sockets, broadcaster, ptyManager, sessionService, statusService,
-    harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper,
+    harnessManagers: harnesses.managers, structuredManager: harnesses.claude, terminalMonitor, threadAutoNamer, stallWatchdog, processReaper, memoryGuard,
     agentService, rolesService, outbox, watchDispatcher, ledgerService, pushService, apnsKeys, endless, endlessManager, memory, memoryTurns,
     usageLimits, limitSnapshots, usageGauge, usage, boxHeartbeat, secretsService, integrationsService, osConnections, osBootSettled, osSkills, toolsAuth,
     refreshSpawnEnv: spawnEnv.refresh, plugins, marketplaces, installer, skills, threadEvents, pluginHooks, pluginWorkers, assistRunner, share,
