@@ -196,6 +196,11 @@ thread CLI --loopback HTTP + thread key (or the stdio bridge)--> POST /api/integ
   never a blank result. A server that sends its own `elicitation/create` request to the shared copy still
   gets "method not found" (a line in the row's log).
 
+  Questions in a result are part of MCP 2026-07-28. For a thread that speaks an older version and can show a form,
+  Dispatch adds the fields of that version to the thread's tool calls, but only when the server supports it: the server
+  names 2026-07-28 in its `server/discover` answer (asked once per shared copy at the first such call; a "no" is asked
+  again after 10 minutes). Every other server gets the call as the thread sent it, with the version it agreed to.
+
   An answer goes back only to the connection that asked. When the row was replaced or changed, its shared
   copy started again, or someone signed in to a row with the same address (such rows can share one account)
   while a card was open, Dispatch does not send the answer: the thread gets an error and must call the
