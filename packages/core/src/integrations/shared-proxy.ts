@@ -132,6 +132,11 @@ const QUESTION_METHODS = new Set(['prompts/get', 'resources/read']);
 const KNOWN_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const CAPS_KEY = 'io.modelcontextprotocol/clientCapabilities';
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
+/** The version that brought questions in a result (`input_required`). Its fields go only to a server that supports it. */
+const QUESTION_PROTOCOL = '2026-07-28';
+/** The wait for a server's `server/discover` answer, and how long a "no" counts (a server can be updated while the copy runs). */
+const DISCOVER_TIMEOUT_MS = 5_000;
+const DISCOVER_AGAIN_MS = 10 * 60_000;
 /** How many question rounds one call may take before Dispatch gives up on it (a server that asks again after each answer). */
 const MAX_QUESTION_ROUNDS = 3;
 
@@ -175,6 +180,8 @@ class Connection {
   tools: number | undefined;
   child: ChildProcess | null = null;
   init: Json | null = null;
+  /** Whether the server behind this child supports QUESTION_PROTOCOL (takesQuestionFields): asked once, and again after `until`. */
+  questionFields: { child: ChildProcess; until: number; answer: Promise<boolean> } | null = null;
   print = '';
   mode: 'normal' | 'sign_in' = 'normal';
   failedAt = 0;
@@ -870,8 +877,32 @@ export class SharedIntegrations {
   }
 
   /**
+   * Whether the server takes the fields of MCP 2026-07-28. The daemon's `initialize` cannot tell: it asks for an older
+   * version, and a server of the new version names it in `server/discover`. mcp-remote also copies the version in `_meta`
+   * to the `mcp-protocol-version` header, so a server that did not agree to it can refuse the whole call (HTTP 400).
+   */
+  private async takesQuestionFields(c: Connection): Promise<boolean> {
+    const child = c.child;
+    if (c.state !== 'connected' || !child) return false;
+    if (c.init?.protocolVersion === QUESTION_PROTOCOL) return true;
+    let known = c.questionFields;
+    if (!known || known.child !== child || Date.now() >= known.until) {
+      const params = { _meta: { [VERSION_KEY]: QUESTION_PROTOCOL, [CAPS_KEY]: {}, 'io.modelcontextprotocol/clientInfo': { name: 'dispatch', version: '1' } } };
+      const asked = { child, until: Infinity, answer: Promise.resolve(false) };
+      asked.answer = c.request('server/discover', params, Math.min(this.callTimeoutMs, DISCOVER_TIMEOUT_MS)).then((a) => {
+        const yes = Array.isArray(a.result?.supportedVersions) && a.result.supportedVersions.includes(QUESTION_PROTOCOL);
+        if (!yes) asked.until = Date.now() + DISCOVER_AGAIN_MS;
+        return yes;
+      });
+      c.questionFields = known = asked;
+    }
+    return (await known.answer) && c.child === child; // a copy that started meanwhile did not answer
+  }
+
+  /**
    * One tool call for an older caller that can show a form question (MCP 2025-06-18, e.g. Codex). The call goes
-   * to the server in the new form (MCP 2026-07-28: the caller's capabilities in `_meta`). A question that comes back
+   * to the server in the new form (MCP 2026-07-28: the caller's capabilities in `_meta`), so only to a server that
+   * supports it (takesQuestionFields). A question that comes back
    * (`input_required`) goes to the caller as an `elicitation/create` request; its answer goes to the server with the
    * server's own state, in the same call again. Dispatch never answers a question itself here: the caller's answer
    * (the card in the thread, or the thread's own rule) goes as it is. A link question (url mode), any other request,
@@ -879,7 +910,7 @@ export class SharedIntegrations {
    */
   private async relayQuestions(i: Integration, c: Connection, mark: string, params: Json, ask: (p: Json) => Promise<Json | null>, who: { caller: string; callerId: unknown }): Promise<{ result?: Json; error?: Json } | { refuse: string }> {
     const name = typeof params.name === 'string' ? params.name : '';
-    const meta = { ...(params._meta ?? {}), [VERSION_KEY]: '2026-07-28', [CAPS_KEY]: { elicitation: { form: {} } } };
+    const meta = { ...(params._meta ?? {}), [VERSION_KEY]: QUESTION_PROTOCOL, [CAPS_KEY]: { elicitation: { form: {} } } };
     let call: Json = { ...params, _meta: meta };
     for (let round = 0; ; round++) {
       const a = await c.request('tools/call', call, this.toolCallTimeoutMs, who);
@@ -954,6 +985,11 @@ export class SharedIntegrations {
     }
 
     const c = await this.ensure(i, this.deps.ensureWaitMs ?? (method === 'tools/call' ? 30_000 : 25_000));
+    const caps = msg.params?._meta?.[CAPS_KEY];
+    // An older caller that can show a form question (Codex, or Claude Code after it fell back to `initialize`): Dispatch
+    // asks the server in the new form for it, and passes each question on as the caller knows it (relayQuestions). Only a
+    // server that supports the new form gets it. Before `live`: the connection can stop while the server is asked.
+    const relay = method === 'tools/call' && !caps && !!channel?.ask && !!channel.key && this.formCallers.has(channel.key) && await this.takesQuestionFields(c);
     const live = c.state === 'connected' && !!c.child;
     if (method === 'tools/list') {
       if (!live) return ok({ tools: [] });
@@ -968,7 +1004,6 @@ export class SharedIntegrations {
           ? `The ${i.name} integration needs a sign-in. ${signInNeededMessage(i.name)}`
           : `The ${i.name} integration is not connected: ${c.message ?? 'it did not start'}.`);
       }
-      const caps = msg.params?._meta?.['io.modelcontextprotocol/clientCapabilities'];
       const refuse = (text: string): Json => {
         const r = toolError(text);
         if (caps) r.result.resultType = 'complete'; // a 2026-07-28 caller needs it; an older one does not know it
@@ -980,9 +1015,6 @@ export class SharedIntegrations {
         c.note(`${who.caller} answered a question of ${c.safe(name)} that this connection did not ask, or during a sign-in: not sent`);
         return refuse(`The ${i.name} integration changed, started again or had a sign-in after it asked this question, so Dispatch did not send the answer. The call did not finish. Do not report it as done. Call the tool again to get a new question.`);
       }
-      // An older caller that can show a form question (Codex): Dispatch asks the server in the new form for it, and
-      // passes each question on as the caller knows it (relayQuestions).
-      const relay = !caps && !!channel?.ask && !!channel.key && this.formCallers.has(channel.key);
       if (relay) {
         const a = await this.relayQuestions(i, c, mark, params, channel!.ask!, who);
         if ('refuse' in a) return refuse(a.refuse);

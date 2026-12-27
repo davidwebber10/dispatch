@@ -22,10 +22,13 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
   let proxy: SharedIntegrations;
   let spawnSpy: ReturnType<typeof vi.fn>;
   let mode = 'normal';
+  /** The version the server agrees to at `initialize`, and the versions its `server/discover` names. */
+  let agreed = '2025-06-18';
+  let discover = '';
   let values: Record<string, string> = {};
 
   const make = () => {
-    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_RECORD: record, FAKE_SECRET_NAME: 'CLIENT_SECRET' } }));
+    spawnSpy = vi.fn((cmd: string, args: string[], o: any) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_MODE: mode, FAKE_AGREED: agreed, FAKE_DISCOVER: discover, FAKE_RECORD: record, FAKE_SECRET_NAME: 'CLIENT_SECRET' } }));
     proxy = new SharedIntegrations({
       list: () => svc.list(),
       signInOf: (i) => svc.signInOf(i),
@@ -49,6 +52,8 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
     fs.mkdirSync(configDir);
     record = path.join(root, 'record.jsonl');
     mode = 'normal';
+    agreed = '2025-06-18';
+    discover = '';
     values = {};
     const d = new Database(':memory:'); initSchema(d);
     svc = new IntegrationsService(d, null, () => true, { mcpRemoteConfigDir: () => configDir });
@@ -223,6 +228,7 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
   });
 
   describe('an older caller that can show a form (MCP 2025-06-18, e.g. Codex)', () => {
+    beforeEach(() => { discover = '2026-07-28'; });
     const init = (row: any, key: string, elicitation?: object) =>
       proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: elicitation ? { elicitation } : {} } }, 'thread abcd1234', { key });
 
@@ -267,6 +273,74 @@ describe('SharedIntegrations (one daemon copy per remote row)', () => {
       const link = await proxy.handle(row, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'askBoth', arguments: {} } }, 'thread abcd1234', { key: 'k1', ask: async () => { asked++; return { action: 'accept' }; } });
       expect(link?.result.content[0].text).toMatch(/cannot show \(a link or another request\)/);
       expect(asked).toBe(0);
+    });
+  });
+
+  describe('the 2026-07-28 fields go only to a server that supports that version', () => {
+    const VERSION = 'io.modelcontextprotocol/protocolVersion';
+    const CAPS = 'io.modelcontextprotocol/clientCapabilities';
+    type Row = ReturnType<typeof add>;
+    // The caller declares a form at `initialize`, as Codex and Claude Code do after they fall back to it.
+    const init = (row: Row) => proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: { elicitation: { form: {} } } } }, 'thread abcd1234', { key: 'k1' });
+    const call = (row: Row, name = 'echoParams', extra: object = {}) => proxy.handle(row, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: {}, ...extra } }, 'thread abcd1234', { key: 'k1', ask: async () => ({ action: 'decline' }) });
+    const params = async (row: Row) => { const a = await call(row); expect(a?.error).toBeUndefined(); return JSON.parse(a!.result.content[0].text); };
+    const log = () => { const dir = path.join(root, 'logs', 'integrations'); return fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join(''); };
+    const probes = () => (log().match(/-> #\d+ server\/discover/g) ?? []).length;
+
+    it.each(['2025-11-25', '2025-06-18', '2025-03-26'])('a server that agreed to %s gets the call as the caller sent it', async (version) => {
+      agreed = version;
+      const row = add('docs');
+      expect((await init(row))?.result.protocolVersion).toBe(version);
+      expect(await params(row)).toEqual({ name: 'echoParams', arguments: {} });
+      // The caller's own `_meta` stays, with nothing added to it.
+      expect(JSON.parse((await call(row, 'echoParams', { _meta: { progressToken: 7 } }))!.result.content[0].text)._meta).toEqual({ progressToken: 7 });
+    });
+
+    it('a server that names only older versions in server/discover gets no 2026-07-28 fields', async () => {
+      discover = '2025-11-25,2025-06-18';
+      const row = add('docs');
+      await init(row);
+      expect((await params(row))._meta).toBeUndefined();
+    });
+
+    it.each([
+      ['agreed to it at initialize', '2026-07-28', ''],
+      ['names it in server/discover', '2025-06-18', '2026-07-28'],
+    ])('a server that %s gets them as before, and its question reaches the caller', async (_how, atInit, named) => {
+      agreed = atInit; discover = named;
+      const row = add('docs');
+      await init(row);
+      expect((await params(row))._meta).toEqual({ [VERSION]: '2026-07-28', [CAPS]: { elicitation: { form: {} } } });
+      expect((await call(row, 'ask'))?.result.content[0].text).toBe('answered ["S1",{"approval_choice":{"action":"decline"}}]');
+    });
+
+    it('asks the server once for calls at the same time, and not at all for a caller that cannot show a form', async () => {
+      const row = add('docs');
+      await proxy.handle(row, { jsonrpc: '2.0', id: 'i', method: 'initialize', params: {} }, 'thread abcd1234', { key: 'k2' });
+      await proxy.handle(row, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'readThing' } }, 'thread abcd1234', { key: 'k2', ask: async () => null });
+      await until(() => /<- #\d+ tools\/call readThing/.test(log()));
+      expect(probes()).toBe(0);
+      await init(row);
+      await Promise.all([params(row), params(row), params(row)]);
+      await params(row);
+      await until(() => (log().match(/<- #\d+ tools\/call echoParams/g) ?? []).length === 4);
+      expect(probes()).toBe(1);
+    });
+
+    it('asks again after a while when the server said no, and after a restart of the shared copy', async () => {
+      const row = add('docs');
+      await init(row);
+      expect((await params(row))._meta).toBeUndefined();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + 11 * 60_000);
+      try { await params(row); } finally { clock.mockRestore(); }
+      await until(() => probes() === 2);
+
+      discover = '2026-07-28'; // the server was updated, and the shared copy started again
+      const child = spawnSpy.mock.results.at(-1)!.value;
+      child.kill('SIGKILL');
+      await until(() => proxy.status(row)?.state !== 'connected');
+      expect((await params(row))._meta?.[VERSION]).toBe('2026-07-28');
     });
   });
 

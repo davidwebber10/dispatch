@@ -6,10 +6,14 @@
 // In every mode a tools/call of the tool "stall" is never answered, one of "ask" answers with a question
 // (MCP 2026-07-28 input_required) until the call brings the answer, one of "askRoots" asks for the client's roots,
 // and one of "askBoth" asks with a form and with an address to open.
+// FAKE_AGREED: the version `initialize` agrees to (default 2025-06-18). FAKE_DISCOVER: the versions `server/discover`
+// names (comma list). Without 2026-07-28 in it the server is strict: a request that names that version in `_meta` is
+// refused, as mcp-remote reports a server's HTTP 400.
 import fs from 'node:fs';
 import readline from 'node:readline';
 
 const mode = process.env.FAKE_MODE || 'normal';
+const supported = (process.env.FAKE_DISCOVER || '').split(',').filter(Boolean);
 if (process.env.FAKE_RECORD) {
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({
     argv: process.argv.slice(2), path: process.env.PATH, secret: process.env.FAKE_SECRET_NAME ? process.env[process.env.FAKE_SECRET_NAME] ?? null : null,
@@ -42,9 +46,11 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   let m; try { m = JSON.parse(line); } catch { return; }
   if (mode.startsWith('auth')) return;
-  if (m.method === 'initialize' && mode === 'init-error') send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'upstream said Authorization: Bearer upstream-echo-secret' } });
+  if (m.id !== undefined && m.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === '2026-07-28' && !supported.includes('2026-07-28') && process.env.FAKE_AGREED !== '2026-07-28') send({ jsonrpc: '2.0', id: m.id, error: { code: -32001, message: 'mcp-remote: Error POSTing to endpoint: {"detail":"Unsupported MCP protocol version"}' } });
+  else if (m.method === 'server/discover' && supported.length) send({ jsonrpc: '2.0', id: m.id, result: { resultType: 'complete', supportedVersions: supported, capabilities: { tools: {} } } });
+  else if (m.method === 'initialize' && mode === 'init-error') send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'upstream said Authorization: Bearer upstream-echo-secret' } });
   else if (m.method === 'tools/list' && mode === 'exit-on-list') process.exit(4);
-  else if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '9' }, instructions: 'fake instructions' } });
+  else if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: process.env.FAKE_AGREED || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '9' }, instructions: 'fake instructions' } });
   else if (m.method === 'notifications/initialized') { if (mode === 'listchange') setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), 20); }
   else if (m.method === 'tools/list') { send({ jsonrpc: '2.0', id: m.id, result: { tools } }); if (mode === 'wrapper-exit') setTimeout(() => process.exit(5), 200); }
   else if (m.method === 'notifications/cancelled') process.stderr.write(`cancelled ${m.params?.requestId} (${m.params?.reason})\n`);

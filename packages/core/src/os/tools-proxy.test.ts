@@ -654,6 +654,20 @@ describe('the bridge passes the event stream on (stdio harnesses)', () => {
     expect(a.rest).toBe('event: mes');
   });
 
+  test('after initialize every request carries the version the server agreed to, not the one the CLI asked for', async () => {
+    const got: Array<[string, string | undefined]> = [];
+    const fetchImpl = vi.fn(async (_u: string, o: any) => {
+      const msg = JSON.parse(o.body);
+      got.push([msg.method, o.headers['mcp-protocol-version']]);
+      return { status: 200, text: async () => JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: msg.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: {} } : { tools: [] } }) };
+    });
+    const b = createBridge({ api: 'http://127.0.0.1:1', system: 'google', write: () => {}, fetchImpl: fetchImpl as any, headers: () => ({}) });
+    await b.line(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }));
+    await b.line(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }));
+    expect(got).toEqual([['initialize', undefined], ['tools/list', '2025-03-26']]);
+    b.stop();
+  });
+
   test('after initialize it opens GET with Accept: text/event-stream and writes each notification as a line; a 405 daemon is left alone', async () => {
     const out: string[] = [];
     let push: ((s: string) => void) | null = null;
