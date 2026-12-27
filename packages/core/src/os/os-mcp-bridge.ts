@@ -136,6 +136,7 @@ export function createBridge(opts: BridgeOptions) {
     : localInit(opts.system);
   const doFetch = opts.fetchImpl ?? fetch;
   const headers = opts.headers ?? ((u: string) => authHeaders(u, {}));
+  /** The version the server agreed to at `initialize`: the header of every request after it. */
   let protocolVersion: string | null = null;
   let listFailed = false;
   let retryTimer: NodeJS.Timeout | null = null;
@@ -224,7 +225,7 @@ export function createBridge(opts: BridgeOptions) {
 
   async function handle(msg: Json): Promise<void> {
     const isRequest = msg && msg.id !== undefined && msg.id !== null && typeof msg.method === 'string';
-    if (msg?.method === 'initialize' && typeof msg.params?.protocolVersion === 'string') protocolVersion = msg.params.protocolVersion;
+    if (msg?.method === 'initialize') protocolVersion = null;
     let r: { status: number; body: any; streamed?: boolean };
     try {
       r = await post(msg);
@@ -236,12 +237,17 @@ export function createBridge(opts: BridgeOptions) {
       const out = answers(r.body);
       for (const a of out) send(a);
       if (msg?.method === 'tools/list' && out.some((a) => a.result)) listFailed = false;
-      if (msg?.method === 'initialize') void openStream();
+      if (msg?.method === 'initialize') {
+        const agreed = out.find((a) => a.result)?.result.protocolVersion;
+        if (typeof agreed === 'string') protocolVersion = agreed;
+        void openStream();
+      }
       return;
     }
     if (!isRequest) return; // a notification that failed: nothing to answer
     // Stay usable while OS is away: a local initialize, an empty tool list, a plain error for a call.
     if (msg.method === 'initialize') {
+      protocolVersion = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : null;
       send({ jsonrpc: '2.0', id: msg.id, result: { ...LOCAL_INIT, protocolVersion: protocolVersion ?? LOCAL_INIT.protocolVersion } });
       void openStream();
       return;
