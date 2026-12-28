@@ -128,6 +128,8 @@ export interface PtyInputs {
   authRequestService: AuthRequestService;
   usageLimits: UsageLimitService;
   threadAutoNamer: ThreadAutoNamer;
+  /** The account a CLI thread's process was started on (SessionService.ptyAccount): its pause is filed under it. */
+  ptyAccount: (terminalId: string) => string | null | undefined;
 }
 
 export interface PtyServices {
@@ -181,7 +183,7 @@ export function wirePty(i: PtyInputs): PtyServices {
     },
     onLimit: (id, limit, provider) => {
       const t = terminalsDb.getById(db, id);
-      if (t && !t.archived_at && t.type === provider) usageLimits.park(id, t.type, limit);
+      if (t && !t.archived_at && t.type === provider) usageLimits.park(id, t.type, limit, i.ptyAccount(id) ?? null);
     },
   });
   ptyManager.on('data', (id: string, data: Buffer) => {

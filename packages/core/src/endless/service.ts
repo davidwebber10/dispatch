@@ -638,8 +638,9 @@ export class EndlessService {
     if (change.fast !== undefined) this.store.setState('chat_fast', change.fast ? '1' : '');
     if (change.accountId !== undefined && change.accountId !== this.pinnedAccount()) {
       this.store.setState('chat_account', change.accountId ?? '');
-      // A pause for the old account's usage limit does not hold the new one; a failed memory compaction retries on it.
-      this.onOwnerAction?.();
+      // A pause for the old account's usage limit does not hold the new one (N43 A): Chat resumes on the account its next
+      // turn runs on, the new pin or the default. A failed memory compaction retries on it.
+      this.onAccountChanged?.(this.pinnedAccount() ?? this.o.claudeAccounts?.defaultId() ?? null);
       this.retryCompaction();
     }
     // Another device that has Chat open takes the change without a reload.
@@ -1011,9 +1012,9 @@ export class EndlessService {
    * Wake Chat after its own usage-limit pause: a work line and a turn on it. Not `retry()`, which
    * would run the owner's last message again even if Chat already answered it. False when Chat is busy.
    */
-  wakeAfterLimit(): boolean {
+  wakeAfterLimit(text = 'Your usage limit has reset. Continue where you left off.'): boolean {
     if (this.phase !== 'ready' || this.closed || this.turns.status !== 'idle') return false;
-    const written = this.log({ kind: 'work', text: 'Your usage limit has reset. Continue where you left off.', project: null, ref: null });
+    const written = this.log({ kind: 'work', text, project: null, ref: null });
     if (!written.length) return false;
     // The daemon's own line, not a thread's: the turn keeps the full tool set, so the task it resumes can finish.
     this.turns.deliver({ i: written[0].i, kind: 'work', text: written.map((m) => m.text).join(''), project: null, rows: written.length, trusted: true, reduced: this.turns.lastTurnReduced });
@@ -1021,6 +1022,8 @@ export class EndlessService {
   }
   /** Set by the daemon: the owner acted on Chat (send, retry, stop), which ends a usage-limit pause. */
   onOwnerAction?: () => void;
+  /** Set by the daemon: Chat's account changed. `effective`: the account its next turn runs on (the pin, else the default). */
+  onAccountChanged?: (effective: string | null) => void;
   retry(): boolean { this.onOwnerAction?.(); return this.turns.retry(); }
   stopTurn(): boolean { this.onOwnerAction?.(); return this.turns.stop(); }
   /** A Claude login just changed: summaries that failed on the old login run again now. */

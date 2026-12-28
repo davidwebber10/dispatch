@@ -107,9 +107,9 @@ describe('SessionService structured manager registry (characterization)', () => 
     svc.setUsageLimitService({ park: (...a: unknown[]) => calls.push(['park', ...a]), onTurnEnded: (id: string) => calls.push(['end', id]) } as any);
     const m = new FakeManager();
     svc.registerStructuredManager('codex', m as any);
-    m.emit('usage-limit', 'cx', { kind: 'x' });
+    m.emit('usage-limit', 'cx', { kind: 'x' }, 'acct-1'); // the account the process ran on (plan 2026-12-21, 2.7)
     for (const edge of ['idle', 'needs-help', 'failed']) m.emit(edge, 'cx');
-    expect(calls).toEqual([['park', 'cx', 'codex', { kind: 'x' }], ['end', 'cx'], ['end', 'cx'], ['end', 'cx']]);
+    expect(calls).toEqual([['park', 'cx', 'codex', { kind: 'x' }, 'acct-1'], ['end', 'cx'], ['end', 'cx'], ['end', 'cx']]);
   });
 
   it('settings-refused puts the saved pick back', () => {

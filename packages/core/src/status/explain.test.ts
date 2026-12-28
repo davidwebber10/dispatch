@@ -202,6 +202,20 @@ describe('explainThread: parked on a limit', () => {
     expect(e.reasons.join(' ')).toContain('Dispatch tries again at 2026-11-09 12:15 UTC');
   });
 
+  it('a pause an account switch moved says the thread resumes on the new account, not that the reset is unknown (review of PR #245)', () => {
+    const e = explainThread(input({ status: 'scheduled', park: park({ resetsAt: null, wakeAt: NOW + 15_000, movedAt: NOW }) }));
+    expect(e.rule).toBe('parked-limit');
+    expect(e.headline).toBe('Resuming on another account after a usage limit');
+    expect(e.reasons.join(' ')).toContain('on the new account at 2026-11-09 12:00 UTC');
+    expect(actions(e)).toEqual(['open-usage']);
+  });
+
+  it('toParkInfo carries moved_at as movedAt only for a moved row', () => {
+    const row = { terminal_id: 't', provider: 'claude-code', kind: 'session', resets_at: null, wake_at: 6, attempts: 0, state: 'parked', parked_at: 1, moved_at: 4 };
+    expect(toParkInfo(row)).toMatchObject({ movedAt: 4 });
+    expect(toParkInfo({ ...row, moved_at: null })).not.toHaveProperty('movedAt');
+  });
+
   it('a parked thread in the error status is still explained by the limit', () => {
     expect(explainThread(input({ status: 'error', processAlive: false, park: park() })).rule).toBe('parked-limit');
   });

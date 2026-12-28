@@ -96,3 +96,43 @@ describe('UsageBanner', () => {
     expect(screen.getByTestId('usage-banner')).toBeTruthy();
   });
 });
+
+describe('UsageBanner, one line per paused account (plan 2026-12-21, 3.4)', () => {
+  const team = { provider: 'claude-code', accountId: 'cli', label: 'Team', asOf: NOW, windows: {} };
+  const ultra = { provider: 'claude-code', accountId: 'u1', label: 'Personal Ultra', asOf: NOW, windows: {} };
+  const two = () => [g({ accountId: 'cli', label: 'Team' }), g({ accountId: 'u1', label: 'Personal Ultra', firstTerminalId: 't2', threads: 1 })];
+  beforeEach(() => {
+    localStorage.clear();
+    useDismissedNotices.setState({ keys: [] });
+    useSettings.setState({ showUsageBanner: true });
+    useUsageLimits.setState({ summary: { warnPercent: 80, providers: [team, ultra], paused: two() } });
+  });
+
+  it('two accounts give two lines, each naming its account', () => {
+    render(<UsageBanner />);
+    expect(screen.getAllByTestId('usage-banner-line')).toHaveLength(2);
+    expect(screen.getByText(/Claude · Team agents paused/)).toBeTruthy();
+    expect(screen.getByText(/Claude · Personal Ultra agents paused/)).toBeTruthy();
+  });
+
+  it('the threads with no account get their own line', () => {
+    useUsageLimits.setState({ summary: { warnPercent: 80, providers: [team, ultra], paused: [...two(), g({ accountId: null, label: null, threads: 1 })] } });
+    render(<UsageBanner />);
+    expect(screen.getAllByTestId('usage-banner-line')).toHaveLength(3);
+    expect(screen.getByText(/Claude \(no account\) agents paused/)).toBeTruthy();
+  });
+
+  it('the × hides one account\'s line only', () => {
+    render(<UsageBanner />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Hide until the next pause' })[1]);
+    expect(screen.getAllByTestId('usage-banner-line')).toHaveLength(1);
+    expect(screen.getByText(/Claude · Team agents paused/)).toBeTruthy();
+  });
+
+  it('a dismiss stored before accounts (provider only) hides the CLI login\'s line, not the other', () => {
+    useDismissedNotices.setState({ keys: ['usage-banner:claude-code:100'] });
+    render(<UsageBanner />);
+    expect(screen.getAllByTestId('usage-banner-line')).toHaveLength(1);
+    expect(screen.getByText(/Claude · Personal Ultra agents paused/)).toBeTruthy();
+  });
+});

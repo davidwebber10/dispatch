@@ -565,6 +565,24 @@ export class StatusService {
     return true;
   }
 
+  /**
+   * A usage-limit pause ended with no wake (plan 2026-12-21, 2.8.3: a paused CLI thread whose process was not running
+   * was switched to another account). In the `resetStatus` style: back to idle with no activity bump, no settled
+   * listener (no "finished" push, no completion notice) and no peer watch, and the pause label in
+   * `config.scheduledWake` goes. Not `setTerminalState`: that fires peer watches, so a watching coordinator would get
+   * an "idle" wake. False when the thread is unknown.
+   */
+  clearPaused(terminalId: string): boolean {
+    if (!this.resetStatus(terminalId)) return false;
+    this.clearScheduledWake(terminalId);
+    return true;
+  }
+
+  /** The pause label of `markScheduled` is over (the wake was sent, or the pause ended): a later tooltip must not show it. */
+  clearScheduledWake(terminalId: string): void {
+    try { this.configStore.patch(terminalId, (c) => (c.scheduledWake === undefined ? null : { scheduledWake: null })); } catch { /* best effort */ }
+  }
+
   private apply(sessionId: string, terminalId: string, status: ThreadStatus, activity?: string, opts: { activity?: boolean } = {}): void {
     const at = new Date().toISOString();
     this.db.prepare(`INSERT INTO thread_lifecycle(terminal_id, external_session_id, status, source, observed_at) VALUES (?, ?, ?, 'authoritative', ?)

@@ -242,6 +242,7 @@ export class AcpStructuredSessionManager extends StructuredEmitter implements IS
   }
 
   getModel(terminalId: string): string | undefined { return this.sessions.get(terminalId)?.model; }
+  accountOf(terminalId: string): string | null | undefined { const s = this.sessions.get(terminalId); return s ? s.accountId ?? null : undefined; }
 
   /**
    * Switch the live ACP session's model, keeping the conversation. Live-verified: grok 1.0.4

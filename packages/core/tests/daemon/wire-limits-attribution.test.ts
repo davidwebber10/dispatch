@@ -71,7 +71,7 @@ beforeEach(() => {
   limits = wireLimits({
     db, env: {}, accounts, network: false, spawnEnv: () => ({}),
     sessionService: {} as never, claudeLogin: {} as never, pushService: { notifyAccount: async () => {} } as never,
-    statusService: { addThreadSettledListener: () => {} } as never,
+    statusService: { addThreadSettledListener: () => {}, onStatus: () => () => {} } as never,
     endless: { accountOfProcess: (id: string) => chatProcesses.get(id) ?? null, turns: { status: 'idle' } } as never,
     endlessManager: chat as never, claudeManager: claude as never,
     broadcaster: { broadcast: () => {} } as never,

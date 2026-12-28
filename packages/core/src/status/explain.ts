@@ -34,6 +34,8 @@ export interface ParkInfo {
   attempts: number;
   /** Epoch ms of the start of the pause. */
   parkedAt: number;
+  /** Epoch ms of an account switch that moved the pause (plan 2026-12-21, 2.8): it waits for its first wake on the new account. Absent: not moved. */
+  movedAt?: number;
 }
 
 /** One row of the delivery outbox (W2-C), seen from one thread. It never holds the body. */
@@ -137,6 +139,7 @@ export function toParkInfo(row: unknown): ParkInfo | null {
     state: r.state, provider: String(r.provider ?? ''), kind: String(r.kind ?? 'usage'),
     resetsAt: typeof r.resets_at === 'number' ? r.resets_at : null,
     wakeAt: Number(r.wake_at ?? 0), attempts: Number(r.attempts ?? 0), parkedAt: Number(r.parked_at ?? 0),
+    ...(typeof r.moved_at === 'number' ? { movedAt: r.moved_at } : {}),
   };
 }
 
@@ -176,6 +179,19 @@ const RULES: Rule[] = [
     when: (i) => i.park?.state === 'parked' && i.status !== 'working',
     say: (i) => {
       const p = i.park!;
+      if (p.movedAt !== undefined) {
+        // An account switch moved the pause (N43 A): the thread resumes on the new account, not at a reset.
+        return {
+          headline: 'Resuming on another account after a usage limit',
+          since: iso(p.parkedAt),
+          reasons: [
+            `The ${p.kind} limit of ${p.provider} stopped the thread, and its account was changed.`,
+            `Dispatch sends a message to continue the thread on the new account at ${formatTime(p.wakeAt)}.`,
+            'A message from you ends the pause.',
+          ],
+          nextSteps: [USAGE],
+        };
+      }
       const reasons = [`The ${p.kind} limit of ${p.provider} stopped the thread.`];
       if (p.resetsAt === null) reasons.push(`The CLI gave no reset time that Dispatch could read. Dispatch tries again at ${formatTime(p.wakeAt)}.`);
       else reasons.push(`Dispatch sends a message to continue the thread at ${formatTime(p.wakeAt)} (in ${formatDuration(p.wakeAt - i.now)}).`);

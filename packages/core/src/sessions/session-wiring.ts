@@ -51,6 +51,11 @@ export interface SessionWiring {
    * Claude token or Codex home, and the id that env was built for. Null id: a type with no accounts. Set by the server wiring.
    */
   accountLogin?: (type: string, config: Record<string, unknown>) => AccountLogin;
+  /**
+   * The account `accountLogin` would answer, with nothing made on disk and no env (AccountsStore.threadAccountId). An
+   * account switch reads it for a thread it did not restart (plan 2026-12-21, 2.8.4). Unset: `accountLogin` answers.
+   */
+  accountIdOf?: (type: string, config: Record<string, unknown>) => string | null;
   /** The accounts a thread type can run on (multi-account): validates a switch, and names the default an unpinned thread uses. */
   accountDirectory?: AccountDirectory;
   /** Override for structured command (test seam: lets tests spawn fake-claude instead of real claude). */

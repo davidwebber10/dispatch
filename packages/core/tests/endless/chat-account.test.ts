@@ -103,14 +103,21 @@ describe('the account that runs Chat', () => {
     expect((await turn()).opts.env!.CLAUDE_CODE_OAUTH_TOKEN).toBe('');
   });
 
-  it('a change ends a usage-limit pause of Chat; a change of model does not', async () => {
+  it('a change of account moves a usage-limit pause of Chat to the account its next turn runs on (N43 A); a change of model does not', async () => {
     let ownerActions = 0;
+    const moved: (string | null)[] = [];
     svc.onOwnerAction = () => { ownerActions += 1; };
+    svc.onAccountChanged = (effective) => { moved.push(effective); };
     await put({ model: 'haiku' }).expect(200);
-    expect(ownerActions).toBe(0);
+    expect(moved).toEqual([]);
     await put({ accountId: team }).expect(200);
     await put({ accountId: team }).expect(200); // the same account again is no change
-    expect(ownerActions).toBe(1);
+    expect(moved).toEqual([team]);
+    // The pin cleared: Chat follows the default again.
+    await put({ accountId: null }).expect(200);
+    expect(moved).toEqual([team, 'cli']);
+    // An account change no longer ends the pause as an owner action does: the pause moves instead.
+    expect(ownerActions).toBe(0);
   });
 
   it('remembers the account that each process started on, also after a switch', async () => {
@@ -142,7 +149,7 @@ describe('the usage figures of a Chat turn', () => {
     const limits = wireLimits({
       db, env: {}, accounts, network: false, spawnEnv: () => ({}),
       sessionService: {} as never, claudeLogin: {} as never, pushService: {} as never,
-      statusService: { addThreadSettledListener: () => {} } as never,
+      statusService: { addThreadSettledListener: () => {}, onStatus: () => () => {} } as never,
       endless: { accountOfProcess: (id: string) => (id === 'endless-turn-1' ? team : null), turns: { status: 'idle' } } as never,
       endlessManager: endlessManager as never, claudeManager: new EventEmitter() as never,
       broadcaster: { broadcast: () => {} } as never,
