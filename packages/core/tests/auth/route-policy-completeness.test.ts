@@ -279,6 +279,10 @@ describe('default deny in the full app', () => {
         expect(res.status).toBe(401);
         expect(res.body.error).toBe('auth_required');
       }
+      // So is the default permission mode: a program on this computer must not turn the approvals off (2026-12-28).
+      const setSkip = () => request(server).put('/api/settings/harnesses').set('Host', 'localhost:3456');
+      expect((await setSkip().send({ 'claude-code': { defaultApprovals: 'auto' } })).status).toBe(401);
+      expect((await setSkip().set('Origin', 'http://localhost:3456').send({ 'claude-code': { defaultApprovals: 'ask' } })).status).toBe(200);
       // The local page's read (a same-origin fetch) passes.
       expect((await request(server).get('/api/push/apns').set('Host', 'localhost:3456').set('Sec-Fetch-Site', 'same-origin')).body).toEqual({ configured: false });
     } finally { closeKits(); }

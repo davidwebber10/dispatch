@@ -1,8 +1,8 @@
 // The PreToolUse COMMAND hook of the share tool gate (security review 2026-12-01, item 1: FAIL CLOSED).
 //
 // An HTTP hook fails OPEN: when the daemon is down, slow or answers an error, Claude Code runs the tool.
-// A CLI Claude thread runs with --dangerously-skip-permissions, so this hook is the only barrier between
-// a shared viewer and this computer. The command hook below:
+// A CLI Claude thread runs in auto mode or with --dangerously-skip-permissions, and neither knows what a shared
+// viewer may do, so this hook is the only barrier between a viewer and this computer. The command hook below:
 //  - allows at once, asking nobody, when the thread has no marker file (no viewer turn: turns.ts);
 //  - with a marker, asks the daemon (curl, short timeout) and allows ONLY on an explicit 204;
 //  - denies on a deny answer, any other status, a timeout, no daemon, or no curl.
@@ -24,29 +24,31 @@ export const GATE_HOOK_TIMEOUT_S = 5;
 
 export const GATE_HOOK_SCRIPT = `#!/bin/sh
 # Dispatch share tool gate (packages/core/src/share/gate-hook.ts). Written by the daemon; do not edit.
-# Args: <marker file> <gate url>. Stdin: the PreToolUse payload.
+# Args: <marker file> <gate url> [<why the tool is checked>]. Stdin: the PreToolUse payload.
 # Allow: exit 0, no output. Deny: exit 0 with a PreToolUse deny (JSON) on stdout; exit 2 when stdout fails.
 marker="$1"
 url="$2"
+why="$3"
+[ -n "$why" ] || why="A shared viewer's turn is active"
 [ -e "$marker" ] || exit 0
 deny() {
   r=$(printf '%s' "$1" | LC_ALL=C tr -d '\\000-\\037\\042\\134\\177')
-  [ -n "$r" ] || r="A shared viewer's turn is active, so this tool is denied."
+  [ -n "$r" ] || r="$why, so this tool is denied."
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\\n' "$r" 2>/dev/null || {
     printf '%s\\n' "$1" >&2
     exit 2
   }
   exit 0
 }
-command -v curl >/dev/null 2>&1 || deny "A shared viewer's turn is active and the share gate cannot reach Dispatch (no curl), so this tool is denied."
-tmp=$(mktemp "\${TMPDIR:-/tmp}/dispatch-gate.XXXXXX") || deny "A shared viewer's turn is active and the share gate failed, so this tool is denied."
+command -v curl >/dev/null 2>&1 || deny "$why and the check cannot reach Dispatch (no curl), so this tool is denied."
+tmp=$(mktemp "\${TMPDIR:-/tmp}/dispatch-gate.XXXXXX") || deny "$why and the check failed, so this tool is denied."
 trap 'rm -f "$tmp" "$tmp.out"' EXIT
 cat > "$tmp"
 code=$( { if [ -n "$DISPATCH_AUTH" ]; then printf 'header = "Authorization: Bearer %s"\\n' "$DISPATCH_AUTH"; fi; } \\
   | curl -sS -m ${GATE_HOOK_TIMEOUT_S} -K - -o "$tmp.out" -w '%{http_code}' -H 'content-type: application/json' --data-binary @"$tmp" "$url" 2>/dev/null )
 [ "$code" = "204" ] && exit 0
 reason=$(sed -n 's/.*"permissionDecisionReason":"\\([^"]*\\)".*/\\1/p' "$tmp.out" 2>/dev/null)
-[ -n "$reason" ] || reason="A shared viewer's turn is active and Dispatch did not allow this tool (answer: \${code:-none}), so it is denied."
+[ -n "$reason" ] || reason="$why and Dispatch did not allow this tool (answer: \${code:-none}), so it is denied."
 deny "$reason"
 `;
 
@@ -77,4 +79,12 @@ export function gateHookCommand(script: string, dir: string, terminalId: string,
 /** The PreToolUse entry of a Claude settings object, for every tool. */
 export function gateHookEntry(command: string): { matcher: string; hooks: { type: 'command'; command: string; timeout: number }[] } {
   return { matcher: '*', hooks: [{ type: 'command', command, timeout: GATE_HOOK_TIMEOUT_S + 5 }] };
+}
+
+/**
+ * The same hook for Dispatch's own rules (providers/types.ts PolicyHook): it always asks the daemon, because its
+ * marker is the script itself, and it is as closed as the share gate.
+ */
+export function policyHookCommand(script: string, policyUrl: string): string {
+  return `/bin/sh ${q(script)} ${q(script)} ${q(policyUrl)} ${q('Dispatch checks each tool of this thread')} || exit 2`;
 }

@@ -9,7 +9,9 @@ can drive the same threads from your laptop or your phone, install the app as a 
 alerts when a thread needs you. Chat, a single conversation that never ends, starts and follows
 threads for you across all your projects.
 
-Agents run with your full user rights and with approval prompts off, so they can work unattended.
+Agents run with your full user rights. Claude Code runs in its auto mode: routine work runs, and a risky
+action waits for your approval or is blocked. The other harnesses run with approval prompts off, so they
+can work unattended.
 Read [docs/security.md](docs/security.md) before you expose Dispatch beyond your own computer.
 
 > **Setting this up with an AI agent?** Point it at [`AGENTS.md`](AGENTS.md). It has idempotent

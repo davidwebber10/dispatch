@@ -28,7 +28,8 @@ below turns it on.
 | `DISPATCH_ALLOW_MODEL_GATEWAY` | optional (image) | `1`: `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_CUSTOM_HEADERS` and model variables pass through, and the forced-login drop-in is not written. Tests and a later phase only. |
 
 Thread setting: `config.approvals` = `auto` | `ask` | `smart` (default `smart` for a plain chat thread
-of a business person). See `packages/core/src/os/approvals.ts`.
+of a business person, and for every Claude Code thread of anyone else unless **Settings → Agents → Claude
+Code → Permissions** says otherwise; [providers.md](providers.md#permissions)). See `packages/core/src/os/approvals.ts`.
 
 ## What a hosted box does differently
 

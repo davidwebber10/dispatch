@@ -19,7 +19,8 @@ import { api } from '../../api/client';
 import { useChatAccount } from './ChatAccount';
 import { RunningPill } from './ChatThreads';
 import { ChatSignInPill } from './ChatSignInPill';
-import { ServerQuestionCard } from '../tabs/chat/ServerQuestionCard';
+import { ServerQuestionCard, type ServerQuestionAnswer } from '../tabs/chat/ServerQuestionCard';
+import { GatedToolCard } from '../tabs/chat/ApprovalCards';
 import { PillComposer } from '../composer/PillComposer';
 import { useSlashMenu, runModelEffortCommand } from '../composer/slash/useSlashMenu';
 import { usePickerRequest } from '../../stores/pickerRequest';
@@ -556,21 +557,24 @@ export function EndlessColumn({ mobile = false, onShowThreads, threadsShown = fa
   );
 }
 
-/** The open question of an MCP server in Chat (the same card as in a thread). Gone when it is answered or ends. */
-function ChatQuestionCard({ mobile }: { mobile: boolean }) {
+/** What Chat's turn waits for: a question of an MCP server, or a tool that needs an approval (the same cards as in a thread). Gone when it is answered or ends. */
+export function ChatQuestionCard({ mobile }: { mobile: boolean }) {
   const q = useEndless((s) => s.question);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { setError(null); }, [q?.requestId]);
   if (!q && !error) return null;
+  const send = (a: ServerQuestionAnswer) => {
+    setBusy(true); setError(null);
+    void useEndless.getState().answerQuestion(a)
+      .catch(() => setError(q?.question ? 'The answer did not reach the server. The question may have ended.' : 'The answer did not reach Chat. The turn may have ended.'))
+      .finally(() => setBusy(false));
+  };
   return (
     <div data-testid="chat-server-question" style={{ flexShrink: 0, padding: mobile ? '8px 12px 0' : '10px 14px 0', display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 768, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
-      {q && <ServerQuestionCard key={q.requestId} question={q.question} input={q.input} busy={busy} onAnswer={(a) => {
-        setBusy(true); setError(null);
-        void useEndless.getState().answerQuestion(a)
-          .catch(() => setError('The answer did not reach the server. The question may have ended.'))
-          .finally(() => setBusy(false));
-      }} />}
+      {q?.question && <ServerQuestionCard key={q.requestId} question={q.question} input={q.input} busy={busy} onAnswer={send} />}
+      {q && !q.question && <GatedToolCard key={q.requestId} toolName={q.toolName} input={q.input} line="Chat waits for you before it does this."
+        busy={busy} onAnswer={(decision) => send({ decision })} />}
       {error && <span role="alert" style={{ fontSize: fontVar(12.5), color: 'var(--color-status-red)' }}>{error}</span>}
     </div>
   );

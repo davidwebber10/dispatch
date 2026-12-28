@@ -116,8 +116,13 @@ export class ThreadSettings {
   setAutonomy(terminalId: string, mode: 'supervised' | 'autonomous'): boolean {
     const terminal = terminalsDb.getById(this.db, terminalId);
     if (!terminal) return false;
-    this.configStore.patch(terminalId, { autonomy: mode });
-    this.structuredManagerFor(terminal.type)?.setEscalate(terminalId, mode !== 'autonomous');
+    // The newest choice wins at the next start too: a saved `approvals` would else outrank the dial (approvalsForThread).
+    this.configStore.patch(terminalId, { autonomy: mode, ...(harnessFeatures(terminal.type).autoMode ? { approvals: null } : {}) });
+    const manager = this.structuredManagerFor(terminal.type);
+    // A thread in the CLI's own auto mode leaves it: the dial says ask for every tool, or run every tool.
+    if (harnessFeatures(terminal.type).autoMode && manager?.isAlive(terminalId) && manager.setApprovals) {
+      void manager.setApprovals(terminalId, mode === 'autonomous' ? 'auto' : 'ask').catch((err) => console.warn(`[approvals] thread ${terminalId}:`, err instanceof Error ? err.message : err));
+    } else manager?.setEscalate(terminalId, mode !== 'autonomous');
     return true;
   }
 

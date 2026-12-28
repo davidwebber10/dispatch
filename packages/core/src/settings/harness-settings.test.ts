@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import { initSchema } from '../db/schema.js';
-import { readHarnessSettings, updateHarnessSettings, opencodeModels, skipClaudeAgentSummaries, claudeSpinnerVerbs } from './harness-settings.js';
+import { readHarnessSettings, updateHarnessSettings, opencodeModels, skipClaudeAgentSummaries, claudeSpinnerVerbs, defaultApprovalsOf } from './harness-settings.js';
 import { OPENCODE_DEFAULT_MODELS } from '../providers/opencode.js';
 
 function db() { const d = new Database(':memory:'); initSchema(d); return d; }
@@ -138,5 +138,23 @@ describe('harness settings — your own word sets (2026-11-06)', () => {
     expect(readHarnessSettings(d)['claude-code']?.spinnerSets).toEqual([{ name: 'Studio', words: ['Mixing', 'Mastering'] }]);
     updateHarnessSettings(d, { 'claude-code': { spinnerSets: null } });
     expect(readHarnessSettings(d)['claude-code']?.spinnerSets).toBeUndefined();
+  });
+});
+
+describe('harness settings — default approvals', () => {
+  it('none is stored at first (auto mode); a choice is kept, and null clears it', () => {
+    const d = db();
+    expect(defaultApprovalsOf(d, 'claude-code')).toBeUndefined();
+    updateHarnessSettings(d, { 'claude-code': { defaultApprovals: 'auto', defaultModel: 'opus' } });
+    expect(defaultApprovalsOf(d, 'claude-code')).toBe('auto');
+    updateHarnessSettings(d, { 'claude-code': { defaultApprovals: null } });
+    expect(defaultApprovalsOf(d, 'claude-code')).toBeUndefined();
+    expect(readHarnessSettings(d)['claude-code']?.defaultModel).toBe('opus');
+  });
+  it('an unknown value is not stored, and a harness with no auto mode of its own has no such setting', () => {
+    const d = db();
+    updateHarnessSettings(d, { 'claude-code': { defaultApprovals: 'bypass' }, codex: { defaultApprovals: 'auto' } });
+    expect(defaultApprovalsOf(d, 'claude-code')).toBeUndefined();
+    expect(defaultApprovalsOf(d, 'codex')).toBeUndefined();
   });
 });

@@ -75,3 +75,8 @@ export function statusColor(status: string): string {
   if (status === 'needs_input') return 'var(--color-status-yellow)';
   return 'var(--color-status-yellow)'; // working/queued/starting/idle
 }
+
+/** The status in words. `needs_input`: the run waits for the owner (an approval or an answer). */
+export function statusLabel(status: string): string {
+  return status === 'needs_input' ? 'needs you' : status;
+}

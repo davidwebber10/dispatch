@@ -78,7 +78,7 @@ export const FEATURES = {
   'projects.path': hide(), // The folder path picker of New Project (a hosted developer keeps it under Advanced)
   'details.machine': hide(), // Details pane: thread ID, folder, branch, PID, tool servers, provider
   'details.maintenance': hide(), // Details pane: "Reload Thread" and "Reset Status" (repair buttons; Archive stays)
-  'approvals.choose': hide(), // The per-thread approvals setting (Auto / Ask / Smart). A business thread is always Smart
+  'approvals.choose': hide(), // The per-thread approvals setting (Auto / Ask / Skip). A business thread is always `smart` (Auto)
   'settings.editor': hide(), // Settings > Appearance > "Open docs in" (an editor on the computer)
   'themes.all': hide(), // Every theme; a business person picks only OS light, OS dark or System
 } as const satisfies Record<string, FeatureRule>;

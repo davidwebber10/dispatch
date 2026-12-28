@@ -92,6 +92,22 @@ describe('AgentsSection — the list (2026-11-07 redesign)', () => {
     await waitFor(() => expect(api.putHarnessSettings).toHaveBeenCalledWith({ 'claude-code': { defaultMode: 'pretty' } }));
   });
 
+  it('permissions: Auto is chosen when nothing is saved; Skip saves, and Auto clears the choice', async () => {
+    render(<AgentsSection />);
+    const page = await openHarness('Claude Code', 'claude');
+    const group = within(page).getByRole('radiogroup', { name: 'Permissions' });
+    expect(within(group).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'Ask', 'Skip']);
+    expect(within(group).getByRole('radio', { name: 'Auto' })).toBeChecked();
+    fireEvent.click(within(group).getByRole('radio', { name: 'Skip' }));
+    await waitFor(() => expect(api.putHarnessSettings).toHaveBeenCalledWith({ 'claude-code': { defaultApprovals: 'auto' } }));
+  });
+
+  it('a harness with no auto mode of its own has no permissions choice', async () => {
+    render(<AgentsSection />);
+    const page = await openHarness('Codex', 'codex');
+    expect(within(page).queryByRole('radiogroup', { name: 'Permissions' })).toBeNull();
+  });
+
   it('a one-mode harness has no default mode choice', async () => {
     render(<AgentsSection />);
     const page = await openHarness('Grok', 'grok');

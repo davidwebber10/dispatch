@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
   CaretLeft, Sparkle, ChatText, Wrench, ListChecks, CheckCircle, XCircle,
-  Brain, Coins, ArrowElbowDownRight, Terminal as TerminalIcon,
+  Brain, Coins, ShieldCheck, ArrowElbowDownRight, Terminal as TerminalIcon,
 } from '@phosphor-icons/react';
 import { TerminalTab } from '../tabs/LazyTerminalTab';
 import { useAgents } from '../../stores/agents';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { api } from '../../api/client';
-import { statusColor, formatDuration, formatCost, formatTokens, runDurationMs } from '../../lib/agentStats';
+import { statusColor, statusLabel, formatDuration, formatCost, formatTokens, runDurationMs } from '../../lib/agentStats';
 import type { RunStep, AgentRun } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
+import { ApprovalCards } from '../tabs/chat/ApprovalCards';
 
 const ACTIVE = ['queued', 'starting', 'working', 'needs_input'];
 /** The run is over: its process is gone for good. (`idle` is not here: the backend still counts it as unfinished.) */
@@ -55,7 +56,7 @@ export function RunnerView({ runId, onBack }: { runId: string; onBack: () => voi
         <button onClick={onBack} title="Back" style={iconBtn}><CaretLeft size={16} weight="bold" /></button>
         <span style={{ width: 9, height: 9, borderRadius: '50%', background: color, flexShrink: 0, animation: active ? 'dispatchPulse 1.6s ease-in-out infinite' : undefined }} />
         <span style={{ fontSize: fontVar(16), fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{schedule?.name ?? 'Run'}</span>
-        <span style={{ font: `500 ${fontVar(11)} var(--font-mono)`, color, flexShrink: 0 }}>{run.status}{active ? ' · live' : ''}</span>
+        <span style={{ font: `500 ${fontVar(11)} var(--font-mono)`, color, flexShrink: 0 }}>{statusLabel(run.status)}{active && run.status !== 'needs_input' ? ' · live' : ''}</span>
         <button onClick={() => setShowRaw((v) => !v)} title="Toggle raw output"
           style={{ ...ghostChip, marginLeft: 'auto', color: showRaw ? 'var(--color-accent)' : 'var(--color-text-secondary)' }}>
           <TerminalIcon size={13} /> Raw
@@ -76,6 +77,13 @@ export function RunnerView({ runId, onBack }: { runId: string; onBack: () => voi
       </div>
 
       {run.error && <div style={{ padding: '8px 18px', color: 'var(--color-status-red)', fontSize: fontVar(12.5), fontFamily: 'var(--font-mono)', flexShrink: 0, whiteSpace: 'pre-wrap' }}>{run.error}</div>}
+
+      {/* A tool that waits for the person: the run stands still until they answer. */}
+      {active && run.terminalId && (
+        <div style={{ flexShrink: 0, paddingBottom: run.status === 'needs_input' ? 10 : 0 }}>
+          <ApprovalCards key={run.terminalId} terminalId={run.terminalId} pending={null} refreshKey={run.status} what="run" />
+        </div>
+      )}
 
       {/* Body */}
       {showRaw ? (
@@ -156,6 +164,7 @@ function stepVisual(step: RunStep): { Icon: typeof Wrench; color: string } {
     case 'tool-use': return { Icon: Wrench, color: 'var(--color-status-blue)' };
     case 'tool-result': return { Icon: ArrowElbowDownRight, color: step.status === 'error' ? 'var(--color-status-red)' : 'var(--color-text-tertiary)' };
     case 'todos': return { Icon: ListChecks, color: 'var(--color-accent)' };
+    case 'blocked': return { Icon: ShieldCheck, color: 'var(--color-status-yellow)' };
     case 'usage': return { Icon: Coins, color: 'var(--color-text-tertiary)' };
     case 'result': return step.status === 'error' ? { Icon: XCircle, color: 'var(--color-status-red)' } : { Icon: CheckCircle, color: 'var(--color-accent)' };
   }

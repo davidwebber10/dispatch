@@ -215,6 +215,21 @@ function HarnessPage({ h, data, err, put, setData, setErr, onBack, status, onSta
             />
           </SettingsRow>
         )}
+        {h.features.autoMode && can('approvals.choose') && (
+          <SettingsRow label="Permissions"
+            hint="For every thread, agent and automation that has no choice of its own. It applies when a thread starts or resumes.">
+            <Segmented
+              ariaLabel="Permissions"
+              value={s.defaultApprovals ?? 'smart'}
+              onChange={(v) => void put({ [h.type]: { defaultApprovals: v === 'smart' ? null : v } })}
+              options={[
+                { value: 'smart', label: 'Auto', hint: `Routine work runs. ${h.label} asks you before a risky action, or blocks it.` },
+                { value: 'ask', label: 'Ask', hint: `${h.label} asks you before each tool that changes something.` },
+                { value: 'auto', label: 'Skip', hint: 'Every tool runs, with no check and no question. Use it only where that is safe.' },
+              ]}
+            />
+          </SettingsRow>
+        )}
         <AutoArchiveRow ms={s.autoArchiveMs} isMobile={isMobile}
           onChange={(on, ms) => void put({ [h.type]: { autoArchiveMs: on ? ms : null } })} />
       </SettingsGroup>

@@ -294,7 +294,10 @@ export function mountApiRoutes(app: Express, deps: ApiRouteDeps): void {
   }));
   // The Inbox for a view outside this web client (docs/headless-api.md section 11).
   mount('/api', createInboxRouter(d.db, { broadcast: (e) => d.plugins.broadcast(e), secretRoots: defaultSecretRoots(d.dataDir), dataDir: d.dataDir }));
-  mount('/api/events', createEventsRouter(d.statusService, d.share ? (tid, payload, gateOnly) => d.share!.hookEvent(tid, payload, gateOnly) : undefined));
+  mount('/api/events', createEventsRouter(d.statusService, d.share ? (tid, payload, gateOnly) => d.share!.hookEvent(tid, payload, gateOnly) : undefined, {
+    policy: (tid, tool, input) => d.sessionService.toolPolicyVerdict(tid, tool, input),
+    approve: (tid, payload) => d.sessionService.holdRunApproval(tid, payload),
+  }));
   mount('/api/agents', createAgentsRouter(d.agentService));
   mount('/api/roles', createRolesRouter(d.rolesService));
   mount('/api/providers', createProvidersRouter());

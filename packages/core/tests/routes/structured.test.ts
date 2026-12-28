@@ -1,5 +1,5 @@
 // packages/core/tests/routes/structured.test.ts
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import path from 'node:path';
@@ -249,8 +249,46 @@ it('POST permission `reply` on a Codex question → 409, and the question stays 
   }
 });
 
-it('a plain structured thread (no role) auto-allows gated tools — no escalation', async () => {
+it('a plain structured thread runs in auto mode: a request that Claude Code sends waits for the person', async () => {
   const t = await request(app).post(`/api/sessions/${sessionId}/terminals`).send({ type: 'claude-code', config: { transport: 'structured' } });
+  const id = t.body.id;
+  await request(app).post(`/api/terminals/${id}/message`).send({ text: 'TRIGGER_PERMISSION' });
+  expect(await pollPermission(app, id)).toMatchObject({ toolName: 'Write', requestId: 'req-1' });
+  expect(JSON.stringify((app as any)._structuredManager.getEvents(id))).not.toContain('WROTE'); // nothing ran
+  await request(app).post(`/api/terminals/${id}/permission`).send({ decision: 'allow' });
+  await pollEvent(app, id, (e) => JSON.stringify(e).includes('WROTE'));
+  await request(app).post(`/api/terminals/${id}/stop`);
+});
+
+it('a held call whose input carries a `questions` key stays a held call: it is no question that a coordinator may answer', async () => {
+  const t = await request(app).post(`/api/sessions/${sessionId}/terminals`).send({ type: 'claude-code', config: { transport: 'structured' } });
+  const id = t.body.id;
+  await request(app).post(`/api/terminals/${id}/message`).send({ text: 'TRIGGER_TOOL:mcp__x__send {"to":"a","questions":[{"question":"ok?"}]}' });
+  const pending = await pollPermission(app, id);
+  expect(pending.toolName).toBe('mcp__x__send');
+  expect(pending.questions ?? null).toBeNull();
+  await request(app).post(`/api/terminals/${id}/stop`);
+});
+
+it('two requests wait: the answer to the first leaves the thread in need of the person', async () => {
+  const id = await createStructuredTerminal({ text: 'TRIGGER_PERMISSION' });
+  await pollPermission(app, id);
+  await pollStatus(id, 'needs_input');
+  const service = (app as any)._sessionService;
+  vi.spyOn(service, 'answerPermission').mockReturnValue(true);
+  const next = vi.spyOn(service, 'getPendingPermission').mockReturnValue({ requestId: 'req-2', toolName: 'Bash' });
+  const status = () => (db.prepare('SELECT status FROM terminals WHERE id = ?').get(id) as { status: string }).status;
+  expect((await request(app).post(`/api/terminals/${id}/permission`).send({ requestId: 'req-1', decision: 'allow' })).status).toBe(204);
+  expect(status()).toBe('needs_input');
+  next.mockReturnValue(null); // the last one is answered
+  await request(app).post(`/api/terminals/${id}/permission`).send({ requestId: 'req-2', decision: 'allow' });
+  expect(status()).toBe('working');
+  vi.restoreAllMocks();
+  await request(app).post(`/api/terminals/${id}/stop`);
+});
+
+it('a plain structured thread whose person chose Skip auto-allows gated tools', async () => {
+  const t = await request(app).post(`/api/sessions/${sessionId}/terminals`).send({ type: 'claude-code', config: { transport: 'structured', approvals: 'auto' } });
   const id = t.body.id;
   await request(app).post(`/api/terminals/${id}/message`).send({ text: 'TRIGGER_PERMISSION' });
   const wrote = await pollEvent(app, id, (e) => JSON.stringify(e).includes('WROTE')); // auto-allowed
@@ -272,15 +310,14 @@ it('an AUTONOMOUS agent thread does NOT escalate — gated tools auto-allow at s
   await request(app).post(`/api/terminals/${id}/stop`);
 });
 
-it('an agent is autonomous by default: gated tools auto-allow, but AskUserQuestion still surfaces', async () => {
+it('an agent runs in auto mode by default: a gated tool and AskUserQuestion both surface', async () => {
   const t = await request(app).post(`/api/sessions/${sessionId}/terminals`).send({ type: 'claude-code', config: { transport: 'structured', agentType: 'implementer', role: 'agent' } });
   const id = t.body.id;
-  // A normal gated tool auto-allows — agents run free, no human prompt (the new default).
+  // Auto mode lets routine work run inside Claude Code, so a request that reaches Dispatch is a risky one.
   await request(app).post(`/api/terminals/${id}/message`).send({ text: 'TRIGGER_PERMISSION' });
-  const wrote = await pollEvent(app, id, (e) => JSON.stringify(e).includes('WROTE'));
-  expect(JSON.stringify(wrote)).toContain('WROTE');
-  expect((await request(app).get(`/api/terminals/${id}/permission`)).body).toBeNull(); // never pended
-  // ... but AskUserQuestion can't be auto-allowed, so it STILL surfaces as pending.
+  expect(await pollPermission(app, id)).toMatchObject({ toolName: 'Write' });
+  await request(app).post(`/api/terminals/${id}/permission`).send({ decision: 'allow' });
+  await pollEvent(app, id, (e) => JSON.stringify(e).includes('WROTE'));
   await request(app).post(`/api/terminals/${id}/message`).send({ text: 'TRIGGER_QUESTION' });
   const pending = await pollPermission(app, id);
   expect(pending.toolName).toBe('AskUserQuestion');

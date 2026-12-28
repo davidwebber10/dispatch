@@ -4,6 +4,8 @@ import { AGENT_TYPES, type AgentType } from '../providers/agent-types.js';
 import { OPENCODE_DEFAULT_MODELS, type OpencodeModel } from '../providers/opencode.js';
 import { isHostedBox } from '../os/hosted-mode.js';
 import { hostedSpinnerVerbs } from './word-sets.js';
+import { isApprovals, type Approvals } from '../os/approvals.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 /**
  * Per-harness preferences, persisted DAEMON-side (one app_state JSON blob, the
@@ -25,6 +27,8 @@ import { hostedSpinnerVerbs } from './word-sets.js';
  *   skipAgentSummaries  claude-code only — preload the agent_summary off-switch into every
  *                 Claude Code thread (providers/claude-agent-summary.ts). Absent ⇒ ON: the
  *                 summaries cost a large share of spend for a status line nobody reads.
+ *   defaultApprovals  a harness with its own auto mode (Claude Code): what its threads start with when the
+ *                 thread has no saved choice: smart (auto mode), ask, or auto (skip permissions). Absent ⇒ smart.
  *   autoArchiveMs every harness — when set, the New Thread modal opens with auto-archive
  *                 on at this inactivity deadline. Absent ⇒ the toggle starts off.
  *   spinnerVerbs  claude-code only — the words shown while Claude works ("Flibbertigibbeting…").
@@ -38,6 +42,8 @@ export interface HarnessSettings {
   keySecret?: string;
   models?: OpencodeModel[];
   skipAgentSummaries?: boolean;
+  /** A harness with its own auto mode only (catalog `autoMode`): the approvals its threads start with. Absent: auto mode. */
+  defaultApprovals?: Approvals;
   autoArchiveMs?: number;
   spinnerVerbs?: SpinnerVerbs;
   /** claude-code only — the user's own named word sets, offered next to the built-in ones in Settings. */
@@ -134,6 +140,7 @@ function sanitize(raw: unknown): AllHarnessSettings {
     const models = type === 'opencode' ? pickModels(rec.models) : undefined;
     if (models) entry.models = models;
     if (type === 'claude-code' && typeof rec.skipAgentSummaries === 'boolean') entry.skipAgentSummaries = rec.skipAgentSummaries;
+    if (harnessFeatures(type).autoMode && isApprovals(rec.defaultApprovals)) entry.defaultApprovals = rec.defaultApprovals;
     const spinner = type === 'claude-code' ? pickSpinnerVerbs(rec.spinnerVerbs) : undefined;
     if (spinner) entry.spinnerVerbs = spinner;
     const sets = type === 'claude-code' ? pickSpinnerSets(rec.spinnerSets) : undefined;
@@ -161,7 +168,7 @@ export function updateHarnessSettings(db: Database.Database, patch: unknown): Al
       if (p === undefined) continue;
       const merged: Record<string, unknown> = { ...(current[type] ?? {}) };
       if (p && typeof p === 'object') {
-        for (const field of ['defaultModel', 'defaultMode', 'keySecret', 'models', 'skipAgentSummaries', 'autoArchiveMs', 'spinnerVerbs', 'spinnerSets'] as const) {
+        for (const field of ['defaultModel', 'defaultMode', 'keySecret', 'models', 'skipAgentSummaries', 'defaultApprovals', 'autoArchiveMs', 'spinnerVerbs', 'spinnerSets'] as const) {
           const v = (p as Record<string, unknown>)[field];
           if (v === undefined) continue;
           if (v === null) delete merged[field];
@@ -189,6 +196,11 @@ export function opencodeKeySecretName(db: Database.Database): string {
 /** Whether Claude Code threads preload the agent_summary off-switch. On unless turned off. */
 export function skipClaudeAgentSummaries(db: Database.Database): boolean {
   return readHarnessSettings(db)['claude-code']?.skipAgentSummaries ?? true;
+}
+
+/** The saved default approvals of a harness (approvalsForThread), or undefined for the built-in default. */
+export function defaultApprovalsOf(db: Database.Database, type: string): Approvals | undefined {
+  return readHarnessSettings(db)[type as AgentType]?.defaultApprovals;
 }
 
 /** The spinner words every Claude Code thread is started with, or undefined for Claude's own. */

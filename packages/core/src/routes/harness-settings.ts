@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { keyRoute, policyRouter } from '../auth/route-policy.js';
+import { keyRoute, ownerOnlyStrict, policyRouter } from '../auth/route-policy.js';
 import { allowRule } from '../auth/key-rules.js';
 import type Database from 'better-sqlite3';
 import { readHarnessSettings, updateHarnessSettings, opencodeKeySecretName, opencodeModels, withHostedDefaults } from '../settings/harness-settings.js';
@@ -72,7 +72,8 @@ export function createHarnessSettingsRouter(db: Database.Database, secrets?: Sec
     res.json(await payload());
   });
 
-  router.put('/', async (req, res) => {
+  // Strict: `defaultApprovals` decides if a thread asks before it acts, so a program on this computer must not set it.
+  router.put('/', ownerOnlyStrict, async (req, res) => {
     updateHarnessSettings(db, req.body);
     onChanged?.();
     res.json(await payload());

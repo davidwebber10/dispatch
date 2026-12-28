@@ -18,7 +18,8 @@ import { readCodexSessionModel } from './codex-sessions.js';
 import { platform } from '../platform/index.js';
 import { maxLiveThreadsPerProject } from '../caps.js';
 import { systemPromptFor, modelFor } from '../overseer/prompts.js';
-import { approvalsFor, claudeSmartAllowRules, claudeSmartAskRules, claudeSmartSettings } from '../os/approvals.js';
+import { approvalsForThread, claudeSmartAllowRules, claudeSmartAskRules, claudeSmartSettings, type Approvals } from '../os/approvals.js';
+import { dispatchToolAllowRules } from '../providers/claude-permissions.js';
 import { osServerNames } from '../os/os-servers.js';
 import { currentProfile } from '../os/profile.js';
 import { businessMayDrive, NOT_A_CHAT } from '../profile/business-gate.js';
@@ -46,7 +47,7 @@ import { writeOpencodeConfig } from '../providers/opencode-config.js';
 import { modelSupportsToolsCached } from '../settings/model-capabilities.js';
 import { OPENCODE_DEFAULT_MODEL } from '../providers/opencode.js';
 import { antigravityHomesDir, writeAntigravityHome } from '../providers/antigravity-home.js';
-import { readHarnessSettings } from '../settings/harness-settings.js';
+import { defaultApprovalsOf, readHarnessSettings } from '../settings/harness-settings.js';
 import { TERMINAL_ID_ENV_VAR } from '../auth/shim.js';
 import { LOGIN_ARGV, isProviderName } from '../setup/install.js';
 import { agyCommand } from '../setup/agy-path.js';
@@ -535,16 +536,18 @@ export class ThreadSpawner {
       }
       this.followCompanyModel(terminal, config);
       account = this.accountAtStart(terminal, config, false);
+      // A harness with its own auto mode (Claude Code) starts in it, unless the person chose otherwise.
+      const claudeApprovals = harnessFeatures(terminal.type).autoMode ? this.approvalsOf(terminal.type, config) ?? undefined : undefined;
       let cmd: { command: string; args: string[] };
       if (runnerPrompt !== undefined) {
         // Runner launches emit their own structured stream-json; no hooks needed.
-        const runner = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp });
+        const runner = provider.buildRunnerCommand({ workDir, prompt: runnerPrompt, secretsMcp, ...(claudeApprovals ? { approvals: claudeApprovals, approvalHook: this.deps.injection.approvalHook(terminalId, !!sk) } : {}) });
         cmd = runner;
         envDefaults = runner.envDefaults;
       } else {
         // A thread on an added Grok account (review A2): its per-thread GROK_HOME holds no auth.json.
         ptyLogin = this.spawnLogin(terminal, config, false, sk && !sk.keyFile ? sk.key : null);
-        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyLogin.env.GROK_AUTH_PATH });
+        const statusHooks = this.buildStatusHooks(terminalId, terminal.type, specs, !!sk, { omitGrokAuth: !!ptyLogin.env.GROK_AUTH_PATH, ...(claudeApprovals && claudeApprovals !== 'auto' ? { allowRules: dispatchToolAllowRules(config) } : {}) });
         grokHomeDir = statusHooks?.grokHomeDir;
         const branchFrom: string | undefined = typeof config.branchFrom === 'string' ? config.branchFrom : undefined;
         // Honor a per-thread model pick (config.model) for CLI (PTY) threads too, not
@@ -561,10 +564,10 @@ export class ThreadSpawner {
         // A branch of such a provider is named the same way (its fork takes the id).
         if (!terminal.external_id && provider.assignsSessionId) assignedSessionId = randomUUID();
         cmd = terminal.external_id
-          ? provider.buildResumeCommand({ externalSessionId: terminal.external_id, workDir, secretsMcp, statusHooks, model, effort })
+          ? provider.buildResumeCommand({ externalSessionId: terminal.external_id, workDir, secretsMcp, statusHooks, model, effort, approvals: claudeApprovals })
           : (branchFrom && provider.buildBranchCommand)
-            ? provider.buildBranchCommand({ sourceSessionId: branchFrom, workDir, secretsMcp, statusHooks, sessionId: assignedSessionId })
-            : provider.buildNewCommand({ workDir, secretsMcp, statusHooks, model, effort, sessionId: assignedSessionId });
+            ? provider.buildBranchCommand({ sourceSessionId: branchFrom, workDir, secretsMcp, statusHooks, sessionId: assignedSessionId, approvals: claudeApprovals })
+            : provider.buildNewCommand({ workDir, secretsMcp, statusHooks, model, effort, sessionId: assignedSessionId, approvals: claudeApprovals });
       }
       command = cmd.command;
       // A company-model thread: no web search (the CLI's options come first, so the list ends at the next option).
@@ -621,6 +624,11 @@ export class ThreadSpawner {
    * conversation) and backfills the ring with prior history so the View isn't blank
    * after a daemon restart. Idempotent: a no-op when the thread is already alive.
    */
+  /** The approvals this thread runs with (os/approvals.ts approvalsForThread), with the saved default of its harness. */
+  private approvalsOf(type: string, config: Record<string, unknown>): Approvals | null {
+    return approvalsForThread(type, config, { profile: currentProfile(), setting: defaultApprovalsOf(this.db, type) });
+  }
+
   /**
    * A coordinator's persona AND its enforcement membrane (coordinatorToolPolicy) are honored ONLY
    * by a coordinator-CAPABLE harness's structured manager (claude-code / codex — see
@@ -826,10 +834,17 @@ export class ThreadSpawner {
     }
 
     // The thread's approvals setting (os/approvals.ts): `ask` escalates every gated tool, `auto` runs
-    // them, `smart` lets the harness's own judgement decide. Null: today's rule, unchanged.
-    const approvals = approvalsFor(config, currentProfile());
-    const smart = approvals === 'smart' && !config.role;
-    const smartForCommand = smart && terminal.type === 'claude-code';
+    // them, `smart` lets the harness's own judgement decide. Null: the autonomy rule below.
+    const approvals = this.approvalsOf(terminal.type, config);
+    const ownAutoMode = harnessFeatures(terminal.type).autoMode;
+    // A coordinator and a role run have a tool policy that must see EVERY tool. In the CLI's auto mode only the
+    // policy hook can do that, so a governed thread uses that mode only where the hook runs; else it stays in the
+    // asking mode, where the daemon answers each request by the policy, as before.
+    const governed = !!coordinatorDirs || typeof config.roleAuthority === 'string';
+    // Attached in every mode, because the person can switch a running thread to auto mode (setApprovals).
+    const policyHook = ownAutoMode ? this.deps.injection.policyHook(terminal.id, governed, !!sk) : undefined;
+    const smart = approvals === 'smart' && (ownAutoMode ? !governed || !!policyHook : !config.role);
+    const smartForCommand = smart && ownAutoMode;
     let antigravityDir: string | undefined;
     if (terminal.type === 'antigravity' && this.wiring.statusContext) {
       try {
@@ -858,7 +873,7 @@ export class ThreadSpawner {
       const autoMemoryDirectory = this.overseerMemoryFor(terminal, config, workDir, coordinatorFolders);
       // The share tool gate's PreToolUse command hook (share/gate-hook.ts): only when the gate is set up.
       const gateCommand = terminal.type === 'claude-code' ? this.deps.injection.gateCommand(terminal.id) : undefined;
-      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), claudeSmartAllowRules(specs)) } } : {}), ...(gateCommand ? { gateHook: { command: gateCommand } } : {}) });
+      const built = provider.buildStructuredCommand?.({ workDir, secretsMcp: structuredMcp, appendSystemPrompt: [persona, recap].filter(Boolean).join('\n\n') || undefined, resumeSessionId, model: resolvedModel, effort: terminal.type === 'claude-code' ? effortFor(config) : undefined, grokPluginDir, antigravityDir, disallowedTools: companyDisallowedTools(terminal.type, config, disallowedToolsFor(config)), autoMemoryDirectory, ...(smartForCommand ? { smartApprovals: { settings: claudeSmartSettings(claudeSmartAskRules(), [...claudeSmartAllowRules(specs), ...dispatchToolAllowRules(config)]) } } : {}), ...(policyHook ? { policyHook } : {}), ...(gateCommand ? { gateHook: { command: gateCommand } } : {}) });
       if (gateCommand && built) this.wiring.statusContext?.shareGate?.ready.mark(terminal.id);
       if (!built) throw new Error('structured transport not supported for this provider');
       sc = built;
@@ -966,6 +981,7 @@ export class ThreadSpawner {
       toolPolicy,
       seedEvents,
       ...(smart ? { approvals: 'smart' as const } : {}),
+      ...(policyHook ? { policyHooked: true } : {}),
       // Codex resumes/pins-model out-of-band over JSON-RPC (Claude encodes both in `args` and
       // ignores these); shared on the interface so this one call drives either manager.
       resumeId: resumeSessionId,

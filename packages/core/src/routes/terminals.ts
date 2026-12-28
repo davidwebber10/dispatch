@@ -440,7 +440,7 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
         const result = sessionService.answerQuestionInChat(req.params.terminalId, typeof requestId === 'string' ? requestId : '', reply, images, res.locals.answerFromChat ? 'chat' : 'user');
         if (result === 'not-found') return res.status(404).json({ error: 'no pending question with that requestId' });
         if (result === 'unsupported') return res.status(409).json({ error: 'this harness cannot take a reply to a question' });
-        statusService?.markWorking(req.params.terminalId, 'Working…');
+        if (!sessionService.getPendingPermission(req.params.terminalId)) statusService?.markWorking(req.params.terminalId, 'Working…');
         return res.status(204).end();
       } catch (e: any) { return res.status(400).json({ error: clientMessage(e) }); }
     }
@@ -455,7 +455,8 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
         if (content !== undefined && sessionService.getPendingPermission(req.params.terminalId)?.question?.kind === 'form') return res.status(400).json({ error: 'the answer does not fit the form' });
         return res.status(404).json({ error: 'no pending permission' });
       }
-      statusService?.markWorking(req.params.terminalId, 'Working…');
+      // Another request can wait behind the answered one (parallel subagents): the thread still needs the person.
+      if (!sessionService.getPendingPermission(req.params.terminalId)) statusService?.markWorking(req.params.terminalId, 'Working…');
       res.status(204).end();
     } catch (e: any) { res.status(400).json({ error: clientMessage(e) }); }
   });

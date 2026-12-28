@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeStructuredSessionManager } from '../structured/manager.js';
-import { approvalsFor, acpSmartAllows, isSafeCommand, opencodeSmartPermission, claudeSmartSettings, claudeSmartAllowRules, osServerAllowRule, approvalTitle } from './approvals.js';
+import { approvalsFor, approvalsForThread, acpSmartAllows, isSafeCommand, opencodeSmartPermission, claudeSmartSettings, claudeSmartAllowRules, osServerAllowRule, approvalTitle } from './approvals.js';
 import { claudeCodeProvider as claudeCode } from '../providers/claude-code.js';
 import { describeReviewAction } from '../structured/codex-manager.js';
 import { setCurrentOsServerNames, resetCurrentOsServerNames } from './os-servers.js';
@@ -14,13 +14,13 @@ async function until<T>(fn: () => T | undefined | null | false, ms = 3000): Prom
   for (;;) { const v = fn(); if (v) return v as T; if (Date.now() > end) throw new Error('timed out'); await wait(20); }
 }
 
-function start(env: Record<string, string> = {}, smart = true) {
+function start(env: Record<string, string> = {}, smart = true, extra: Record<string, unknown> = {}) {
   const m = new ClaudeStructuredSessionManager();
   const events: any[] = [];
   const pendings: any[] = [];
   m.on('event', (_id: string, e: any) => events.push(e));
   m.on('permission', (_id: string, p: any) => pendings.push(p));
-  m.spawn('t1', { command: process.execPath, args: [FAKE, '--permission-mode', smart ? 'auto' : 'default'], workDir: process.cwd(), env, ...(smart ? { approvals: 'smart' as const } : {}) } as any);
+  m.spawn('t1', { command: process.execPath, args: [FAKE, '--permission-mode', smart ? 'auto' : 'default'], workDir: process.cwd(), env, ...(smart ? { approvals: 'smart' as const } : {}), ...extra } as any);
   return { m, events, pendings };
 }
 
@@ -123,7 +123,7 @@ describe('smart approvals — Claude Code (scripted CLI)', () => {
   test('the CLI silently ran another mode: one plain notice, and every tool is asked for', async () => {
     const { m, events, pendings } = start({ FAKE_NO_AUTO: '1' });
     const note = await until(() => events.find((e) => e.subtype === 'dispatch_notice'));
-    expect(note.message).toMatch(/Smart approvals are not available/);
+    expect(note.message).toMatch(/Auto mode is not available/);
     m.sendMessage('t1', 'BLOCK');
     await until(() => pendings[0]);
     expect(events.filter((e) => e.subtype === 'dispatch_notice')).toHaveLength(1);
@@ -143,6 +143,18 @@ describe('smart approvals — Claude Code (scripted CLI)', () => {
     await no.m.setApprovals('t1', 'smart');
     expect(no.events.some((e) => e.subtype === 'dispatch_notice')).toBe(true);
     no.m.kill('t1');
+  });
+
+  test('live switch of a thread with its own policy: only with the policy hook', async () => {
+    const toolPolicy = () => ({ allow: false as const, message: 'no' });
+    const bare = start({}, false, { toolPolicy });
+    await expect(bare.m.setApprovals('t1', 'smart')).rejects.toThrow(/next start/);
+    expect(bare.events.some((e) => e.subtype === 'status' && e.permissionMode === 'auto')).toBe(false);
+    bare.m.kill('t1');
+    const hooked = start({}, false, { toolPolicy, policyHooked: true });
+    await hooked.m.setApprovals('t1', 'smart');
+    await until(() => hooked.events.find((e) => e.subtype === 'status' && e.permissionMode === 'auto'));
+    hooked.m.kill('t1');
   });
 });
 
@@ -238,5 +250,69 @@ describe('claudeSmartAllowRules', () => {
     expect(JSON.parse(claudeSmartSettings(['mcp__mail__send'], ['mcp__crm__connect'])!).permissions).toEqual({ allow: ['mcp__crm__connect'], ask: ['mcp__mail__send'] });
     expect(JSON.parse(claudeSmartSettings([], ['mcp__crm__connect'])!).permissions).toEqual({ allow: ['mcp__crm__connect'] });
     expect(claudeSmartSettings([], [])).toBeNull();
+  });
+});
+
+describe('approvalsForThread: what a thread runs with', () => {
+  const dev = { profile: 'developer' as const };
+  test('Claude Code: no saved choice is auto mode, whatever the thread is for', () => {
+    for (const config of [{}, { role: 'agent' }, { role: 'coordinator' }, { runner: true }, { roleAuthority: 'review' }]) expect(approvalsForThread('claude-code', config, dev)).toBe('smart');
+  });
+  test('a saved choice of the thread wins over the older dial and the setting', () => {
+    expect(approvalsForThread('claude-code', { approvals: 'auto', autonomy: 'supervised' }, { ...dev, setting: 'ask' })).toBe('auto');
+    expect(approvalsForThread('claude-code', { approvals: 'ask' }, { ...dev, setting: 'auto' })).toBe('ask');
+  });
+  test('the older saved dial keeps its meaning', () => {
+    expect(approvalsForThread('claude-code', { autonomy: 'supervised' }, { ...dev, setting: 'auto' })).toBe('ask');
+    expect(approvalsForThread('claude-code', { autonomy: 'autonomous' }, { ...dev, setting: 'ask' })).toBe('auto');
+  });
+  test('the saved default of the harness applies to a thread with no choice, but never to a business person', () => {
+    expect(approvalsForThread('claude-code', {}, { ...dev, setting: 'auto' })).toBe('auto');
+    expect(approvalsForThread('claude-code', {}, { profile: 'business', setting: 'auto' })).toBe('smart');
+  });
+  test('the other harnesses are unchanged: exactly approvalsFor, and no setting reaches them', () => {
+    for (const type of ['codex', 'grok', 'opencode', 'antigravity']) for (const profile of ['developer', 'business'] as const) {
+      for (const config of [{}, { approvals: 'ask' }, { approvals: 'smart' }, { autonomy: 'autonomous' }, { autonomy: 'supervised' }, { role: 'agent' }, { role: 'coordinator' }]) {
+        expect(approvalsForThread(type, config, { profile, setting: 'auto' }), `${type} ${profile} ${JSON.stringify(config)}`).toBe(approvalsFor(config, profile));
+      }
+    }
+    expect(approvalsForThread('codex', {}, dev)).toBeNull();
+  });
+});
+
+describe('auto mode: what the daemon still sees and says', () => {
+  test('policyVerdict: a kill by name is refused, the policy of the thread is applied, a question never is', async () => {
+    const m = new ClaudeStructuredSessionManager();
+    m.spawn('t1', { command: process.execPath, args: [FAKE, '--permission-mode', 'auto'], workDir: process.cwd(), env: {}, approvals: 'smart', toolPolicy: (_t: string, i: any) => (/git push/.test(i?.command ?? '') ? { allow: false, message: 'no push' } : { allow: true }) } as any);
+    expect(m.policyVerdict('t1', 'Bash', { command: 'ls' })).toEqual({ deny: null });
+    expect(m.policyVerdict('t1', 'Bash', { command: 'git push origin main' })).toEqual({ deny: 'no push' });
+    expect(m.policyVerdict('t1', 'Bash', { command: 'pkill -f node' })?.deny).toMatch(/kill/i);
+    expect(m.policyVerdict('t1', 'AskUserQuestion', { questions: [] })).toEqual({ deny: null });
+    expect(m.policyVerdict('gone', 'Bash', { command: 'ls' })).toBeNull(); // the route turns this into an error: deny
+    m.kill('t1');
+  });
+});
+
+describe('auto mode: how a turn ends', () => {
+  test('a wake that the agent set is seen from the call itself: no request arrives for it', async () => {
+    const { m } = start();
+    const scheduled: string[] = [];
+    (m as any).on('scheduled', (_id: string, a: string) => scheduled.push(a));
+    m.sendMessage('t1', 'WAKE');
+    expect(await until(() => scheduled[0])).toBeTruthy();
+    m.kill('t1');
+  });
+  test('a turn that ends on a blocked action waits for the person; one with no block does not', async () => {
+    const { m } = start();
+    const help: any[] = []; const idle: string[] = [];
+    (m as any).on('needs-help', (_id: string, ...a: any[]) => help.push(a));
+    (m as any).on('idle', (id: string) => idle.push(id));
+    m.sendMessage('t1', 'REFUSED');
+    expect(JSON.stringify(await until(() => help[0]))).toContain('Auto mode blocked an action: run a command (git push --force)');
+    expect(idle).toEqual([]);
+    m.sendMessage('t1', 'END');
+    await until(() => idle[0]);
+    expect(help).toHaveLength(1);
+    m.kill('t1');
   });
 });

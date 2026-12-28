@@ -550,6 +550,29 @@ export class AgentService {
     return run;
   }
 
+  /**
+   * A permission request of a run waits for the person (sessions/held-approvals.ts), or was answered: the run says
+   * so. The schedule does not fire again while its run is open, as for any open run.
+   */
+  noteRunApproval(terminalId: string, waiting: boolean): AgentRun | null {
+    const state = this.runStreams.get(terminalId);
+    if (!this.db.open || !state || state.finalized) return null;
+    const row = agentsDb.updateRunStatus(this.db, state.runId, waiting ? 'needs_input' : 'working', { unread: waiting });
+    if (!row) return null;
+    const run = toRun(row);
+    this.broadcaster.broadcast({ type: 'agent:run-updated', run });
+    return run;
+  }
+
+  /** The CLI of an open run stopped waiting for the person's answer: a step says so. False: the run is over anyway. */
+  noteRunApprovalLost(terminalId: string, toolName: string): boolean {
+    const state = this.runStreams.get(terminalId);
+    if (!this.db.open || !state || state.finalized || agentsDb.getRun(this.db, state.runId)?.status === 'cancelled') return false;
+    // Through the transcript, in the CLI's own form, so the step is there when the run is opened later.
+    this.onRunnerData(terminalId, `\n${JSON.stringify({ type: 'system', subtype: 'permission_denied', tool_name: toolName, decision_reason: 'Claude Code stopped waiting for your approval, so this did not run.' })}\n`);
+    return true;
+  }
+
   // --- Structured run streaming -------------------------------------------
 
   /**

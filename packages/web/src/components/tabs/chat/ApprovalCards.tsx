@@ -17,12 +17,18 @@ export function approvalTitle(toolName: string): string {
   return `Wants to use ${toolName}`;
 }
 
-function detailOf(input: unknown): string {
+function detailOf(input: unknown, toolName: string): string {
   if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
   const o = input as Record<string, unknown>;
-  const v = o.command ?? o.file_path ?? o.path ?? o.url;
-  if (typeof v === 'string') return v;
-  try { return JSON.stringify(input, null, 2); } catch { return ''; }
+  const main = ['command', 'file_path', 'path', 'url'].find((k) => typeof o[k] === 'string');
+  try {
+    if (!main) return JSON.stringify(input, null, 2);
+    // The rest too: the text of a file, the body of a request. A shell call's `description` is
+    // the model's own words, not the call; in another tool it can be what the call sends.
+    const rest = Object.entries(o).filter(([k, v]) => k !== main && !(toolName === 'Bash' && (k === 'description' || k === 'timeout')) && v !== undefined)
+      .map(([k, v]) => `${k}:${typeof v === 'string' && v.includes('\n') ? '\n' : ' '}${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`);
+    return [o[main] as string, ...rest].join('\n\n');
+  } catch { return ''; }
 }
 
 const card: React.CSSProperties = {
@@ -30,8 +36,8 @@ const card: React.CSSProperties = {
   padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8,
 };
 
-function Detail({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
+function Detail({ text, shown = false }: { text: string; shown?: boolean }) {
+  const [open, setOpen] = useState(shown);
   if (!text) return null;
   return (
     <div>
@@ -39,6 +45,26 @@ function Detail({ text }: { text: string }) {
         <CaretRight size={10} weight="bold" style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }} /> Details
       </button>
       {open && <pre style={{ margin: '6px 0 0', padding: '8px 10px', background: 'var(--color-pane)', borderRadius: 'var(--radius-sm)', font: `400 ${fontVar(11.5)} var(--font-mono)`, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 200, overflow: 'auto' }}>{text}</pre>}
+    </div>
+  );
+}
+
+/** One gated tool that waits for the person: what it wants, the exact call, Allow once / Deny. A thread, a run and Chat show the same card. */
+export function GatedToolCard({ toolName, input, line, busy, onAnswer }: {
+  toolName: string; input: unknown; line: string; busy: boolean; onAnswer: (decision: 'allow' | 'deny') => void;
+}) {
+  return (
+    <div role="alert" data-testid="approval-pending" style={card}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>
+        <ShieldWarning size={16} /> {approvalTitle(toolName)}
+      </div>
+      <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>{line}</span>
+      {/* Open: nobody should allow a call that they did not see. */}
+      <Detail text={detailOf(input, toolName)} shown />
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => onAnswer('allow')}>Allow once</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onAnswer('deny')}>Deny</Button>
+      </div>
     </div>
   );
 }
@@ -51,7 +77,7 @@ function Detail({ text }: { text: string }) {
  * reload never loses a card. A question (AskUserQuestion) keeps its own card in the timeline. A question
  * of an MCP server (elicitation) shows here as its own card (ServerQuestionCard).
  */
-export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId: string; pending: PendingPermission | null; refreshKey: unknown }) {
+export function ApprovalCards({ terminalId, pending, refreshKey, what = 'thread' }: { terminalId: string; pending: PendingPermission | null; refreshKey: unknown; what?: 'thread' | 'run' }) {
   const [blocked, setBlocked] = useState<BlockedAction[]>([]);
   const [fetchedPending, setFetchedPending] = useState<PendingPermission | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -70,14 +96,14 @@ export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId:
   const answer = async (decision: 'allow' | 'deny') => {
     if (!gated) return;
     setBusy(gated.requestId); setError(null);
-    try { await api.answerPermission(terminalId, { requestId: gated.requestId, decision, ...(decision === 'deny' ? { message: 'The person denied this. Do not try it again; ask them what to do instead.' } : {}) }); setFetchedPending(null); }
+    try { await api.answerPermission(terminalId, { requestId: gated.requestId, decision, ...(decision === 'deny' ? { message: 'The person denied this. Do not try it again; ask them what to do instead.' } : {}) }); setFetchedPending(null); load(); /* the next one of a queue */ }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); load(); }
     finally { setBusy(null); }
   };
   const reply = async (a: ServerQuestionAnswer) => {
     if (!asked) return;
     setBusy(asked.requestId); setError(null);
-    try { await api.answerPermission(terminalId, { requestId: asked.requestId, ...a }); setFetchedPending(null); }
+    try { await api.answerPermission(terminalId, { requestId: asked.requestId, ...a }); setFetchedPending(null); load(); /* the next one of a queue */ }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); load(); }
     finally { setBusy(null); }
   };
@@ -93,17 +119,8 @@ export function ApprovalCards({ terminalId, pending, refreshKey }: { terminalId:
     <div data-testid="approval-cards" style={{ flexShrink: 0, padding: '10px 14px 0', display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 768, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
       {asked?.question && <ServerQuestionCard key={asked.requestId} question={asked.question} input={asked.input} busy={busy !== null} onAnswer={(a) => void reply(a)} />}
       {gated && (
-        <div role="alert" data-testid="approval-pending" style={card}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: fontVar(13.5), color: 'var(--color-text-primary)' }}>
-            <ShieldWarning size={16} /> {approvalTitle(gated.toolName)}
-          </div>
-          <span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>The thread waits for you before it does this.</span>
-          <Detail text={detailOf(gated.input)} />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void answer('allow')}>Allow once</Button>
-            <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void answer('deny')}>Deny</Button>
-          </div>
-        </div>
+        <GatedToolCard toolName={gated.toolName} input={gated.input} line={`The ${what} waits for you before it does this.`}
+          busy={busy !== null} onAnswer={(d) => void answer(d)} />
       )}
       {blocked.map((b) => (
         <div key={b.id} data-testid="approval-blocked" style={card}>

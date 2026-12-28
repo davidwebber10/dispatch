@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import { useAgents } from '../../stores/agents';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { describeCreator } from '../../lib/creator';
-import { deriveKpis, formatDuration, formatCost, formatTokens, runDurationMs, statusColor } from '../../lib/agentStats';
+import { deriveKpis, formatDuration, formatCost, formatTokens, runDurationMs, statusColor, statusLabel } from '../../lib/agentStats';
 import { StatusDot } from '../common/StatusDot';
 import type { AgentSchedule, AgentRun } from '../../api/types';
 import { fontVar } from '../../lib/fontSize';
@@ -116,7 +116,7 @@ export function AgentDashboard({ onEdit, onOpenRun, onBack, onClose }: { onEdit:
           {recent.slice().reverse().map((r) => {
             const d = runDurationMs(r) ?? 0;
             const h = Math.max(6, Math.min(96, (d / 1000) * 1.2));
-            return <div key={r.id} title={`${r.status} · ${formatDuration(runDurationMs(r))} · ${formatCost(r.costUsd)}`} style={{ flex: 1, height: h, background: statusColor(r.status), borderRadius: 'var(--radius-xs) var(--radius-xs) 0 0', minWidth: 4 }} />;
+            return <div key={r.id} title={`${statusLabel(r.status)} · ${formatDuration(runDurationMs(r))} · ${formatCost(r.costUsd)}`} style={{ flex: 1, height: h, background: statusColor(r.status), borderRadius: 'var(--radius-xs) var(--radius-xs) 0 0', minWidth: 4 }} />;
           })}
           {!recent.length && <div style={{ color: 'var(--color-text-tertiary)', fontSize: fontVar(12.5) }}>No runs yet</div>}
         </div>
@@ -146,7 +146,7 @@ export function AgentDashboard({ onEdit, onOpenRun, onBack, onClose }: { onEdit:
                 <div style={{ fontSize: fontVar(14), color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.startedAt ? new Date(r.startedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'}</div>
                 <div style={{ font: `400 ${fontVar(11.5)} var(--font-mono)`, color: 'var(--color-text-tertiary)', marginTop: 3 }}>{formatDuration(runDurationMs(r))} · {formatCost(r.costUsd)} · {formatTokens(r.totalTokens)}</div>
               </div>
-              <span style={{ fontSize: fontVar(12.5), fontWeight: 500, color: statusColor(r.status), flexShrink: 0 }}>{r.status}</span>
+              <span style={{ fontSize: fontVar(12.5), fontWeight: 500, color: statusColor(r.status), flexShrink: 0 }}>{statusLabel(r.status)}</span>
             </div>
           ) : (
             <div key={r.id} onClick={() => onOpenRun(r.id)} title="Open run"
@@ -159,7 +159,7 @@ export function AgentDashboard({ onEdit, onOpenRun, onBack, onClose }: { onEdit:
               <span style={{ flex: 1, color: 'var(--color-text-secondary)' }}>{formatTokens(r.totalTokens)}</span>
               <span style={{ flex: 1.4, display: 'inline-flex', alignItems: 'center', gap: 6, color: statusColor(r.status), minWidth: 0 }}>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: statusColor(r.status), flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.status}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statusLabel(r.status)}</span>
               </span>
             </div>
           ))}
@@ -181,7 +181,7 @@ export function AgentDashboard({ onEdit, onOpenRun, onBack, onClose }: { onEdit:
               <div style={kvRow}><span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Created by</span><span style={kvVal} data-testid="schedule-creator">{describeCreator(schedule.createdBy)}</span></div>
               <div style={kvRow}><span style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Last run</span>
                 <span style={{ ...kvVal, display: 'inline-flex', alignItems: 'center', gap: 6, color: lastRun ? statusColor(lastRun.status) : 'var(--color-text-secondary)' }}>
-                  {lastRun ? `${lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString() : '—'} · ${lastRun.status}` : '—'}
+                  {lastRun ? `${lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString() : '—'} · ${statusLabel(lastRun.status)}` : '—'}
                 </span>
               </div>
             </div>

@@ -55,6 +55,17 @@ describe('<AllAutomationsView>', () => {
     expect(row.textContent).toContain('Every 1h');
   });
 
+  it('a run that waits for the owner says so, not "Running"', async () => {
+    vi.spyOn(api, 'agentsOverview').mockResolvedValue(overview([{ projectId: 'A', projectName: 'Alpha', agents: [
+      ag({ scheduleId: 'w', name: 'Waits', running: true, lastRunStatus: 'needs_input' }), ag({ scheduleId: 'r', name: 'Runs', running: true, lastRunStatus: 'working' }),
+    ] }]) as any);
+    await show(<AllAutomationsView onOpenAgent={() => {}} />);
+    const row = (id: string) => (document.querySelector(`[data-automation-id="${id}"]`) as HTMLElement).textContent;
+    expect(row('w')).toContain('Needs you');
+    expect(row('w')).not.toContain('Running');
+    expect(row('r')).toContain('Running');
+  });
+
   it('a row opens the automation in its project', async () => {
     const open = vi.fn();
     await show(<AllAutomationsView onOpenAgent={open} />);

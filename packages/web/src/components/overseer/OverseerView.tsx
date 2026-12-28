@@ -13,6 +13,7 @@ import './tokens.css';
 
 import { ConversationStream } from './components/Stream';
 import { Composer } from './components/Composer';
+import { CoordinatorApprovals } from './components/CoordinatorApprovals';
 import { WorkerLightbox } from './components/WorkerLightbox';
 import { LedgerRefPopover } from './components/LedgerChips';
 import { LedgerSourcePanel } from './components/LedgerSourcePanel';
@@ -47,6 +48,7 @@ function OverseerBody({ onBack }: { onBack?: () => void }) {
           of a ledger source opens over it (titles and source panel spec 2026-10-09, Unit 10). */}
       <div data-testid="overseer-chat-column" style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <ConversationStream />
+        <CoordinatorApprovals />
         <Composer />
         <LedgerSourcePanel />
       </div>

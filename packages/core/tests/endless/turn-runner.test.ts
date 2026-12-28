@@ -5,7 +5,7 @@ import { EndlessStore } from '../../src/endless/store.js';
 import { ViewKeeper } from '../../src/endless/view-keeper.js';
 import { Compactor } from '../../src/endless/compactor.js';
 import { appendLogged, type LogInput } from '../../src/endless/log.js';
-import { TurnRunner, formatTurnTiming, REPORT_TURN_NOTE, type EndlessEvent, type TurnTiming, type TurnDone } from '../../src/endless/turn-runner.js';
+import { TurnRunner, formatTurnTiming, REPORT_TURN_NOTE, type EndlessEvent, type TurnTiming, type TurnDone, type ChatQuestion } from '../../src/endless/turn-runner.js';
 import { TURN_ENV } from '../../src/endless/claude-args.js';
 import { PLACEHOLDER } from '../../src/endless/view.js';
 import { FakeSummarizer, settle } from './fake-summarizer.js';
@@ -13,7 +13,7 @@ import { FakeManager, texts } from './fake-manager.js';
 import { KeyRegistry } from '../../src/auth/principals.js';
 import { REPORT_TURN_ALERT_NOTE } from '../../src/endless/reports.js';
 
-function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void; threadWaits?: (id: string) => boolean; reportAlerts?: () => boolean } = {}) {
+function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegistry; waitMs?: number; failLogOn?: string; readImage?: (file: string) => { mimeType: string; data: string } | null; onEmit?: (e: EndlessEvent) => void; toolsMcpConfigPath?: () => string; onTiming?: (t: TurnTiming) => void; now?: () => number; onTurnDone?: (t: TurnDone) => void; threadWaits?: (id: string) => boolean; reportAlerts?: () => boolean; onQuestion?: (q: ChatQuestion | null) => void } = {}) {
   const db = new Database(':memory:');
   initSchema(db);
   const store = new EndlessStore(db);
@@ -31,7 +31,7 @@ function setup(opts: { loginEnv?: () => Record<string, string>; keys?: KeyRegist
     systemPrompt: () => 'SYS', statusBlock: (p) => `<status>\nnow: X; project ${p ?? 'none'}\n</status>`,
     projectName: (id) => (id ? `name-${id}` : null), log, emit: (e) => { events.push(e); opts.onEmit?.(e); },
     readImage: opts.readImage ?? (() => ({ mimeType: 'image/png', data: 'AAAA' })), waitMs: opts.waitMs ?? 50, graceMs: 10, keys: opts.keys ? () => opts.keys : undefined, loginEnv: opts.loginEnv,
-    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone, threadWaits: opts.threadWaits, reportAlerts: opts.reportAlerts,
+    onTiming: opts.onTiming ?? (() => {}), now: opts.now, onTurnDone: opts.onTurnDone, threadWaits: opts.threadWaits, reportAlerts: opts.reportAlerts, onQuestion: opts.onQuestion,
   });
   return { store, views, compactor, summarizer, fake, events, log, runner };
 }
@@ -317,13 +317,74 @@ describe('TurnRunner', () => {
     await finish(t);
   });
 
-  it('denies a permission prompt so the turn never hangs', async () => {
+  it('refuses a question card so the turn never hangs: Chat asks in its reply', async () => {
     const t = setup();
     t.runner.send({ text: 'go', project: null, media: [] });
     await settle();
-    t.fake.emit('permission', t.fake.lastId(), { requestId: 'r1', toolName: 'ExitPlanMode', input: {} });
+    t.fake.emit('permission', t.fake.lastId(), { requestId: 'r1', toolName: 'AskUserQuestion', input: {}, questions: [{ question: 'Which?' }] });
     expect(t.fake.answers[0]).toMatchObject({ requestId: 'r1', decision: { behavior: 'deny' } });
     await finish(t);
+  });
+
+  describe("a tool that Claude Code's auto mode wants a person for", () => {
+    const REQ = { requestId: 'r1', toolName: 'Bash', input: { command: 'rm -rf build' } };
+    async function waiting() {
+      const cards: unknown[] = [];
+      const t = setup({ onQuestion: (q) => cards.push(q) });
+      t.runner.send({ text: 'go', project: null, media: [] });
+      await settle();
+      t.fake.emit('permission', t.fake.lastId(), REQ);
+      return { t, cards };
+    }
+    it('opens a card and answers nothing: the turn stands and waits', async () => {
+      const { t, cards } = await waiting();
+      expect(t.fake.spawned[0].opts.approvals).toBe('smart');
+      expect(cards).toEqual([{ requestId: 'r1', toolName: 'Bash', input: { command: 'rm -rf build' } }]);
+      expect(t.fake.answers).toEqual([]);
+      expect(t.runner.status).toBe('running');
+      await finish(t);
+      expect(cards.at(-1)).toBeNull(); // the turn ended: no card stays
+    });
+    it('leaves a row in the conversation, which a client with no card shows too', async () => {
+      const { t } = await waiting();
+      const row = t.store.get(t.store.count() - 1)!;
+      expect(row).toMatchObject({ kind: 'note', ref: 'approval' });
+      expect(row.text).toBe('Chat waits for your approval. It wants to run a command.\n\nrm -rf build\n\nAnswer on the card in Chat on the Dispatch web page.');
+      await finish(t);
+    });
+    it('allow runs the call once; `always` and `content` are not passed on', async () => {
+      const { t, cards } = await waiting();
+      expect(t.runner.answerQuestion('other', { behavior: 'allow' })).toBe(false);
+      expect(t.runner.answerQuestion('r1', { behavior: 'allow', always: true, content: { x: 1 } })).toBe(true);
+      expect(t.fake.answers).toEqual([{ id: t.fake.lastId(), requestId: 'r1', decision: { behavior: 'allow' } }]);
+      expect(cards.at(-1)).toBeNull();
+      await finish(t);
+    });
+    it('deny tells the model that the person said no', async () => {
+      const { t } = await waiting();
+      expect(t.runner.answerQuestion('r1', { behavior: 'deny', message: 'Denied' })).toBe(true);
+      expect(t.fake.answers[0].decision).toEqual({ behavior: 'deny', message: expect.stringContaining('The person denied this') });
+      await finish(t);
+    });
+    it('a turn that a thread report started alerts, though it is quiet otherwise', async () => {
+      const done: TurnDone[] = [];
+      const t = setup({ onTurnDone: (d) => done.push(d) });
+      const [w] = t.log({ kind: 'work', text: '[Fix] report: done', ref: 't1' });
+      t.runner.deliver({ i: w.i, kind: 'work', text: w.text, project: null, thread: 't1' });
+      await settle();
+      t.fake.emit('permission', t.fake.lastId(), { requestId: 'r2', toolName: 'Read', input: { file_path: '/etc/x' } });
+      await finish(t);
+      expect(done[0].quiet).toBeUndefined();
+    });
+    it('an action that auto mode blocked by itself leaves a row: what, why, and how to allow it', async () => {
+      const t = setup();
+      t.runner.send({ text: 'go', project: null, media: [] });
+      await settle();
+      t.fake.emitEvent({ type: 'system', subtype: 'permission_blocked', block: { id: 'b1', toolName: 'Bash', title: 'Wants to run a command', detail: 'git push --force', reason: '[Git Destructive]', at: 1 } });
+      const row = t.store.get(t.store.count() - 1)!;
+      expect(row).toMatchObject({ kind: 'note', ref: 'blocked', text: 'Auto mode blocked an action: run a command.\n\ngit push --force\n\nReason: [Git Destructive]\n\nTo allow it, tell Chat to do it.' });
+      await finish(t);
+    });
   });
   it('a throw while recording an event ends the turn failed and never reaches the manager', async () => {
     const t = setup({ failLogOn: 'unii' });
@@ -476,7 +537,7 @@ describe('TurnRunner', () => {
     for (const tool of NO_SHELL) expect(toolsOf(rep)).toContain(tool);
     expect(rep[rep.indexOf('--mcp-config') + 1]).toBe('/chat/memory.mcp.json'); // the Dispatch memory and thread tools stay
     expect(rep).not.toContain('--allowedTools');
-    expect(rep[rep.indexOf('--permission-mode') + 1]).toBe('default'); // no new prompt mode
+    for (const args of [user, rep]) expect(args[args.indexOf('--permission-mode') + 1]).toBe('auto');
   });
 
   it('retry of a user message has the full tool set', async () => {

@@ -27,7 +27,7 @@ const NATIVE_ORCHESTRATION_TOOLS = ['Agent', 'Task', 'Workflow'];
 // denies at every level; message_thread/answer_agent would steer a live thread instead. An
 // ALLOWLIST (read, report, watch), so a Dispatch tool added later is denied until someone decides.
 const DISPATCH_MCP_PREFIX = 'mcp__dispatch__';
-const ROLE_DISPATCH_TOOLS_ALLOWED = new Set([
+export const ROLE_DISPATCH_TOOLS_ALLOWED: ReadonlySet<string> = new Set([
   'list_threads', 'read_thread', 'list_agents', 'read_agent', 'list_missions', 'plugin_list', 'skill_list',
   'report_status', 'post_image', 'watch_thread', 'unwatch_thread', 'list_watches',
   // 4.22.0 (D11): a role may tell the owner one short thing; the route keeps it to its own thread.

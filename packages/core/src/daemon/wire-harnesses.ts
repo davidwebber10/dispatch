@@ -33,6 +33,7 @@ function wirePermissionMembrane(manager: IStructuredManager, status: StatusServi
       // tool itself, at once (sessions/thread-origin.ts).
       if (sessions.answerUnattendedRequest(id)) status.markWorking(id, 'Working…');
       else if (sessions.routeAgentQuestionToCoordinator(id, { toolName: committed.toolName, questions: committed.questions })) status.markWorking(id, 'Asking Control Plane…');
+      else sessions.noteAgentNeedsApproval(id);
     } else if (committed.type === 'turn.completed') {
       const detail = committed.detail;
       if (committed.outcome === 'idle') {

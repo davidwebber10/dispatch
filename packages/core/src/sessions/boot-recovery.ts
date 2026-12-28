@@ -110,8 +110,9 @@ export class BootRecovery {
       if (!this.structuredManagerFor(row.type)) { skipped.push(row.id); continue; }
       let config: Record<string, any> = {};
       try { config = JSON.parse(row.config || '{}'); } catch { skipped.push(row.id); continue; }
-      // Structured overseer threads only: the coordinator and its typed agents.
-      if (!isKickstartCandidate(config)) { skipped.push(row.id); continue; }
+      // Structured overseer threads only: the coordinator and its typed agents. And any thread that the shutdown
+      // stamped: it waited for an approval, which the restart ended.
+      if (!isKickstartCandidate(config) && typeof config.interruptedAt !== 'string') { skipped.push(row.id); continue; }
 
       // The shutdown's interruptedAt stamp (see shutdownPreservingInterruptedTurns) is good for
       // THIS boot only: consume it whether the row is kicked or skipped, so it never goes stale.
@@ -191,6 +192,14 @@ export class BootRecovery {
         if (!isKickstartCandidate(cfg)) continue;
         if (!harnessFeatures(row.type).resumesTurn) { acp.push(row.id); continue; }
         if (row.status === 'needs_input' && !pendingQuestionsDb.get(this.db, row.id) && !interrupted.includes(row.id)) interrupted.push(row.id);
+      }
+    } else {
+      // A local install: the same for every thread of a harness with its own auto mode whose held call waits for the
+      // owner, a plain one too (its stamp is what lets the kickstart take it). Its request dies with the process, so without this an update would drop the approval without a word.
+      const waiting = this.db.prepare("SELECT * FROM terminals WHERE archived_at IS NULL AND status = 'needs_input'").all() as terminalsDb.TerminalRow[];
+      for (const row of waiting) {
+        const held = harnessFeatures(row.type).autoMode ? this.structuredManagerFor(row.type)?.getPending?.(row.id) : null;
+        if (held && !held.questions?.length) interrupted.push(row.id);
       }
     }
     stopAll();

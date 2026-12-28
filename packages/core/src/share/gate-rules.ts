@@ -1,6 +1,7 @@
 // The input rules of the viewer tool gate (security review 2026-12-01, items 3 and 4).
 //
-// A CLI Claude thread runs with --dangerously-skip-permissions, so the PreToolUse gate is the only
+// A CLI Claude thread runs in auto mode or with permissions skipped, and neither knows a viewer wrote the
+// message, so the PreToolUse gate is the only
 // barrier between a shared viewer and this computer. The tool NAME is not enough: Read can read
 // ~/.ssh/id_ed25519 and WebFetch can call the daemon on localhost. These rules look at the tool's input.
 //

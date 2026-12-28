@@ -75,6 +75,11 @@ export interface HarnessFeatures {
   effort: 'fixed' | 'per-model' | 'none';
   /** The thread can compact its context on request (/compact). */
   compact: boolean;
+  /**
+   * The CLI has an auto permission mode of its own (a risk judgement per action). It is then the default of every
+   * thread on this harness (os/approvals.ts approvalsForThread), and Settings → Agents offers the choice.
+   */
+  autoMode: boolean;
   /** An unknown /command reaches the CLI as text. Off: the CLI only passes it to the model, so the menu warns first. */
   slashPassthrough: boolean;
 }
@@ -83,7 +88,7 @@ export interface HarnessFeatures {
 export const NO_FEATURES: HarnessFeatures = {
   branch: false, resume: false, resumesTurn: false, pageableHistory: false, shareInteract: false, coordinator: false,
   accounts: false, accountSwitchResumes: false, sharedPrettyProcess: false, signIn: 'none', usageLimits: false, automations: false,
-  models: 'catalog', effort: 'none', compact: false, slashPassthrough: false,
+  models: 'catalog', effort: 'none', compact: false, autoMode: false, slashPassthrough: false,
 };
 
 /** The features of a thread type (`claude-code`, `codex`, …). An unknown type, the shell and no type have none. */
@@ -99,7 +104,7 @@ export function defaultModeFor(h: Harness): 'cli' | 'pretty' {
 export const HARNESSES: Harness[] = [
   {
     id: 'claude', label: 'Claude Code', type: 'claude-code', provider: 'claude', modes: ['cli', 'pretty'], defaultMode: 'pretty',
-    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, shareInteract: true, coordinator: true, accounts: true, accountSwitchResumes: true, signIn: 'login', usageLimits: true, automations: true, effort: 'fixed', compact: true, slashPassthrough: true },
+    features: { ...NO_FEATURES, branch: true, resume: true, resumesTurn: true, pageableHistory: true, shareInteract: true, coordinator: true, accounts: true, accountSwitchResumes: true, signIn: 'login', usageLimits: true, automations: true, effort: 'fixed', compact: true, autoMode: true, slashPassthrough: true },
     models: [
       { label: 'Default', model: null },
       { label: 'Fable', model: 'fable' },

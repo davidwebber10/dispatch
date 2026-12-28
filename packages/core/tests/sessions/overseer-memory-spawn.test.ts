@@ -115,8 +115,9 @@ describe('a Claude overseer start', () => {
   it('a plain thread and an agent do not get it', () => {
     const plain = create('Scratch', {});
     const agent = create('Implementer', { role: 'agent', agentType: 'implementer' });
-    expect(settingsOf(plain.id)).toBeNull();
-    expect(settingsOf(agent.id)).toBeNull();
+    // Auto mode gives both the allow rules of Dispatch's own tools, and never the memory folder.
+    expect(settingsOf(plain.id)).not.toHaveProperty('autoMemoryDirectory');
+    expect(settingsOf(agent.id)).not.toHaveProperty('autoMemoryDirectory');
     expect(fs.existsSync(path.join(home, '.claude', 'dispatch-overseer'))).toBe(false);
   });
 

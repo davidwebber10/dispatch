@@ -51,6 +51,32 @@ claude --version
 
 Credentials and settings are stored under `~/.claude`. Docs: <https://docs.claude.com/en/docs/claude-code>
 
+### Permissions
+
+Dispatch starts Claude Code in its **auto** permission mode (`--permission-mode auto`). Claude Code's own
+safety check lets routine work run. A risky action waits for you, or Claude Code blocks it.
+
+| Choice | Saved as | What Claude Code gets | What happens |
+| --- | --- | --- | --- |
+| **Auto** (default) | `smart` | `--permission-mode auto` | Routine work runs. A risky action asks you or is blocked. |
+| **Ask** | `ask` | `--permission-mode default` | Claude Code asks you before each command, edit and connector. |
+| **Skip** | `auto` | `--dangerously-skip-permissions` | Every tool runs. Nothing asks. |
+
+- The default for this computer is in **Settings → Agents → Claude Code → Permissions**. A Pretty thread also
+  has its own choice in its header, and that choice wins. A thread takes a new default when it starts or resumes.
+- Where a request goes: a CLI thread shows Claude Code's own prompt. A Pretty thread, Control Plane, an agent,
+  an automation run and Chat show a card with **Allow once** and **Deny**. The thread or run has the state
+  "needs you" until you answer, and you get a push alert if alerts are on. No answer is ever given for you.
+- An automation run that waits does not end, and its next scheduled run does not start until you answer or
+  stop the run.
+- A restart of Dispatch ends a request that waits. A Pretty thread, Control Plane and its agents start again, and
+  Claude Code asks again. A CLI thread and Chat stop there: send a message to go on. An automation run ends as
+  failed.
+- Claude Code before 2.1.111 has no auto mode. Dispatch then starts it in the `default` mode, which asks you.
+  Claude Code does the same by itself when the model or your organization does not allow auto mode.
+- Dispatch's own rules hold in every mode, Skip included: a Pretty thread and Chat may not stop processes by
+  name (`pkill`, `killall`), and Control Plane and role runs keep their limits (for example no `git push`).
+
 **Scheduled runs and helpers.** After the main agent's last turn, a run of a schedule without a role
 (**Run now** included) waits up to 2 hours for background helpers (subagents) that still work. Claude
 Code's own limit is 10 minutes. To change it, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (milliseconds,

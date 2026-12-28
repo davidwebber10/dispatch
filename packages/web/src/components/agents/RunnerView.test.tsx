@@ -34,3 +34,18 @@ test('the Raw tab of an unfinished run (including idle) still shows its terminal
     unmount();
   }
 });
+
+test('a run that waits for an approval shows the card with the call; a finished run has none', async () => {
+  const { api } = await import('../../api/client');
+  (api as any).getApprovals = vi.fn().mockResolvedValue({ mode: 'smart', blocked: [], pending: { requestId: 'held-1', toolName: 'Bash', input: { command: 'npm publish' } } });
+  (api as any).answerPermission = vi.fn().mockResolvedValue(undefined);
+  const { unmount } = open('needs_input');
+  expect(await screen.findByText('npm publish')).toBeInTheDocument();
+  expect(screen.getByText(/needs you/)).toBeInTheDocument(); // never the wire word `needs_input`
+  expect(screen.getByText('The run waits for you before it does this.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+  expect((api as any).answerPermission).toHaveBeenCalledWith('t1', { requestId: 'held-1', decision: 'allow' });
+  unmount();
+  open('succeeded');
+  expect(screen.queryByTestId('approval-cards')).toBeNull();
+});

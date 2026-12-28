@@ -18,6 +18,7 @@ import { osServerSpecs, resetCurrentOsServerNames, resetReservedNonOsServerNames
 import { businessDropIn } from '../../src/os/hosted-mcp-policy.js';
 import { enforceHostedMcp, finalizeOsServers } from '../../src/sessions/spawn-injection.js';
 import type { McpServerSpec } from '../../src/mcp/injection.js';
+import { dispatchToolAllowRules } from '../../src/providers/claude-permissions.js';
 
 class NoPty extends PTYManager {
   override spawn(): number { return 1; }
@@ -40,7 +41,14 @@ function setup(profile: Profile): void {
     ...osServerSpecs({ daemonApi: 'http://127.0.0.1:1', systems: ['os', 'crm', 'mail_box'], bridgePath: '/bridge.js' }),
   ]);
 }
-const permissionsOf = (args: string[]): Record<string, string[]> | undefined => JSON.parse(args[args.indexOf('--settings') + 1]).permissions;
+const allPermissionsOf = (args: string[]): Record<string, string[]> | undefined => JSON.parse(args[args.indexOf('--settings') + 1]).permissions;
+/** Dispatch's own read and report tools: every auto mode thread allows them (providers/claude-permissions.ts). */
+const DISPATCH = dispatchToolAllowRules({});
+/** The rules besides those. */
+const permissionsOf = (args: string[]): Record<string, string[]> | undefined => {
+  const p = allPermissionsOf(args);
+  return p && { ...p, allow: p.allow.filter((r) => !DISPATCH.includes(r)) };
+};
 
 beforeEach(() => {
   sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-allow-'));
@@ -99,12 +107,14 @@ it('an explicit smart thread of a developer gets the same allow rules', () => {
   expect(permissionsOf(claude.calls[0].args)?.allow).toContain('mcp__crm__connect');
 });
 
-it('a developer thread with no approvals setting is unchanged: default mode, no permission rules', () => {
+it('a developer thread with no approvals setting: auto mode, and only the read and report tools of Dispatch are allowed for it', () => {
   setup('developer');
   svc.createTerminal('s1', 'claude-code', 'A', false, undefined, undefined, { transport: 'structured' });
   const args = claude.calls[0].args;
-  expect(args.join(' ')).toContain('--permission-mode default');
-  expect(permissionsOf(args)).toBeUndefined();
+  expect(args.join(' ')).toContain('--permission-mode auto');
+  const allow = allPermissionsOf(args)!.allow;
+  expect(allow).toEqual(expect.arrayContaining(['mcp__dispatch__list_threads', 'mcp__dispatch__report_status']));
+  expect(allow.some((r) => /spawn|message_thread|archive|complete/.test(r))).toBe(false); // those go to the classifier
 });
 
 it('a thread set to auto or ask approvals is unchanged: no permission rules (business threads are always smart)', () => {

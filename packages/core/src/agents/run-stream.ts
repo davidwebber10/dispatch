@@ -8,6 +8,7 @@
 // valid JSON or is an event type we don't care about. Unknown event shapes never throw.
 
 import { maxStreamLineBytes } from '../caps.js';
+import { approvalTitle } from '../os/approvals.js';
 
 export type AgentProviderName = 'claude-code' | 'codex';
 
@@ -32,6 +33,8 @@ export type RunEvent =
   | { kind: 'tool-use'; id?: string; name: string; input: unknown }
   | { kind: 'tool-result'; toolUseId?: string; content: string; isError?: boolean }
   | { kind: 'todos'; todos: TodoItem[] }
+  /** The harness's own judgement stopped a call and told only the model (Claude Code's auto mode). */
+  | { kind: 'blocked'; name: string; reason?: string }
   | ({ kind: 'usage' } & RunUsage)
   | {
       kind: 'result';
@@ -152,6 +155,7 @@ function parseClaude(o: any): RunEvent[] {
           tools: Array.isArray(o.tools) ? o.tools.map(String) : undefined,
         }];
       }
+      if (o.subtype === 'permission_denied') return [{ kind: 'blocked', name: str(o.tool_name) ?? 'tool', reason: str(o.decision_reason) ?? str(o.message) }];
       return []; // hook_started/hook_response/thinking_tokens/etc.
     case 'assistant':
       return parseAssistantContent(o?.message);
@@ -323,6 +327,8 @@ export function runEventToStep(ev: RunEvent): RunStep {
       };
     case 'todos':
       return { kind: 'todos', title: 'Plan', todos: ev.todos, timeline: true };
+    case 'blocked':
+      return { kind: 'blocked', title: `Blocked: ${approvalTitle(ev.name).replace(/^Wants to /, '')}`, detail: ev.reason ? `Reason: ${truncate(ev.reason, 600)}` : undefined, status: 'error', timeline: true };
     case 'usage':
       return { kind: 'usage', title: 'Usage', detail: usageDetail(ev), timeline: false };
     case 'result':

@@ -16,6 +16,14 @@ describe("Chat's server question", () => {
     expect(useEndless.getState().question).toBeNull();
   });
 
+  it('a tool that waits for approval has no question: its card opens too', () => {
+    const T = { requestId: 'r1', toolName: 'Bash', input: { command: 'ls' } };
+    useEndless.getState().applyEvent({ type: 'endless:question', question: T });
+    expect(useEndless.getState().question).toEqual(T);
+    useEndless.getState().applyEvent({ type: 'endless:question', question: { requestId: 'r1' } });
+    expect(useEndless.getState().question).toBeNull();
+  });
+
   it('an answer closes the card at once and posts the decision with the request id', async () => {
     const post = vi.spyOn(api, 'endlessAnswerQuestion').mockResolvedValue(undefined);
     useEndless.setState({ question: Q });

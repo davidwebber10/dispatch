@@ -322,7 +322,8 @@ message that the viewer edited has `viewerEdited: true`.
 
 ## The tool gate
 
-A Claude Code CLI thread runs with `--dangerously-skip-permissions`. So the tool gate is the only
+A Claude Code CLI thread runs in auto mode, or with `--dangerously-skip-permissions` if you chose Skip.
+Neither knows that a viewer wrote the message. So the tool gate is the only
 barrier between a viewer and your computer. Dispatch makes it fail closed:
 
 - Every Claude thread gets a PreToolUse **command** hook (`~/.dispatch/share-gate/gate-hook.sh`).

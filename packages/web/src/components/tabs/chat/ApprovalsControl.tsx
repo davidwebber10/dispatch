@@ -7,16 +7,17 @@ import { fontVar } from '../../../lib/fontSize';
 import { isChatThread } from '../../../lib/harnessFeatures';
 
 type Mode = 'auto' | 'ask' | 'smart';
-const LABEL: Record<Mode, string> = { auto: 'Auto', ask: 'Ask', smart: 'Smart' };
+// The saved value `auto` is older than Claude Code's own auto mode: it skips every check. The page names what each does.
+const LABEL: Record<Mode, string> = { smart: 'Auto', ask: 'Ask', auto: 'Skip' };
 const HINT: Record<Mode, string> = {
-  auto: 'Every tool runs without asking',
-  ask: 'Every gated tool waits for you',
   smart: 'Routine work runs; risky actions ask or are blocked',
+  ask: 'Every gated tool waits for you',
+  auto: 'Every tool runs, with no check',
 };
 
 /**
- * The approvals setting of one chat thread (core os/approvals-routes.ts): Auto, Ask or Smart. Developer
- * profile only (lib/profile.ts 'approvals.choose'): a business person's threads are always Smart, and the
+ * The approvals setting of one chat thread (core os/approvals-routes.ts): Auto, Ask or Skip. Developer
+ * profile only (lib/profile.ts 'approvals.choose'): a business person's threads are always Auto, and the
  * daemon refuses any other value for them. A coordinator keeps its own rules, so it gets no control.
  * The change is saved and applied to a running thread when the harness can; else at its next start.
  */
@@ -54,7 +55,7 @@ export function ApprovalsControl({ terminalId, floating = false }: { terminalId:
       backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
     }}>
       <ShieldCheck size={15} style={{ margin: '0 4px 0 6px', color: 'var(--color-text-secondary)', flexShrink: 0 }} aria-hidden />
-      {(['auto', 'ask', 'smart'] as const).map((m) => (
+      {(['smart', 'ask', 'auto'] as const).map((m) => (
         <button key={m} type="button" aria-pressed={mode === m} title={HINT[m]} onClick={() => void pick(m)} style={{
           height: '100%', padding: '0 9px', border: 'none', borderRadius: 'var(--radius-md)', cursor: 'pointer', font: `500 ${fontVar(12)} var(--font-sans)`,
           background: mode === m ? 'color-mix(in srgb, var(--color-text-emphasis) 14%, transparent)' : 'transparent',

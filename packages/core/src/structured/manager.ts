@@ -115,11 +115,10 @@ interface Session {
   /** Messages written to stdin minus the results seen since (share review 2, H1). Never below 0. */
   inFlight?: number;
   /**
-   * name+input of the most recent can_use_tool request seen in the CURRENT turn, reset
-   * after each `result` boundary. Lets the `result` handler tell a turn that ended because
+   * name+input of the main agent's most recent tool call in the CURRENT turn (its tool_use frame, or its
+   * can_use_tool request), reset after each `result` boundary. Lets the `result` handler tell a turn that ended because
    * the agent called a wake-scheduler tool (see WAKE_TOOLS) apart from one that's actually
-   * done — the last tool called before `result` is a reliable proxy for "why did this turn
-   * end" since can_use_tool fires for every tool call regardless of escalate/auto-allow.
+   * done. In auto mode most calls send no can_use_tool request, so the tool_use frame is what counts.
    */
   lastToolUse?: { name: string; input: unknown };
   /**
@@ -161,6 +160,8 @@ interface Session {
   accountId?: string;
   /** Smart approvals (os/approvals.ts): --permission-mode auto; every can_use_tool that arrives is surfaced. */
   smart?: boolean;
+  /** The CLI asks Dispatch's rules about each tool by hook (StructuredSpawnOpts.policyHooked). */
+  policyHooked?: boolean;
   /** Smart was asked for but the CLI runs another mode (the model has no auto mode): escalate instead. */
   smartFallback?: boolean;
   /** Every question of an MCP server shows its card, whatever the tool setting (Chat). */
@@ -171,6 +172,8 @@ interface Session {
   smartSwitching?: boolean;
   /** Actions the classifier blocked this session, newest last, for the in-thread cards. */
   blocked?: BlockedAction[];
+  /** The blocks of the CURRENT turn (ids), so a turn that ends on an unanswered one waits for the person. */
+  turnBlocks?: Set<string>;
   /** The full input of each blocked call, by block id (the card shows a short detail only). Never sent to a client. */
   blockedInputs?: Map<string, unknown>;
   /**
@@ -233,6 +236,8 @@ export interface StructuredSpawnOpts {
   /** Smart approvals (os/approvals.ts). Claude: the command carries --permission-mode auto; Codex: the
    *  auto_review reviewer; Grok/OpenCode: the static rule set. Absent: today's escalate/auto-allow. */
   approvals?: 'smart';
+  /** Claude: the command carries the policy hook, so a `toolPolicy` also holds in the CLI's auto mode. */
+  policyHooked?: boolean;
   command: string;
   args: string[];
   workDir: string;
@@ -414,6 +419,12 @@ export interface IStructuredManager extends EventEmitter {
   sendMessage(terminalId: string, content: string | ContentBlock[], source?: MessageSource): void;
   answerPermission(terminalId: string, requestId: string, decision: PermissionDecision): boolean;
   setEscalate(terminalId: string, escalate: boolean): boolean;
+  /**
+   * Dispatch's own rules for one tool call of a running thread, for the PreToolUse policy hook (providers/types.ts
+   * PolicyHook): `deny` is the reason, or null when nothing objects. Null: no such session. Only a harness with an
+   * auto mode of its own needs it; the others show the daemon every call.
+   */
+  policyVerdict?(terminalId: string, toolName: string, input: unknown): { deny: string | null } | null;
   interrupt(terminalId: string): boolean;
   /**
    * One stream-json control request of the daemon's own (`mcp_status`, `mcp_call`), answered with the
@@ -634,7 +645,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const resumed = opts.args.includes('-r') || opts.args.includes('--resume');
     let resultSeen = false;
     const rl = readline.createInterface({ input: child.stdout });
-    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', askServerQuestions: opts.askServerQuestions === true, blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
+    const session: Session = { child, rl, ring: new EventRing(), compactor: new ClaudeStreamCompactor(), escalate: opts.escalate ?? false, toolPolicy: opts.toolPolicy, pending: null, accountId: opts.accountId, smart: opts.approvals === 'smart', policyHooked: opts.policyHooked === true, askServerQuestions: opts.askServerQuestions === true, blocked: [], mcpExpected: opts.mcpExpected ?? null, requestedModel: opts.model ?? null, modelSource: opts.modelSource ?? null, spawnedAt: Date.now() };
     // subagents-v1: each state change of a subagent is one frame in the thread. The CLI wakes its main
     // agent by itself when a background agent ends; the release delay gives that turn time to start.
     session.subagents = new SubagentTracker('claude-code', {
@@ -698,32 +709,33 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
       if (event?.type === 'assistant' && event?.parent_tool_use_id == null) {
         const m = event.message?.model;
         if (typeof m === 'string' && m && m !== SYNTHETIC) session.model = m;
+        for (const b of Array.isArray(event.message?.content) ? event.message.content : []) {
+          if (b?.type === 'tool_use' && typeof b.name === 'string') session.lastToolUse = { name: b.name, input: b.input };
+        }
       }
       if (session.smart) this.observeSmart(terminalId, session, event);
       if (event?.type === 'control_request' && event?.request?.subtype === 'can_use_tool') {
         const r = event.request;
-        // Track regardless of the allow/deny path below — every tool call passes through
-        // here (this membrane fires even when auto-allowing), so it's a reliable "last tool
-        // called this turn" signal for the result-boundary wake check further down.
+        // Track regardless of the allow/deny path below: the "last tool called this turn" signal for the
+        // result-boundary wake check further down (the tool_use frame above sets it too).
         if (typeof r?.tool_name === 'string') session.lastToolUse = { name: r.tool_name, input: r?.input };
         if (typeof r?.tool_name === 'string' && r.tool_name.startsWith('mcp__') && typeof r?.tool_use_id === 'string') {
           const open = session.mcpOpen?.get(r.tool_use_id);
           (session.mcpOpen ??= new Map()).set(r.tool_use_id, { ...open, name: r.tool_name, input: r?.input, perm: 'waiting' });
         }
-        const questions = Array.isArray(r?.input?.questions) ? r.input.questions : undefined;
+        // By the tool, never by the shape of the input: a `questions` key that the model adds to another tool's input must
+        // not turn a held call into a question, which a coordinator may answer and which skips the rules.
+        const questions = r?.tool_name === 'AskUserQuestion' && Array.isArray(r?.input?.questions) ? r.input.questions : undefined;
         // AskUserQuestion can't be auto-allowed — it needs a real `answers` map written back —
         // so it ALWAYS surfaces as pending, even on an otherwise-autonomous thread. (For an
         // agent the service then routes that pending UP to its coordinator rather than to the
         // human.) Every OTHER gated tool surfaces only when this thread escalates (the
         // supervised membrane); otherwise it's auto-allowed.
-        const isAsk = r?.tool_name === 'AskUserQuestion' || questions !== undefined;
+        const isAsk = r?.tool_name === 'AskUserQuestion';
         const toolName = typeof r?.tool_name === 'string' ? r.tool_name : '';
         // Every thread first applies the autonomous rule (shared/autonomous-rule.ts: a kill by name or
         // pattern is refused), then its own policy, if any. Chat's Codex user turns use the same rule.
-        const rule = isAsk ? null : autonomousRule(toolName, r?.input);
-        const denied = isAsk
-          ? null
-          : (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(toolName, r?.input) : null);
+        const denied = isAsk ? null : this.rulesDeny(session, toolName, r?.input);
         // A shared viewer's turn (share/tool-gate.ts): a tool outside the share's allowlist is denied first.
         const viewerDeny = this.viewerGate?.(terminalId, toolName, r?.input) ?? null;
         if (viewerDeny) {
@@ -869,6 +881,8 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         const wake = session.lastToolUse && WAKE_TOOLS.has(session.lastToolUse.name) ? session.lastToolUse : undefined;
         session.lastToolUse = undefined; // reset for the next turn
         session.declared = undefined;    // ditto — a declaration is per-turn
+        const turnBlocks = session.turnBlocks;
+        session.turnBlocks = undefined;
 
         const limit = event.is_error === true ? (session.limit ?? detectClaudeLimit(event, Date.now())) : undefined;
         session.limit = undefined;
@@ -905,7 +919,12 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
           // free). A question there is marked inferred, so it renders as a guess and the
           // false-positive rate stays measurable.
           const text = declared ? '' : this.lastAssistantText(terminalId);
-          const action = !declared && looksLikeQuestion(text) ? { kind: 'needs-help' as const, ask: text, summary: text } : { kind: 'idle' as const };
+          // Auto mode refused a call in this turn and nobody has answered its card: the thread waits for the person,
+          // unless the agent said that it finished or waits on something else.
+          const block = !declared ? session.blocked?.filter((b) => turnBlocks?.has(b.id)).at(-1) : undefined;
+          const blockAsk = block ? `Auto mode blocked an action: ${block.title.replace(/^Wants to /, '')}${block.detail ? ` (${block.detail})` : ''}. Allow it or keep it blocked in the thread.` : null;
+          const action = blockAsk ? { kind: 'needs-help' as const, ask: looksLikeQuestion(text) ? `${text}\n\n${blockAsk}` : blockAsk, summary: text || blockAsk }
+            : !declared && looksLikeQuestion(text) ? { kind: 'needs-help' as const, ask: text, summary: text } : { kind: 'idle' as const };
           const settle = () => settleTurn({ terminalId, declared }, action, this.settleDeps);
           // subagents-v1: a background subagent still runs, so the thread stays working; the idle is let
           // go when the last one ends, unless the CLI wakes its main agent first (it does, with the result).
@@ -1139,10 +1158,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     // The policy sees every call the question can be about. A shared viewer's turn (share/tool-gate.ts)
     // refuses a tool outside the share's allowlist first, as can_use_tool does.
     const viewerDeny = calls.some((c) => this.viewerGate?.(terminalId, c.call.name, c.input));
-    const refusal = viewerDeny || calls.map((c) => {
-      const rule = autonomousRule(c.call.name, c.input);
-      return (rule && !rule.allow ? rule : null) ?? (session.toolPolicy ? session.toolPolicy(c.call.name, c.input) : null);
-    }).find((v) => v && !v.allow);
+    const refusal = viewerDeny || calls.some((c) => this.rulesDeny(session, c.call.name, c.input));
     if (refusal) {
       this.answerForm(terminalId, rid, no, `${toolName}: answered ${word(false)} (${viewerDeny ? "a shared viewer's turn may not use this tool" : "the thread's policy refuses this tool"})`);
       return;
@@ -1650,6 +1666,7 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
         ?? (typeof event.tool_use_id === 'string' ? session.toolOwner?.get(event.tool_use_id) : undefined);
       if (agentId) b.agentId = agentId;
       session.blocked = [...(session.blocked ?? []).filter((x) => x.id !== b.id), b].slice(-20);
+      (session.turnBlocks ??= new Set()).add(b.id);
       (session.blockedInputs ??= new Map()).set(b.id, input);
       for (const id of session.blockedInputs.keys()) if (!session.blocked.some((x) => x.id === id)) session.blockedInputs.delete(id);
       this.postEvent(terminalId, blockedEvent(b));
@@ -1659,6 +1676,21 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const counts = !session.smartSwitching && !session.allowOnce && (event.subtype === 'status' || (event.subtype === 'init' && !session.smartLive));
     const mode = counts ? event.permissionMode ?? event.permission_mode : undefined;
     if (typeof mode === 'string' && mode && mode !== 'auto' && !session.smartFallback) this.fallBackFromSmart(terminalId, session);
+  }
+
+  /** Dispatch's own rules for a tool call: a kill by name or pattern, then the thread's policy. Null: no objection. */
+  private rulesDeny(session: Session, toolName: string, input: unknown): { allow: false; message: string } | null {
+    const rule = autonomousRule(toolName, input);
+    if (!rule.allow) return rule;
+    const v = session.toolPolicy?.(toolName, input);
+    return v && !v.allow ? v : null;
+  }
+
+  policyVerdict(terminalId: string, toolName: string, input: unknown): { deny: string | null } | null {
+    const s = this.sessions.get(terminalId);
+    if (!s) return null;
+    // A question for the person is never the rules' business (as in the can_use_tool path).
+    return { deny: toolName === 'AskUserQuestion' ? null : this.rulesDeny(s, toolName, input)?.message ?? null };
   }
 
   private fallBackFromSmart(terminalId: string, session: Session): void {
@@ -1671,6 +1703,9 @@ export class ClaudeStructuredSessionManager extends StructuredEmitter implements
     const s = this.sessions.get(terminalId);
     if (!s) throw new Error('This thread is not running');
     if (mode === 'smart') {
+      // In auto mode a tool that the classifier allows never comes here. A thread whose policy must see every tool may
+      // enter that mode only with the hook; else the choice waits for the next start, which attaches it.
+      if (s.toolPolicy && !s.policyHooked) throw new Error('This thread takes the change at its next start');
       s.smart = true;
       s.smartLive = true;
       s.smartFallback = false;

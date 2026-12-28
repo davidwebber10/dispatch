@@ -1,9 +1,10 @@
 // packages/core/src/os/approvals.ts
 // "Smart approvals": the third approval setting of a chat thread (2026-11-11).
 //
-//   auto   every tool runs (today's plain chat thread)
+//   auto   every tool runs. The page calls it "Skip" (the wire value is older than Claude Code's auto mode)
 //   ask    every gated tool waits for the person (today's supervised membrane)
-//   smart  the harness's own risk judgement lets routine work run, and asks or blocks the rest:
+//   smart  the harness's own risk judgement lets routine work run, and asks or blocks the rest. The page
+//          calls it "Auto":
 //          Claude Code  --permission-mode auto (its classifier) + `ask` rules + `allow` rules
 //                       (claudeSmartAllowRules): on a hosted box every tool of every company-system
 //                       server (the platform decides for those, below); elsewhere the box's own
@@ -16,11 +17,12 @@
 //                       tools ask except the read tools of the company systems (os/os-servers.ts).
 //                       Rule-based, not a risk judgement.
 //
-// `smart` is the default for a new thread under the BUSINESS profile; the developer default is
-// unchanged. The setting lives in the thread's config as `approvals`.
+// `smart` is the default of every Claude Code thread (approvalsForThread, 2026-12-28), and of a new chat
+// thread under the BUSINESS profile on any harness. The setting lives in the thread's config as `approvals`.
 import path from 'node:path';
 import { currentOsServerNames, OS_SELF_SYSTEM } from './os-servers.js';
 import { isHostedBox } from './hosted-mode.js';
+import { harnessFeatures } from '../providers/catalog.js';
 
 export type Approvals = 'auto' | 'ask' | 'smart';
 export const APPROVALS: readonly Approvals[] = ['auto', 'ask', 'smart'];
@@ -38,6 +40,30 @@ export function approvalsFor(config: Record<string, unknown>, profile: 'business
   if (isApprovals(config.approvals)) return config.approvals;
   const plain = !config.role && !config.runner && !config.roleAuthority;
   return plain && profile === 'business' ? 'smart' : null;
+}
+
+/** What a person can set as the default of a harness with its own auto mode (Settings → Agents). */
+export const DEFAULT_APPROVALS: Approvals = 'smart';
+
+/**
+ * The approvals a thread RUNS with, for every surface (the CLI view, Pretty, an agent, a coordinator, a role
+ * run, an automation run). The one place that decides it:
+ *   1. the thread's own saved `approvals`;
+ *   2. the older saved dial: `autonomy` supervised → ask, autonomous → auto (skip). The person chose it;
+ *   3. for a harness with its own auto mode (`features.autoMode`, Claude Code): the saved default of that
+ *      harness (`setting`; a business person has none), else DEFAULT_APPROVALS, `smart`;
+ *   4. any other harness: approvalsFor, unchanged (null = its autonomy/escalate rule).
+ */
+export function approvalsForThread(
+  type: string,
+  config: Record<string, unknown>,
+  o: { profile: 'business' | 'developer'; setting?: Approvals },
+): Approvals | null {
+  if (!harnessFeatures(type).autoMode) return approvalsFor(config, o.profile);
+  if (isApprovals(config.approvals)) return config.approvals;
+  if (config.autonomy === 'supervised') return 'ask';
+  if (config.autonomy === 'autonomous') return 'auto';
+  return o.profile === 'business' ? DEFAULT_APPROVALS : o.setting ?? DEFAULT_APPROVALS;
 }
 
 /**
@@ -263,4 +289,4 @@ export function blockedResolvedEvent(id: string, decision: 'allow' | 'keep'): Re
 }
 
 /** The one line a thread gets when smart approvals are not available and it falls back to asking. */
-export const SMART_FALLBACK_NOTICE = 'Smart approvals are not available for this model. Dispatch asks you before each tool runs instead.';
+export const SMART_FALLBACK_NOTICE = 'Auto mode is not available for this model or this version of the CLI. Dispatch asks you before each tool runs instead.';

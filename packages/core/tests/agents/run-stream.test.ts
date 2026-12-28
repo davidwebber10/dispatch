@@ -135,4 +135,10 @@ describe('runEventToStep', () => {
     expect(runEventToStep({ kind: 'thinking' }).timeline).toBe(false);
     expect(runEventToStep({ kind: 'tool-result', content: 'x' }).timeline).toBe(false);
   });
+
+  it("an action that auto mode blocked is a step of the plan, with the reason: the CLI tells only the model", () => {
+    const events = new RunStreamParser('claude-code').feed(JSON.stringify({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', decision_reason_type: 'classifier', decision_reason: '[Git Destructive]' }) + '\n');
+    expect(events).toEqual([{ kind: 'blocked', name: 'Bash', reason: '[Git Destructive]' }]);
+    expect(runEventToStep(events[0])).toEqual({ kind: 'blocked', title: 'Blocked: run a command', detail: 'Reason: [Git Destructive]', status: 'error', timeline: true });
+  });
 });

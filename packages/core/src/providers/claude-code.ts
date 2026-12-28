@@ -11,6 +11,9 @@ import type { SessionProvider, SecretsMcpInjection, StatusHooksInjection } from 
 import { platform } from '../platform/index.js';
 import { autoMemorySettingsArg } from '../overseer/memory-scope.js';
 import { appendSystemPromptArgs } from './claude-prompt-file.js';
+import { claudeAutoMode, claudePermissionArgs, dispatchToolAllowRules } from './claude-permissions.js';
+import type { Approvals } from '../os/approvals.js';
+import type { HookTarget, PolicyHook } from './types.js';
 
 // Additive --mcp-config (no --strict-mcp-config, so the user's other MCP servers
 // still load). Returns [] when Doppler isn't connected.
@@ -43,6 +46,15 @@ function modelArgs(model?: string): string[] {
 // the thread. Omitted → the CLI's own per-model default.
 function effortArgs(effort?: string): string[] {
   return effort ? ['--effort', effort] : [];
+}
+
+/** One HTTP hook to the daemon's events route. A keyed thread names its key's variable, never the key. */
+function statusHook(url: string, keyed: boolean): Record<string, unknown> {
+  return {
+    type: 'http',
+    url,
+    ...(keyed ? { headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, allowedEnvVars: ['DISPATCH_AUTH'] } : {}),
+  };
 }
 
 /**
@@ -131,6 +143,20 @@ export function mcpStartupTimeoutMs(env: NodeJS.ProcessEnv = process.env): numbe
  */
 export const RUN_HELPER_WAIT_MS = 2 * 60 * 60_000;
 
+/** The longest an automation run waits for a person's answer to one request: a week. */
+export const APPROVAL_HOLD_S = 7 * 24 * 60 * 60;
+
+/** The settings of an automation run: Dispatch's read and report tools run, and a permission request waits for a person. */
+function runnerSettings(approvals: Approvals | undefined, approvalHook: HookTarget | undefined): string[] {
+  if (approvals === 'auto') return [];
+  return ['--settings', JSON.stringify({
+    // A project's settings file must not turn the hook off: with no hook the CLI denies each request and nobody hears it.
+    ...(approvalHook ? { disableAllHooks: false } : {}),
+    permissions: { allow: dispatchToolAllowRules({}) },
+    ...(approvalHook ? { hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ ...statusHook(approvalHook.url, approvalHook.keyed), timeout: APPROVAL_HOLD_S }] }] } } : {}),
+  })];
+}
+
 export const claudeCodeProvider: SessionProvider = {
   name: 'claude-code',
   structured: { protocol: 'claude-json' },
@@ -138,24 +164,24 @@ export const claudeCodeProvider: SessionProvider = {
   displayName: 'Claude Code',
   statusStrategy: 'hooks',
 
-  buildNewCommand({ prompt, secretsMcp, statusHooks, model, effort }) {
-    const args: string[] = ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
+  buildNewCommand({ prompt, secretsMcp, statusHooks, model, effort, approvals }) {
+    const args: string[] = [...claudePermissionArgs(approvals), ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort)];
     if (prompt) args.push(prompt);
     return { command: 'claude', args };
   },
 
-  buildResumeCommand({ externalSessionId, secretsMcp, statusHooks, model, effort }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
+  buildResumeCommand({ externalSessionId, secretsMcp, statusHooks, model, effort, approvals }) {
+    return { command: 'claude', args: [...claudePermissionArgs(approvals), ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), ...modelArgs(model), ...effortArgs(effort), '-r', externalSessionId] };
   },
 
   // Branch = resume the source session but fork it to a NEW session id (the
   // original transcript is left untouched). `captureSessionId` then records the
   // forked id as this terminal's external_id so future relaunches resume it.
-  buildBranchCommand({ sourceSessionId, secretsMcp, statusHooks }) {
-    return { command: 'claude', args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
+  buildBranchCommand({ sourceSessionId, secretsMcp, statusHooks, approvals }) {
+    return { command: 'claude', args: [...claudePermissionArgs(approvals), ...mcpArgs(secretsMcp), ...systemPromptArgs(secretsMcp, statusHooks), ...hookArgs(statusHooks), '-r', sourceSessionId, '--fork-session'] };
   },
 
-  buildRunnerCommand({ prompt, secretsMcp }) {
+  buildRunnerCommand({ prompt, secretsMcp, approvals, approvalHook }) {
     // Headless autonomous run with STRUCTURED output:
     //   --print                       run the agentic loop and EXIT when complete
     //                                 (process-exit is our completion fallback).
@@ -165,16 +191,18 @@ export const claudeCodeProvider: SessionProvider = {
     //                                 the RunStreamParser turns into live steps
     //                                 and persisted run telemetry.
     //   --verbose                     required for stream-json with --print.
-    //   --dangerously-skip-permissions  run tools without interactive approval.
+    //   --permission-mode auto        the classifier decides (claude-permissions.ts). A run has no prompt: a
+    //                                 request that needs a person goes to the PermissionRequest hook, which
+    //                                 holds it until the person answers on the run's page.
     // The prompt is passed positionally and submitted at launch.
     return {
       command: 'claude',
-      args: ['--dangerously-skip-permissions', ...mcpArgs(secretsMcp), '--verbose', '--output-format', 'stream-json', '--print', prompt],
+      args: [...claudePermissionArgs(approvals), ...mcpArgs(secretsMcp), ...runnerSettings(approvals, approvalHook), '--verbose', '--output-format', 'stream-json', '--print', prompt],
       envDefaults: { CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(RUN_HELPER_WAIT_MS) },
     };
   },
 
-  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals, gateHook }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null }; /** Share a thread live: the PreToolUse COMMAND hook of the viewer tool gate (share/gate-hook.ts). */ gateHook?: { command: string } }) {
+  buildStructuredCommand({ workDir, secretsMcp, appendSystemPrompt, resumeSessionId, model, effort, disallowedTools, autoMemoryDirectory, smartApprovals, gateHook, policyHook }: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; /** Smart approvals (os/approvals.ts): auto mode, plus the inline `ask` rules settings when there are rules. */ smartApprovals?: { settings: string | null }; /** Share a thread live: the PreToolUse COMMAND hook of the viewer tool gate (share/gate-hook.ts). */ gateHook?: { command: string }; /** Dispatch's own rules in auto mode (types.ts PolicyHook). */ policyHook?: PolicyHook }) {
     // The spike-verified stream-json control protocol. Parity permissions come from
     // the StructuredSessionManager's auto-allow loop, NOT --dangerously-skip-permissions.
     const args: string[] = [
@@ -188,7 +216,7 @@ export const claudeCodeProvider: SessionProvider = {
       '--include-partial-messages',
       // Smart approvals: Claude's own classifier decides (auto mode); the manager surfaces every
       // can_use_tool that still arrives. Otherwise `default`, answered by the manager's membrane.
-      '--permission-mode', smartApprovals ? 'auto' : 'default',
+      '--permission-mode', smartApprovals ? claudeAutoMode() : 'default',
       '--permission-prompt-tool', 'stdio',
       ...mcpArgs(secretsMcp),
       // The secrets/roster note, then the Overseer persona (coordinator / typed agent):
@@ -226,6 +254,14 @@ export const claudeCodeProvider: SessionProvider = {
       const hooks = (inline.hooks && typeof inline.hooks === 'object' ? inline.hooks : {}) as Record<string, unknown[]>;
       inline.hooks = { ...hooks, PreToolUse: [...(Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []), gateHookEntry(gateHook.command)] };
     }
+    if (policyHook) {
+      const hooks = (inline.hooks && typeof inline.hooks === 'object' ? inline.hooks : {}) as Record<string, unknown[]>;
+      const entry = 'command' in policyHook ? gateHookEntry(policyHook.command)
+        : { matcher: 'Bash', hooks: [{ ...statusHook(policyHook.url, policyHook.keyed), timeout: 5 }] };
+      inline.hooks = { ...hooks, PreToolUse: [...(Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []), entry] };
+      // A governed thread's own rules hang on this hook: a settings file that the thread can write must not turn it off.
+      if ('command' in policyHook) inline.disableAllHooks = false;
+    }
     args.push('--settings', JSON.stringify(inline));
     return { command: 'claude', args };
   },
@@ -238,11 +274,7 @@ export const claudeCodeProvider: SessionProvider = {
     // header, and only for the variables in allowedEnvVars (verified by the delivery probe). The
     // daemon writes this URL and DISPATCH_API from the same bound address, so the key only ever goes
     // to the daemon's own URL.
-    const hook = {
-      type: 'http',
-      url: `${serverUrl}/api/events/claude/${terminalId}`,
-      ...(keyed ? { headers: { Authorization: 'Bearer ${DISPATCH_AUTH}' }, allowedEnvVars: ['DISPATCH_AUTH'] } : {}),
-    };
+    const hook = statusHook(`${serverUrl}/api/events/claude/${terminalId}`, !!keyed);
     const always = [{ hooks: [hook] }];
     const everyTool = [{ matcher: '*', hooks: [hook] }];
     return {
@@ -253,6 +285,9 @@ export const claudeCodeProvider: SessionProvider = {
           // The share tool gate rides on PreToolUse as a COMMAND hook (fails closed; share/gate-hook.ts).
           PreToolUse: gateCommand ? [...everyTool, gateHookEntry(gateCommand)] : everyTool,
           PostToolUse: everyTool,
+          // Claude Code shows its permission prompt now: the thread needs its person. The Notification hook says
+          // the same, but only some seconds later. No answer is given here (204), so the prompt stays the person's.
+          PermissionRequest: everyTool,
           Notification: always,
           Stop: always,
           // A turn that dies on an API error fires StopFailure, not Stop. Without it the thread stays "working".

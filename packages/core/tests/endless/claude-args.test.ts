@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { endlessClaudeArgs, claudeFastModel, FAST_CONTEXT_SETTINGS, FIXED_CONTEXT_SETTINGS, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS, TURN_ENV, TURN_MCP_BATCH_SIZE } from '../../src/endless/claude-args.js';
+import { endlessClaudeArgs, claudeFastModel, FAST_CONTEXT_SETTINGS, FIXED_CONTEXT_SETTINGS, TURN_CONTEXT_SETTINGS, TURN_PERMISSIONS, KILL_ASK_RULES, TURN_MODEL, SUMMARY_MODEL, SUMMARY_EFFORT, FIXED_CONTEXT_ARGS, FIXED_CONTEXT_ENV, COMPACTION_ENV, COMPACTION_ISOLATION_ARGS, REPORT_TURN_DISALLOWED_TOOLS, TURN_ENV, TURN_MCP_BATCH_SIZE } from '../../src/endless/claude-args.js';
 
 const withoutModel = (args: string[]) => {
   const out: string[] = [];
@@ -21,9 +21,16 @@ describe('endlessClaudeArgs', () => {
       expect(compaction).toContain(a);
     }
   });
-  it('apart from isolation, model and effort, turns and compactions match (same system prompt)', () => {
+  it("a turn runs in Claude Code's auto mode, with the memory tools allowed and a kill by name sent to the daemon; a compaction does not", () => {
+    expect(turn[turn.indexOf('--permission-mode') + 1]).toBe('auto');
+    expect(turn[turn.indexOf('--settings') + 1]).toBe(TURN_CONTEXT_SETTINGS);
+    expect(JSON.parse(TURN_CONTEXT_SETTINGS)).toEqual({ ...JSON.parse(FIXED_CONTEXT_SETTINGS), permissions: { allow: ['mcp__memory__*'], ask: KILL_ASK_RULES } });
+    expect(compaction[compaction.indexOf('--permission-mode') + 1]).toBe('default');
+    expect(compaction[compaction.indexOf('--settings') + 1]).toBe(FIXED_CONTEXT_SETTINGS);
+  });
+  it('apart from isolation, permissions, model and effort, turns and compactions match (same system prompt)', () => {
     const strip = (args: string[]) => withoutModel(args).filter((x, k, all) =>
-      !COMPACTION_ISOLATION_ARGS.includes(x) && !(all[k - 1] === '--setting-sources'));
+      !COMPACTION_ISOLATION_ARGS.includes(x) && !['--setting-sources', '--permission-mode', '--settings'].includes(all[k - 1]));
     expect(strip(turn)).toEqual(strip(compaction));
   });
   it('replaces the system prompt and never resumes', () => {
@@ -88,7 +95,7 @@ describe('endlessClaudeArgs', () => {
     it('keeps the user settings, plugins and skills, and adds no permission prompt', () => {
       expect(report).not.toContain('--setting-sources');
       expect(report).not.toContain('--disable-slash-commands');
-      expect(report[report.indexOf('--permission-mode') + 1]).toBe('default');
+      expect(report[report.indexOf('--permission-mode') + 1]).toBe('auto'); // like every Chat turn (2026-12-28)
       expect(report).not.toContain('--allowedTools');
       expect(report).not.toContain('--tools');
     });
@@ -104,7 +111,7 @@ describe('Chat fast mode (fastMode in --settings)', () => {
   const base = { systemPrompt: 'SYS', mcpConfigPath: '/c/memory.mcp.json' };
   it('a turn with fast on gets fastMode: true, with the fixed settings kept', () => {
     const args = endlessClaudeArgs({ ...base, model: TURN_MODEL, userTools: true, fast: true });
-    expect(settingsOf(args)).toEqual({ ...JSON.parse(FIXED_CONTEXT_SETTINGS), fastMode: true });
+    expect(settingsOf(args)).toEqual({ ...JSON.parse(FIXED_CONTEXT_SETTINGS), permissions: TURN_PERMISSIONS, fastMode: true });
     expect(args[args.indexOf('--settings') + 1]).toBe(FAST_CONTEXT_SETTINGS);
   });
   it('a turn with fast off, or not given, has no fastMode', () => {

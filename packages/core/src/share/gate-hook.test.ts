@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { GATE_HOOK_SCRIPT, gateHookCommand, gateHookEntry, installGateHook } from './gate-hook.js';
+import { GATE_HOOK_SCRIPT, gateHookCommand, gateHookEntry, installGateHook, policyHookCommand } from './gate-hook.js';
 import { markerPath } from './turns.js';
 
 let dirs: string[] = [];
@@ -154,5 +154,28 @@ describe('the PreToolUse command hook (review item 1: fail closed)', () => {
     const cmd = gateHookCommand('/a b/gate-hook.sh', '/a b', 't1', 'http://127.0.0.1:3456/x?gate=1');
     expect(cmd).toBe("/bin/sh '/a b/gate-hook.sh' '/a b/t1.turn' 'http://127.0.0.1:3456/x?gate=1' || exit 2");
     expect(gateHookEntry(cmd)).toEqual({ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 10 }] });
+  });
+});
+
+describe("the same hook for Dispatch's own rules (policyHookCommand)", () => {
+  test('it always asks, with no marker of a viewer turn: 204 runs the tool, a deny gives its reason', async () => {
+    const script = installGateHook(tmp());
+    let deny = false;
+    const url = await server((_q, r) => {
+      if (!deny) { r.statusCode = 204; return void r.end(); }
+      r.setHeader('content-type', 'application/json');
+      r.end(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Do not push.' } }));
+    });
+    const ok = await runHook(policyHookCommand(script, url));
+    expect(ok).toEqual({ code: 0, stdout: '', stderr: '' });
+    deny = true;
+    expect(denied(await runHook(policyHookCommand(script, url)))).toBe('Do not push.');
+  });
+  test('it fails closed, and its reason speaks of no viewer', async () => {
+    const script = installGateHook(tmp());
+    const reason = denied(await runHook(policyHookCommand(script, 'http://127.0.0.1:1/x')));
+    expect(reason).toContain('Dispatch checks each tool of this thread');
+    expect(reason).not.toContain('viewer');
+    expect((await runHook(policyHookCommand('/no/such/script.sh', 'http://127.0.0.1:1/x'))).code).toBe(2);
   });
 });

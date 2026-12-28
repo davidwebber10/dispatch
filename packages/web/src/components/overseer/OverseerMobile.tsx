@@ -21,6 +21,7 @@ import { NeedsAlert } from './components/NeedsAlert';
 import { CoordinatorMenu } from './components/CoordinatorMenu';
 import { ConversationStream } from './components/Stream';
 import { Composer } from './components/Composer';
+import { CoordinatorApprovals } from './components/CoordinatorApprovals';
 import { OngoingWorkOverview } from './components/WorkRail';
 import { LedgerCard } from './components/LedgerCard';
 import { LedgerRefPopover } from './components/LedgerChips';
@@ -207,6 +208,7 @@ export function OverseerMobile({ onBack }: { onBack?: () => void }) {
       {activeTab === 'stream' && (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <ConversationStream />
+          <CoordinatorApprovals />
           <Composer />
         </div>
       )}

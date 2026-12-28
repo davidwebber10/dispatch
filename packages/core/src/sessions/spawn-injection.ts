@@ -1,4 +1,4 @@
-import { gateHookCommand } from '../share/gate-hook.js';
+import { gateHookCommand, policyHookCommand } from '../share/gate-hook.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,7 +7,7 @@ import type Database from 'better-sqlite3';
 import * as sessionsDb from '../db/sessions.js';
 import * as terminalsDb from '../db/terminals.js';
 import { getProvider } from '../providers/registry.js';
-import type { StatusHooksInjection } from '../providers/types.js';
+import type { HookTarget, PolicyHook, StatusHooksInjection } from '../providers/types.js';
 import { type McpServerSpec } from '../mcp/injection.js';
 import { buildPeerPrompt } from '../overseer/prompts.js';
 import { coordinatorMemoryFolders } from '../overseer/coordinator-policy.js';
@@ -147,7 +147,27 @@ export class SpawnInjection {
     return gateHookCommand(ctx.shareGate.script, ctx.shareGate.dir, terminalId, `${ctx.serverUrl}/api/events/claude/${terminalId}?gate=1`);
   }
 
-  buildStatusHooks(terminalId: string, type: string, mcpSpecs: McpServerSpec[] = [], keyed = false, opts: { omitGrokAuth?: boolean } = {}): StatusHooksInjection | undefined {
+  /**
+   * Dispatch's own rules for a Pretty thread in the CLI's auto mode (providers/types.ts PolicyHook). `governed`:
+   * a coordinator or a role run, whose every tool must pass its policy. Undefined when the hook cannot be
+   * trusted to run (no script yet, or a hosted box, whose managed policy drops hooks that are not its own): a
+   * governed thread then stays in the asking mode, where the daemon sees every tool (thread-spawner.ts).
+   */
+  policyHook(terminalId: string, governed: boolean, keyed: boolean): PolicyHook | undefined {
+    const ctx = this.wiring.statusContext;
+    if (!ctx || isHostedBox()) return undefined;
+    const url = `${ctx.serverUrl}/api/events/claude/${terminalId}?policy=1`;
+    if (!governed) return { url, keyed };
+    return ctx.shareGate ? { command: policyHookCommand(ctx.shareGate.script, url) } : undefined;
+  }
+
+  /** The hook that holds an automation run's permission request for the person (held-approvals.ts), or undefined before the daemon listens. */
+  approvalHook(terminalId: string, keyed: boolean): HookTarget | undefined {
+    const ctx = this.wiring.statusContext;
+    return ctx ? { url: `${ctx.serverUrl}/api/events/claude/${terminalId}?approve=1`, keyed } : undefined;
+  }
+
+  buildStatusHooks(terminalId: string, type: string, mcpSpecs: McpServerSpec[] = [], keyed = false, opts: { omitGrokAuth?: boolean; allowRules?: readonly string[] } = {}): StatusHooksInjection | undefined {
     const ctx = this.wiring.statusContext;
     if (!ctx) return undefined;
     const provider = getProvider(type);
@@ -188,7 +208,8 @@ export class SpawnInjection {
         const spinnerVerbs = claudeSpinnerVerbs(this.db);
         // Dispatch's own floor (MCP startup timeout, transcript retention) rides in THIS file: the CLI keeps
         // only the last --settings flag, so a second inline flag would drop every hook (E2E 2026-12-01).
-        const base = type === 'claude-code' ? { ...dispatchClaudeSettings(), ...plan.claudeSettings } : plan.claudeSettings;
+        const allow = opts.allowRules?.length ? { permissions: { allow: [...opts.allowRules] } } : {};
+        const base = type === 'claude-code' ? { ...dispatchClaudeSettings(), ...plan.claudeSettings, ...allow } : plan.claudeSettings;
         const settings = spinnerVerbs ? { ...base, spinnerVerbs } : base;
         fs.writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
         try { fs.chmodSync(file, 0o600); } catch { /* best effort on FS that lacks chmod */ }

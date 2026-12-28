@@ -15,8 +15,12 @@ Dispatch has one owner per daemon. It has no user accounts and no per-person per
 
 ## Agents run with your rights
 
-- Agent threads (Claude Code, Codex and the other providers) start with approval prompts turned
-  off. A thread can run commands, edit files and use the tools and connectors you set up.
+- A thread can run commands, edit files and use the tools and connectors you set up.
+- Claude Code starts in its auto mode everywhere: threads, agents, automations and Chat. Its own safety
+  check lets routine work run. It asks you before a risky action, or blocks it. The check is a model's
+  judgement, not a security boundary. To change the default, open **Settings → Agents → Claude Code →
+  Permissions** ([providers.md](providers.md#permissions)).
+- The other providers (Codex, Grok, OpenCode, Antigravity) start with approval prompts turned off.
 - Anything an agent reads can try to steer it: web pages, pull requests, files, and the output
   of other threads. Keep that in mind before you point a thread at content you do not trust.
 - Every program on the computer that runs Dispatch can call the daemon. Agents are such programs.

@@ -209,7 +209,7 @@ export interface TodoItem {
 }
 
 export type RunStepKind =
-  | 'init' | 'assistant-text' | 'thinking' | 'tool-use' | 'tool-result' | 'todos' | 'usage' | 'result';
+  | 'init' | 'assistant-text' | 'thinking' | 'tool-use' | 'tool-result' | 'todos' | 'blocked' | 'usage' | 'result';
 
 /** A single item in a run's activity stream (mirrors core RunStep). */
 export interface RunStep {
@@ -349,8 +349,8 @@ export interface ServerQuestion {
   expiresAt: number;
 }
 
-/** A server's question in Chat (core endless/turn-runner.ts ChatQuestion). */
-export interface ChatQuestion { requestId: string; toolName: string; input?: Record<string, unknown>; question: ServerQuestion }
+/** What a Chat turn waits for (core endless/turn-runner.ts ChatQuestion): a server's question, or, with no `question`, a tool to allow or deny. */
+export interface ChatQuestion { requestId: string; toolName: string; input?: Record<string, unknown>; question?: ServerQuestion }
 
 /** An "Always allow" rule for one server and tool (core structured/question-rules.ts). */
 export interface QuestionRule { id: string; server: string; tool: string | null; createdAt: number; uses: number; lastUsedAt?: number }
@@ -438,7 +438,7 @@ export interface OpencodeModel { label: string; model: string }
 export interface SpinnerVerbs { mode: 'append' | 'replace'; verbs: string[] }
 /** One of your own named word sets (core SpinnerSet). */
 export interface SpinnerSet { name: string; words: string[] }
-export interface HarnessSettingsEntry { defaultModel?: string; defaultMode?: 'cli' | 'pretty'; keySecret?: string; models?: OpencodeModel[]; skipAgentSummaries?: boolean; autoArchiveMs?: number; spinnerVerbs?: SpinnerVerbs; spinnerSets?: SpinnerSet[] }
+export interface HarnessSettingsEntry { defaultModel?: string; defaultMode?: 'cli' | 'pretty'; /** Absent: `smart` (the harness's auto mode). Core os/approvals.ts. */ defaultApprovals?: 'smart' | 'ask' | 'auto'; keySecret?: string; models?: OpencodeModel[]; skipAgentSummaries?: boolean; autoArchiveMs?: number; spinnerVerbs?: SpinnerVerbs; spinnerSets?: SpinnerSet[] }
 export interface HarnessSettingsResponse {
   settings: Partial<Record<string, HarnessSettingsEntry>>;
   opencodeKey: { secret: string; present: boolean };

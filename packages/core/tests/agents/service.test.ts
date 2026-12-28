@@ -512,6 +512,20 @@ describe('AgentService', () => {
     });
   });
 
+  it('an approval that nobody answered in time is a step of the run, also when the run is opened later', () => {
+    const service = new AgentService(db, sessionService, broadcaster, fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-runs-')));
+    const schedule = service.createSchedule({
+      projectId: 'proj-1', name: 'Claude Run', provider: 'claude-code', workingDir: '/srv/tenex',
+      prompt: 'go', scheduleKind: 'one-shot', runAt: '2026-05-08T12:00:00.000Z', recurrenceRule: null,
+      timezone: 'UTC', enabled: true, nextRunAt: null, defaultTerminalLabel: 'Claude Run',
+    });
+    const run = service.runNow(schedule.id);
+    expect(service.noteRunApprovalLost('term-1', 'Bash')).toBe(true);
+    service.handleTerminalExit('term-1', 0); // closes the transcript stream
+    expect(service.getRunSteps(run.id)).toEqual([expect.objectContaining({ kind: 'blocked' })]);
+    expect(JSON.stringify(service.getRunSteps(run.id))).toContain('stopped waiting for your approval');
+  });
+
   it('getRunSteps re-parses a persisted transcript into timeline + activity steps', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-runs-'));
     const service = new AgentService(db, sessionService, broadcaster, dir);
@@ -683,5 +697,22 @@ describe('AgentService.reconcileRunsAtBoot', () => {
     expect(roleRunner.superviseFinalizedRun).not.toHaveBeenCalled();
     expect(agentsDb.getSchedule(db, schedule.id)!.consecutive_failures).toBe(1);
     expect(agentsDb.getSchedule(db, schedule.id)!.enabled).toBe(1);
+  });
+});
+
+describe('a run that waits for an approval', () => {
+  it('says that it needs input and is unread, then works again after the answer; a thread that is no run is left alone', () => {
+    const service = new AgentService(db, sessionService, broadcaster);
+    const schedule = service.createSchedule({ projectId: 'proj-1', name: 'Nightly', provider: 'claude-code', workingDir: '/srv/tenex', prompt: 'go', scheduleKind: 'one-shot', runAt: '2099-01-01T00:00:00.000Z', recurrenceRule: null, timezone: 'UTC', enabled: true, nextRunAt: null, defaultTerminalLabel: null });
+    const run = service.runNow(schedule.id)!;
+    expect(service.noteRunApproval('term-1', true)).toMatchObject({ id: run.id, status: 'needs_input' });
+    expect(broadcaster.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent:run-updated', run: expect.objectContaining({ status: 'needs_input' }) }));
+    expect(service.noteRunApproval('term-1', false)).toMatchObject({ status: 'working' });
+    expect(service.noteRunApproval('other', true)).toBeNull();
+    // The CLI stopped waiting: the run goes on and says that the call did not run. A stopped run says nothing.
+    expect(service.noteRunApprovalLost('term-1', 'Bash')).toBe(true);
+    expect(broadcaster.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent:run-step', runId: run.id, step: expect.objectContaining({ kind: 'blocked' }) }));
+    service.cancelRun(run.id);
+    expect(service.noteRunApprovalLost('term-1', 'Bash')).toBe(false);
   });
 });

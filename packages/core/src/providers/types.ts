@@ -1,4 +1,5 @@
 import type { ProviderTelemetry } from './telemetry.js';
+import type { Approvals } from '../os/approvals.js';
 /**
  * Optional per-spawn injection that wires the Doppler secrets MCP server into the
  * launched CLI so agents can add/retrieve secrets. `claudeConfigPath` is the path to
@@ -66,6 +67,18 @@ export interface StatusHooksInjection {
   shareGate?: boolean;
 }
 
+/**
+ * Dispatch's own rules in a thread that runs in the CLI's auto mode (structured/manager.ts policyVerdict): the
+ * CLI then asks for few tools, so the rules ride on a PreToolUse hook, whose deny no mode can pass.
+ *   - `command`: every tool of a coordinator or a role run asks the daemon, and any answer but a yes is a deny;
+ *   - `url`: a shell command of any other thread asks the daemon for the broad-kill rule. A daemon that does
+ *     not answer does not stop the tool (the rule guards against a mistake; the classifier still judges).
+ */
+export type PolicyHook = { command: string } | HookTarget;
+
+/** An HTTP hook of the daemon. `keyed`: the thread has a key in its environment to send with it. */
+export interface HookTarget { url: string; keyed: boolean }
+
 export interface SessionProvider {
   name: string;
   displayName: string;
@@ -90,23 +103,25 @@ export interface SessionProvider {
    * it as soon as the process is alive.
    */
   assignsSessionId?: boolean;
-  buildNewCommand(args: { workDir: string; prompt?: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; effort?: string; sessionId?: string }): { command: string; args: string[] };
-  buildResumeCommand(args: { externalSessionId: string; workDir: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; effort?: string }): { command: string; args: string[] };
+  buildNewCommand(args: { workDir: string; prompt?: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; effort?: string; sessionId?: string; /** What the thread may do without asking (os/approvals.ts). Read by a harness with `features.autoMode`; the others ignore it. */ approvals?: Approvals }): { command: string; args: string[] };
+  buildResumeCommand(args: { externalSessionId: string; workDir: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; effort?: string; approvals?: Approvals }): { command: string; args: string[] };
   /**
    * Build the command to BRANCH (fork) an existing conversation: resume the
    * source session but fork it into a NEW session id, leaving the original
    * untouched. Undefined for providers that don't support forking. `sessionId` is the
    * fork's own id, passed only to providers that assign theirs (`assignsSessionId`).
    */
-  buildBranchCommand?(args: { sourceSessionId: string; workDir: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; sessionId?: string }): { command: string; args: string[] };
+  buildBranchCommand?(args: { sourceSessionId: string; workDir: string; secretsMcp?: SecretsMcpInjection; statusHooks?: StatusHooksInjection; model?: string; sessionId?: string; approvals?: Approvals }): { command: string; args: string[] };
   /**
    * Build the command for an autonomous "runner" launch: the provider is run
    * headlessly with the prompt so it executes the agentic loop to completion
    * and the process EXITS when done (a clean completion signal), rather than
    * dropping into an interactive REPL. Used by scheduled/triggered agent runs.
    * `envDefaults`: variables for this launch alone, each used only when nothing else sets it.
+   * `approvalHook`: where a permission request of the run goes, and waits for the person's answer (a run has
+   * no prompt of its own; sessions/held-approvals.ts).
    */
-  buildRunnerCommand(args: { workDir: string; prompt: string; secretsMcp?: SecretsMcpInjection }): { command: string; args: string[]; envDefaults?: Record<string, string> };
+  buildRunnerCommand(args: { workDir: string; prompt: string; secretsMcp?: SecretsMcpInjection; approvals?: Approvals; approvalHook?: HookTarget }): { command: string; args: string[]; envDefaults?: Record<string, string> };
   /** Shape the provider-specific status-hooks plan, or undefined to opt out. */
   buildStatusHooks?(ctx: StatusHooksContext): StatusHooksPlan | undefined;
   /**
@@ -136,5 +151,5 @@ export interface SessionProvider {
    * `antigravityDir` (Antigravity only) is the per-thread folder with the system prompt and the MCP
    * servers, passed as `--add-dir` (providers/antigravity-home.ts).
    */
-  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null }; gateHook?: { command: string } }): { command: string; args: string[] };
+  buildStructuredCommand?(args: { workDir: string; secretsMcp?: SecretsMcpInjection; appendSystemPrompt?: string; resumeSessionId?: string; model?: string; effort?: string; grokPluginDir?: string; antigravityDir?: string; disallowedTools?: string[]; autoMemoryDirectory?: string; smartApprovals?: { settings: string | null }; gateHook?: { command: string }; policyHook?: PolicyHook }): { command: string; args: string[] };
 }

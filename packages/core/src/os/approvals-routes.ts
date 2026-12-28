@@ -10,20 +10,22 @@ import type { SessionService } from '../sessions/service.js';
 import { ThreadConfigStore } from '../sessions/thread-config.js';
 import type Database from 'better-sqlite3';
 import * as terminalsDb from '../db/terminals.js';
-import { approvalsFor, isApprovals, type Approvals } from './approvals.js';
+import { approvalsForThread, isApprovals, type Approvals } from './approvals.js';
+import { defaultApprovalsOf } from '../settings/harness-settings.js';
 import { currentProfile } from './profile.js';
 
-export function createApprovalsRouter(db: Database.Database, sessionService: SessionService): Router {
+export function createApprovalsRouter(db: Database.Database, sessionService: SessionService, status?: { markIdle(terminalId: string): void }): Router {
   const router = policyRouter();
   const store = new ThreadConfigStore(db);
+  const typeOf = (id: string): string => terminalsDb.getById(db, id)?.type ?? '';
   const configOf = (id: string): Record<string, unknown> | null => {
     const row = terminalsDb.getById(db, id);
     if (!row) return null;
     try { return JSON.parse(row.config || '{}'); } catch { return {}; }
   };
   /** The mode the page shows: the saved one, the profile default, else what the legacy autonomy means. */
-  const modeOf = (config: Record<string, unknown>): Approvals =>
-    approvalsFor(config, currentProfile()) ?? (config.role === 'agent' && config.autonomy === 'supervised' ? 'ask' : 'auto');
+  const modeOf = (type: string, config: Record<string, unknown>): Approvals =>
+    approvalsForThread(type, config, { profile: currentProfile(), setting: defaultApprovalsOf(db, type) }) ?? (config.role === 'agent' && config.autonomy === 'supervised' ? 'ask' : 'auto');
 
   router.get('/terminals/:terminalId/approvals', ownerOnly, (req, res) => {
     const id = req.params.terminalId;
@@ -31,7 +33,7 @@ export function createApprovalsRouter(db: Database.Database, sessionService: Ses
     if (!config) return void res.status(404).json({ error: 'not found' });
     const manager = sessionService.structuredManagerForTerminal(id);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ mode: modeOf(config), blocked: manager?.getBlocked?.(id) ?? [], pending: sessionService.getPendingPermission(id) ?? null });
+    res.json({ mode: modeOf(typeOf(id), config), blocked: manager?.getBlocked?.(id) ?? [], pending: sessionService.getPendingPermission(id) ?? null });
   });
 
   router.post('/terminals/:terminalId/approvals', ownerOnlyStrict, async (req, res) => {
@@ -57,6 +59,9 @@ export function createApprovalsRouter(db: Database.Database, sessionService: Ses
     const manager = sessionService.structuredManagerForTerminal(terminalId);
     const ok = manager?.resolveBlocked ? await manager.resolveBlocked(terminalId, blockId, decision) : false;
     if (!ok) return void res.status(404).json({ error: 'no blocked action with that id' });
+    // The last card is settled and the thread waited only for it (a turn that ended on a blocked action).
+    if (decision === 'keep' && !manager?.getBlocked?.(terminalId).length && !sessionService.getPendingPermission(terminalId)
+      && terminalsDb.getById(db, terminalId)?.status === 'needs_input') status?.markIdle(terminalId);
     res.status(204).end();
   });
 

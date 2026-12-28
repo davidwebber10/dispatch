@@ -69,6 +69,7 @@ import { createMemoryGuardHost, type MemoryGuardHost } from '../os/memory-guard-
 import { createProcessReaper, type ProcessReaper } from '../os/process-reaper.js';
 import { wireStopOnAuthFailure, wireRestartOnAuthFailure } from '../os/auth-stop.js';
 import { createApprovalsRouter } from '../os/approvals-routes.js';
+import { approvalTitle } from '../os/approvals.js';
 import { createContinuityRouter } from '../os/continuity.js';
 import { setProfileSource, resolveProfile } from '../os/profile.js';
 import { setCompanyModelSource } from '../os/company-model.js';
@@ -94,7 +95,7 @@ import { toolStatuses, awarenessNote } from '../tools/status.js';
 import { ToolAuthProber } from '../tools/auth-probe.js';
 import { SecretsService } from '../secrets/service.js';
 import { PushService } from '../push/service.js';
-import { wireThreadSettledPush } from '../push/notify.js';
+import { threadPushTitle, wireThreadSettledPush } from '../push/notify.js';
 import { createThreadNotifier } from '../push/thread-notify.js';
 import { StatusService } from '../status/service.js';
 import { createEventsBroadcaster, type EventBroadcaster } from '../ws/events.js';
@@ -663,6 +664,24 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
   });
   wireRestoredQuestions(db, sessionService, harnesses.managers.values(), statusService); // a pending question survives a restart (W2-C)
   agentService.setLifecycleService(statusService);
+  // An automation run asked for an approval: its thread and its run need the person, and the person hears it.
+  sessionService.heldApprovals.onChange = (id, front) => {
+    if (!db.open) return;
+    const run = agentService.noteRunApproval(id, !!front);
+    if (!run) return;
+    if (!front) return statusService.markWorking(id, 'Working…');
+    statusService.markNeedsInput(id, `Needs approval: ${front.toolName ?? 'tool'}`);
+    const t = threadPushTitle(db, id);
+    if (t) void pushService.notifyThread({ terminalId: id, sessionId: t.sessionId, title: t.title, body: 'Needs your approval' });
+  };
+  sessionService.heldApprovals.onLost = (id, lost) => {
+    // A run that ends or is stopped closes the connection too: only a run that goes on without the call tells the person.
+    setTimeout(() => {
+      if (!db.open || !agentService.noteRunApprovalLost(id, lost.toolName ?? 'tool')) return;
+      const t = threadPushTitle(db, id);
+      if (t) void pushService.notifyThread({ terminalId: id, sessionId: t.sessionId, title: t.title, body: 'An approval ended with no answer, and the action did not run' });
+    }, 1000).unref();
+  };
   statusService.onHarnessCommitted((event) => { if (event.type === 'process.exited') rolesService.handleTerminalExit(event.terminalId); });
 
   // ── Chat (spec 2026-10-13): its own Claude manager, so its turn and compaction
@@ -697,6 +716,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     pendingPermission: (id) => sessionService.getPendingPermission(id),
     // 4.22.0: a Chat turn that replied or failed notifies the owner (design 6.2 rule 1). Never awaited.
     onTurnDone: (t) => { void pushService.notifyChat(t); },
+    onApproval: (t) => { void pushService.notifyChatApproval({ title: approvalTitle(t.toolName, t.input) }); },
     reportAlerts: () => gaugeSettings.get(db).chatReportAlerts,
   });
   // 4.22.0: the notify thread tool. Its Chat row goes to the service built here, never the opts.endless stand-in.
@@ -732,7 +752,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
     pending: (id) => sessionService.getPendingPermission(id),
     answerPermission: (id, requestId, d) => {
       const ok = sessionService.answerPermission(id, requestId, d);
-      if (ok) statusService.markWorking(id, 'Working…');
+      if (ok && !sessionService.getPendingPermission(id)) statusService.markWorking(id, 'Working…');
       return ok;
     },
     // As POST /api/terminals/:id/message with source 'user': a PTY gets it typed in and is marked working.
@@ -1118,7 +1138,7 @@ export function buildDaemon(opts: BuildDaemonOptions): Daemon {
       },
       turnSourceFor: (terminalId) => sessionService.turnSourceOf(terminalId),
     }),
-    createApprovalsRouter(db, sessionService),
+    createApprovalsRouter(db, sessionService, statusService),
     createContinuityRouter(db, sessionService),
   ];
   bootAnalytics(db, dataDir);

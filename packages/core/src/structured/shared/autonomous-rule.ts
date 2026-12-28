@@ -6,12 +6,14 @@
  * policy: a broad kill (broad-kill-guard.ts) is denied, everything else may run. A question
  * (AskUserQuestion) never reaches it: it always goes to a person.
  *
- * Chat user turns (owner, 2026-11-28: "Just make it same as Claude") run on it on BOTH harnesses. On
- * Claude, the Chat session is autonomous (no escalate), so the manager allows what this rule allows.
- * On Codex, the Chat user turn gets this rule as its tool policy (endless/codex-turn.ts): the Codex
- * manager declines what it denies and approves the rest; Codex's own question (requestUserInput)
- * goes to the person path, and Chat declines it, as it declines AskUserQuestion. A test drives both
- * real managers with the same requests and compares the answers (chat-permission-parity.test.ts).
+ * A thread in Claude Code's auto mode (2026-12-28) sends few requests: the classifier decides the rest in
+ * the CLI. There the PreToolUse policy hook asks the daemon for this rule (IStructuredManager.policyVerdict),
+ * and Chat, which has no hooks, has `ask` rules for a kill by name (endless/claude-args.ts).
+ *
+ * Chat user turns run on it on both harnesses. On Claude, auto mode decides first; what still arrives is
+ * refused by this rule or goes to the person on a card. On Codex, the Chat user turn gets this rule as its
+ * tool policy (endless/codex-turn.ts), unchanged: the Codex manager declines what it denies and approves the
+ * rest. A test drives both real managers with the same requests (chat-permission-parity.test.ts).
  */
 import { broadKillDenial } from '../broad-kill-guard.js';
 

@@ -2,7 +2,7 @@
 // thread view's renderTimeline (endless/timeline.tsx wires these in as its hooks).
 import { createContext, useContext, useId, useMemo, useState, type CSSProperties } from 'react';
 import { useMessageScroller } from '@shadcn/react/message-scroller';
-import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText } from '@phosphor-icons/react';
+import { CaretRight, ClockCounterClockwise, Briefcase, Notebook, FileText, ShieldCheck, ShieldWarning } from '@phosphor-icons/react';
 import { WaveformIcon } from '../common/WaveformIcon';
 import { UserBubble } from '../tabs/chat/ChatView';
 import { InsightText } from '../InsightText';
@@ -144,12 +144,33 @@ export function ChatProse({ m }: { m: EndlessMessage }) {
 /** Memories imported from a project: folded to one line, opens to the markdown. */
 export function NoteCard({ m }: { m: EndlessMessage }) {
   const [open, setOpen] = useCardOpen(`note:${m.i}`);
+  if (m.ref === 'approval' || m.ref === 'blocked') return <ApprovalNote m={m} />;
   return (
     <div style={{ border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-md)', padding: '8px 12px' }}>
       <button type="button" onClick={() => setOpen((o) => !o)} style={{ ...mono, display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}>
         <Notebook size={13} /> Imported memories{m.projectName ? ` — ${m.projectName}` : ''}
       </button>
       {open && <div style={{ marginTop: 8, fontSize: fontVar(13.5) }}><InsightText source={m.text} scheme="global" variant="rail" /></div>}
+    </div>
+  );
+}
+
+/**
+ * The record of an approval in Chat (core endless/turn-runner.ts): a tool that waited for the person, or an action that
+ * auto mode blocked. One quiet line with the call; a blocked action also says why, and how to allow it.
+ */
+function ApprovalNote({ m }: { m: EndlessMessage }) {
+  const blocked = m.ref === 'blocked';
+  const [first, ...rest] = m.text.split('\n\n');
+  // The card above the composer has the buttons: the row does not repeat where to answer.
+  const lines = blocked ? rest : rest.slice(0, -1);
+  return (
+    <div data-testid={`chat-note-${m.ref}`} style={{ display: 'flex', gap: 8, padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', background: 'var(--color-elevated)' }}>
+      {blocked ? <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: 2 }} /> : <ShieldWarning size={15} style={{ flexShrink: 0, marginTop: 2 }} />}
+      <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span style={{ fontSize: fontVar(13), color: 'var(--color-text-primary)' }}>{blocked ? first : first.replace('Chat waits for your approval. It wants to', 'Chat asked for your approval to')}</span>
+        {lines.map((l, k) => <span key={k} style={{ fontSize: fontVar(12.5), color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{l}</span>)}
+      </div>
     </div>
   );
 }

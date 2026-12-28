@@ -31,11 +31,18 @@ export function parseClaudeVersion(output: string): Version | null {
 }
 
 export function supportsPromptFile(v: Version): boolean {
-  for (let i = 0; i < 3; i++) if (v[i] !== MIN_VERSION[i]) return v[i] > MIN_VERSION[i];
-  return true;
+  return atLeast(v, MIN_VERSION);
 }
 
-let known: { supported: boolean; at: number } | null = null;
+/** `--permission-mode auto` works with no opt-in flag from this version (CHANGELOG 2.1.111). */
+const MIN_AUTO_MODE: Version = [2, 1, 111];
+
+const atLeast = (v: Version, min: Version): boolean => {
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
+};
+
+let known: { supported: boolean; version: Version | null; at: number } | null = null;
 let reading: Promise<void> | null = null;
 /**
  * The env agents are spawned with: its PATH puts Dispatch's own bin dirs first. It is an overlay
@@ -69,9 +76,9 @@ export function warmClaudeVersion(read: () => Promise<string> = claudeVersionOut
   reading = (async () => {
     try {
       const v = parseClaudeVersion(await read());
-      known = { supported: v !== null && supportsPromptFile(v), at: Date.now() };
+      known = { supported: v !== null && supportsPromptFile(v), version: v, at: Date.now() };
     } catch {
-      known = { supported: false, at: Date.now() };
+      known = { supported: false, version: known?.version ?? null, at: Date.now() };
     } finally {
       reading = null;
     }
@@ -83,6 +90,16 @@ export function warmClaudeVersion(read: () => Promise<string> = claudeVersionOut
 export function claudePromptFileSupported(now = Date.now()): boolean {
   if (known && now - known.at > VERSION_TTL_MS) void warmClaudeVersion().then(() => prunePromptFiles());
   return known?.supported ?? false;
+}
+
+/**
+ * Whether the installed Claude Code takes `--permission-mode auto`. False only for a version that was read and
+ * is too old: a version not read yet, or not readable, counts as new enough (the boot waits for the read before
+ * it starts threads, daemon/boot-recover.ts). Never blocks.
+ */
+export function claudeAutoModeSupported(): boolean {
+  claudePromptFileSupported(); // refreshes a stale read
+  return !known?.version || atLeast(known.version, MIN_AUTO_MODE);
 }
 
 export function resetClaudeVersionForTests(): void {

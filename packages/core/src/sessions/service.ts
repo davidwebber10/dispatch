@@ -1,3 +1,4 @@
+import { HeldApprovals } from './held-approvals.js';
 import type { AccountDirectory, AccountLogin } from './thread-account.js';
 import { expandHome, hostedProjectDir } from './project-dir.js';
 import { isHostedBox } from '../os/hosted-mode.js';
@@ -1107,6 +1108,7 @@ export class SessionService {
 
   finalOutput(terminalId: string): string { return this.notifier.finalOutput(terminalId); }
 
+  noteAgentNeedsApproval(agentTerminalId: string): void { this.notifier.noteAgentNeedsApproval(agentTerminalId); }
   noteAgentNeedsHelp(agentTerminalId: string, ask: string): void { return this.notifier.noteAgentNeedsHelp(agentTerminalId, ask); }
 
   noteTurnOutcome(terminalId: string, detail: { summary: string; needsHelp: boolean; inferred: boolean; state?: 'done' | 'blocked'; blocker?: string }): void { return this.notifier.noteTurnOutcome(terminalId, detail); }
@@ -1130,7 +1132,24 @@ export class SessionService {
   /** The gated tool/question a structured AGENT thread is blocked on, or null. */
   getPendingPermission(terminalId: string): import('../structured/manager.js').PendingPermission | null {
     // W2-C: a question asked before a daemon restart is not in the new manager's memory; the saved one is shown again.
-    return this.structuredManagerForTerminal(terminalId)?.getPending(terminalId) ?? this.restoredQuestions?.get(terminalId) ?? null;
+    return this.structuredManagerForTerminal(terminalId)?.getPending(terminalId) ?? this.heldApprovals.front(terminalId) ?? this.restoredQuestions?.get(terminalId) ?? null;
+  }
+
+  /** The permission requests of automation runs that wait for the person (held-approvals.ts). */
+  readonly heldApprovals = new HeldApprovals();
+
+  /** Hold a run's permission request; null for a thread that is no automation run (its CLI asks by itself). */
+  holdRunApproval(terminalId: string, payload: { tool_name?: unknown; tool_input?: unknown }): ReturnType<HeldApprovals['hold']> | null {
+    const row = terminalsDb.getById(this.db, terminalId);
+    if (!row || row.archived_at || payload.tool_name === 'AskUserQuestion') return null;
+    let config: Record<string, unknown> = {};
+    try { config = JSON.parse(row.config || '{}'); } catch { /* not a run */ }
+    return config.runner === true ? this.heldApprovals.hold(terminalId, payload) : null;
+  }
+
+  /** Dispatch's own rules for one tool call of a running Pretty thread (IStructuredManager.policyVerdict). */
+  toolPolicyVerdict(terminalId: string, toolName: string, input: unknown): string | null | undefined {
+    return this.structuredManagerForTerminal(terminalId)?.policyVerdict?.(terminalId, toolName, input)?.deny;
   }
 
   /** The terminal's current PTY scrollback ring size in bytes (0 if not live). */
@@ -1152,7 +1171,10 @@ export class SessionService {
     terminalId: string,
     requestId: string,
     opts: { decision: 'allow' | 'deny'; answers?: Record<string, string>; message?: string; canned?: QuestionCannedAction; logAs?: 'user' | 'coordinator'; always?: boolean; content?: unknown },
-  ): boolean { return this.questions.answerPermission(terminalId, requestId, opts); }
+  ): boolean {
+    if (this.heldApprovals.front(terminalId)) return this.heldApprovals.answer(terminalId, requestId, opts.decision === 'allow', opts.message);
+    return this.questions.answerPermission(terminalId, requestId, opts);
+  }
 
   answerQuestionInChat(terminalId: string, requestId: string, reply: string, imageCount = 0, from: 'user' | 'chat' = 'user'): 'delivered' | 'not-found' | 'unsupported' { return this.questions.answerQuestionInChat(terminalId, requestId, reply, imageCount, from); }
 

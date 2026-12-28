@@ -70,11 +70,11 @@ interface EndlessStoreState {
   applyEvent: (e: ServerEvent) => void;
 }
 
-/** A server question as the daemon sends it: the fields the card needs, else nothing is shown. */
+/** What Chat waits for, as the daemon sends it: a tool to approve (no `question`), or a server question with the fields its card needs. Else nothing is shown. */
 const isChatQuestion = (v: unknown): v is ChatQuestion => {
   const q = v as ChatQuestion | null;
-  return !!q && typeof q === 'object' && typeof q.requestId === 'string' && !!q.question && typeof q.question.server === 'string'
-    && ['approval', 'confirm', 'form'].includes(q.question.kind) && typeof q.question.expiresAt === 'number';
+  return !!q && typeof q === 'object' && typeof q.requestId === 'string' && typeof q.toolName === 'string' && (q.question === undefined || (!!q.question && typeof q.question.server === 'string'
+    && ['approval', 'confirm', 'form'].includes(q.question.kind) && typeof q.question.expiresAt === 'number'));
 };
 
 export const RELOAD_DEBOUNCE_MS = 600;

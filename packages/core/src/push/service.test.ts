@@ -367,6 +367,15 @@ describe('PushService fan-out to Web Push and APNs', () => {
     expect(JSON.parse(webSent[0])).toEqual({ title: 'Chat', body: `Line one ${'a'.repeat(131)}`, tag: 'chat', renotify: true, url: '/chat' });
   });
 
+  it('Chat needs an approval: it rings with Chat on the screen, as a kind that the iPhone always shows, and says where to answer', async () => {
+    push.setPresence('d1', true, null, 'chat');
+    await push.notifyChatApproval({ title: 'Wants to run a command' });
+    const p = JSON.parse(apnsSent[0].payload);
+    expect(p.aps.alert).toEqual({ title: 'Chat needs your approval', body: 'Wants to run a command. Answer in Chat on the Dispatch web page.' });
+    expect(p.dispatch).toMatchObject({ kind: 'account', url: '/chat' });
+    expect(JSON.parse(webSent[0])).toMatchObject({ title: 'Chat needs your approval', tag: 'chat-approval', renotify: true, url: '/chat' });
+  });
+
   describe('the switch "Alert me when Chat replies to a thread report"', () => {
     const ok = { stopped: false, reply: { i: 1, text: 'hi' } };
     const turns = {

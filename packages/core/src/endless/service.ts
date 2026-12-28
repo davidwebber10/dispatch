@@ -164,6 +164,8 @@ export interface EndlessServiceOptions {
   ledger?: LedgerService;
   /** Each Chat turn has ended (TurnRunner `onTurnDone`): the "Chat replied" notification (design 6.2 rule 1). */
   onTurnDone?: (t: TurnDone) => void;
+  /** A tool of the running turn waits for the person's approval: the "needs your approval" notification. */
+  onApproval?: (t: { toolName: string; input: unknown }) => void;
   /** The owner's switch `chatReportAlerts` (TurnDeps.reportAlerts). Absent: on. */
   reportAlerts?: () => boolean;
 }
@@ -476,7 +478,15 @@ export class EndlessService {
       emit: (e) => this.emit(e),
       readImage,
       onUsage: (u, meta) => this.note('turns', u, meta),
-      onQuestion: (q) => { this.question = q; this.emit({ type: 'endless:question', question: q ? redactKeysDeep(q) : null }); },
+      onQuestion: (q) => {
+        this.question = q;
+        this.emit({ type: 'endless:question', question: q ? redactKeysDeep(q) : null });
+        // A tool that waits for approval holds the whole turn: tell the person wherever they are.
+        if (q && !q.question) {
+          try { o.onApproval?.({ toolName: q.toolName, input: q.input }); }
+          catch (err) { console.warn('[endless] an approval listener failed:', err instanceof Error ? err.message : String(err)); }
+        }
+      },
       keys: () => this.keys,
       loginEnv,
       settings: () => {

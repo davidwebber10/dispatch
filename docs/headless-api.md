@@ -390,9 +390,9 @@ person gets the project the request names, which must be a folder of `~/projects
 configures an agent program (`.claude`, `.codex`, `.git`, `.mcp.json`, …) and never `/proc` and the like.
 
 Automations for a business person: list (`GET /api/agents/schedules`, `GET /api/agents/runs`),
-cancel a run and delete a schedule; never create, change, enable or run one. A run starts its
-harness with every approval skipped, so this stays refused until a run can use `smart` approvals and
-end itself on a blocked action (no capability `automations-safe` yet). Under the business profile the
+cancel a run and delete a schedule; never create, change, enable or run one. A run of a harness other
+than Claude Code starts with every approval skipped, and a Claude Code run waits for an approval with no
+limit, so this stays refused until every run can use `smart` approvals and end itself on a blocked action (no capability `automations-safe` yet). Under the business profile the
 daemon also refuses to START anything but a chat thread, whatever asked for it.
 
 ## 10. Idle information (capability `idle-info`, for OS, not the view)

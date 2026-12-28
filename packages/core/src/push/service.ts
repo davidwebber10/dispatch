@@ -304,6 +304,21 @@ export class PushService {
   }
 
   /**
+   * A tool in Chat waits for the person's approval (Claude Code's auto mode, 2026-12-28). It is not a "Chat reply":
+   * the turn stands still until they answer, so no switch and no open page holds it back. The iPhone app has no card
+   * yet, and it shows a `chat` alert in no banner while Chat is on its screen: this one is kind `account`, which it
+   * always shows, and the body says where to answer. Never rejects.
+   */
+  async notifyChatApproval(t: { title: string }): Promise<void> {
+    try {
+      const what = this.textShown() ? `${cleanNoticeLine(t.title, CHAT_BODY_MAX) || 'Wants to use a tool'}. ` : '';
+      await this.fanOut({ kind: 'account', title: 'Chat needs your approval', body: `${what}Answer in Chat on the Dispatch web page.`, group: 'chat', tag: 'chat-approval', renotify: true, url: '/chat' }, () => false);
+    } catch (err) {
+      console.warn('[push] the Chat approval notification failed:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
    * A new Inbox item (design 6.2 rule 4; routes/plugins.ts calls it for a new, unseen item that a thread key or
    * a plugin key wrote). The body is the item's title as one clean line (the notice cleaner), clipped to 140
    * code points, or `New item` when that is empty or the text switch is off. Never the item's text or note.

@@ -22,6 +22,7 @@ import type { KeyHandle, KeyRegistry } from '../auth/principals.js';
 import { untrustedBlock } from '../security/untrusted-text.js';
 import { CODEX_REPORT_TURN_NOTE, type ChatHarness } from './codex-turn.js';
 import { REPORT_TURN_ALERT_NOTE } from './reports.js';
+import { approvalTitle, inputDetail, type BlockedAction } from '../os/approvals.js';
 
 export const TURN_WAIT_MS = 30_000;
 /** After a `result`, wait this long for more events (a queued message starts a second turn). */
@@ -73,8 +74,30 @@ const isReduced = (i: LoggedInput): boolean => !i.trusted || !!i.reduced;
 const rowsOf = (i: LoggedInput): number[] => Array.from({ length: Math.max(1, i.rows ?? 1) }, (_, k) => i.i + k);
 type Pending = { logged: false; input: UserInput; at?: number[] } | { logged: true; input: LoggedInput };
 export type TurnStatus = 'idle' | 'waiting' | 'running' | 'failed' | 'interrupted';
-/** A server's question open in a Chat turn, as the card sees it. */
-export interface ChatQuestion { requestId: string; toolName: string; input: unknown; question: ServerQuestion }
+/**
+ * What a Chat turn waits for, as the card sees it: a server's question (`question`), or, with no `question`, a tool
+ * that Claude Code's auto mode wants a person for (allow once, or deny).
+ */
+export interface ChatQuestion { requestId: string; toolName: string; input: unknown; question?: ServerQuestion }
+
+/** The `ref` of the two `note` rows about approvals (a `note` with no ref is an imported memory). */
+export const APPROVAL_NOTE = 'approval';
+export const BLOCKED_NOTE = 'blocked';
+
+/** What the model reads when the person says no on the card. */
+const DENIED = 'The person denied this. Do not try it again; ask them what to do instead.';
+
+/** The row a waiting approval leaves in the conversation: every client shows it, also one with no card. */
+export function approvalNote(toolName: string, input: unknown): string {
+  const detail = inputDetail(input);
+  return `Chat waits for your approval. It ${approvalTitle(toolName, input).replace(/^W/, 'w')}.${detail ? `\n\n${detail}` : ''}\n\nAnswer on the card in Chat on the Dispatch web page.`;
+}
+
+/** The row a blocked call leaves: auto mode tells the model only, so the person would not know. */
+export function blockedNote(b: BlockedAction): string {
+  const what = b.title.replace(/^Wants to /, '');
+  return `Auto mode blocked an action: ${what}.${b.detail ? `\n\n${b.detail}` : ''}${b.reason ? `\n\nReason: ${b.reason}` : ''}\n\nTo allow it, tell Chat to do it.`;
+}
 
 export type EndlessEvent =
   | { type: 'endless:delta'; kind: 'text' | 'thinking'; text: string }
@@ -113,8 +136,9 @@ export interface TurnDeps {
   /** `meta` is for the usage ledger only; the Usage is what it always was. */
   onUsage?: (u: Usage, meta?: UsageMeta) => void;
   /**
-   * An MCP server's question to the person is open in the running turn (structured/elicitation.ts), or
-   * none is any more (null). The person answers it on a card (answerQuestion()); every other card is refused.
+   * An MCP server's question to the person is open in the running turn (structured/elicitation.ts), or a tool that
+   * waits for their approval, or none is any more (null). The person answers it on a card (answerQuestion());
+   * every other request is refused.
    */
   onQuestion?: (q: ChatQuestion | null) => void;
   waitMs?: number;
@@ -244,20 +268,22 @@ export class TurnRunner {
   /** The timing marks of the running turn (null between turns). */
   private marks: TimingMarks | null = null;
   /** The server question in front of the person in the running turn (onQuestion). */
-  private openQuestion: { id: string; requestId: string } | null = null;
+  private openQuestion: { id: string; requestId: string; tool?: true } | null = null;
 
   constructor(private readonly d: TurnDeps) { this.m = d.manager; }
 
-  private setQuestion(open: { id: string; requestId: string } | null, q?: ChatQuestion): void {
+  private setQuestion(open: { id: string; requestId: string; tool?: true } | null, q?: ChatQuestion): void {
     this.openQuestion = open;
     this.d.onQuestion?.(open && q ? q : null);
   }
 
-  /** The person's answer to the open server question. False when it is gone or the answer does not fit. */
+  /** The person's answer to the open card. False when it is gone or the answer does not fit. */
   answerQuestion(requestId: string, decision: PermissionDecision): boolean {
     const open = this.openQuestion;
     if (!open || open.requestId !== requestId) return false;
-    if (!this.m.answerPermission(open.id, requestId, decision)) return false;
+    // A tool's card is allow once or deny: `always` and `content` belong to a server's question only.
+    const answer: PermissionDecision = !open.tool ? decision : decision.behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: DENIED };
+    if (!this.m.answerPermission(open.id, requestId, answer)) return false;
     // The manager may put the next waiting card in front at once (onPermission sets it again).
     if (this.openQuestion === open) this.setQuestion(null);
     return true;
@@ -476,7 +502,9 @@ export class TurnRunner {
           command: d.command ?? 'claude',
           args: [...(d.commandArgs ?? []), ...endlessClaudeArgs({ model: settings.model ?? TURN_MODEL, effort: settings.effort, systemPrompt: d.systemPrompt(), mcpConfigPath: this.turnReduced ? d.mcpConfigPath : (d.toolsMcpConfigPath?.() ?? d.mcpConfigPath), userTools: true, reportTurn: this.turnReduced, fast: settings.fast })],
           workDir: d.chatDir,
-          // Chat's turns run every tool, but a server's own question always goes to the person.
+          // Claude Code's auto mode: a call it does not decide by itself comes here and goes to the person (onPermission).
+          approvals: 'smart',
+          // A server's own question always goes to the person.
           askServerQuestions: true,
           // The login of Chat's account (its own, else the default one), read at each turn.
           env: { ...TURN_ENV, ...(d.loginEnv?.(id) ?? {}), ...(minted ? { DISPATCH_AUTH: minted.key } : {}) },
@@ -669,6 +697,14 @@ export class TurnRunner {
         return;
       }
       try {
+        // Claude's auto mode wants a person for this call: its card, never an answer of the daemon's own. The turn
+        // waits, so it alerts whatever started it (isQuiet).
+        if (!codex && !p.questions && p.toolName !== 'AskUserQuestion') {
+          this.turnAlerts = true;
+          this.setQuestion({ id, requestId: p.requestId, tool: true }, { requestId: p.requestId, toolName: p.toolName, input: p.input });
+          d.log({ kind: 'note', ref: APPROVAL_NOTE, text: approvalNote(p.toolName, p.input), project: this.turnProject });
+          return;
+        }
         m.answerPermission(id, p.requestId, { behavior: 'deny', message: 'Ask the user in your reply instead, then end your turn.' });
       } catch (err) {
         finish(`the turn could not answer a permission request: ${message(err)}`);
@@ -698,6 +734,10 @@ export class TurnRunner {
     const d = this.d;
     if (ev?.parent_tool_use_id != null) return; // a sub-agent's own steps stay out of the log
     const project = this.turnProject;
+    if (ev?.type === 'system' && ev.subtype === 'permission_blocked' && ev.block) {
+      d.log({ kind: 'note', ref: BLOCKED_NOTE, text: blockedNote(ev.block), project });
+      return;
+    }
     if (ev?.type === 'stream_event') {
       // Codex sends no whole assistant text: a reply is whole at its block's stop (codex-translate.ts, final_text).
       if (this.onCodex && ev.event?.type === 'content_block_stop' && typeof ev.event.final_text === 'string') {

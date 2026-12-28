@@ -1,3 +1,5 @@
+import { claudeAutoMode } from '../providers/claude-permissions.js';
+
 /**
  * The one `claude -p` command line builder for Endless Chat turns AND compactions. Both use the
  * same system prompt and fixed-context switches. Turns load the user's own tools; compactions
@@ -34,12 +36,26 @@ export const COMPACTION_ENV: Record<string, string> = { ...FIXED_CONTEXT_ENV, CL
 const FIXED_SETTINGS = { autoMemoryEnabled: false, includeGitInstructions: false, disableAllHooks: true };
 export const FIXED_CONTEXT_SETTINGS = JSON.stringify(FIXED_SETTINGS);
 /**
+ * The shapes of a kill by name or pattern (structured/broad-kill-guard.ts decides; these only bring the call to it):
+ * `pkill`/`killall` anywhere, a `kill` whose target is a variable, a substitution or `xargs`, and `kill -1` / `kill 0`.
+ */
+export const KILL_ASK_RULES = ['Bash(pkill *)', 'Bash(killall *)', 'Bash(*pkill *)', 'Bash(*killall *)', 'Bash(*kill *$*)', 'Bash(*kill *`*)', 'Bash(*xargs*kill*)', 'Bash(*kill * -1)', 'Bash(*kill -1)', 'Bash(*kill * 0)', 'Bash(*kill 0)'];
+
+/**
+ * The permission rules of a Chat TURN, on top of Claude Code's auto mode (2026-12-28). Chat's work is its memory
+ * server (it reads, starts and messages threads with it), so those tools run with no judgement and no prompt. A kill by
+ * name always comes to the daemon as a request, where the autonomous rule refuses it (shared/autonomous-rule.ts):
+ * Chat turns every hook off, so the policy hook of a thread cannot do that here.
+ */
+export const TURN_PERMISSIONS = { allow: ['mcp__memory__*'], ask: KILL_ASK_RULES };
+export const TURN_CONTEXT_SETTINGS = JSON.stringify({ ...FIXED_SETTINGS, permissions: TURN_PERMISSIONS });
+/**
  * Fast mode (owner, 2026-11-28: a Chat setting, Off by default). `fastMode: true` in `--settings` makes the CLI send
  * `speed: "fast"`: about 2.5x the output speed for about 2x the price, billed to the usage credits even on a plan. Only a
  * Chat turn gets it, never a compaction (endlessClaudeArgs) and never a thread (threads do not use this builder). When the
  * credits run out or a rate limit hits, the CLI falls back to standard speed on its own; the turn goes on.
  */
-export const FAST_CONTEXT_SETTINGS = JSON.stringify({ ...FIXED_SETTINGS, fastMode: true });
+export const FAST_CONTEXT_SETTINGS = JSON.stringify({ ...FIXED_SETTINGS, permissions: TURN_PERMISSIONS, fastMode: true });
 
 /**
  * The Claude models with fast mode (research 2026-11-28): Opus 5.5 and Fable 5.2, by id or by their tier alias (the
@@ -101,13 +117,15 @@ export function endlessClaudeArgs(o: { model: string; effort?: string; systemPro
     '--output-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
-    '--permission-mode', 'default',
+    // A turn runs in Claude Code's auto mode, like every thread (providers/claude-permissions.ts). A compaction uses
+    // no tool: it keeps `default`, and each request it makes is refused.
+    '--permission-mode', o.userTools ? claudeAutoMode() : 'default',
     '--permission-prompt-tool', 'stdio',
     '--model', o.model,
     ...(o.effort ? ['--effort', o.effort] : []),
     '--system-prompt', o.systemPrompt,
     '--mcp-config', o.mcpConfigPath,
-    '--settings', fast ? FAST_CONTEXT_SETTINGS : FIXED_CONTEXT_SETTINGS,
+    '--settings', !o.userTools ? FIXED_CONTEXT_SETTINGS : fast ? FAST_CONTEXT_SETTINGS : TURN_CONTEXT_SETTINGS,
     ...(o.userTools ? [] : COMPACTION_ISOLATION_ARGS),
     ...(o.reportTurn && o.userTools ? ['--strict-mcp-config'] : []),
     ...fixedContextArgs(o.reportTurn ? REPORT_TURN_DISALLOWED_TOOLS : []),

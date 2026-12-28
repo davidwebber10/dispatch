@@ -1,10 +1,13 @@
-// Chat permissions are the same on Claude and on Codex (owner, 2026-11-28: "Just make it same as Claude").
+// What each harness's Chat does with a request that reaches Dispatch.
+//
+// Codex: everything runs, except a broad kill and a question (owner, 2026-11-28), unchanged. Claude, since its auto
+// mode is the default (owner, 2026-12-28): the classifier runs the routine calls inside the CLI, so a request that
+// still arrives is one that needs a person. It waits on a card. A broad kill is refused on both, and so is a question.
 //
 // Each request below runs as a Chat USER turn through the real TurnRunner twice: once on the real Claude
 // manager (the fake `claude` CLI) and once on the real Codex manager (the fake `codex app-server`). The
 // answer each harness gives is read where the CLI sees it (the fake Claude's echo, the fake app-server's
-// wire log). The two lists must be equal, and equal to the expected rule: everything runs, except a
-// broad kill (the autonomous rule) and a question (Chat has no one to answer it in the turn).
+// wire log), or, for a card, from onQuestion.
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,7 +32,7 @@ const ENV = ['CODEX_FAKE_LOG', 'CODEX_FAKE_CHAT_LINE', 'FAKE_CHAT_LINE'] as cons
 const managers: IStructuredManager[] = [];
 afterEach(() => { for (const m of managers.splice(0)) m.killAll(); for (const k of ENV) delete process.env[k]; });
 
-type Outcome = 'allow' | 'deny';
+type Outcome = 'allow' | 'deny' | 'card';
 /** One request, as each harness's model would make it. */
 interface Case { name: string; claude: string; codex: { text: string; method: string } }
 
@@ -42,12 +45,13 @@ const CASES: Case[] = [
   { name: 'another MCP tool', claude: 'TRIGGER_TOOL:mcp__google__gmail_send {"to":"a@b.c"}', codex: { text: 'mcp google gmail_send', method: 'mcpServer/elicitation/request' } },
   { name: 'a question', claude: 'TRIGGER_TOOL:AskUserQuestion {"questions":[{"question":"Pick one","header":"Choice","options":["A","B"],"multiSelect":false}]}', codex: { text: 'ask which one', method: 'item/tool/requestUserInput' } },
 ];
-const EXPECTED: Record<string, Outcome> = {
+const CODEX: Record<string, Outcome> = {
   'a shell command': 'allow', 'a network command': 'allow', 'a broad kill': 'deny', 'a file write': 'allow',
   'a memory tool': 'allow', 'another MCP tool': 'allow', 'a question': 'deny',
 };
+const CLAUDE: Record<string, Outcome> = Object.fromEntries(Object.entries(CODEX).map(([name, o]) => [name, o === 'allow' ? 'card' : o]));
 
-function runner(harness: 'claude' | 'codex') {
+function runner(harness: 'claude' | 'codex', onQuestion?: (q: unknown) => void) {
   const db = new Database(':memory:');
   initSchema(db);
   const store = new EndlessStore(db);
@@ -61,7 +65,7 @@ function runner(harness: 'claude' | 'codex') {
     store, views, compactor, manager: claude, chatDir: process.cwd(), mcpConfigPath: '/none.json',
     systemPrompt: () => 'SYS', statusBlock: () => '<status/>', projectName: () => null,
     log: (input: LogInput) => appendLogged({ store, views, compactor }, input), emit: () => {}, readImage: () => null,
-    waitMs: 50, graceMs: 10, command: process.execPath, commandArgs: [FAKE_CLAUDE],
+    onQuestion, waitMs: 50, graceMs: 10, command: process.execPath, commandArgs: [FAKE_CLAUDE],
     harness: () => harness,
     codex: { manager: codex, spawn: (t) => ({ ...codexTurnSpawn({ ...t, workDir: process.cwd(), memory, specs: [] }), command: process.execPath, args: [FAKE_CODEX] }) },
   });
@@ -73,8 +77,12 @@ const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
 /** The answer Claude Chat gives: the fake echoes the decision as the tool result (WROTE / DENIED, or the question's error). */
 async function claudeOutcome(c: Case): Promise<Outcome> {
   process.env.FAKE_CHAT_LINE = '1';
-  const { r, claude } = runner('claude');
   let out: Outcome | undefined;
+  const { r, claude } = runner('claude', (q) => {
+    if (!q || out !== undefined) return;
+    out = 'card';
+    setImmediate(() => r.answerQuestion((q as { requestId: string }).requestId, { behavior: 'allow' })); // the person allows it: the turn goes on
+  });
   (claude as unknown as NodeJS.EventEmitter).on('event', (_id: string, e: any) => {
     const b = e?.type === 'user' ? e.message?.content?.find?.((x: any) => x?.type === 'tool_result') : undefined;
     if (b && out === undefined) out = b.content === 'WROTE' && !b.is_error ? 'allow' : 'deny';
@@ -105,16 +113,16 @@ async function codexOutcome(c: Case): Promise<Outcome> {
   return allowed ? 'allow' : 'deny';
 }
 
-describe('Chat user turns: Codex has exactly the permissions of Claude', () => {
-  it('every request gets the same answer on both harnesses, and the answers are the Claude Chat rule', async () => {
+describe('Chat user turns: a request that reaches Dispatch', () => {
+  it('Codex runs it by the autonomous rule; Claude, in auto mode, asks the person on a card', async () => {
     const claude: Record<string, Outcome> = {};
     const codex: Record<string, Outcome> = {};
     for (const c of CASES) {
       claude[c.name] = await claudeOutcome(c);
       codex[c.name] = await codexOutcome(c);
     }
-    expect(codex).toEqual(claude); // the two lists cannot drift apart
-    expect(claude).toEqual(EXPECTED);
+    expect(codex).toEqual(CODEX);
+    expect(claude).toEqual(CLAUDE);
   }, 60_000);
 
   it('a Codex user turn pins the approval reviewer to Dispatch (no config.toml auto-reviewer)', async () => {

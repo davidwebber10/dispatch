@@ -282,8 +282,9 @@ export function AllAutomationsView({ onOpenAgent, query: queryProp, onQueryChang
 
 function AutomationRow({ a, showProject, dense, active, onOpen }: { a: AutomationItem; showProject: boolean; dense: boolean; active: boolean; onOpen: () => void }) {
   const failing = isFailing(a);
-  const tone = a.running ? 'var(--color-accent)' : failing ? 'var(--color-status-red)' : !a.enabled ? 'var(--color-text-tertiary)' : providerColor(a.provider as TerminalType);
-  const state = a.running ? 'Running' : failing ? 'Failing' : !a.enabled ? 'Paused' : null;
+  const needsYou = a.running && a.lastRunStatus === 'needs_input'; // The run waits for an approval or an answer.
+  const tone = needsYou ? 'var(--color-status-yellow)' : a.running ? 'var(--color-accent)' : failing ? 'var(--color-status-red)' : !a.enabled ? 'var(--color-text-tertiary)' : providerColor(a.provider as TerminalType);
+  const state = needsYou ? 'Needs you' : a.running ? 'Running' : failing ? 'Failing' : !a.enabled ? 'Paused' : null;
   const when = a.running ? null : a.enabled && a.nextRunAt ? `next ${timeUntil(a.nextRunAt)}` : a.lastRunAt ? `ran ${timeAgo(a.lastRunAt)} ago` : null;
   const meta = [showProject ? a.projectName : null, state, triggerText(a) || null, when].filter(Boolean).join(' · ');
   return (
@@ -293,7 +294,7 @@ function AutomationRow({ a, showProject, dense, active, onOpen }: { a: Automatio
       <span aria-hidden style={{ width: dense ? 8 : 10, height: dense ? 8 : 10, borderRadius: '50%', flexShrink: 0, background: tone, animation: a.running ? 'dispatchPulse 1.6s ease-in-out infinite' : undefined }} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: fontVar(dense ? 13.5 : 15.5), fontWeight: 500, color: a.enabled ? 'var(--color-text-primary)' : 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.name}</div>
-        {meta && <div style={{ marginTop: 2, fontSize: fontVar(dense ? 11.5 : 12.5), color: failing && !a.running ? 'var(--color-status-red)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta}</div>}
+        {meta && <div style={{ marginTop: 2, fontSize: fontVar(dense ? 11.5 : 12.5), color: needsYou ? 'var(--color-status-yellow)' : failing && !a.running ? 'var(--color-status-red)' : 'var(--color-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta}</div>}
       </div>
       {a.spendUsd > 0 && <span style={{ flexShrink: 0, font: `500 ${fontVar(dense ? 11.5 : 13)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{money(a.spendUsd)}</span>}
     </button>

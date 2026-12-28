@@ -9,6 +9,9 @@ import type { DaemonServices } from './build.js';
 import { resumeChatsAfterRestart } from '../os/hosted-mode.js';
 import { settleRestartedThreads } from '../os/continuity.js';
 
+/** The longest the boot waits for `claude --version` before it starts threads again. */
+const CLAUDE_VERSION_WAIT_MS = 5_000;
+
 /**
  * What the daemon does once after it starts to listen, to recover from the last shutdown.
  * The first part runs at once. The part after the kickstart runs when the kickstart settled;
@@ -18,6 +21,7 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
   const { db, dataDir, sessionService, statusService, agentService, ptyManager, outbox, endless } = s;
   // Before the kickstart waits: a wake that a thread schedules from now on belongs to this daemon (boot-reconcile.ts).
   const startedAt = Date.now();
+  let claudeVersion: Promise<unknown> = Promise.resolve();
   if (opts.network) {
     // The spawn path is sync and reads caches only, so load the OpenRouter and models.dev catalogs
     // once now. A chat-only model resumed right after boot then gets its tools turned off instead
@@ -25,7 +29,8 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
     void warmModelCapabilities();
     // Same for the installed Claude Code version: it decides whether a spawn hands Claude its
     // appended system prompt in a private file or as command-line text (claude-prompt-file.ts).
-    void warmClaudeVersion().then(() => prunePromptFiles());
+    // It also decides whether a thread may start in auto mode (claude-permissions.ts), so the kickstart waits for it.
+    claudeVersion = warmClaudeVersion().then(() => prunePromptFiles()).catch(() => undefined);
     // Prime the brokered-tool cache so the FIRST spawn after boot already has tools
     // (getServerSpecs is sync, so it can only ever serve a cached answer). Asked again after 1, 2, 4 …
     // 32 s until the answer is settled (os-provider.ts startBootRefresh): on a hosted box, until the
@@ -48,6 +53,9 @@ export async function runBootRecovery(s: DaemonServices, opts: { network: boolea
 
   // Auto-resume overseer threads (coordinator + typed agents) that the previous shutdown
   // interrupted mid-turn. It waits a short settle delay before reading status.
+  let cap: NodeJS.Timeout | undefined;
+  await Promise.race([claudeVersion, new Promise((r) => { cap = setTimeout(r, CLAUDE_VERSION_WAIT_MS); })]);
+  clearTimeout(cap);
   try {
     const { kicked, skipped, completed } = await (opts.settleMs === undefined ? sessionService.kickstartInterruptedAgents() : sessionService.kickstartInterruptedAgents(opts.settleMs));
     if (kicked.length) console.log(`Kickstart: resumed ${kicked.length} interrupted thread(s); skipped ${skipped.length}`);
