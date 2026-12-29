@@ -298,6 +298,17 @@ describe('no move', () => {
     expect(changed).toEqual([]);
   });
 
+  it('keeps a picker thread pinned even on a later resume with a newer family default', () => {
+    access = parseModelAccess({ models: [NEW, OLD], default: NEW, subscriptionsAllowed: false,
+      threadPicker: [{ harness: 'claude-code', model: OLD, wire: 'messages' }] });
+    thread('picked', company(OLD, { askPicker: 'v1', approvals: 'smart' }));
+    transcript('conv-picked', NEW);
+    svc.ensureStructuredAlive('picked');
+    expect(claude.starts[0].model).toBe(OLD);
+    expect(claude.starts[0].env.ANTHROPIC_MODEL).toBe(OLD);
+    expect(config('picked').model).toBe(OLD);
+  });
+
   it('a new thread starts on the model it was created with', () => {
     thread('t1', company(OLD), { externalId: null });
     svc.ensureStructuredAlive('t1');

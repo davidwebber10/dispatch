@@ -1,6 +1,9 @@
 // packages/core/src/os/model-relay.ts
 // The loopback model relay of a hosted box (capability `company-claude-v1`, docs/hosted.md "Company models").
 //
+// Ask picker threads use the same checks for Messages and Responses. Responses uses
+// POST /api/os-model/openai/v1/responses -> {openaiBaseUrl}/responses. The picker
+// harness comes from the saved thread, never from the inbound HTTP headers.
 // A Claude Code thread on a company model (os/company-model.ts) has ANTHROPIC_BASE_URL set to this
 // daemon and ANTHROPIC_AUTH_TOKEN set to its own per-thread key. Its Messages traffic comes here:
 //
@@ -17,7 +20,7 @@ import { keyRoute, policyRouter, type Rule } from '../auth/route-policy.js';
 import { principalOf } from '../auth/request-principal.js';
 import { isLoopbackAddress } from '../files/reveal.js';
 import { boxLog } from './box-log.js';
-import { MODEL_NOT_AVAILABLE, isGrantedCompanyClaude, isCompanyClaudeThread, type ModelAccess, type ModelProxy } from './company-model.js';
+import { MODEL_NOT_AVAILABLE, pickerWire, isGrantedCompanyClaude, isCompanyClaudeThread, type ModelAccess, type ModelProxy } from './company-model.js';
 
 /** The largest body the relay forwards. */
 export const MAX_RELAY_BODY_BYTES = 8 * 1024 * 1024;
@@ -80,7 +83,7 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
   const headersMs = deps.headersMs ?? 120_000;
   const idleMs = deps.idleMs ?? 90_000;
 
-  const relay = (upstreamPath: '/v1/messages' | '/v1/messages/count_tokens') => async (req: Request, res: Response) => {
+  const relay = (upstreamPath: '/v1/messages' | '/v1/messages/count_tokens' | '/responses') => async (req: Request, res: Response) => {
     // Only a thread key, from this machine. The owner and a caller with no credential get 403.
     let terminalId: string | null = null;
     try {
@@ -91,7 +94,11 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
     const thread = deps.thread(terminalId);
     const access = deps.access();
     const model = typeof thread?.config.model === 'string' ? thread.config.model : null;
-    if (!thread || !isCompanyClaudeThread(thread.type, thread.config) || !isGrantedCompanyClaude(access, model)) {
+    const responses = upstreamPath === '/responses';
+    const picked = thread?.config.askPicker !== undefined;
+    if (!thread || !model ||
+        !(picked ? pickerWire(access, thread.type, thread.config) === (responses ? 'responses' : 'messages')
+          : !responses && isCompanyClaudeThread(thread.type, thread.config) && isGrantedCompanyClaude(access, model))) {
       return anthropicError(res, 403, MODEL_NOT_AVAILABLE, 'permission_error');
     }
     let body: Buffer | null;
@@ -101,7 +108,8 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
     let asked: unknown;
     try { asked = JSON.parse(body.toString('utf8'))?.model; } catch { return anthropicError(res, 400, 'The request body is not JSON.', 'invalid_request_error'); }
     if (asked !== model) return anthropicError(res, 403, MODEL_NOT_AVAILABLE, 'permission_error');
-    const base = deps.proxy()?.anthropicBaseUrl ?? null;
+    const proxy = deps.proxy();
+    const base = responses ? proxy?.openaiBaseUrl : proxy?.anthropicBaseUrl;
     if (!base) return anthropicError(res, 503, COMPANY_MODEL_UNREACHABLE, 'overloaded_error');
 
     const headers: Record<string, string> = {};
@@ -115,6 +123,7 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
     try { turn = deps.turnSourceFor?.(terminalId) ?? 'system'; } catch { turn = 'system'; }
     Object.assign(headers, deps.boxHeaders(), { 'x-dispatch-thread-id': terminalId, [TURN_SOURCE_HEADER]: turn });
 
+    if (picked) headers['x-dispatch-ask-harness'] = thread.type;
     const controller = new AbortController();
     let why: 'caller' | 'total' | 'headers' | 'idle' | null = null;
     const abort = (reason: typeof why) => { if (!why) why = reason; controller.abort(); };
@@ -167,6 +176,7 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
   // Every key kind reaches the handler, which refuses all but a thread key in the Anthropic error
   // shape, so Claude Code shows the sentence. A revoked or unknown key is refused before (401).
   const rules = keyRoute({ thread: threadOnLoopback, roleRun: threadOnLoopback, chat: threadOnLoopback, summarizer: threadOnLoopback, shell: threadOnLoopback, plugin: threadOnLoopback });
+  router.post('/os-model/openai/v1/responses', rules, relay('/responses'));
   router.post('/os-model/anthropic/v1/messages', rules, relay('/v1/messages'));
   router.post('/os-model/anthropic/v1/messages/count_tokens', rules, relay('/v1/messages/count_tokens'));
   return router;

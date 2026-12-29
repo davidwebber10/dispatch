@@ -19,6 +19,7 @@ import { ThreadSpawner, disallowedToolsFor, CONVERSATION_LOST_NOTICE, HOSTED_CLA
 import { clearTranscriptPathCache } from './transcript-path.js';
 import { encodeClaudeProjectDir } from '../platform/encode.js';
 import { gatewayInfo, instructionsInPromptOnly, osServerSpecs, setGatewayInfo, setInstructionsInPrompt } from '../os/os-servers.js';
+import { parseModelAccess, setCompanyModelSource } from '../os/company-model.js';
 import { setBoxLogForTest } from '../os/box-log.js';
 import { setPrivsepForTest } from '../privsep/config.js';
 import { setKeyBindingActiveForTest } from '../privsep/key-binding.js';
@@ -65,7 +66,7 @@ beforeEach(() => {
   injection = new SpawnInjection({ db, configStore, wiring, mcpConfigPath: path.join(tmp, 'data', 'mcp.json') });
   spawner = new ThreadSpawner({
     db, configStore, pty: pty as any, wiring, injection,
-    threads: { structuredManagerFor: (type) => (type === 'claude-code' ? (mgr as any) : undefined), codexEffortFor: () => undefined, onTerminalChanged: () => {} },
+    threads: { structuredManagerFor: (type) => (['claude-code', 'codex', 'opencode'].includes(type) ? (mgr as any) : undefined), codexEffortFor: () => undefined, onTerminalChanged: () => {} },
   });
 });
 afterEach(() => {
@@ -625,5 +626,56 @@ describe("OS's standing prompt does not depend on Doppler", () => {
       expect(text).not.toContain(DOPPLER);
       expect(count(text, OS)).toBe(1);
     }
+  });
+});
+
+describe('Ask picker on the company relay', () => {
+  const config = { askPicker: 'v1', model: 'glm-5-4', modelSource: 'company', transport: 'structured', approvals: 'smart' };
+  beforeEach(() => {
+    wiring.statusContext = { serverUrl: 'http://127.0.0.1:9', hooksDir: path.join(tmp, 'hooks'), codexHelperPath: '/x' };
+    setCompanyModelSource({
+      access: () => parseModelAccess({ subscriptionsAllowed: false, threadPicker:
+        ['claude-code', 'codex', 'opencode'].map(harness => ({ harness, model: config.model, wire: harness === 'codex' ? 'responses' : 'messages' })) }),
+      proxy: () => null, personalClaudeSignedIn: async () => false,
+    });
+  });
+  afterEach(() => setCompanyModelSource(null));
+
+  it.each(['claude-code', 'codex', 'opencode'])('launches %s with only its thread credential and pinned model', type => {
+    terminalsDb.create(db, { id: 'picked', sessionId: 's1', type, label: 'test', config });
+    spawner.spawnTerminal('picked');
+    const opts = mgr.spawns[0].opts;
+    expect(opts.model).toBe(config.model);
+    expect(opts.modelSource).toBe('company');
+    expect(opts.args.join(' ')).not.toContain('dtk_');
+    if (type === 'codex') {
+      expect(opts.env).toEqual({});
+      expect(opts.args).toContain('model_provider="polywood"');
+      const provider = opts.threadConfig.model_providers.polywood;
+      expect(provider.base_url).toBe(wiring.daemonApi + '/api/os-model/openai/v1');
+      expect(provider.http_headers.Authorization).toBe('Bearer ' + opts.threadConfig['shell_environment_policy.set.DISPATCH_AUTH']);
+    } else if (type === 'opencode') {
+      const file = fs.readFileSync(opts.env.OPENCODE_CONFIG, 'utf8');
+      const settings = JSON.parse(file);
+      expect(settings.enabled_providers).toEqual(['polywood']);
+      expect(settings.model).toBe('polywood/glm-5-4');
+      expect(settings.small_model).toBe(settings.model);
+      expect(settings.provider.polywood.options.baseURL).toBe(wiring.daemonApi + '/api/os-model/anthropic/v1');
+      expect(file).not.toContain(opts.env.DISPATCH_AUTH);
+      expect(opts.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1');
+    } else {
+      expect(opts.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(config.model);
+      expect(opts.env.ANTHROPIC_AUTH_TOKEN).toBe(opts.env.DISPATCH_AUTH);
+    }
+  });
+
+  it('does not run without a pair grant, or with OpenCode global defaults', () => {
+    terminalsDb.create(db, { id: 'bad', sessionId: 's1', type: 'codex', label: 'test', config: { ...config, model: 'other' } });
+    expect(() => spawner.spawnTerminal('bad')).toThrow(/available/);
+    terminalsDb.create(db, { id: 'oc', sessionId: 's1', type: 'opencode', label: 'test', config });
+    wiring.statusContext = null;
+    expect(() => spawner.spawnTerminal('oc')).toThrow(/company model/);
+    expect(mgr.spawns).toEqual([]);
+    expect(pty.spawns).toEqual([]);
   });
 });

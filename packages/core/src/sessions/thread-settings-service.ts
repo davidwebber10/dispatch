@@ -7,7 +7,7 @@ import { codexEffortsFor, codexDefaultEffortFor, CODEX_ALL_EFFORTS } from '../pr
 import { codexModelSource } from '../providers/codex-models.js';
 import { autoArchivePatch, DEFAULT_AUTO_ARCHIVE_MS } from './auto-archive.js';
 import { ThreadConfigStore, type ConfigPatch } from './thread-config.js';
-import { checkClaudeModelSwitch, companyModels } from '../os/company-model.js';
+import { checkClaudeModelSwitch, companyModels, COMPANY_MODEL_FIXED } from '../os/company-model.js';
 import { ACCOUNT_PROVIDER_SPECS, accountProviderOfType } from '../providers/account-providers.js';
 import { harnessFeatures, harnessLabel } from '../providers/catalog.js';
 import { conversationStays, knownAccount, type AccountDirectory } from './thread-account.js';
@@ -162,6 +162,7 @@ export class ThreadSettings {
     // A coordinator's persona + enforcement membrane live only in the structured (Pretty)
     // transport; the PTY path runs ungoverned. Refuse to switch a coordinator to PTY (reject
     // BEFORE any teardown, so the thread is left intact) — see spawnTerminal's fail-closed guard.
+    if (target === 'pty' && config.askPicker) throw transportError(409, COMPANY_MODEL_FIXED);
     if (target === 'pty' && config.role === 'coordinator') {
       throw transportError(409, 'A coordinator must stay on Pretty transport — it cannot run as a PTY thread');
     }
@@ -248,6 +249,7 @@ export class ThreadSettings {
     let config: Record<string, any> = {};
     try { config = JSON.parse(terminal.config || '{}'); } catch { /* default {} */ }
     const current: 'structured' | 'pty' = config.transport === 'structured' ? 'structured' : 'pty';
+    if (config.askPicker) throw transportError(409, COMPANY_MODEL_FIXED);
     if (current === 'structured') assertPrettyAccount(terminal.type, accountId, 'Switch it to CLI mode first.');
     if (config.accountId === accountId) return terminalsDb.rowToTerminal(terminal); // already there — idempotent
     const known = this.accountOf(terminal);
@@ -427,6 +429,7 @@ export class ThreadSettings {
     // start a turn or move to the CLI meanwhile, so the checks run again once the answer is in, and everything after uses the
     // settings as they are THEN.
     const first = this.settingsTarget(terminalId, 'model');
+    if (first.config.askPicker) throw transportError(409, COMPANY_MODEL_FIXED);
     // Company models (os/company-model.ts): a person cannot switch a company thread, and a company model the
     // platform does not grant is refused.
     if (first.terminal.type === 'claude-code') {

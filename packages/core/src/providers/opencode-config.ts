@@ -28,6 +28,8 @@ export interface OpencodeConfigSpec {
   /** The per-thread directory the config (and rules.md) is written into. Created if absent. */
   dir: string;
   model?: string;
+  /** A company thread has exactly one provider. The key stays in its env. */
+  company?: { baseUrl: string; wire: 'messages' | 'responses' };
   /** True when the thread is supervised — tools surface as permission requests. */
   escalate?: boolean;
   /** Smart approvals: the static rule set of os/approvals.ts (opencodeSmartPermission), rule-based. */
@@ -66,6 +68,22 @@ export function writeOpencodeConfig(spec: OpencodeConfigSpec): string {
     model: spec.model || OPENCODE_DEFAULT_MODEL,
     permission: spec.toolsDisabled ? { '*': 'deny' } : spec.smart && !spec.escalate ? opencodeSmartPermission(spec.osServers) : { edit: mode, bash: mode, webfetch: mode },
   };
+
+  if (spec.company) {
+    if (!spec.model) throw new Error('A company model is required.');
+    cfg.model = cfg.small_model = `polywood/${spec.model}`;
+    cfg.enabled_providers = ['polywood'];
+    cfg.share = 'disabled';
+    cfg.autoupdate = false;
+    cfg.provider = { polywood: {
+      npm: spec.company.wire === 'responses' ? '@ai-sdk/openai' : '@ai-sdk/anthropic',
+      options: {
+        baseURL: spec.company.baseUrl, apiKey: '{env:DISPATCH_AUTH}',
+        headers: { Authorization: 'Bearer {env:DISPATCH_AUTH}' },
+      },
+      models: { [spec.model]: { name: spec.model, tool_call: true, limit: { context: 200000, output: 32000 } } },
+    } };
+  }
 
   const rulesPath = path.join(spec.dir, 'rules.md');
   if (spec.systemPrompt) {

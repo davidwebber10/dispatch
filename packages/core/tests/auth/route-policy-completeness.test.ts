@@ -26,6 +26,7 @@ const EXPECTED_KEY_ROUTES: string[] = [
   'GET /api/integrations/mcp/:name',
   'DELETE /api/integrations/mcp/:name',
   // The company model relay (os/model-relay.ts): a company-model thread's own key on loopback only.
+  'POST /api/os-model/openai/v1/responses',
   'POST /api/os-model/anthropic/v1/messages',
   'POST /api/os-model/anthropic/v1/messages/count_tokens',
   'POST /api/plugins/:id/assist',

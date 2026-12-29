@@ -56,7 +56,7 @@ import type { SessionWiring } from './session-wiring.js';
 import { AGENCY_MCP_SERVER, type SpawnInjection } from './spawn-injection.js';
 import { grokHomeDir } from '../providers/grok-home.js';
 import { COMPANY_DISALLOWED_TOOLS, companyClaudeEnv, isCompanyClaudeThread } from '../os/company-model.js';
-import { companyModels, currentCompanyClaude } from '../os/company-model.js';
+import { companyModels, currentCompanyClaude, pickerWire, MODEL_NOT_AVAILABLE, ANTHROPIC_RELAY_PATH, companyCodexConfig, COMPANY_CODEX_ARGS } from '../os/company-model.js';
 import { COMPANY_NOT_READY, companyLoginGate, waitForCompanyLogin, type CompanyLoginDecision } from '../os/company-login-gate.js';
 import { opencodeHomesDir } from '../providers/opencode-config.js';
 import { hostIdentityOf, hostIdentityPrompt, presentAsHost, type HostIdentity } from './thread-origin.js';
@@ -120,6 +120,7 @@ export function spawnLogin(
   accountLogin: ((type: string, config: Record<string, unknown>) => AccountLogin) | undefined,
   relay: { daemonApi: string | null; key: string | null },
 ): AccountLogin {
+  if (config.askPicker && type !== 'claude-code') return { accountId: null, env: {} };
   if (pretty && harnessFeatures(type).sharedPrettyProcess) return { accountId: 'cli', env: {} };
   const login = accountLogin?.(type, config) ?? { accountId: null, env: {} };
   const env = claudeLoginEnv(type, config, login.env, relay);
@@ -405,7 +406,7 @@ export class ThreadSpawner {
     const provider = accountProviderOfType(terminal.type);
     const directory = this.wiring.accountDirectory;
     // A company-model thread runs on the company's login, not on an account.
-    if (!provider || !directory || savedAccount(terminal.type, config, directory) || isCompanyClaudeThread(terminal.type, config)) return null;
+    if (!provider || !directory || savedAccount(terminal.type, config, directory) || config.askPicker || isCompanyClaudeThread(terminal.type, config)) return null;
     // The first start of a branch continues the conversation of its source.
     const own = lost ? null : terminal.external_id;
     const conversation = own ?? (typeof config.branchFrom === 'string' ? config.branchFrom : null);
@@ -427,7 +428,7 @@ export class ThreadSpawner {
    * accepts only the model the config names. No answer from the platform yet: no change.
    */
   private followCompanyModel(terminal: terminalsDb.TerminalRow, config: Record<string, any>): void {
-    if (!terminal.external_id || !isCompanyClaudeThread(terminal.type, config)) return;
+    if (config.askPicker || !terminal.external_id || !isCompanyClaudeThread(terminal.type, config)) return;
     const from = config.model as string;
     const to = currentCompanyClaude(companyModels().access(), from);
     if (!to || to === from) return;
@@ -528,6 +529,7 @@ export class ThreadSpawner {
         this.spawnStructured(terminal, config, workDir);
         return; // structured path complete — skip PTY spawn + session-id capture
       }
+      if (config.askPicker) throw new Error(COMPANY_MODEL_NO_RELAY);
       // A company-model CLI thread on a hosted box: not into a forced login. It does not wait (a CLI
       // thread has no message queue): the plain reason instead of the harness's managed-settings text.
       if (isHostedBox() && isCompanyClaudeThread(terminal.type, config)) {
@@ -722,6 +724,13 @@ export class ThreadSpawner {
     conversationGone: boolean,
   ): void {
     const provider = getProvider(terminal.type);
+    let relay: { api: string; key: string; wire: 'messages' | 'responses' } | undefined;
+    if (config.askPicker !== undefined) {
+      const wire = pickerWire(companyModels().access(), terminal.type, config);
+      if (!wire) throw new Error(MODEL_NOT_AVAILABLE);
+      if (!sk?.key || !this.wiring.daemonApi) throw new Error(COMPANY_MODEL_NO_RELAY);
+      relay = { api: this.wiring.daemonApi.replace(/\/+$/, ''), key: sk.key, wire };
+    }
     // Same secrets/integrations/tools-awareness MCP wiring as a fresh PTY spawn.
     const specs: McpServerSpec[] = [];
     const prompts: string[] = [];
@@ -826,7 +835,7 @@ export class ThreadSpawner {
       codexDefault: hostedCodexDefaultModel(),
     });
     // A company-model thread runs exactly its granted model, whatever a default says.
-    const companyModel = isCompanyClaudeThread(terminal.type, config) ? config.model as string : null;
+    const companyModel = relay || isCompanyClaudeThread(terminal.type, config) ? config.model as string : null;
     if (companyModel) resolvedModel = companyModel;
     if (resolvedModel && !config.model) {
       config.model = resolvedModel;
@@ -949,7 +958,7 @@ export class ThreadSpawner {
         // route pre-pins it for a picked model, and this is the fallback for a thread
         // created without a pick. A cold cache (null) means "tools on" and is NOT pinned,
         // so the next spawn re-asks once the kicked load has landed.
-        let toolsDisabled = typeof config.toolsDisabled === 'boolean' ? config.toolsDisabled : undefined;
+        let toolsDisabled = relay ? false : typeof config.toolsDisabled === 'boolean' ? config.toolsDisabled : undefined;
         if (toolsDisabled === undefined && resolvedModel) {
           const supports = modelSupportsToolsCached(resolvedModel);
           if (supports !== null) {
@@ -960,6 +969,10 @@ export class ThreadSpawner {
         }
         const cfgPath = writeOpencodeConfig({
           dir: path.join(opencodeHomesDir(this.wiring.statusContext.hooksDir), terminal.id),
+          ...(relay ? { company: {
+            baseUrl: relay.api + (relay.wire === 'responses' ? '/api/os-model/openai/v1' : ANTHROPIC_RELAY_PATH + '/v1'),
+            wire: relay.wire,
+          } } : {}),
           model: resolvedModel,
           escalate,
           smart,
@@ -968,9 +981,19 @@ export class ThreadSpawner {
           osServers: osServerNames(specs),
           toolsDisabled,
         });
-        opencodeEnv = { OPENCODE_CONFIG: cfgPath };
-      } catch { /* best-effort — a thread without injections still runs */ }
+        opencodeEnv = {
+          OPENCODE_CONFIG: cfgPath,
+          ...(relay ? {
+            OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
+            OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_AUTOUPDATE: '1',
+          } : {}),
+        };
+      } catch {
+        if (relay) throw new Error(COMPANY_MODEL_NO_RELAY); // never run on a global provider
+      }
     }
+    if (relay && terminal.type === 'opencode' && !opencodeEnv) throw new Error(COMPANY_MODEL_NO_RELAY);
+    if (relay && terminal.type === 'codex') sc.args.push(...COMPANY_CODEX_ARGS);
 
     const login = this.spawnLogin(terminal, config, true, sk?.key ?? null);
     const pid = manager.spawn(terminal.id, {
@@ -1021,6 +1044,7 @@ export class ThreadSpawner {
         ? {
             threadConfig: {
               ...(structuredMcp?.codexThreadConfig ?? {}),
+              ...(relay ? companyCodexConfig(relay.api, relay.key) : {}),
               [`shell_environment_policy.set.${TERMINAL_ID_ENV_VAR}`]: terminal.id,
               // The thread's shell commands (the browser-auth shim) carry its own key (probe results).
               ...(sk ? { 'shell_environment_policy.set.DISPATCH_AUTH': sk.key } : {}),

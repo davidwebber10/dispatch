@@ -227,3 +227,17 @@ it('lets another terminal resume the thread once its owner is gone', async () =>
   m.kill('coord');
   expect(() => m.spawn('next', spawnOpts({ resumeId: 'thread-existing-9' }))).not.toThrow();
 });
+
+it('pins the company provider across starts and resumes and keeps personal sessions out of this process', async () => {
+  const opts = { command: process.execPath, args: [fake], workDir: process.cwd(), modelSource: 'company' as const,
+    env: { CODEX_FAKE_LOG: logPath } };
+  m.spawn('t1', { ...opts, threadConfig: cfgFor('t1') });
+  await waitForEvent(m, 't1', (e) => e.type === 'system' && e.subtype === 'init');
+  expect(readLogged('thread/start')[0].params.modelProvider).toBe('polywood');
+  expect(() => m.spawn('personal', { ...opts, modelSource: 'subscription' })).toThrow(/billing providers/);
+  m.spawn('t2', { ...opts, resumeId: 'thread-existing-9', threadConfig: cfgFor('t2') });
+  await waitForEvent(m, 't2', (e) => e.type === 'assistant' && e.message?.content?.[0]?.text === 'earlier answer');
+  const [sent] = readLogged('thread/resume');
+  expect(sent.params.modelProvider).toBe('polywood');
+  expect(sent.params.config).toEqual(cfgFor('t2'));
+});

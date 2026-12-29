@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
+import { parseModelAccess, setCompanyModelSource } from '../../src/os/company-model.js';
 import { createApp } from '../../src/server.js';
 import Database from 'better-sqlite3';
 import { initSchema } from '../../src/db/schema.js';
@@ -30,6 +31,32 @@ describe('terminal routes', () => {
       .post('/api/sessions')
       .send({ provider: 'claude-code', workingDir: tmpDir, name: 'test' });
     sessionId = res.body.id;
+  });
+
+  it('accepts only the broker pair for a picked thread and rejects a stale grant before creation', async () => {
+    const { FakeManager } = await import('../endless/fake-manager.js');
+    app = createApp({ db, skipPty: true, managers: new Map([
+      ['claude-code', new FakeManager().asManager()], ['codex', new FakeManager().asManager()],
+    ]) });
+    app._sessionService.setDaemonApi('http://127.0.0.1:1');
+    const model = 'glm-5-4';
+    const config = { modelSource: 'company', askPicker: 'v1', model, transport: 'structured', approvals: 'smart' };
+    const create = (type: string, extra = {}) => request(app).post('/api/sessions/' + sessionId + '/terminals')
+      .send({ type, config: { ...config, ...extra } });
+    const access = parseModelAccess({ subscriptionsAllowed: false, threadPicker: [{ harness: 'codex', model, wire: 'responses' }] })!;
+    setCompanyModelSource({ access: () => access, proxy: () => null, personalClaudeSignedIn: async () => false });
+    try {
+      expect((await create('claude-code')).status).toBe(403);
+      expect((await create('opencode')).status).toBe(403);
+      expect((await create('codex', { transport: 'pty' })).status).toBe(403);
+      expect((await create('codex', { model: 'gpt-6.1-sol' })).status).toBe(403);
+      const result = await create('codex');
+      expect(result.status, JSON.stringify(result.body)).toBe(201);
+      expect(result.body.config).toMatchObject(config);
+      access.threadPicker = [];
+      expect((await create('codex')).status).toBe(403);
+      expect((await request(app).get('/api/sessions/' + sessionId + '/terminals')).body).toHaveLength(1);
+    } finally { setCompanyModelSource(null); }
   });
 
   it('GET /api/sessions/:id/terminals lists terminals (empty initially)', async () => {
