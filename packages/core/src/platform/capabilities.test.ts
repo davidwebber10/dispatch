@@ -10,7 +10,7 @@ import { TOOLS } from '../overseer/agency-mcp.js';
 
 describe('the advertised capabilities are true of this tree', () => {
   test('the list', () => {
-    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1']);
+    expect([...BOX_CAPABILITIES]).toEqual(['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1', 'ask-picker-v1']);
     // company-claude-v1 is a fact of the moment (os/login-policy.ts, login-policy.test.ts), like privsep-v1.
   });
   test('inbox-v1: the Inbox routes exist, each has a row in the business table, and the secret value is refused there', async () => {
@@ -57,7 +57,7 @@ describe('the advertised capabilities are true of this tree', () => {
     const { companyClaudeEnv } = await import('../os/company-model.js');
     const { BUSINESS_ROUTES } = await import('../profile/business-routes.js');
     expect(typeof createModelRelayRouter).toBe('function');
-    for (const id of ['POST /api/os-model/anthropic/v1/messages', 'POST /api/os-model/anthropic/v1/messages/count_tokens']) {
+    for (const id of ['POST /api/os-model/openai/v1/responses', 'POST /api/os-model/anthropic/v1/messages', 'POST /api/os-model/anthropic/v1/messages/count_tokens']) {
       expect(BUSINESS_ROUTES[id]?.keys, id).toEqual(['thread']);
     }
     expect(companyClaudeEnv('http://127.0.0.1:3456', 'dtk_x', 'claude-x').ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456/api/os-model/anthropic');

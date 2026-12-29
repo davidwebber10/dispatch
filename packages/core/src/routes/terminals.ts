@@ -25,7 +25,7 @@ import { daemonPathPolicy } from '../files/path-policy-default.js';
 import { expandHome } from '../sessions/project-dir.js';
 import { createIdempotencyCache } from '../http/idempotency.js';
 import type { StallState } from '../runtime/stall-watchdog.js';
-import { companyModels, decideClaudeSource } from '../os/company-model.js';
+import { companyModels, decideClaudeSource, pickerWire, MODEL_NOT_AVAILABLE } from '../os/company-model.js';
 import { explainThread, threadStatusOf, toDeliveryInfo, type DeliveryInfo } from '../status/explain.js';
 
 /**
@@ -110,7 +110,13 @@ export function createTerminalsRouter(sessionService: SessionService, broadcaste
       }
       // Company models (os/company-model.ts): which login a new Claude Code thread runs on. Without the
       // platform's modelAccess nothing changes; a company model it does not grant is refused.
-      if (type === 'claude-code' && !(config && config.signIn)) {
+      if (config?.askPicker !== undefined || (type !== 'claude-code' && config?.modelSource === 'company')) {
+        if (config.transport !== 'structured' || config.approvals !== 'smart' || config.signIn || config.accountId ||
+            queued || externalId || req.body.handoffFrom || !pickerWire(companyModels().access(), type, config)) {
+          return res.status(403).json({ error: MODEL_NOT_AVAILABLE });
+        }
+        if (type === 'opencode') config.toolsDisabled = false; // approved gateway model, never query OpenRouter
+      } else if (type === 'claude-code' && !(config && config.signIn)) {
         const cfg: Record<string, unknown> = config && typeof config === 'object' && !Array.isArray(config) ? { ...config } : {};
         const src = companyModels();
         const access = src.access();

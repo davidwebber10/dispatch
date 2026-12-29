@@ -312,6 +312,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
   /** The time limit of a held idle with no subagent frame (shared/subagents.ts; a test shortens it). */
   subagentLostAfterMs = 30 * 60_000;
   private conn?: JsonRpcStdioClient;
+  private companyProvider = false;
   private connSpec?: { command: string; args: string[]; cwd: string; env: Record<string, string> };
   private defaultEnv: Record<string, string> = {};
   private readonly approvalPolicy: 'untrusted' | 'on-request' | 'never';
@@ -401,7 +402,14 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
    *  is why nothing thread-specific may ride them: each thread's own MCP identity travels in its
    *  thread/start + thread/resume `config` instead; see CodexSession.threadConfig). */
   private ensureConnection(opts: StructuredSpawnOpts): JsonRpcStdioClient {
-    if (this.conn?.alive) return this.conn;
+    // Codex fixes the provider for the lifetime of an app-server. Never
+    // borrow a personal login for a company thread, or the reverse.
+    const company = opts.modelSource === 'company';
+    if (this.conn?.alive) {
+      if (company !== this.companyProvider) throw new Error('Close the other Codex sessions before changing billing providers.');
+      return this.conn;
+    }
+    this.companyProvider = company;
     const env = childEnv(this.defaultEnv, opts.env);
     this.connSpec = { command: opts.command, args: opts.args, cwd: opts.workDir, env };
     this.conn = this.makeConnection(this.connSpec);
@@ -437,6 +445,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
         threadId: session.resumeId,
         cwd: session.cwd,
         model: session.model ?? null,
+        ...(this.companyProvider ? { modelProvider: 'polywood' } : {}),
         ...(tier ? { serviceTier: tier } : {}),
         // Carry a governed thread's per-spawn override through crash recovery too — otherwise a
         // coordinator resumed after the shared app-server child restarts would silently fall
@@ -460,6 +469,7 @@ export class CodexStructuredSessionManager extends StructuredEmitter implements 
       const res = await this.withTier(session, false, (tier) => conn.request('thread/start', {
         cwd: session.cwd,
         model: session.model ?? null,
+        ...(this.companyProvider ? { modelProvider: 'polywood' } : {}),
         ...(tier ? { serviceTier: tier } : {}),
         ...approvalParams(session, this.approvalPolicy, this.sandbox),
         ...threadConfigParam(session, only),

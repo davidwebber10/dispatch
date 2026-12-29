@@ -1,5 +1,7 @@
 // packages/core/src/os/company-model.ts
-// Company models for Claude Code (capability `company-claude-v1`, docs/hosted.md "Company models").
+// Company models for Claude Code and the opt-in Ask picker (`ask-picker-v1`).
+// The broker's threadPicker list is scoped separately from ordinary modelAccess.models.
+// It only allows explicit harness/model pairs on the corresponding wire.
 //
 // The platform may grant a person a COMPANY model: the platform holds the model credential and runs a
 // metered proxy. The broker answer (GET /api/dispatch/connections, integrations/os-provider.ts) then
@@ -27,6 +29,8 @@ export interface ModelAccess {
   seatFirst: boolean;
   /** Model id -> harness id. Null when the platform sent none. */
   modelHarness: Record<string, string> | null;
+  /** Explicit pairs only. A grant for one harness never implies any other. */
+  threadPicker?: Array<{ harness: string; model: string; wire: PickerWire }>;
 }
 
 /** Where the platform's model proxy is (`modelProxy` of the broker answer). */
@@ -81,6 +85,12 @@ export function parseModelAccess(raw: unknown): ModelAccess | null {
     harnesses: strList(o.harnesses),
     seatFirst: o.seatFirst === true,
     modelHarness,
+    ...(Array.isArray(o.threadPicker) ? {
+      threadPicker: o.threadPicker.flatMap((p) =>
+        p && typeof p.harness === 'string' && typeof p.model === 'string' && p.model.trim()
+          && (p.wire === 'messages' || p.wire === 'responses')
+          ? [{ harness: p.harness, model: p.model, wire: p.wire }] : []),
+    } : {}),
   };
 }
 
@@ -224,6 +234,41 @@ export function checkClaudeModelSwitch(access: ModelAccess | null, config: Recor
   if (!isGrantedCompanyClaude(access, id)) return { status: 403, message: MODEL_NOT_AVAILABLE };
   const personalOk = claudeSubscriptionAllowed(access) && personalSignedIn;
   return personalOk ? null : { status: 409, message: START_NEW_FOR_COMPANY };
+}
+
+/** A picker request is an explicit company route, never a login or default. */
+type PickerWire = 'messages' | 'responses';
+
+export function pickerWire(access: ModelAccess | null, type: string, config: Record<string, unknown>): PickerWire | null {
+  if (config.askPicker !== 'v1' || config.modelSource !== 'company' || access?.subscriptionsAllowed !== false) return null;
+  const wire = access.threadPicker?.find(p => p.harness === type && p.model === config.model)?.wire;
+  if (wire === 'messages' && (type === 'claude-code' || type === 'opencode')) return wire;
+  if (wire === 'responses' && (type === 'codex' || type === 'opencode')) return wire;
+  return null;
+}
+
+/** Codex 0.167 checks the app-server's provider at turn/start. The process
+ * needs its name, but only the individual thread/start and resume RPCs
+ * receive a working address and that thread's own key. */
+export const COMPANY_CODEX_ARGS = [
+  '-c', 'model_provider="polywood"',
+  '-c', 'model_providers.polywood={name="Polywood",wire_api="responses",base_url="http://127.0.0.1:1"}',
+];
+
+export function companyCodexConfig(daemonApi: string, key: string): Record<string, unknown> {
+  return {
+    model_provider: 'polywood',
+    model_providers: {
+      polywood: {
+        name: 'Polywood', wire_api: 'responses', supports_websockets: false,
+        base_url: `${daemonApi.replace(/\/+$/, '')}/api/os-model/openai/v1`,
+        http_headers: { Authorization: `Bearer ${key}` },
+      },
+    },
+    web_search: 'disabled',
+    'features.apps': false,
+    'features.plugins': false,
+  };
 }
 
 /** True for a Claude Code thread that runs on the company model. */

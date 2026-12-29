@@ -49,7 +49,7 @@ async function setup(upstream: http.RequestListener | null, opts: {
   app.use(createPrincipalMiddleware({ registry, scope, getToken: () => 'owner-token' }));
   app.use('/api', createModelRelayRouter({
     access: () => (opts.access === undefined ? ACCESS : opts.access),
-    proxy: () => ({ anthropicBaseUrl: `${osBase}/api/dispatch/model/anthropic`, openaiBaseUrl: null, usageUrl: null }),
+    proxy: () => ({ anthropicBaseUrl: `${osBase}/api/dispatch/model/anthropic`, openaiBaseUrl: `${osBase}/api/dispatch/model/openai/v1`, usageUrl: null }),
     boxHeaders: () => ({ 'x-dispatch-box-token': 'os-box-token', 'x-dispatch-owner': 'p@example.com' }),
     thread: (id) => threads[id] ?? null,
     ...opts.timeouts,
@@ -196,5 +196,32 @@ describe('the company model relay', () => {
     await expect403(await send(revoked.base, revoked.registry.mint({ kind: 'thread', terminalId: 't-1' }).key, { model: MODEL }));
     const none = await setup(null, { access: null });
     await expect403(await send(none.base, none.registry.mint({ kind: 'thread', terminalId: 't-1' }).key, { model: MODEL }));
+  });
+});
+
+describe('Ask picker relay', () => {
+  test.each(['claude-code', 'opencode', 'codex'])('pins the wire and model for %s without forwarding the thread key', async (type) => {
+    const model = 'glm-5-4';
+    const access = parseModelAccess({ subscriptionsAllowed: false, threadPicker: [{ harness: type, model, wire: type === 'codex' ? 'responses' : 'messages' }] })!;
+    const { base, seen, registry } = await setup((_req, res) => res.end('ok'), {
+      access, threads: { t: { type, config: { askPicker: 'v1', model, modelSource: 'company' } } },
+    });
+    const { key } = registry.mint({ kind: 'thread', terminalId: 't' });
+    const codex = '/openai/v1/responses';
+    const messages = '/anthropic/v1/messages';
+    const path = type === 'codex' ? codex : messages;
+    const call = (url: string, id: string) => fetch(base + '/api/os-model' + url, {
+      method: 'POST', headers: { authorization: 'Bearer ' + key, 'x-dispatch-ask-harness': 'forged' },
+      body: JSON.stringify({ model: id, stream: true }),
+    });
+    expect((await call(path, model)).status).toBe(200);
+    expect(seen[0].url).toBe('/api/dispatch/model' + path);
+    expect(seen[0].headers['x-dispatch-ask-harness']).toBe(type);
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect((await call(path === codex ? messages : codex, model)).status).toBe(403);
+    expect((await call(path, 'other')).status).toBe(403);
+    access.threadPicker = [];
+    expect((await call(path, model)).status).toBe(403);
+    expect(seen).toHaveLength(1);
   });
 });
