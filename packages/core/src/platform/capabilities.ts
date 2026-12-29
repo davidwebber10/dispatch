@@ -31,6 +31,7 @@
 //                   stays `working` while one runs; GET …/agents, GET …/agents/:agentId/journal, POST
 //                   …/agents/:agentId/stop and …/agents/stop-all (routes/subagents.ts); a finished Codex
 //                   subagent's result starts a main turn when the main agent is idle.
+//   ask-effort-v1  Validates each v2 thread's effort and forwards the saved value to OS.
 //   ask-picker-v1   Explicit pairs from the OS broker for new Ask threads. The relay checks the
 //                   thread's own key, model and wire on every call. OpenCode remains developer-only.
 //   company-claude-v1 (a fact of THIS MOMENT, like privsep-v1 below; reported by boxCapabilities) a Claude Code thread may run on a company model the platform grants (`modelAccess` /
@@ -89,7 +90,7 @@ import { keyBindingActive } from '../privsep/key-binding.js';
 import { currentProfile } from '../os/profile.js';
 import { memoryGuardActive } from '../os/memory-guard-host.js';
 
-export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1', 'ask-picker-v1'] as const;
+export const BOX_CAPABILITIES = ['base-path', 'os-tools-proxy', 'profile', 'headless-v1', 'idle-info', 'gate-v2', 'inbox-v1', 'live-tools-v1', 'subagents-v1', 'codex-signout-v1', 'host-identity-v1', 'apns-v1', 'notify-v1', 'chat-client-id', 'chat-after-page', 'access-prove-v1', 'apns-from-v1', 'ask-picker-v1', 'ask-effort-v1'] as const;
 export type BoxCapability = (typeof BOX_CAPABILITIES)[number];
 
 /**

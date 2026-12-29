@@ -200,6 +200,29 @@ describe('the company model relay', () => {
 });
 
 describe('Ask picker relay', () => {
+  test.each(['claude-code', 'codex', 'opencode'])('sends only the broker-approved effort for %s', async (type) => {
+    const model = 'glm-5-4';
+    const wire = type === 'codex' ? 'responses' : 'messages';
+    const access = parseModelAccess({ subscriptionsAllowed: false, threadPicker: [{ harness: type, model, wire, efforts: ['low', 'high'] }] })!;
+    const config = { askPicker: 'v2', model, modelSource: 'company', effort: 'high' };
+    const { base, seen, registry } = await setup((_req, res) => res.end('ok'), { access, threads: { t: { type, config } } });
+    const { key } = registry.mint({ kind: 'thread', terminalId: 't' });
+    const call = () => fetch(base + '/api/os-model/' + (wire === 'responses' ? 'openai/v1/responses' : 'anthropic/v1/messages'), {
+      method: 'POST', headers: { authorization: 'Bearer ' + key, 'x-dispatch-ask-effort': 'max' },
+      body: JSON.stringify({ model, stream: true }),
+    });
+    expect((await call()).status).toBe(200);
+    expect(seen[0].headers['x-dispatch-ask-effort']).toBe('high');
+    config.effort = 'medium';
+    expect((await call()).status).toBe(403);
+    config.effort = 'low';
+    access.threadPicker![0].efforts = undefined;
+    expect((await call()).status).toBe(403);
+    config.askPicker = 'v1';
+    expect((await call()).status).toBe(200);
+    expect(seen[1].headers['x-dispatch-ask-effort']).toBeUndefined();
+  });
+
   test.each(['claude-code', 'opencode', 'codex'])('pins the wire and model for %s without forwarding the thread key', async (type) => {
     const model = 'glm-5-4';
     const access = parseModelAccess({ subscriptionsAllowed: false, threadPicker: [{ harness: type, model, wire: type === 'codex' ? 'responses' : 'messages' }] })!;

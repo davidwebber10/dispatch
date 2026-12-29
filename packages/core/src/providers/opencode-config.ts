@@ -38,6 +38,8 @@ export interface OpencodeConfigSpec {
   mcpServers?: Record<string, McpServerEntry>;
   /** The company-system servers among `mcpServers` (smart approvals let their read tools run). */
   osServers?: readonly string[];
+  /** Broker identity of the hosted Ask servers, after resolving name collisions. */
+  askSystems?: readonly { name: string; osSystem?: string }[];
   /**
    * True when the model has no tool-capable endpoint (settings/model-capabilities.ts). The
    * config then DENIES every tool (`permission: {"*": "deny"}` — built-ins and MCP alike)
@@ -66,7 +68,7 @@ export function writeOpencodeConfig(spec: OpencodeConfigSpec): string {
   const cfg: Record<string, unknown> = {
     $schema: 'https://opencode.ai/config.json',
     model: spec.model || OPENCODE_DEFAULT_MODEL,
-    permission: spec.toolsDisabled ? { '*': 'deny' } : spec.smart && !spec.escalate ? opencodeSmartPermission(spec.osServers) : { edit: mode, bash: mode, webfetch: mode },
+    permission: spec.toolsDisabled ? { '*': 'deny' } : spec.smart && !spec.escalate ? opencodeSmartPermission(spec.osServers, spec.company ? spec.askSystems : undefined) : { edit: mode, bash: mode, webfetch: mode },
   };
 
   if (spec.company) {

@@ -659,6 +659,7 @@ export class ThreadSpawner {
    */
   private adoptTranscriptSettings(terminal: terminalsDb.TerminalRow, config: Record<string, any>, workDir: string): void {
     if (!terminal.external_id) return;
+    if (config.askPicker) return; // The gateway selection is authoritative across resumes.
     if (config.runner) return; // a headless run is never resumed
     // Claude: the transcript's last lead turn. Codex: the rollout's last turn_context (a `/model`
     // typed in the Codex CLI lands only there). Model only for Codex — its effort is not saved.
@@ -979,6 +980,7 @@ export class ThreadSpawner {
           systemPrompt: [persona, toolsDisabled ? undefined : structuredMcp?.systemPrompt].filter(Boolean).join('\n\n') || undefined,
           mcpServers,
           osServers: osServerNames(specs),
+          askSystems: relay ? specs : undefined,
           toolsDisabled,
         });
         opencodeEnv = {
