@@ -72,6 +72,16 @@ describe('ThreadSettings', () => {
     expect(cfg('t')).toEqual({ transport: 'structured', keep: 'me', wakeAt: 123 });
   });
 
+  it('keeps an Ask trial fixed through a slash command or a refused pick', async () => {
+    const selection = { askPicker: 'v2', model: 'glm-5-4', effort: 'high' };
+    new ThreadConfigStore(db).patch('t', selection);
+    mgr.live.add('t');
+    expect((await refusal(settings.setThreadEffort('t', 'low')))?.status).toBe(409);
+    settings.undoRefusedPick('t', { model: 'glm-5-4', effort: 'high' });
+    expect(cfg('t')).toMatchObject(selection);
+    expect(mgr.efforts).toEqual([]);
+  });
+
   it('an effort change patches only the effort key', async () => {
     mgr.live.add('t');
     await settings.setThreadEffort('t', 'high');

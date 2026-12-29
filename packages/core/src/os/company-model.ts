@@ -30,7 +30,7 @@ export interface ModelAccess {
   /** Model id -> harness id. Null when the platform sent none. */
   modelHarness: Record<string, string> | null;
   /** Explicit pairs only. A grant for one harness never implies any other. */
-  threadPicker?: Array<{ harness: string; model: string; wire: PickerWire }>;
+  threadPicker?: Array<{ harness: string; model: string; wire: PickerWire; efforts?: string[] }>;
 }
 
 /** Where the platform's model proxy is (`modelProxy` of the broker answer). */
@@ -89,7 +89,7 @@ export function parseModelAccess(raw: unknown): ModelAccess | null {
       threadPicker: o.threadPicker.flatMap((p) =>
         p && typeof p.harness === 'string' && typeof p.model === 'string' && p.model.trim()
           && (p.wire === 'messages' || p.wire === 'responses')
-          ? [{ harness: p.harness, model: p.model, wire: p.wire }] : []),
+          ? [{ harness: p.harness, model: p.model, wire: p.wire, ...(Array.isArray(p.efforts) ? { efforts: strList(p.efforts) } : {}) }] : []),
     } : {}),
   };
 }
@@ -240,8 +240,14 @@ export function checkClaudeModelSwitch(access: ModelAccess | null, config: Recor
 type PickerWire = 'messages' | 'responses';
 
 export function pickerWire(access: ModelAccess | null, type: string, config: Record<string, unknown>): PickerWire | null {
-  if (config.askPicker !== 'v1' || config.modelSource !== 'company' || access?.subscriptionsAllowed !== false) return null;
-  const wire = access.threadPicker?.find(p => p.harness === type && p.model === config.model)?.wire;
+  if (config.modelSource !== 'company' || access?.subscriptionsAllowed !== false) return null;
+  const pair = access.threadPicker?.find(p => p.harness === type && p.model === config.model);
+  if (!pair) return null;
+  // A v2 thread can never silently drop its effort on an older or stale broker.
+  if (config.askPicker === 'v2') {
+    if (typeof config.effort !== 'string' || !/^[a-z]{1,12}$/.test(config.effort) || !pair.efforts?.includes(config.effort)) return null;
+  } else if (config.askPicker !== 'v1') return null;
+  const wire = pair.wire;
   if (wire === 'messages' && (type === 'claude-code' || type === 'opencode')) return wire;
   if (wire === 'responses' && (type === 'codex' || type === 'opencode')) return wire;
   return null;

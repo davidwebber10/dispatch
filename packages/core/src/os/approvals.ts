@@ -165,13 +165,24 @@ export function isOsToolsRead(toolName: string, servers: readonly string[] = cur
 }
 
 /** OpenCode's `permission` block for smart mode. Its MCP tools are named `<server>_<tool>`. */
-export function opencodeSmartPermission(osServers: readonly string[] = currentOsServerNames()): Record<string, unknown> {
+export function opencodeSmartPermission(osServers: readonly string[] = currentOsServerNames(),
+    askSystems: readonly { name: string; osSystem?: string }[] = []): Record<string, unknown> {
   const bash: Record<string, string> = { '*': 'ask' };
   for (const s of SAFE_COMMANDS) { bash[s] = 'allow'; bash[`${s} *`] = 'allow'; }
   const company: Record<string, string> = {};
   for (const s of osServers) {
     company[`${s}_*`] = 'ask';
     for (const verb of ['list', 'search', 'get', 'read']) company[`${s}_*${verb}*`] = 'allow';
+  }
+  // Ask's own read and in-thread rendering tools. Match both the broker system
+  // and the final server name. Never infer a grant for a similarly named plugin,
+  // an export, a generic query tool of another system or any write.
+  for (const { name, osSystem } of askSystems) {
+    if (!osServers.includes(name) || !/^[a-z0-9-]+$/.test(name)) continue;
+    const tools = osSystem === 'data'
+      ? ['lookup_definition', 'query_business_metrics', 'describe_table', 'describe_metric_view', 'query', 'guide', 'resolve_item_identifiers']
+      : osSystem === 'display' ? ['numbers', 'table', 'chart'] : [];
+    for (const tool of tools) company[`${name}_${tool}`] = 'allow';
   }
   return {
     '*': 'ask',

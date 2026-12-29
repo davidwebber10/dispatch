@@ -124,6 +124,9 @@ export function createModelRelayRouter(deps: ModelRelayDeps): Router {
     Object.assign(headers, deps.boxHeaders(), { 'x-dispatch-thread-id': terminalId, [TURN_SOURCE_HEADER]: turn });
 
     if (picked) headers['x-dispatch-ask-harness'] = thread.type;
+    // Only the saved, broker-validated choice crosses the trust boundary.
+    // The gateway applies it even when the harness has no native effort flag.
+    if (thread.config.askPicker === 'v2') headers['x-dispatch-ask-effort'] = String(thread.config.effort);
     const controller = new AbortController();
     let why: 'caller' | 'total' | 'headers' | 'idle' | null = null;
     const abort = (reason: typeof why) => { if (!why) why = reason; controller.abort(); };

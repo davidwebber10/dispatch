@@ -304,6 +304,7 @@ export class ThreadSettings {
     try {
       // The compare and the write are one unit: a newer pick that lands first is seen and kept.
       this.configStore.patch(terminalId, (cfg) => {
+        if (cfg.askPicker) return null; // Refuse the turn instead of changing a pinned trial.
         const undo: ConfigPatch = {};
         if (info.effort && cfg.effort === info.effort) { undo.effort = null; undo.effortSetAt = null; changed = true; }
         if (info.model && cfg.model === info.model) {
@@ -517,6 +518,7 @@ export class ThreadSettings {
     // Asking the Codex app-server can take a while; a turn can start or the thread can move to the CLI meanwhile,
     // so the checks run again once the answer is in.
     const first = this.settingsTarget(terminalId, 'effort');
+    if (first.config.askPicker === 'v2') throw transportError(409, 'Start a new Ask thread to change reasoning effort.');
     if (first.terminal.type === 'codex') await first.manager?.loadModelEfforts?.().catch(() => null);
     const { terminal, config, structured, manager } = this.settingsTarget(terminalId, 'effort');
     let codexEfforts: readonly string[] | undefined;
