@@ -185,6 +185,7 @@ describe('pty size: the active device owns it', () => {
     const g = attach('meta=1&grid=1&cols=100&rows=30');
     expect(JSON.parse(g.sent[0]).sizes.at(-1)).toMatchObject({ cols: 100, rows: 30 });
     expect(JSON.parse(plain.sent[0])).not.toHaveProperty('sizes');
+    await new Promise((r) => setTimeout(r, 200)); // the attach resized, and a nudge waits for that repaint
     g.sent.length = 0;
     manager.nudgeRepaint(id);
     await new Promise((r) => setTimeout(r, 250));

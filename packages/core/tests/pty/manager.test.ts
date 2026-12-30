@@ -84,6 +84,41 @@ describe('PTYManager (real PTY)', () => {
     manager.kill('sess-g');
   }, 10_000);
 
+  // 2026-12-30: a viewer that attaches at a new height resizes, then asks for a nudge in the same moment. The app
+  // answered with a frame for the taller size while the nudge had already told the viewers the shorter one, and
+  // each such open left one more copy of a line.
+  it('nudgeRepaint does nothing right after a resize, which repaints by itself', async () => {
+    const manager = new PTYManager();
+    manager.spawn('sess-n', '/bin/sh', ['-c', 'while :; do sleep 0.05; done'], os.tmpdir());
+    manager.resize('sess-n', 45, 25);
+    await new Promise((r) => setTimeout(r, 300));
+    const rows: number[] = [];
+    manager.on('grid', (_id: string, g: { rows: number }) => rows.push(g.rows));
+    manager.resize('sess-n', 45, 28);
+    manager.nudgeRepaint('sess-n');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(rows).toEqual([28]);
+    // A resize to the size it already has repaints nothing: the nudge is still needed.
+    manager.resize('sess-n', 45, 28);
+    manager.nudgeRepaint('sess-n');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(rows).toEqual([28, 28, 27, 28]);
+    manager.kill('sess-n');
+  }, 10_000);
+
+  it('two nudges that overlap leave the terminal at its own size', async () => {
+    const manager = new PTYManager();
+    manager.spawn('sess-o', '/bin/sh', ['-c', 'while :; do sleep 0.05; done'], os.tmpdir());
+    manager.resize('sess-o', 45, 28);
+    await new Promise((r) => setTimeout(r, 300));
+    manager.nudgeRepaint('sess-o');
+    await new Promise((r) => setTimeout(r, 50));
+    manager.nudgeRepaint('sess-o'); // a second viewer attaches
+    await new Promise((r) => setTimeout(r, 400));
+    expect(manager.getSize('sess-o')).toEqual({ cols: 45, rows: 28 });
+    manager.kill('sess-o');
+  }, 10_000);
+
   it('nudgeRepaint skips the restore when a client resize lands mid-wiggle', async () => {
     const manager = new PTYManager();
     manager.spawn('sess-r', '/bin/sh', ['-c', 'while :; do sleep 0.05; done'], os.tmpdir());

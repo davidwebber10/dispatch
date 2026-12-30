@@ -9,12 +9,16 @@ interface ManagedPty {
   buffer: RingBuffer;
   exited: boolean; // set by the exit handler; stops the late SIGKILL from reaching a reused pid
   resizeGen: number; // bumped on every client resize — lets nudgeRepaint skip its restore when a real resize interleaves
+  repaintUntil: number; // epoch ms until which the app is still answering a size change (a resize or a nudge)
   /** The viewer (a client id from the terminal socket) that set the current size; null when no viewer owns it. */
   owner: string | null;
 }
 
 /** What the 'size' event carries: the pty's size and the viewer that owns it (see ws/terminal.ts). */
 export interface PtySizeState { cols: number; rows: number; owner: string | null }
+
+/** How long a nudge holds its one row less, and how long an app gets to answer a size change before the next nudge. */
+const NUDGE_MS = 150;
 
 export class PTYManager extends EventEmitter {
   private ptys = new Map<string, ManagedPty>();
@@ -55,7 +59,7 @@ export class PTYManager extends EventEmitter {
 
     const buffer = new RingBuffer();
     buffer.markSize(proc.cols, proc.rows);
-    const managed: ManagedPty = { process: proc, buffer, exited: false, resizeGen: 0, owner: null };
+    const managed: ManagedPty = { process: proc, buffer, exited: false, resizeGen: 0, repaintUntil: 0, owner: null };
     this.ptys.set(sessionId, managed);
 
     proc.onData((data: string) => {
@@ -119,6 +123,7 @@ export class PTYManager extends EventEmitter {
     // (mobile keyboard, nudgeRepaint's wiggle) don't rewrap and keep the scrollback.
     if (cols !== managed.process.cols) managed.buffer.trimToNow();
     managed.resizeGen++;
+    if (cols !== managed.process.cols || rows !== managed.process.rows) managed.repaintUntil = Date.now() + NUDGE_MS;
     this.setGrid(sessionId, managed, cols, rows);
     this.emit('resize', sessionId, cols, rows); // a shared CLI thread's viewers follow the size (share/service.ts)
     managed.owner = owner;
@@ -153,10 +158,15 @@ export class PTYManager extends EventEmitter {
    * attaching mid-stream sees a mostly blank screen until a real size change.
    * The restore is skipped when a client resize lands mid-wiggle — that resize
    * is itself a size change, so it triggers the repaint AND sets the right size.
+   *
+   * Nothing to do while the app still answers a size change: its repaint is on the way. A nudge on top of a
+   * fresh resize (every attach at a new height) told the viewers one row less while the frame for the full
+   * height was still coming, one more ghost line per open; a nudge on top of a nudge kept the row for good.
    */
   nudgeRepaint(sessionId: string): void {
     const managed = this.ptys.get(sessionId);
-    if (!managed) return;
+    if (!managed || Date.now() < managed.repaintUntil) return;
+    managed.repaintUntil = Date.now() + 2 * NUDGE_MS; // the restore below is answered too
     const { cols, rows } = managed.process;
     const gen = managed.resizeGen;
     try { this.setGrid(sessionId, managed, cols, rows > 1 ? rows - 1 : rows + 1); } catch { return; }
@@ -164,7 +174,7 @@ export class PTYManager extends EventEmitter {
       const still = this.ptys.get(sessionId);
       if (still !== managed || managed.resizeGen !== gen) return;
       try { this.setGrid(sessionId, managed, cols, rows); } catch { /* process gone */ }
-    }, 150);
+    }, NUDGE_MS);
   }
 
   kill(sessionId: string): void {
