@@ -1633,6 +1633,20 @@ describe('opening a CLI tab on the desktop', () => {
     expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBe('true');
   });
 
+  // Two panes side by side: the pulse of the one just left must not look like a second active pane (2026-12-30).
+  test('the pulse ends at once when another thread becomes the active one', async () => {
+    const { useTabs } = await import('../../stores/tabs');
+    useTabs.setState({ activeTabId: null } as any);
+    render(<TerminalTab terminalId="t1" socketFactory={sock as any} />);
+    await waitFor(() => expect(instances.length).toBe(1));
+    act(() => { useTabs.setState({ activeTabId: 't1' } as any); });
+    await frames();
+    expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBe('true');
+    act(() => { useTabs.setState({ activeTabId: 't2' } as any); });
+    expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBeNull();
+    expect(screen.getByTestId('term-pulse').style.transition).toBe('none');
+  });
+
   // The panes of a grouped tab mount together; focus entering a pane makes it the active one (2026-12-30).
   test('in a grouped tab only the active pane takes the focus when it mounts', async () => {
     const { useTabs } = await import('../../stores/tabs');

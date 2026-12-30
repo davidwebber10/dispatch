@@ -274,13 +274,16 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
   // Opening this tab on the desktop (2026-11-16): a CLI thread has no composer there (you type at the
   // CLI's own prompt), so the terminal takes the focus and its frame pulses once. Nothing on a phone.
   const focusSignal = useActivationSignal(terminalId);
-  const [flash, setFlash] = useState(false);
+  const [pulse, setPulse] = useState(false);
+  // Only while this is the active thread: beside another pane, a pulse that fades out late looks like a second active pane.
+  const isActive = useTabs((s) => s.activeTabId === terminalId);
+  const flash = pulse && isActive;
   useEffect(() => {
     if (!focusSignal) return;
     let raf2 = 0;
     // Two frames late: after the terminal's own first focus on mount, and after the click that opened the tab.
-    const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => { try { termRef.current?.focus(); } catch { /* jsdom */ } setFlash(true); }); });
-    const t = setTimeout(() => setFlash(false), 700);
+    const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => { try { termRef.current?.focus(); } catch { /* jsdom */ } setPulse(true); }); });
+    const t = setTimeout(() => setPulse(false), 700);
     return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); clearTimeout(t); };
   }, [focusSignal]);
   const scrollOverlayRef = useRef<HTMLDivElement>(null);
@@ -1148,7 +1151,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           shows through the 2px margin). */}
       <div ref={setFrameEl} data-testid="term-frame" data-flash={flash || undefined} style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', background: isMobile ? 'var(--color-terminal)' : undefined, ...(isMobile && !grokFlush ? { margin: '2px 8px', borderRadius: 'var(--radius-xl)' } : {}) }}>
         {/* The pulse when the tab opens: a ring on the inside edge, over the terminal, then it fades. */}
-        {!isMobile && <div aria-hidden style={{ position: 'absolute', inset: 0, zIndex: 4, pointerEvents: 'none', boxShadow: `inset 0 0 0 2px color-mix(in srgb, var(--color-accent) ${flash ? 80 : 0}%, transparent)`, transition: flash ? 'none' : 'box-shadow .5s ease-out' }} />}
+        {!isMobile && <div aria-hidden data-testid="term-pulse" style={{ position: 'absolute', inset: 0, zIndex: 4, pointerEvents: 'none', boxShadow: `inset 0 0 0 2px color-mix(in srgb, var(--color-accent) ${flash ? 80 : 0}%, transparent)`, transition: flash || !isActive ? 'none' : 'box-shadow .5s ease-out' }} />}
         {/* inset (not padding): FitAddon measures the host's width, and padding on
             the host makes it over-count columns so the right edge clips. On mobile
             the right inset is trimmed: xterm's column quantization + scrollbar leave
