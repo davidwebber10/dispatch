@@ -514,7 +514,7 @@ function GroupChip({ slot, index, onSelect, onContext }: { slot: GroupSlot; inde
         userSelect: 'none',
         touchAction: 'none',
       }}
-      onClick={() => { if (editing) return; onSelect?.(); useTabs.getState().setActiveTab(slot.tabIds[0]); }}
+      onClick={() => { if (editing) return; onSelect?.(); if (!act) useTabs.getState().setActiveTab(slot.tabIds[0]); }}
       onContextMenu={(e) => onContext(null, e)}
     >
       {isOver && <MergeOverlay label="Add pane" />}

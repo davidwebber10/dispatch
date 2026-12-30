@@ -21,7 +21,8 @@ interface GroupsState {
   rename: (groupId: string, name: string) => void;
   /** Close every tab in the group (calls useTabs.closeTab) and remove the group. */
   closeGroup: (groupId: string) => void;
-  /** Remove one pane from the group (tab stays open as an individual). Dissolves the group if <=1 leaf remains. */
+  /** Remove one pane from the group (tab stays open as an individual). Dissolves the group if <=1 leaf remains.
+   *  If it was the active pane, its neighbour becomes the active one, so the group stays on screen. */
   removeFromGroup: (groupId: string, tabId: string) => void;
   /** Set a divider ratio (clamped .15–.85). `path` addresses the split node (see types.setRatio). */
   setRatio: (groupId: string, path: string, ratio: number) => void;
@@ -135,6 +136,10 @@ export const useGroups = create<GroupsState>((set, get) => ({
     const g = get().groups[groupId];
     if (!g) return;
     const layout = removeLeaf(g.layout, tabId);
+    if (layout && useTabs.getState().activeTabId === tabId) {
+      const rest = leafTabIds(layout);
+      useTabs.getState().setActiveTab(rest[Math.min(leafTabIds(g.layout).indexOf(tabId), rest.length - 1)]);
+    }
     const tabGroup = { ...get().tabGroup };
     delete tabGroup[tabId];
     // Group must keep >= 2 panes; dissolve if removing left 0 or 1 leaf.

@@ -18,7 +18,13 @@ export interface AutoNameEntry { from: string; to: string; at: number }
 interface TabsState {
   byProject: Record<string, Terminal[]>;
   openTabIds: string[];          // tabs open in the top tab bar, in order
+  /**
+   * THE current thread on the desktop: the open tab and, in a grouped tab, the pane in use. Everything that shows
+   * "the current thread" (the account rail, the right column, the sidebar, the address, presence) reads this one value.
+   */
   activeTabId: string | null;
+  /** True while the last activation was a click or a focus INSIDE its pane (activatePane): the focus is already right. */
+  activatedInPane: boolean;
   tabSession: Record<string, string>; // tabId -> sessionId, so open tabs survive a refresh
   loading: Record<string, boolean>;   // terminals that just started / reloaded (transient spinner)
   /** Tabs with unsaved edits — closing one prompts first. */
@@ -42,6 +48,8 @@ interface TabsState {
   reorder: (projectId: string, orderedIds: string[]) => Promise<boolean>;
   setAlertsEnabled: (id: string, enabled: boolean) => Promise<void>; // per-thread push alerts (config.alertsEnabled)
   setActiveTab: (id: string) => void;                       // open + focus
+  /** The user clicked or focused something inside this thread's pane: it is the current thread, and the focus stays where they put it. */
+  activatePane: (id: string) => void;
   openTab: (id: string, background?: boolean) => void;       // open (optionally without switching)
   openDispatch: (sessionId: string) => void;                 // open + focus the project's virtual Dispatch tab
   closeTab: (id: string, opts?: { force?: boolean }) => void;
@@ -176,6 +184,7 @@ export const useTabs = create<TabsState>((set, get) => ({
   byProject: readSnapshot()?.byProject ?? {},
   openTabIds: [],
   activeTabId: null,
+  activatedInPane: false,
   tabSession: {},
   dirtyTabs: {},
   autoNamed: {},
@@ -349,11 +358,16 @@ export const useTabs = create<TabsState>((set, get) => ({
     // recorded in tabSession so they still follow into their project + persist.
     const sessionId = t?.sessionId ?? get().tabSession[id];
     const tabSession = sessionId ? { ...get().tabSession, [id]: sessionId } : get().tabSession;
-    set({ openTabIds: next, activeTabId: background ? activeTabId : id, tabSession });
+    set({ openTabIds: next, activeTabId: background ? activeTabId : id, tabSession, ...(background ? {} : { activatedInPane: false }) });
     if (!background && sessionId) useProjects.getState().setActive(sessionId);   // follow the tab into its project
     persist(get());
   },
   setActiveTab: (id) => get().openTab(id, false),
+  activatePane: (id) => {
+    if (get().activeTabId === id) return;
+    get().openTab(id, false);
+    set({ activatedInPane: true });
+  },
   openDispatch: (sessionId) => {
     const id = dispatchTabId(sessionId);
     // Seed the session mapping first so openTab can follow it into the project.

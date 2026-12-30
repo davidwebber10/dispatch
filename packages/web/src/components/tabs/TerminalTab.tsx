@@ -23,6 +23,7 @@ import { createWriteGate, suppressReplayedQueries } from '../../lib/replayQuerie
 import { keepBottom, setTermRows, splitReplay, type PtyGrid, type ReplaySize } from '../../lib/ptyGrid';
 import { consumePageTicks, shouldPtyScroll } from '../../lib/ptyWheel';
 import { findTerminal, useTabs } from '../../stores/tabs';
+import { groupForTab } from '../panes/store';
 import { DocViewer } from '../endless/DocViewer';
 import { useThreadDocChips } from '../threadDocs';
 import { useActiveTheme } from '../../themes/apply';
@@ -848,7 +849,10 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // returning from background — iOS often restores the same box).
     forceFitRef.current = () => applyFit({ alwaysNotify: true });
 
-    requestAnimationFrame(() => { if (!disposed) { scheduleFit(); try { term.focus(); } catch { /* jsdom */ } } });
+    // In a grouped tab only the active pane takes the focus: the others mount at the same moment.
+    const { activeTabId } = useTabs.getState();
+    const otherPane = !!activeTabId && activeTabId !== terminalId && !!groupForTab(terminalId);
+    requestAnimationFrame(() => { if (!disposed) { scheduleFit(); if (!otherPane) { try { term.focus(); } catch { /* jsdom */ } } } });
 
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== 'undefined' && hostRef.current) {

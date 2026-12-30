@@ -1633,6 +1633,22 @@ describe('opening a CLI tab on the desktop', () => {
     expect(screen.getByTestId('term-frame').getAttribute('data-flash')).toBe('true');
   });
 
+  // The panes of a grouped tab mount together; focus entering a pane makes it the active one (2026-12-30).
+  test('in a grouped tab only the active pane takes the focus when it mounts', async () => {
+    const { useTabs } = await import('../../stores/tabs');
+    const { useGroups } = await import('../panes/store');
+    useTabs.setState({ activeTabId: 't2' } as any);
+    useGroups.setState({ groups: {}, tabGroup: {} });
+    const gid = useGroups.getState().merge('s1', 't1', 't2');
+    try {
+      render(<><TerminalTab terminalId="t1" socketFactory={sock as any} /><TerminalTab terminalId="t2" socketFactory={sock as any} /></>);
+      await waitFor(() => expect(instances.length).toBe(2));
+      await frames();
+      expect(instances[0].focusCalls).toBe(0);
+      expect(instances[1].focusCalls).toBeGreaterThan(0);
+    } finally { useGroups.getState().unmerge(gid); useTabs.setState({ activeTabId: null } as any); }
+  });
+
   test('a phone gets no pulse', async () => {
     isMobileMock.mockReturnValue(true);
     const { useTabs } = await import('../../stores/tabs');

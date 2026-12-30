@@ -78,7 +78,7 @@ Actions:
 | `addToGroup(groupId, tabId, targetBlockIndex?)` | Add an individual tab into a group at an optional target block (rebuilds to the next default shape). No-op at `MAX_PANES` or if already present. |
 | `unmerge(groupId)` | Dissolve the group; its tabs become individual again. **Tabs stay open.** |
 | `closeGroup(groupId)` | Remove the group **and** close every tab in it (`useTabs.getState().closeTab` for each). |
-| `removeFromGroup(groupId, tabId)` | Remove one pane (`removeLeaf`). The tab **stays open** as an individual. If ≤1 leaf remains, the group dissolves (survivor becomes individual). |
+| `removeFromGroup(groupId, tabId)` | Remove one pane (`removeLeaf`). The tab **stays open** as an individual. If ≤1 leaf remains, the group dissolves (survivor becomes individual). If it was the active pane, a neighbour becomes active. |
 | `setRatio(groupId, path, ratio)` | Set a divider ratio, clamped **.15–.85**. |
 | `reorganize(groupId, newLayout)` | Replace a group's layout wholesale (reorganize-drag drops); re-indexes `tabGroup`. |
 
@@ -109,6 +109,8 @@ Helper export:
 ### `PaneFrame.tsx` — `PaneFrame({ tabId, onClose, onMoveStart? })`
 - `tabId: string`, `onClose: () => void`, `onMoveStart?: (e: React.PointerEvent) => void`.
 - A 30px title bar — label (from `useTabs`/`findTerminal`), a grip button (`DotsSixVertical`) whose **pointerdown** calls `onMoveStart(e)` (forwarded for drag tracking by the reorganize layer), and an X button (`X`) → `onClose` — over `<TabHost terminalId={tabId}/>` (`flex:1, minHeight:0`). Themed title bar (`var(--color-pane)`, border-bottom).
+
+- **The active pane** (2026-12-30): a pointerdown anywhere in the pane (the X excepted) or focus entering it sets `useTabs.activeTabId` to its tab. That is the one "current thread": the account rail, the right column and every other thread-scoped view read it. The active pane has a faint accent frame (an overlay, no layout shift) and `data-active`. A lone tab has no `PaneFrame`, so no highlight.
 
 ### `PaneTree.tsx` — `PaneTree({ node, groupId, path?, onMoveLeaf? })`
 - `node: PaneNode`, `groupId: string`, `path?: string` (default `''`), `onMoveLeaf?: (tabId:string, e:React.PointerEvent)=>void`.
