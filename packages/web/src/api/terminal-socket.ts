@@ -1,4 +1,5 @@
 import { wsUrl } from '../lib/basePath';
+import type { PtyGrid, ReplaySize } from '../lib/ptyGrid';
 export interface TerminalWS {
   onopen: (() => void) | null;
   onclose: (() => void) | null;
@@ -21,9 +22,22 @@ export interface ReplayMeta {
   /** False when the server sends no replay frame at all (an empty ring), so the next data
    *  frame is live output. Absent from an older daemon. */
   hasReplay?: boolean;
+  /** The size each part of the replay was drawn at. Sent when `onGrid` is supplied; absent from an older daemon. */
+  sizes?: ReplaySize[];
 }
 
 const REPLAY_META_TYPE = 'dispatch:replay-meta';
+
+const GRID_PREFIX = '{"type":"dispatch:grid"';
+
+/** The size from a `dispatch:grid` frame, or null for ordinary output (only exactly our JSON counts). */
+function parseGrid(data: unknown): PtyGrid | null {
+  if (typeof data !== 'string' || !data.startsWith(GRID_PREFIX)) return null;
+  try {
+    const m = JSON.parse(data) as Record<string, unknown>;
+    return typeof m.cols === 'number' && typeof m.rows === 'number' ? { cols: m.cols, rows: m.rows } : null;
+  } catch { return null; }
+}
 
 interface Opts {
   terminalId: string;
@@ -33,6 +47,9 @@ interface Opts {
    *  it the stream stays byte-for-byte what it has always been — no control frame —
    *  so an old client talking to a new daemon can never see JSON in its terminal. */
   onMeta?: (meta: ReplayMeta) => void;
+  /** Supplying this opts INTO the grid frames (adds `grid=1`): the size the output that FOLLOWS is drawn
+   *  for, on every change, another device's and the daemon's own repaint nudge included. */
+  onGrid?: (grid: PtyGrid) => void;
   /** Fired when a *reconnection* opens, before the server replays its buffer —
    *  the consumer should clear its view (e.g. xterm.reset()) so the replayed
    *  scrollback lands on a clean screen instead of duplicating. */
@@ -69,9 +86,10 @@ export function nextReplayStep(current: number): number {
   return Math.max(current, MAX_REPLAY);
 }
 
-function url(terminalId: string, replayBytes: number, meta: boolean, size?: { cols: number; rows: number } | null): string {
+function url(terminalId: string, replayBytes: number, meta: boolean, grid: boolean, size?: { cols: number; rows: number } | null): string {
   let base = wsUrl(`/api/terminals/${terminalId}/ws?replayBytes=${replayBytes}`);
   if (meta) base += '&meta=1';
+  if (grid) base += '&grid=1';
   if (size) base += `&cols=${size.cols}&rows=${size.rows}`;
   return base;
 }
@@ -91,6 +109,7 @@ function parseReplayMeta(data: unknown): ReplayMeta | null {
     totalWritten: typeof m.totalWritten === 'number' ? m.totalWritten : 0,
     complete: m.complete === true,
     ...(typeof m.hasReplay === 'boolean' ? { hasReplay: m.hasReplay } : {}),
+    ...(Array.isArray(m.sizes) ? { sizes: m.sizes as ReplaySize[] } : {}),
   };
 }
 
@@ -145,7 +164,7 @@ export function openTerminalSocket(opts: Opts) {
 
   function connect() {
     if (stopped) return;
-    const sock = factory(url(opts.terminalId, replay, wantMeta, opts.size?.() ?? null));
+    const sock = factory(url(opts.terminalId, replay, wantMeta, !!opts.onGrid, opts.size?.() ?? null));
     ws = sock;
     // The server sends the control frame first on EVERY connect that asked for it,
     // so the window is exactly one frame wide, per connection.
@@ -178,6 +197,8 @@ export function openTerminalSocket(opts: Opts) {
         const meta = parseReplayMeta(ev.data);
         if (meta) { opts.onMeta?.(meta); return; }
       }
+      const grid = opts.onGrid ? parseGrid(ev.data) : null;
+      if (grid) { opts.onGrid!(grid); return; }
       opts.onData(ev.data);
     };
     sock.onclose = () => {

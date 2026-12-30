@@ -20,6 +20,7 @@ import { useActivationSignal } from '../composer/useActivationSignal';
 import { Modal } from '../common/Modal';
 import { UploadTray, useInboxUploads } from '../composer/UploadTray';
 import { createWriteGate, suppressReplayedQueries } from '../../lib/replayQueries';
+import { keepBottom, setTermRows, splitReplay, type PtyGrid, type ReplaySize } from '../../lib/ptyGrid';
 import { consumePageTicks, shouldPtyScroll } from '../../lib/ptyWheel';
 import { findTerminal, useTabs } from '../../stores/tabs';
 import { DocViewer } from '../endless/DocViewer';
@@ -432,8 +433,15 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // each outcome drain exactly the buffer that is contiguous with the view it keeps:
     //   success → drain pendingNew (continues the new socket's fresh replay snapshot)
     //   abort   → drain pendingOld (continues the old socket's still-intact view)
-    let pendingOld: string[] = []; // frames from the CURRENT (primary) socket
-    let pendingNew: string[] = []; // frames from the speculative rebuild socket
+    let pendingOld: (string | PtyGrid)[] = []; // frames from the CURRENT (primary) socket
+    let pendingNew: (string | PtyGrid)[] = []; // frames from the speculative rebuild socket
+    // This viewer's own fitted size: what it declares to the daemon. `term.rows` can differ from it for a
+    // moment, while a replay or a nudge is drawn at another height (lib/ptyGrid.ts).
+    let own: PtyGrid | null = null;
+    /** Replays still being written at the heights they were drawn for. A fit waits until they are done. */
+    let sizedReplays = 0;
+    let fitAfterReplay: { alwaysNotify?: boolean; repaint?: boolean } | null = null;
+    let replaySizes: ReplaySize[] | undefined; // of the replay that the primary socket sends next
     // Aborts the in-flight rebuild, if any. Shared across the whole effect
     // lifetime (not just one startRebuild call) so ANY socket's onReset —
     // whichever one is currently authoritative — can abort a rebuild before
@@ -441,7 +449,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // socket was created.
     let activeRebuildAbort: ((opts?: { recoverBuffered?: boolean }) => void) | null = null;
     const openSockets = new Set<ReturnType<typeof socketFactory>>();
-    const resyncSize = () => { if (term.cols && term.rows) sockRef.current?.resize(term.cols, term.rows); };
+    const resyncSize = () => { const s = own ?? term; if (s.cols && s.rows) sockRef.current?.resize(s.cols, s.rows); };
 
     // Shared reconnect handling for whichever socket is CURRENTLY authoritative
     // (the primary connection, or a rebuild's new socket once it has taken over
@@ -453,6 +461,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       activeRebuildAbort?.();
       chunkTail = ''; // a new byte stream follows
       term.reset();
+      if (own) setTermRows(term, own.rows); // the socket can die in the middle of a nudge
       resyncSize();
       // The server replays the whole scrollback next — land at the newest output, not at
       // whatever line the pre-reset viewport happened to sit on (see pinNextReplay).
@@ -500,6 +509,30 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       followReprint = false;
       if (reprintTimer) { clearTimeout(reprintTimer); reprintTimer = undefined; }
     };
+    /** Write a replay, each part at the height it was drawn for, then come back to this viewer's own height. */
+    const writeReplay = (chunk: string, sizes: ReplaySize[] | undefined, done?: () => void) => {
+      const parts = splitReplay(chunk, sizes, own);
+      if (!parts) { gate.write(chunk, true, done); return; }
+      sizedReplays++;
+      // Each resize runs in a write callback: xterm calls it between two chunks, so it is in order with them.
+      for (const p of parts) {
+        gate.write('', true, () => { if (!disposed) setTermRows(term, p.rows); });
+        gate.write(p.data, true);
+      }
+      gate.write('', true, () => {
+        sizedReplays--;
+        if (disposed) return;
+        if (own) setTermRows(term, own.rows);
+        if (sizedReplays === 0 && fitAfterReplay) { const o = fitAfterReplay; fitAfterReplay = null; applyFit(o); }
+        done?.();
+      });
+    };
+    /** The output after this frame is drawn for `g`. A height above this viewer's own cannot be shown; another width neither. */
+    const followGrid = (g: PtyGrid) => {
+      gate.write('', false, () => {
+        if (!disposed && own && sizedReplays === 0 && g.cols === term.cols) setTermRows(term, Math.min(g.rows, own.rows));
+      });
+    };
     // The "just show it" path: used for every socket's data whenever that data is
     // NOT part of an in-flight rebuild's buffered catch-up — i.e. the original
     // connection's normal traffic, and any survivor-of-a-rebuild socket once it
@@ -526,7 +559,8 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         // write() would target the PRE-write buffer and land short of the end. A reprint follow
         // that the reader ended in the meantime does not pin.
         const afterWrite = () => { if (!disposed && (pinReplay || followReprint)) scrollToEndRef.current(); };
-        gate.write(chunk, pinReplay, afterWrite);
+        if (pinReplay) { const sizes = replaySizes; replaySizes = undefined; writeReplay(chunk, sizes, afterWrite); }
+        else gate.write(chunk, false, afterWrite);
       } else {
         gate.write(chunk, false);
       }
@@ -585,6 +619,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       // the daemon does not speak the meta protocol — then the offset check is
       // skipped entirely and the rebuild behaves exactly as it did before.
       let newStartOffset: number | undefined;
+      let newSizes: ReplaySize[] | undefined;
       // Set by abort(): the discarded socket may still deliver frames the server had
       // already queued before our close() took effect. They belong to a snapshot we
       // threw away — resetting the screen for them would destroy the surviving view.
@@ -602,7 +637,8 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         if (disposed || settled) return;
         if (pendingNew.length === 0) { finishRebuild(); return; }
         const chunk = pendingNew.shift()!;
-        gate.write(chunk, false, drainPending);
+        if (typeof chunk === 'string') gate.write(chunk, false, drainPending);
+        else { followGrid(chunk); drainPending(); }
       };
 
       const finishRebuild = () => {
@@ -659,7 +695,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
         // or the terminal is going away — replaying here would duplicate or waste.
         // Written before `rebuilding` clears, so xterm's ordered write queue keeps these
         // ahead of any frame that lands immediately after.
-        if (opts?.recoverBuffered) for (const chunk of pendingOld) gate.write(chunk, false);
+        if (opts?.recoverBuffered) for (const chunk of pendingOld) { if (typeof chunk === 'string') gate.write(chunk, false); else followGrid(chunk); }
         pendingOld = [];
         pendingNew = [];
         rebuilding = false;
@@ -687,7 +723,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
           if (disposed || aborted) return;
           // Already promoted to primary — this is a later reconnect's replay, which
           // replaces the view wholesale, so its offset is what's now on screen.
-          if (settled) { displayedStartOffset = m.startOffset; noReplayFollows(m); return; }
+          if (settled) { displayedStartOffset = m.startOffset; replaySizes = m.sizes; noReplayFollows(m); return; }
           // A window that starts at or after what we already show contains nothing
           // older. Rebuilding would reset the screen and jump the viewport to buy
           // the reader exactly zero extra history, so keep the current view and
@@ -699,6 +735,11 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             return;
           }
           newStartOffset = m.startOffset;
+          newSizes = m.sizes;
+        },
+        onGrid: (g) => {
+          if (disposed || aborted || !gotReplay) return; // before the replay: its sizes say it already
+          if (rebuilding) pendingNew.push(g); else followGrid(g);
         },
         onData: (chunk) => {
           if (disposed || aborted) return;
@@ -709,7 +750,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
             oldLength = term.buffer.active.length;
             oldViewportY = term.buffer.active.viewportY;
             term.reset();
-            gate.write(chunk, true, drainPending);
+            writeReplay(chunk, newSizes, drainPending);
             return;
           }
           if (rebuilding) { pendingNew.push(chunk); return; }
@@ -732,10 +773,9 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     }
 
     let lastW = -1, lastH = -1, lastCols = -1, lastRows = -1, pending = false;
-    // True once a REAL fit has happened (non-zero host box) — the gate for declaring
+    // `own` is set once a REAL fit has happened (non-zero host box) — the gate for declaring
     // a size to the server. Without it, currentSize() would report xterm's 80×24
     // default and the server would resize the pty to a size nobody renders at.
-    let fitted = false;
     const applyFit = (opts?: { alwaysNotify?: boolean; repaint?: boolean }) => {
       const el = hostRef.current;
       // Skip while backgrounded: iOS reports a collapsed visual viewport and a
@@ -743,8 +783,13 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       if (disposed || !el || document.hidden) return;
       const w = el.clientWidth, h = el.clientHeight;
       if (w === 0 || h === 0) return;
-      try { fit.fit(); } catch { return; }
-      fitted = true;
+      if (sizedReplays > 0) { fitAfterReplay = { ...fitAfterReplay, ...opts }; return; }
+      try {
+        const next = fit.proposeDimensions?.();
+        if (next && next.cols === term.cols && next.rows !== term.rows) keepBottom(term, () => fit.fit());
+        else fit.fit();
+      } catch { return; }
+      own = { cols: term.cols, rows: term.rows };
       lastW = w; lastH = h;
       const changed = term.cols !== lastCols || term.rows !== lastRows;
       if (changed || opts?.alwaysNotify) {
@@ -770,7 +815,7 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
     // null here, so this fit sends no resize message; the URL params carry it.
     applyFit();
     /** The size the socket declares on every (re)connect; null until truly fitted. */
-    const currentSize = () => (fitted && term.cols > 0 && term.rows > 0 ? { cols: term.cols, rows: term.rows } : null);
+    const currentSize = () => (own && own.cols > 0 && own.rows > 0 ? { ...own } : null);
 
     const sock = socketFactory({
       terminalId,
@@ -778,7 +823,8 @@ export function TerminalTab({ terminalId, socketFactory = openTerminalSocket, fo
       size: currentSize,
       // This socket owns the view, so its replay window IS what the reader sees —
       // on the first connect and again after every reconnect-driven replay.
-      onMeta: (m) => { if (disposed) return; displayedStartOffset = m.startOffset; noReplayFollows(m); },
+      onMeta: (m) => { if (disposed) return; displayedStartOffset = m.startOffset; replaySizes = m.sizes; noReplayFollows(m); },
+      onGrid: (g) => { if (disposed) return; if (rebuilding) pendingOld.push(g); else followGrid(g); },
       onData: (chunk) => {
         if (disposed) return;
         if (rebuilding) { pendingOld.push(chunk); return; }
