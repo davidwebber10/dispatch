@@ -243,7 +243,7 @@ describe('RingBuffer.getSlice', () => {
 
   it('an empty ring slices to nothing at offset 0', () => {
     const buf = new RingBuffer(100);
-    expect(buf.getSlice()).toEqual({ data: '', startOffset: 0 });
-    expect(buf.getSlice(10)).toEqual({ data: '', startOffset: 0 });
+    expect(buf.getSlice()).toEqual({ data: '', startOffset: 0, sizes: [] });
+    expect(buf.getSlice(10)).toEqual({ data: '', startOffset: 0, sizes: [] });
   });
 });

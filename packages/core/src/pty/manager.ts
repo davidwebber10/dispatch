@@ -1,5 +1,5 @@
 import * as pty from 'node-pty';
-import { RingBuffer } from './buffer.js';
+import { RingBuffer, type ReplaySize } from './buffer.js';
 import { EventEmitter } from 'events';
 import { childEnv as daemonChildEnv } from '../platform/inherited-env.js';
 import { KILL_GRACE_MS } from '../platform/kill-grace.js';
@@ -54,6 +54,7 @@ export class PTYManager extends EventEmitter {
     });
 
     const buffer = new RingBuffer();
+    buffer.markSize(proc.cols, proc.rows);
     const managed: ManagedPty = { process: proc, buffer, exited: false, resizeGen: 0, owner: null };
     this.ptys.set(sessionId, managed);
 
@@ -92,6 +93,17 @@ export class PTYManager extends EventEmitter {
   }
 
   /**
+   * Every size change of the process goes through here, nudgeRepaint's wiggle too: the ring notes the size its
+   * bytes are drawn at, and 'grid' (id, {cols, rows}) tells the viewers, so that a terminal always has as many
+   * rows as the output it shows was drawn for (see RingBuffer.sizes).
+   */
+  private setGrid(sessionId: string, managed: ManagedPty, cols: number, rows: number): void {
+    managed.process.resize(cols, rows);
+    managed.buffer.markSize(cols, rows);
+    this.emit('grid', sessionId, { cols, rows });
+  }
+
+  /**
    * `owner` is the viewer that set this size (a client id); a resize without one (an older client, a
    * server-side caller) leaves the size with no owner. Every resize emits 'size' (id, PtySizeState),
    * which the terminal sockets pass on to their viewers. nudgeRepaint's wiggle does not.
@@ -107,7 +119,7 @@ export class PTYManager extends EventEmitter {
     // (mobile keyboard, nudgeRepaint's wiggle) don't rewrap and keep the scrollback.
     if (cols !== managed.process.cols) managed.buffer.trimToNow();
     managed.resizeGen++;
-    managed.process.resize(cols, rows);
+    this.setGrid(sessionId, managed, cols, rows);
     this.emit('resize', sessionId, cols, rows); // a shared CLI thread's viewers follow the size (share/service.ts)
     managed.owner = owner;
     this.emit('size', sessionId, { cols, rows, owner } satisfies PtySizeState);
@@ -134,7 +146,9 @@ export class PTYManager extends EventEmitter {
 
   /**
    * Force the process to repaint its whole screen by delivering a SIGWINCH
-   * (grow one row, then restore). Needed after an incomplete scrollback replay:
+   * (one row less, then restore). Never one row MORE: the app then draws one row
+   * more than the viewer has, and every nudge leaves a copy of a line in the
+   * viewer's scrollback (the phone's "ghost lines", 2026-12-30). Needed after an incomplete scrollback replay:
    * diff-painting TUIs (codex/ratatui) only redraw changed cells, so a viewer
    * attaching mid-stream sees a mostly blank screen until a real size change.
    * The restore is skipped when a client resize lands mid-wiggle — that resize
@@ -145,11 +159,11 @@ export class PTYManager extends EventEmitter {
     if (!managed) return;
     const { cols, rows } = managed.process;
     const gen = managed.resizeGen;
-    try { managed.process.resize(cols, rows + 1); } catch { return; }
+    try { this.setGrid(sessionId, managed, cols, rows > 1 ? rows - 1 : rows + 1); } catch { return; }
     setTimeout(() => {
       const still = this.ptys.get(sessionId);
       if (still !== managed || managed.resizeGen !== gen) return;
-      try { managed.process.resize(cols, rows); } catch { /* process gone */ }
+      try { this.setGrid(sessionId, managed, cols, rows); } catch { /* process gone */ }
     }, 150);
   }
 
@@ -194,8 +208,8 @@ export class PTYManager extends EventEmitter {
    * does not start at byte 0 is line/escape-aligned and carries a state preamble;
    * a slice that starts at 0 is exactly what getBuffer() returns.
    */
-  getBufferSlice(sessionId: string, maxBytes?: number): { data: string; startOffset: number } {
-    return this.ptys.get(sessionId)?.buffer.getSlice(maxBytes) ?? { data: '', startOffset: 0 };
+  getBufferSlice(sessionId: string, maxBytes?: number): { data: string; startOffset: number; sizes: ReplaySize[] } {
+    return this.ptys.get(sessionId)?.buffer.getSlice(maxBytes) ?? { data: '', startOffset: 0, sizes: [] };
   }
 
   /**

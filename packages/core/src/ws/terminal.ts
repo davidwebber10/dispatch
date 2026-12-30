@@ -63,6 +63,17 @@ function wantsReplayMeta(url: string | undefined): boolean {
 }
 
 /**
+ * `grid=1` (2026-12-30) opts the client into the size of the grid the output is drawn for: `sizes` in the
+ * replay-meta frame says which rows each part of the replay had, and a `dispatch:grid` frame precedes the
+ * output of every later size. A TUI redraws "the last N rows" after a resize, so a viewer with another
+ * number of rows keeps extra copies of lines. Absent, the stream is what it has always been.
+ */
+function wantsGrid(url: string | undefined): boolean {
+  if (!url) return false;
+  try { return new URL(url, 'http://dispatch.local').searchParams.get('grid') === '1'; } catch { return false; }
+}
+
+/**
  * `sizeMeta=1` opts the client into "the active device owns the size" (2026-12-01): the pty size
  * follows the viewer that was active most recently, not the last one to attach or refit. Such a client
  * names itself with `client=<id>` (stable across its reconnects and its rebuild sockets) and receives a
@@ -200,6 +211,7 @@ export function handleTerminalConnection(
 
   // Send scrollback buffer
   const replayBytes = parseReplayBytes(req.url);
+  const grid = wantsGrid(req.url);
   let buffer: string;
   if (wantsReplayMeta(req.url)) {
     // Exactly one control frame, always first, on every (re)connect that asked for it.
@@ -214,6 +226,7 @@ export function handleTerminalConnection(
       // does not answer the queries in it), so it must know when none is coming: an empty ring
       // sends nothing, and the first frame is then the CLI's live startup queries.
       hasReplay: buffer.length > 0,
+      ...(grid ? { sizes: slice.sizes } : {}),
     }), 'terminal');
   } else {
     buffer = ptyManager.getBuffer(targetId, replayBytes);
@@ -231,6 +244,11 @@ export function handleTerminalConnection(
   // The replay is the one frame of this socket that is compressed (W2-I): megabytes of text and escape codes go down
   // to a fraction on a slow link. `ws` sends in order, so live output that arrives while zlib works waits behind it.
   if (buffer) sendCompressed(ws, () => sendOrDrop(ws, buffer, 'terminal')); // the scrollback ring is 4 MB, far under the hard ceiling
+  // From here on (the nudge below included) each size change goes out before the output drawn for it.
+  const onGrid = (id: string, g: { cols: number; rows: number }) => {
+    if (id === targetId) sendOrDrop(ws, JSON.stringify({ type: 'dispatch:grid', cols: g.cols, rows: g.rows }), 'terminal');
+  };
+  if (grid) ptyManager.on('grid', onGrid);
   // A trimmed replay can't reconstruct a diff-painting TUI's screen (codex only
   // redraws changed cells, so the viewer would see just the actively-updating
   // rows on black). Deliver a SIGWINCH so the app repaints everything.
@@ -288,6 +306,7 @@ export function handleTerminalConnection(
 
   ws.on('close', () => {
     ptyManager.off('data', onData);
+    if (grid) ptyManager.off('grid', onGrid);
     if (sizeMeta) {
       ptyManager.off('size', onSize);
       addViewer(targetId!, sizeMeta.clientId, -1);

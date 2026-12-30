@@ -79,8 +79,18 @@ function alignStart(buf: Buffer, cut: number): number {
   return skipPartialEscape(buf, cut);
 }
 
+/** The terminal size that a part of a replay was drawn for. `at` is an index into the replay string. */
+export interface ReplaySize { at: number; cols: number; rows: number }
+
 export class RingBuffer {
   private chunks: string[] = [];
+  /**
+   * The size of the terminal over the retained bytes: each entry holds from its absolute byte offset to the
+   * next entry's. A TUI redraws "the last N rows" after a resize, so bytes drawn for N rows only replay
+   * cleanly into N rows; at another height each redraw leaves copies of lines in the scrollback. The first
+   * entry is always the size in force at the first retained byte.
+   */
+  private sizes: { offset: number; cols: number; rows: number }[] = [];
   private totalSize = 0;
   private maxSize: number;
   private dropped = false; // oldest data has been trimmed — contents no longer start at process spawn
@@ -110,6 +120,42 @@ export class RingBuffer {
       this.dropped = true;
       this.headSafe = false;
     }
+    this.pruneSizes();
+  }
+
+  /** Note the terminal's size for every byte written from now on. */
+  markSize(cols: number, rows: number): void {
+    const offset = this.totalWritten();
+    if (this.sizes[this.sizes.length - 1]?.offset === offset) this.sizes.pop(); // nothing was drawn at that size
+    const last = this.sizes[this.sizes.length - 1];
+    if (last && last.cols === cols && last.rows === rows) return;
+    this.sizes.push({ offset, cols, rows });
+  }
+
+  /** Drop the sizes that no retained byte was drawn at. */
+  private pruneSizes(): void {
+    while (this.sizes.length > 1 && this.sizes[1].offset <= this.evictedBytes) this.sizes.shift();
+  }
+
+  /** The sizes over `data`, which holds `buf` from byte `start` (absolute: evictedBytes + start) behind `lead` characters. */
+  private sizesFor(buf: Buffer | null, start: number, lead: number): ReplaySize[] {
+    const from = this.evictedBytes + start;
+    let i = 0;
+    while (i + 1 < this.sizes.length && this.sizes[i + 1].offset <= from) i++;
+    const out: ReplaySize[] = [];
+    let at = 0;
+    let byte = start;
+    for (; i < this.sizes.length; i++) {
+      const { offset, cols, rows } = this.sizes[i];
+      const end = offset - this.evictedBytes;
+      if (out.length > 0) { // bytes to string index: the text holds multi-byte characters
+        buf ??= Buffer.from(this.chunks.join(''), 'utf8');
+        at = (out.length === 1 ? lead : at) + buf.subarray(byte, end).toString('utf8').length;
+        byte = end;
+      }
+      out.push({ at, cols, rows });
+    }
+    return out;
   }
 
   /**
@@ -186,11 +232,13 @@ export class RingBuffer {
    * not start at byte 0 the head is aligned forward (never a partial line, never
    * inside an escape sequence) and REPLAY_STATE_PREAMBLE is prefixed. A slice
    * that starts at 0 is returned exactly as getContents() would return it.
+   *
+   * `sizes`: the terminal size each part of `data` was drawn at, the first at index 0 (see `sizes` above).
    */
-  getSlice(maxBytes?: number): { data: string; startOffset: number } {
+  getSlice(maxBytes?: number): { data: string; startOffset: number; sizes: ReplaySize[] } {
     const capped = !!maxBytes && maxBytes > 0 && this.totalSize > maxBytes;
     if (!capped && this.evictedBytes === 0) {
-      return { data: this.chunks.join(''), startOffset: 0 };
+      return { data: this.chunks.join(''), startOffset: 0, sizes: this.sizesFor(null, 0, 0) };
     }
 
     const buf = Buffer.from(this.chunks.join(''), 'utf8');
@@ -202,11 +250,14 @@ export class RingBuffer {
     return {
       data: REPLAY_STATE_PREAMBLE + buf.subarray(start).toString('utf8'),
       startOffset: this.evictedBytes + start,
+      sizes: this.sizesFor(buf, start, REPLAY_STATE_PREAMBLE.length),
     };
   }
 
   clear(): void {
     this.chunks = [];
+    const last = this.sizes[this.sizes.length - 1];
+    this.sizes = last ? [{ ...last, offset: 0 }] : [];
     this.totalSize = 0;
     this.lastWriteAt = null;
     this.dropped = false;
@@ -230,5 +281,6 @@ export class RingBuffer {
     this.chunks = [];
     this.dropped = true; // a replay can no longer reconstruct the screen → callers nudge a repaint
     this.headSafe = true; // the next write starts a post-resize repaint frame
+    this.pruneSizes();
   }
 }

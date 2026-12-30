@@ -177,4 +177,19 @@ describe('pty size: the active device owns it', () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(sizeFrames(a)).toHaveLength(before);
   });
+
+  // 2026-12-30 (the phone's ghost lines): a grid=1 viewer hears every size the output is drawn for.
+  it('grid=1: the replay lists its sizes, and a nudge sends both of its sizes; without it nothing is added', async () => {
+    freshPty();
+    const plain = attach('meta=1&cols=100&rows=30');
+    const g = attach('meta=1&grid=1&cols=100&rows=30');
+    expect(JSON.parse(g.sent[0]).sizes.at(-1)).toMatchObject({ cols: 100, rows: 30 });
+    expect(JSON.parse(plain.sent[0])).not.toHaveProperty('sizes');
+    g.sent.length = 0;
+    manager.nudgeRepaint(id);
+    await new Promise((r) => setTimeout(r, 250));
+    const grids = g.sent.filter((f) => f.startsWith('{"type":"dispatch:grid"')).map((f) => JSON.parse(f).rows);
+    expect(grids).toEqual([29, 30]);
+    expect(plain.sent.some((f) => f.includes('dispatch:grid'))).toBe(false);
+  });
 });

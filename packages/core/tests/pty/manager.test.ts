@@ -63,6 +63,27 @@ describe('PTYManager (real PTY)', () => {
     manager.kill('sess-w');
   }, 10_000);
 
+  // 2026-12-30: with one row MORE than the viewer, the app draws one row too many and each nudge leaves a copy
+  // of a line in the viewer's scrollback (the phone's ghost lines).
+  it('nudgeRepaint never makes the PTY taller than the viewer, and says each size to the viewers and the ring', async () => {
+    const manager = new PTYManager();
+    const grids: { cols: number; rows: number }[] = [];
+    manager.on('grid', (_id: string, g: { cols: number; rows: number }) => grids.push(g));
+    manager.spawn('sess-g', '/bin/sh', ['-c', 'trap "stty size" WINCH; while :; do sleep 0.05; done'], os.tmpdir());
+    await new Promise((r) => setTimeout(r, 300));
+    manager.resize('sess-g', 45, 24);
+    await new Promise((r) => setTimeout(r, 200));
+    manager.nudgeRepaint('sess-g');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(grids).toEqual([{ cols: 45, rows: 24 }, { cols: 45, rows: 23 }, { cols: 45, rows: 24 }]);
+    const { data, sizes } = manager.getBufferSlice('sess-g');
+    expect(sizes.map((s) => s.rows)).toEqual([24, 23, 24]);
+    // Each part of the ring holds what the app wrote at that size.
+    expect(data.slice(sizes[1].at, sizes[2].at)).toContain('23 45');
+    expect(data.slice(sizes[2].at)).toContain('24 45');
+    manager.kill('sess-g');
+  }, 10_000);
+
   it('nudgeRepaint skips the restore when a client resize lands mid-wiggle', async () => {
     const manager = new PTYManager();
     manager.spawn('sess-r', '/bin/sh', ['-c', 'while :; do sleep 0.05; done'], os.tmpdir());
@@ -105,7 +126,7 @@ describe('PTYManager (real PTY)', () => {
 
   it('getBufferSlice / getBufferOffsets are safe defaults for an unknown terminal id', () => {
     const manager = new PTYManager();
-    expect(manager.getBufferSlice('does-not-exist')).toEqual({ data: '', startOffset: 0 });
+    expect(manager.getBufferSlice('does-not-exist')).toEqual({ data: '', startOffset: 0, sizes: [] });
     expect(manager.getBufferOffsets('does-not-exist')).toEqual({ startOffset: 0, totalWritten: 0 });
   });
 
