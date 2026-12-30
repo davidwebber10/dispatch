@@ -12,6 +12,7 @@ vi.mock('../inspector/DetailsPane', () => ({ DetailsPane: ({ terminalId, project
 vi.mock('../../plugins/PluginDialogs', () => ({ PluginDialogs: () => null }));
 
 import { DesktopShell } from '../layout/DesktopShell';
+import { ThreadMenu } from '../sidebar/ThreadMenu';
 import { useGroups } from './store';
 import { useTabs } from '../../stores/tabs';
 import { useUI } from '../../stores/ui';
@@ -114,16 +115,99 @@ describe('the active pane of a grouped tab', () => {
     expect(screen.getByTestId('details').textContent).toBe('p2/d');
   });
 
-  test('closing a pane: an inactive one leaves the active one alone, the active one gives way to its neighbour', () => {
-    group('a', 'b', 'c');
-    render(<DesktopShell />);
-    const close = (id: string) => { const x = within(pane(id)).getByTitle('Close pane'); fireEvent.pointerDown(x); act(() => x.focus()); fireEvent.click(x); };
-    close('c');
-    expect(highlighted()).toEqual(['a']);
-    close('a'); // the group dissolves; the pane that is left is on screen
-    expect(useTabs.getState().activeTabId).toBe('b');
-    expect(screen.getByText('text of b')).toBeTruthy();
-    expect(highlighted()).toEqual([]);
+  // Owner, 2026-12-30: "remove the X and replace it with an ungroup button".
+  describe('the Ungroup button', () => {
+    const button = (id: string) => within(pane(id)).getByRole('button', { name: 'Ungroup window' });
+    const ungroup = (id: string) => { const b = button(id); fireEvent.pointerDown(b); act(() => b.focus()); fireEvent.click(b); };
+
+    test('stands in each pane\'s title bar in place of the X, with a tooltip', () => {
+      group('a', 'b', 'c');
+      render(<DesktopShell />);
+      for (const id of ['a', 'b', 'c']) {
+        expect(button(id).title).toMatch(/^Ungroup/);
+        expect(within(pane(id)).queryByTitle('Close pane')).toBeNull();
+      }
+    });
+
+    test('takes the thread out and leaves it open; the other panes stay grouped and the active one stays active', () => {
+      group('a', 'b', 'c');
+      render(<DesktopShell />);
+      ungroup('c');
+      expect(screen.getAllByTestId('pane-frame').map((e) => e.dataset.paneId)).toEqual(['a', 'b']);
+      expect(useTabs.getState().openTabIds).toContain('c');
+      expect(useGroups.getState().tabGroup.c).toBeUndefined();
+      expect(highlighted()).toEqual(['a']);
+    });
+
+    test('on the active pane: the highlight, the account rail and the right column move to a pane that is left', () => {
+      group('a', 'b', 'c');
+      render(<DesktopShell />);
+      fireEvent.pointerDown(within(pane('b')).getByText('text of b'));
+      ungroup('b');
+      expect(highlighted()).toEqual(['c']);
+      expect(railAccount()).toBe('codex/cli');
+      expect(screen.getByTestId('details').textContent).toBe('p1/c');
+    });
+
+    test('a group with one pane left becomes a normal single view', () => {
+      group('a', 'b');
+      render(<DesktopShell />);
+      ungroup('a');
+      expect(screen.queryAllByTestId('pane-frame')).toHaveLength(0);
+      expect(useGroups.getState().groups).toEqual({});
+      expect(useTabs.getState().activeTabId).toBe('b');
+      expect(screen.getByText('text of b')).toBeTruthy();
+      expect(useTabs.getState().openTabIds).toEqual(expect.arrayContaining(['a', 'b']));
+    });
+
+    test('a touch screen has no hover: the button says its name', () => {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(hover: none)', media: q, addEventListener: () => {}, removeEventListener: () => {} }));
+      try {
+        group('a', 'b');
+        render(<DesktopShell />);
+        expect(button('a').textContent).toBe('Ungroup');
+      } finally { vi.unstubAllGlobals(); }
+    });
+  });
+
+  // Owner, 2026-12-30: a grouped window has the chats' own right-click menu, with "Ungroup Window" at its top.
+  describe('the menu of a pane\'s title', () => {
+    const names = () => within(screen.getByRole('menu', { name: 'Thread options' })).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
+    const openAt = (id: string) => fireEvent.contextMenu(within(pane(id)).getByText(`Thread ${id}`), { clientX: 40, clientY: 40 });
+
+    test('a right-click opens the options that a chat has, with "Ungroup Window" first', () => {
+      const alone = render(<ThreadMenu at={{ tab: thread('b', 'p1', 'claude-code', 'two') as never, x: 0, y: 0 }} onClose={() => {}} onBranched={() => {}} />);
+      const chat = names();
+      alone.unmount();
+      expect(chat).not.toContain('Ungroup Window');
+      group('a', 'b', 'c');
+      render(<DesktopShell />);
+      openAt('b');
+      expect(names()).toEqual(['Ungroup Window', ...chat]);
+    });
+
+    test('"Ungroup Window" takes that thread out and closes the menu', () => {
+      group('a', 'b', 'c');
+      render(<DesktopShell />);
+      openAt('b');
+      fireEvent.click(screen.getByRole('button', { name: 'Ungroup Window' }));
+      expect(screen.queryByRole('menu', { name: 'Thread options' })).toBeNull();
+      expect(screen.getAllByTestId('pane-frame').map((e) => e.dataset.paneId)).toEqual(['a', 'c']);
+      expect(useTabs.getState().openTabIds).toContain('b');
+    });
+
+    test('Enter on the title opens it, a mouse click does not, and it keeps the focus', () => {
+      group('a', 'b');
+      render(<DesktopShell />);
+      const title = within(pane('b')).getByRole('button', { name: 'Thread b' });
+      expect(title.getAttribute('aria-haspopup')).toBe('menu');
+      fireEvent.click(title, { detail: 1 });
+      expect(screen.queryByRole('menu', { name: 'Thread options' })).toBeNull();
+      act(() => title.focus());
+      fireEvent.click(title, { detail: 0 }); // what Enter, Space and a screen reader send
+      expect(document.activeElement?.textContent).toBe('Ungroup Window');
+      expect(useTabs.getState().activatedInPane).toBe(true); // the terminal or the composer does not take the focus
+    });
   });
 
   test('a click on the group\'s own tab keeps the active pane', () => {

@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import type { Terminal } from '../../api/types';
 import { api } from '../../api/client';
 import { useTabs } from '../../stores/tabs';
+import { useSettings } from '../../stores/settings';
+import { useGroups } from '../panes/store';
 import { useHint } from '../../stores/hint';
 import { useSecrets } from '../../stores/secrets';
 import { canReceiveAlerts, ensurePushEnrolled } from '../../lib/push';
@@ -25,7 +27,7 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 import { pluginIcon } from '../../plugins/sdk';
 import {
   PencilSimple, GitBranch, ArrowsLeftRight, UserSwitch, Bell, BellSlash, Info, Copy, ArrowClockwise, ArrowCounterClockwise,
-  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork, EyeSlash,
+  Timer, Archive, PushPinSlash, Key, Question, DownloadSimple, ShareNetwork, EyeSlash, ArrowsSplit,
 } from '@phosphor-icons/react';
 import { can } from '../../lib/profile';
 import type { Icon } from '@phosphor-icons/react';
@@ -77,6 +79,9 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
   // The Doppler token switch exists only when the owner chose "only threads that I turn on" (W1-C).
   const tokenOptIn = useSecrets((s) => !!s.status?.connected && s.status?.tokenScope === 'opted-in');
   const menuOpen = !!at;
+  // The split-view group this thread is a window of ("Ungroup Window", owner 2026-12-30). A phone shows no groups.
+  const multiPane = useSettings((s) => s.multiPane);
+  const groupId = useGroups((s) => { const g = at ? s.tabGroup[at.tab.id] : undefined; return g && s.groups[g] ? g : null; });
   // No secrets call where Doppler is hidden (lib/profile.ts): the business workspace has none.
   useEffect(() => { if (menuOpen && can('settings.secrets')) void useSecrets.getState().loadScope(); }, [menuOpen]);
   // A Grok or Antigravity thread needs the account lists to know whether "Switch account…" applies.
@@ -287,7 +292,14 @@ export function ThreadMenu({ at, onClose, onBranched, leadView, pluginRows, inli
           : row('archive', Archive, 'Archive thread', pick(setArchiveTarget), undefined, { color: 'var(--color-status-red)' })}
       </>
     );
-    return { tiles: tilesNode, list: listNode };
+    // The one big button, above everything else. The right column draws this menu in place for good: not there.
+    const ungroup = groupId && multiPane && !isMobile && !inline ? (
+      <button type="button" onClick={pick((x) => useGroups.getState().removeFromGroup(groupId, x.id))}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexShrink: 0, height: 42, margin: '2px 2px 6px', cursor: 'pointer', borderRadius: 'var(--radius-md)', border: '1px solid color-mix(in srgb, var(--color-accent) 45%, transparent)', background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)', color: 'var(--color-text-emphasis)', fontSize: fontVar(14), fontWeight: 600 }}>
+        <ArrowsSplit size={18} color="var(--color-accent)" />Ungroup Window
+      </button>
+    ) : null;
+    return { tiles: <>{ungroup}{tilesNode}</>, list: listNode };
   };
 
   return (

@@ -4,7 +4,7 @@ import { Splitter } from './Splitter';
 import { PaneFrame } from './PaneFrame';
 
 /** Recursively render a PaneNode for one group.
- *  - leaf  -> <PaneFrame/> (X removes from group; grip starts a reorganize-drag).
+ *  - leaf  -> <PaneFrame/> (Ungroup removes it from the group; grip starts a reorganize-drag).
  *  - split -> a flex container (row|col) with child A, a <Splitter/>, and child B.
  *
  *  `path` addresses the *current* split node from the group root as a string of
@@ -21,7 +21,7 @@ export function PaneTree({ node, groupId, path = '', onMoveLeaf }: {
     return (
       <PaneFrame
         tabId={node.tabId}
-        onClose={() => useGroups.getState().removeFromGroup(groupId, node.tabId)}
+        onUngroup={() => useGroups.getState().removeFromGroup(groupId, node.tabId)}
         onMoveStart={onMoveLeaf ? (e) => onMoveLeaf(node.tabId, e) : undefined}
       />
     );

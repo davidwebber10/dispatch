@@ -106,15 +106,16 @@ Helper export:
 - On `pointerdown` it captures the pointer (survives dragging over iframes/xterm), reads the **parent split container's** rect on each move, computes the new ratio, clamps **.15–.85**, and calls `onRatio`. `touchAction:'none'`.
 - Must be rendered as the **direct middle child** of the split flex container (it uses `el.parentElement.getBoundingClientRect()` to map pointer → ratio). `PaneTree` already does this.
 
-### `PaneFrame.tsx` — `PaneFrame({ tabId, onClose, onMoveStart? })`
-- `tabId: string`, `onClose: () => void`, `onMoveStart?: (e: React.PointerEvent) => void`.
-- A 30px title bar — label (from `useTabs`/`findTerminal`), a grip button (`DotsSixVertical`) whose **pointerdown** calls `onMoveStart(e)` (forwarded for drag tracking by the reorganize layer), and an X button (`X`) → `onClose` — over `<TabHost terminalId={tabId}/>` (`flex:1, minHeight:0`). Themed title bar (`var(--color-pane)`, border-bottom).
+### `PaneFrame.tsx` — `PaneFrame({ tabId, onUngroup, onMoveStart? })`
+- `tabId: string`, `onUngroup: () => void`, `onMoveStart?: (e: React.PointerEvent) => void`.
+- A 30px title bar — label (from `useTabs`/`findTerminal`), a grip button (`DotsSixVertical`) whose **pointerdown** calls `onMoveStart(e)` (forwarded for drag tracking by the reorganize layer), and one **Ungroup** button (`ArrowsSplit`, tooltip, `aria-label` "Ungroup window"; it replaced the X on 2026-12-30) → `onUngroup` — over `<TabHost terminalId={tabId}/>` (`flex:1, minHeight:0`). Themed title bar (`var(--color-pane)`, border-bottom).
 
-- **The active pane** (2026-12-30): a pointerdown anywhere in the pane (the X excepted) or focus entering it sets `useTabs.activeTabId` to its tab. That is the one "current thread": the account rail, the right column and every other thread-scoped view read it. The active pane has a faint accent frame (an overlay, no layout shift) and `data-active`. A lone tab has no `PaneFrame`, so no highlight.
+- **The active pane** (2026-12-30): a pointerdown anywhere in the pane (the Ungroup button excepted) or focus entering it sets `useTabs.activeTabId` to its tab. That is the one "current thread": the account rail, the right column and every other thread-scoped view read it. The active pane has a faint accent frame (an overlay, no layout shift) and `data-active`. A lone tab has no `PaneFrame`, so no highlight.
+- **The menu** (2026-12-30): a right-click on the title bar, or Enter on the label, opens the thread's `ThreadMenu`. For a thread in a group that menu starts with a big "Ungroup Window" button, wherever it opens on the desktop. On a screen without hover the bar is 40px and Ungroup shows its name.
 
 ### `PaneTree.tsx` — `PaneTree({ node, groupId, path?, onMoveLeaf? })`
 - `node: PaneNode`, `groupId: string`, `path?: string` (default `''`), `onMoveLeaf?: (tabId:string, e:React.PointerEvent)=>void`.
-- Recursive: **leaf** → `<PaneFrame tabId onClose={removeFromGroup(groupId,tabId)} onMoveStart={e=>onMoveLeaf(tabId,e)}/>`; **split** → flex container (`row`→`flexDirection:'row'`, else `column`) with child A (`flex: ratio 1 0%`), a `<Splitter dir ratio onRatio={r=>setRatio(groupId, path, r)}/>`, and child B (`flex: 1-ratio 1 0%`); recurses with `path+'a'` / `path+'b'`. Every side has `minWidth/minHeight:0`.
+- Recursive: **leaf** → `<PaneFrame tabId onUngroup={removeFromGroup(groupId,tabId)} onMoveStart={e=>onMoveLeaf(tabId,e)}/>`; **split** → flex container (`row`→`flexDirection:'row'`, else `column`) with child A (`flex: ratio 1 0%`), a `<Splitter dir ratio onRatio={r=>setRatio(groupId, path, r)}/>`, and child B (`flex: 1-ratio 1 0%`); recurses with `path+'a'` / `path+'b'`. Every side has `minWidth/minHeight:0`.
 - Render it inside a `flex:1, minHeight:0` container.
 
 ---
