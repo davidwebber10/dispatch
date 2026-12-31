@@ -24,17 +24,17 @@ sign-in URL, shows it in a banner, and takes the callback back.
                   ▼
           AuthRequestService
                   ▼
-       AuthBanner — "Authentication required" (sign-in URLs)
+       AuthBanner — "Sign in to AWS" (sign-in URLs)
                   or "Link to open" (any other URL a shim relays)
                   │
-      you tap "Open in browser" on your phone
+      you tap "Open" on your phone (or "Copy link", then "Next")
                   ▼
         you sign in at the provider
                   ▼
      the provider redirects to http://localhost:PORT/callback?code=…
      which your phone CANNOT reach — the CLI's server is on the daemon host
                   ▼
-     copy that failed URL, paste it into the banner
+     copy that failed URL, tap "Paste" in the banner
                   ▼
        POST /api/auth-requests/:id/callback
                   ▼
@@ -43,7 +43,15 @@ sign-in URL, shows it in a banner, and takes the callback back.
                  signed in
 ```
 
-On the daemon's own machine there is nothing to paste: the redirect resolves by itself.
+On the daemon's own machine there is nothing to paste: the redirect resolves by itself. The daemon
+never sees that callback, so the banner cannot close by itself there: it shows "Done" instead.
+
+The banner names a site only when its exact host is in `packages/web/src/lib/signInSite.ts`. Any other
+page shows as "Sign in to continue" with its host. Do not add a host where anyone can publish a page
+(for example all of `amazonaws.com`): the name would vouch for that page.
+
+`navigator.clipboard` does not exist on a plain `http` address, so there the paste step has a field
+and "Continue" in place of the "Paste" button. Only a loopback address leaves the browser.
 
 ---
 
@@ -62,7 +70,7 @@ The shims relay **any** http(s) URL, not just sign-ins — an agent opening an a
 or a docs page arrives through the same pipe. The banner therefore classifies client-side:
 a `terminal-output` request is a sign-in by construction, and a shim-relayed URL is checked
 against the same signal list (mirrored in `AuthBanner.tsx`). A non-sign-in URL renders as
-"Link to open" and hides the callback-paste field, which only makes sense for OAuth.
+"Link to open" and has no paste step, which only makes sense for OAuth.
 
 `$BROWSER` alone was never enough. Measured against a real PTY, `gh auth login --web` never
 invokes it in any configuration — despite the flag name it is a device-code grant that prints
