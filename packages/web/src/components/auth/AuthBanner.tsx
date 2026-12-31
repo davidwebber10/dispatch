@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent, ReactNode } from 'react';
+import { ArrowUpRight, CaretLeft, CaretRight, Check, CheckCircle, CircleNotch, ClipboardText, Copy, Key, LinkSimple, Minus, X } from '@phosphor-icons/react';
 import { api } from '../../api/client';
 import { useAuth } from '../../stores/auth';
+import { useSettings } from '../../stores/settings';
 import { useTabs, findTerminal } from '../../stores/tabs';
+import { useViewing } from '../../stores/viewing';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { usesPlainWording } from '../../lib/hostContext';
+import { copyText } from '../../lib/clipboard';
+import { isHosted, usesPlainWording } from '../../lib/hostContext';
+import { callbackAddress, hostOf, isLoopback, looksLikeAddress, signInSite } from '../../lib/signInSite';
 import type { AuthRequest } from '../../api/types';
 import { fontVar, fontVarInput } from '../../lib/fontSize';
 import { PHONE_HEADER_H } from '../layout/headerButton';
+import { Button, IconButton } from '../ui';
 
 /**
  * Mirrors AUTH_SIGNALS in core's auth/url-detect.ts (web cannot import core). The
@@ -34,7 +41,15 @@ const isOutstanding = (r: AuthRequest) => r.status === 'pending' || r.status ===
  */
 const byArrival = (a: AuthRequest, b: AuthRequest) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
-interface Form { cb: string; err: string | null; busy: boolean }
+/**
+ * The steps of a sign-in. `start`: copy or open the link. `finish`: a browser on the daemon's own Mac,
+ * where the callback reaches the CLI by itself (the daemon never sees it, so the user presses Done).
+ * `paste`: every other browser, which lands on a localhost page it cannot load.
+ */
+type Step = 'start' | 'finish' | 'paste';
+
+/** What the user did on one link. `step` is unset until they move: an opened link then starts past `start`. */
+interface Form { cb: string; err: string | null; busy: boolean; step?: Step; copied?: boolean; manual?: boolean }
 const EMPTY_FORM: Form = { cb: '', err: null, busy: false };
 
 /** How far apart a retired sign-in and its replacement can be, by the server's clock. */
@@ -51,9 +66,44 @@ function endpointOf(url: string): string | null {
 
 const errText = (e: any) => String(e?.message ?? e).replace(/^.*? failed: \d+ — /, '');
 
-const primary: React.CSSProperties = { height: 30, padding: '0 14px', background: 'var(--color-accent)', border: 'none', borderRadius: 'var(--radius-sm)', color: 'var(--color-on-accent)', fontWeight: 600, fontSize: fontVar(12), cursor: 'pointer' };
-const ghost: React.CSSProperties = { height: 28, padding: '0 12px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-secondary)', fontSize: fontVar(12), cursor: 'pointer' };
+const COPIED_MS = 2000;
+const SENT_MS = 3000;
+const NOT_THE_ADDRESS = 'This is not the page address. The correct address starts with localhost.';
 
+/** `navigator.clipboard` does not exist on a plain http address (a tailnet name), so ask at render. */
+const canReadClipboard = () => typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function';
+const pageOnThisMachine = () => { try { return isLoopback(window.location.hostname) && !isHosted(); } catch { return false; } };
+
+/** The phone header is calc(PHONE_HEADER_H + env(safe-area-inset-top)) tall: the banner starts under it,
+ *  so the header and the tab bar stay tappable. */
+const BELOW_HEADER = `calc(${PHONE_HEADER_H} + env(safe-area-inset-top) + 6px)`;
+
+const surface: CSSProperties = {
+  boxSizing: 'border-box', background: 'var(--color-elevated)', border: '1px solid var(--color-border-hover)',
+  borderRadius: 'var(--radius-lg)', boxShadow: '0 20px 60px -20px var(--color-shadow-strong)',
+};
+const lead: CSSProperties = { width: 22, marginRight: 10, flexShrink: 0, display: 'flex', justifyContent: 'center' };
+const oneLine: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+/** Two lines: a name, and a quiet line under it. `thread` names the thread when it is not the one on screen. */
+function Title({ main, sub, thread, host, width }: { main: string; sub?: string; thread?: string; host?: string; width?: number }) {
+  return (
+    <div style={{ minWidth: 0, ...(width ? { flex: 'none', width } : { flex: 1 }) }}>
+      <div style={{ ...oneLine, font: `600 ${fontVar(15)}/1.3 var(--font-sans)`, color: 'var(--color-text-primary)' }}>
+        {main}{thread && <span style={{ fontWeight: 400, color: 'var(--color-text-secondary)' }}> · {thread}</span>}
+      </div>
+      {host
+        // Cut at the START when it is too long: the end of a host says whose page it is.
+        ? <div data-testid="auth-banner-host" style={{ ...oneLine, direction: 'rtl', textAlign: 'left', font: `400 ${fontVar(11.5)}/1.45 var(--font-mono)`, color: 'var(--color-text-secondary)' }}><bdi dir="ltr">{host}</bdi></div>
+        : <div style={{ ...oneLine, font: `400 ${fontVar(12.5)}/1.35 var(--font-sans)`, color: 'var(--color-text-secondary)' }}>{sub}</div>}
+    </div>
+  );
+}
+
+/**
+ * The sign-in banner (B2, owner 2026-12-31): a slim two-row card on a phone, one row on a desktop. It names
+ * the site instead of printing its long address, and moves from "open the link" to "paste the page address".
+ */
 export function AuthBanner() {
   // Select the STABLE array and derive here. A selector that returns `.filter(...)` hands
   // zustand a new array every render, so its snapshot never settles and React loops until
@@ -120,16 +170,33 @@ export function AuthBanner() {
   // The callback paste field, per link. It lives here, not in the body, so a minimize (which
   // unmounts the body) keeps a half-typed address, its error and a running Forward.
   const [forms, setForms] = useState<Record<string, Form>>({});
+  // The link whose Copy was just pressed (the button says Copied for a moment), and the sign-in
+  // whose callback was just accepted (the banner says so for a moment, then closes).
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sent, setSent] = useState<{ id: string; thread: boolean } | null>(null);
+  useEffect(() => {
+    if (!copiedId) return;
+    const t = setTimeout(() => setCopiedId(null), COPIED_MS);
+    return () => clearTimeout(t);
+  }, [copiedId]);
+  useEffect(() => {
+    if (!sent) return;
+    const t = setTimeout(() => setSent(null), SENT_MS);
+    return () => clearTimeout(t);
+  }, [sent]);
   const isMobile = useIsMobile();
+  const textScale = useSettings((s) => s.textScale);
+  const viewingId = useViewing((s) => s.id);
   const prevRef = useRef<HTMLButtonElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
-  const openRef = useRef<HTMLAnchorElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   // Set by goTo, applied after the render: the other arrow is still disabled until then.
   const focusAfter = useRef<'prev' | 'next' | null>(null);
-  // The link a per-link Dismiss was pressed for. When it leaves and the last link has no
-  // per-link Dismiss of its own, focus would drop to the page: give it to Open instead.
-  const focusOpenWhenGone = useRef<string | null>(null);
+  // Set when the user moves to another step: the button they pressed is gone after the render, so
+  // focus goes to the new step's main control (or to the field, when they must paste by hand).
+  const focusStep = useRef(false);
   // A new link starts at the top of the body: on a phone, the old link's scroll position
   // could leave the next URL above the visible area. Before the focus effect, so a focus
   // hand-off below can scroll its target into view after the reset.
@@ -140,11 +207,9 @@ export function AuthBanner() {
     const which = focusAfter.current;
     focusAfter.current = null;
     if (which) (which === 'prev' ? prevRef : nextRef).current?.focus();
-    const gone = focusOpenWhenGone.current;
-    if (gone && !pending.some((r) => r.id === gone)) {
-      focusOpenWhenGone.current = null;
-      const active = document.activeElement;
-      if (!active || active === document.body) openRef.current?.focus();
+    if (focusStep.current) {
+      focusStep.current = false;
+      (fieldRef.current?.dataset.manual ? fieldRef.current : mainRef.current)?.focus();
     }
   });
   // Drop the paste-field state of links that left, so a dismissed sign-in's half-typed
@@ -159,11 +224,25 @@ export function AuthBanner() {
       return keep.length === ids.length ? f : Object.fromEntries(keep.map((id) => [id, f[id]]));
     });
   }, [pending]);
+  const frame: CSSProperties = isMobile
+    ? { position: 'fixed', top: BELOW_HEADER, left: 8, right: 8, zIndex: 200 }
+    : { position: 'fixed', top: 48, left: '50%', transform: 'translateX(-50%)', zIndex: 200, width: 620, maxWidth: '92vw' };
+  const iconBtn: CSSProperties = isMobile ? { width: 'auto', height: 'auto', minWidth: 40, minHeight: 44 } : { width: 28, height: 32 };
+  if (sent && (!req || req.id === sent.id)) {
+    return (
+      <div data-testid="auth-banner" role="status" style={{ ...frame, ...surface, display: 'flex', alignItems: 'center', padding: isMobile ? '6px 4px 6px 14px' : '10px 8px 10px 16px' }}>
+        <span style={{ ...lead, color: 'var(--color-accent)' }}><CheckCircle size={22} weight="fill" /></span>
+        <Title main="Sign-in sent" sub={sent.thread ? 'The thread continues' : 'You can close the sign-in page'} />
+        <IconButton label="Close" icon={<X size={isMobile ? 18 : 15} weight="bold" />} onClick={() => setSent(null)} style={iconBtn} />
+      </div>
+    );
+  }
   if (!req) return null;
   const minimized = minimizedIds !== null && !unseen;
   const dismissErr = dismissFail?.ids.includes(req.id) ? dismissFail.msg : null;
   const several = pending.length > 1;
   const form = forms[req.id] ?? EMPTY_FORM;
+  const { cb, err, busy } = form;
   const patchForm = (id: string, p: Partial<Form>) => setForms((f) => ({ ...f, [id]: { ...(f[id] ?? EMPTY_FORM), ...p } }));
   // For a Forward's late answer: the link may have left (and its entry been pruned) meanwhile.
   const patchLive = (id: string, p: Partial<Form>) => setForms((f) => (f[id] ? { ...f, [id]: { ...f[id], ...p } } : f));
@@ -194,7 +273,6 @@ export function AuthBanner() {
         await api.dismissAllAuth();
       }
       else {
-        if (several) focusOpenWhenGone.current = id;
         dismissedHere.current.add(id);
         // A replacement still awaited for an earlier link must not pull the user off the link
         // that takes this one's place.
@@ -202,8 +280,6 @@ export function AuthBanner() {
         await api.completeAuth(id);
       }
     } catch (e: any) {
-      // The link stays, so its focus hand-off must not fire later if it closes some other way.
-      if (focusOpenWhenGone.current === id) focusOpenWhenGone.current = null;
       dismissedHere.current.delete(id);
       setDismissFail({ ids, msg: errText(e) });
       // Only expand the minimize that was current; a late rejection must not expand a newer one.
@@ -211,167 +287,216 @@ export function AuthBanner() {
     }
   };
 
-  // On success the request leaves 'pending' and the banner closes by itself. On failure it
-  // stays, so say why (the route's { error } text) instead of the old silent `void` drop.
+  // On success the request leaves 'pending'; the banner says so for a moment and closes by itself.
+  // On failure it stays, so say why (the route's { error } text) and keep the address for a retry.
   const submit = async (id: string, raw: string) => {
-    // Safari's address bar copies `localhost:39461/…` without its scheme. The daemon adds it
-    // too, but doing it here works against a daemon that predates that fix.
-    const trimmed = raw.trim();
-    if (!trimmed || forms[id]?.busy) return;
-    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    patchForm(id, { busy: true, err: null });
+    if (!raw.trim() || forms[id]?.busy) return;
+    const url = callbackAddress(raw);
+    if (!url) { patchForm(id, { cb: raw.trim(), err: NOT_THE_ADDRESS }); return; }
+    patchForm(id, { cb: raw.trim(), busy: true, err: null });
     try {
       await api.forwardAuthCallback(id, url);
       patchLive(id, { cb: '', busy: false });
+      setSent({ id, thread: !!req.terminalId });
     } catch (e: any) {
       patchLive(id, { err: errText(e), busy: false });
     }
   };
 
-  // A plain link has no OAuth callback to relay back, so the paste field would only confuse.
-  const signIn = isSignIn(req);
-  const title = signIn ? (usesPlainWording() ? 'Sign in to continue' : 'Authentication required') : 'Link to open';
+  const goStep = (id: string, step: Step) => {
+    focusStep.current = true;
+    // An address that was refused goes with its error; kept without it, it would look ready to send.
+    patchForm(id, { step, err: null, ...(err ? { cb: '' } : null) });
+  };
 
-  // The phone header is calc(PHONE_HEADER_H + env(safe-area-inset-top)) tall, so on a phone the card
-  // starts under it (header and tab bar stay tappable) and spans the width instead of
-  // floating centred at top:48 over the nav. Desktop keeps its centred overlay.
-  const belowHeader = `calc(${PHONE_HEADER_H} + env(safe-area-inset-top) + 6px)`;
-  const tap = isMobile ? 44 : undefined;
-  const tapBtn = (b: React.CSSProperties): React.CSSProperties => (tap ? { ...b, height: 'auto', minHeight: tap, minWidth: tap } : b);
+  const copy = async (e: MouseEvent<HTMLButtonElement>) => {
+    const id = req.id;
+    const btn = e.currentTarget;
+    try {
+      await copyText(req.url);
+      patchForm(id, { copied: true, err: null });
+      setCopiedId(id);
+    } catch {
+      patchForm(id, { err: 'The browser did not allow the copy. Use Open instead.' });
+    }
+    // The http fallback selects a hidden text box, which leaves the focus on the page.
+    if (document.activeElement === document.body) btn.focus();
+  };
+
+  const paste = async () => {
+    const id = req.id;
+    let text: string;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      // Refused (or the user closed the phone's own Paste bubble): let them paste into the field.
+      focusStep.current = true;
+      patchForm(id, { manual: true, err: null });
+      return;
+    }
+    // The link can close while the phone asks for permission. Its address must not be kept then.
+    if (!useAuth.getState().requests.some((r) => r.id === id && isOutstanding(r))) return;
+    if (!text.trim()) { patchForm(id, { err: 'There is no text to paste. Copy the page address first.' }); return; }
+    // Show a wrong address in the field, but nothing else: a clipboard can hold a password.
+    if (!callbackAddress(text)) { patchForm(id, { cb: looksLikeAddress(text) ? text.trim() : '', err: NOT_THE_ADDRESS }); return; }
+    void submit(id, text);
+  };
+
+  // A plain link has no OAuth callback to relay back, so it has no second step.
+  const signIn = isSignIn(req);
+  const site = signIn ? signInSite(req.url) : null;
+  const title = !signIn ? 'Link to open' : site ? `Sign in to ${site}` : 'Sign in to continue';
   const label = agentLabel ? `${title} — ${agentLabel}` : title;
-  const frame: React.CSSProperties = isMobile
-    ? { position: 'fixed', top: belowHeader, left: 8, right: 8, zIndex: 200 }
-    : { position: 'fixed', top: 48, left: '50%', transform: 'translateX(-50%)', zIndex: 200, width: 560, maxWidth: '92vw' };
-  const dismissLabel = several ? 'Dismiss all' : 'Dismiss';
-  const navBtn = (disabled: boolean): React.CSSProperties => ({ ...tapBtn(ghost), flexShrink: 0, ...(disabled ? { opacity: 0.45, cursor: 'default' } : null) });
+  const thread = agentLabel && req.terminalId !== viewingId ? agentLabel : undefined;
+  const Glyph = signIn ? Key : LinkSimple;
+  const glyphColor = signIn ? 'var(--color-status-yellow)' : 'var(--color-text-secondary)';
+  const sz = isMobile ? 18 : 15;
 
   if (minimized) {
     // A small pill so the user can keep working while the sign-in is pending. Tapping the
-    // label opens the card again; Dismiss stays one tap away.
+    // label opens the banner again on the same step; Dismiss stays one tap away.
+    const dismissLabel = several ? 'Dismiss all' : 'Dismiss';
     return (
-      <div data-testid="auth-banner" style={{ ...frame, ...(isMobile ? { left: 'auto' } : { left: 'auto', right: 16, transform: 'none' }), maxWidth: 'calc(100vw - 16px)', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 4, background: 'var(--color-elevated)', border: '1px solid color-mix(in srgb, var(--color-status-yellow) 45%, var(--color-border))', borderRadius: 'var(--radius-2xl)', padding: 2, boxShadow: '0 8px 24px -8px var(--color-shadow-strong)' }}>
-        <button
-          onClick={() => setMinimizedIds(null)}
-          aria-label={`${signIn ? 'Sign-in pending' : 'Link to open'}${agentLabel ? ` — ${agentLabel}` : ''}`}
-          style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, minHeight: 44, padding: '0 10px 0 12px', background: 'none', border: 'none', color: 'var(--color-text-primary)', fontSize: fontVar(12), fontWeight: 600, cursor: 'pointer' }}
-        >
-          <span>{signIn ? '🔑' : '🔗'}</span>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {signIn ? 'Sign-in pending' : 'Link to open'}{agentLabel ? ` — ${agentLabel}` : ''}{several ? ` (${pending.length})` : ''}
+      <div data-testid="auth-banner" style={{ ...frame, ...(isMobile ? { left: 'auto' } : { left: 'auto', right: 16, transform: 'none', width: undefined }), ...surface, maxWidth: 'calc(100vw - 16px)', display: 'flex', alignItems: 'center', borderRadius: 'var(--radius-pill)', boxShadow: '0 8px 24px -8px var(--color-shadow-strong)' }}>
+        <button type="button" onClick={() => setMinimizedIds(null)} aria-label={label} title={label}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, minHeight: 44, padding: '0 4px 0 14px', background: 'none', border: 'none', color: 'var(--color-text-primary)', font: `600 ${fontVar(13.5)} var(--font-sans)`, cursor: 'pointer' }}>
+          <Glyph size={17} color={glyphColor} style={{ flexShrink: 0 }} />
+          <span style={oneLine}>
+            {title}{several ? ` (${pending.length})` : ''}{thread && <span style={{ fontWeight: 400, color: 'var(--color-text-secondary)' }}> · {thread}</span>}
           </span>
         </button>
-        <button onClick={() => void dismiss(several)} aria-label={dismissLabel} style={{ ...tapBtn(ghost), minHeight: 44, minWidth: 44, borderRadius: 'var(--radius-2xl)', flexShrink: 0 }}>✕</button>
+        <IconButton label={dismissLabel} icon={<X size={16} weight="bold" />} onClick={() => void dismiss(several)} style={{ width: 'auto', height: 'auto', minWidth: 44, minHeight: 44 }} />
       </div>
     );
   }
 
+  // Only a browser on the daemon's own machine gets its callback by itself. A phone and a hosted
+  // workspace never do, so they skip `finish`; a desktop goes through it and can still paste.
+  const alwaysPaste = isMobile || isHosted() || usesPlainWording();
+  let step: Step = !signIn ? 'start' : form.step ?? (req.status === 'opened' ? 'finish' : 'start');
+  if (step === 'finish' && alwaysPaste) step = 'paste';
+  const manual = form.manual || !canReadClipboard();
+  // One row holds everything on a desktop, until a larger text size needs the second row too.
+  const oneRow = !isMobile && textScale <= 1.1;
+
+  const actBtn: CSSProperties = isMobile
+    ? { height: 'auto', minHeight: 44, padding: '0 12px', fontSize: fontVar(14) }
+    : { height: 'auto', minHeight: 32, padding: '0 12px' };
+  const quiet: CSSProperties = { ...actBtn, color: 'var(--color-text-primary)' };
+  const grow: CSSProperties | null = oneRow ? null : { flexGrow: 1 };
+  const setMain = (el: HTMLElement | null) => { mainRef.current = el; };
+  // A double click on Next must not press what takes its place (Done would drop the sign-in).
+  const once = (fn: () => void) => (e: MouseEvent) => { if (e.detail <= 1) fn(); };
+
+  // Every control has a key: React must not reuse the button under the finger for the next step's.
+  let acts: ReactNode;
+  if (step === 'start') {
+    // Once the link is copied or opened, the next thing to do is Next.
+    const moved = signIn && (!!form.copied || req.status === 'opened');
+    const copied = copiedId === req.id;
+    acts = (
+      <>
+        <Button key="copy" variant="ghost" size="md" onClick={(e) => void copy(e)} icon={copied ? <Check size={16} weight="bold" /> : <Copy size={16} />}
+          style={{ ...quiet, ...(copied ? { color: 'var(--color-accent)' } : null) }}>
+          <span aria-live="polite">{copied ? 'Copied' : 'Copy link'}</span>
+        </Button>
+        {/* A real anchor (not window.open) so a PWA opens the SYSTEM browser — Safari on iOS, the
+            default browser on Mac — instead of an in-app browser. */}
+        <a key="open" ref={moved ? undefined : setMain} href={req.url} target="_blank" rel="noopener noreferrer"
+          className={`ui-btn ui-btn--${moved ? 'ghost' : 'primary'} ui-btn--md`}
+          onClick={() => {
+            const id = req.id;
+            void api.markAuthOpened(id).catch(() => {});
+            // After the browser has followed the link: this step takes the anchor off the page.
+            if (signIn) setTimeout(() => goStep(id, 'finish'), 0);
+          }}
+          style={{ ...(moved ? quiet : actBtn), ...grow, textDecoration: 'none' }}>
+          Open <ArrowUpRight size={15} weight="bold" aria-hidden="true" />
+        </a>
+        {signIn && (
+          <Button key="next" ref={moved ? setMain : undefined} variant={moved ? 'primary' : 'ghost'} size="md" onClick={() => goStep(req.id, 'finish')}
+            style={{ ...(moved ? { ...actBtn, ...grow } : quiet) }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>Next <CaretRight size={13} weight="bold" aria-hidden="true" /></span>
+          </Button>
+        )}
+        {!signIn && req.status === 'opened' && <span key="opened" style={{ alignSelf: 'center', fontSize: fontVar(12.5), color: 'var(--color-text-secondary)' }}>Opened</span>}
+      </>
+    );
+  } else if (step === 'finish') {
+    acts = (
+      <>
+        <Button key="to-paste" variant="ghost" size="md" onClick={() => goStep(req.id, 'paste')} style={quiet}>Paste address</Button>
+        <Button key="done" ref={setMain} variant="primary" size="md" onClick={once(() => void dismiss(false))} style={{ ...actBtn, ...grow }}>Done</Button>
+      </>
+    );
+  } else {
+    // The button pastes. It sends the field when there is no clipboard to read, or when the user typed
+    // an address. After an error it pastes again: the clipboard still has the address, or a newer one.
+    const sendsField = manual || (!!cb.trim() && !err);
+    acts = (
+      <>
+        {/* Pasting IS the action: a phone user's only step is paste, so forward on paste.
+            Keyed by link: when the sign-in on screen leaves while this field has focus, the next one
+            must not inherit the focus, or a paste meant for the old one goes out under the new one's id. */}
+        <input
+          key={`field-${req.id}`} ref={fieldRef} data-manual={manual || undefined}
+          value={cb}
+          onChange={(e) => patchForm(req.id, { cb: e.target.value, err: null })}
+          onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); void submit(req.id, t); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter') void submit(req.id, cb); }}
+          aria-label="Page address" aria-invalid={err ? true : undefined}
+          placeholder={usesPlainWording() ? 'Paste the address here' : 'localhost:…'}
+          autoCapitalize="off" autoCorrect="off" spellCheck={false} inputMode="url" enterKeyHint="send"
+          // 16px on a phone: anything smaller makes iOS zoom the page on focus.
+          style={{ flex: '1 1 120px', minWidth: 0, height: isMobile ? 44 : 32, boxSizing: 'border-box', padding: '0 12px', background: 'var(--color-base)', border: `1px solid ${err ? 'var(--color-status-red)' : 'var(--color-border-hover)'}`, borderRadius: 'var(--radius-md)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-mono)', fontWeight: 400, fontSize: isMobile ? fontVarInput(16) : fontVar(12.5) }}
+        />
+        {busy
+          ? <Button key="send" variant="primary" size="md" disabled icon={<CircleNotch className="endless-spin" size={15} weight="bold" />} style={actBtn}>Sending</Button>
+          : sendsField
+            ? <Button key="send" variant="primary" size="md" disabled={!cb.trim()} onClick={() => void submit(req.id, cb)} style={actBtn}>Continue</Button>
+            : <Button key="paste" ref={setMain} variant="primary" size="md" icon={<ClipboardText size={16} weight="bold" />} onClick={once(() => void paste())} style={actBtn}>Paste</Button>}
+      </>
+    );
+  }
+
+  const titleBlock = step === 'start'
+    ? <Title main={title} thread={thread} host={hostOf(req.url)} />
+    : step === 'finish'
+      ? <Title main="Finish in your browser" sub={pageOnThisMachine() ? 'The sign-in returns to the thread automatically' : 'If the last page does not load, paste its address'} />
+      : <Title main="Paste the page address" sub={manual && isMobile ? 'Hold the field, then tap Paste' : 'From the page that does not load'} width={oneRow ? 200 : undefined} />;
+  const back = step === 'paste' && !alwaysPaste ? 'finish' : 'start';
+  const alert = dismissErr ?? err;
+
   return (
-    <div
-      data-testid="auth-banner"
-      style={{
-        ...frame,
-        boxSizing: 'border-box', display: 'flex', flexDirection: 'column', overflowX: 'hidden',
-        // Leave the tab bar and some thread visible: the body scrolls, the buttons do not.
-        maxHeight: isMobile ? 'calc(100dvh - 50px - env(safe-area-inset-top) - 150px)' : undefined,
-        background: 'var(--color-elevated)', border: '1px solid color-mix(in srgb, var(--color-status-yellow) 45%, var(--color-border))', borderRadius: 'var(--radius-lg)', padding: 14, boxShadow: '0 20px 60px -20px var(--color-shadow-strong)',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-        <span style={{ color: 'var(--color-status-yellow)' }}>{signIn ? '🔑' : '🔗'}</span>
-        <span style={{ fontWeight: 600, fontSize: fontVar(13), minWidth: 0, overflowWrap: 'anywhere' }}>{label}</span>
-        <button onClick={() => setMinimizedIds(pending.map((r) => r.id))} aria-label="Minimize" title="Minimize" style={{ marginLeft: 'auto', flexShrink: 0, ...tapBtn(ghost) }}>
-          –
-        </button>
-        {/* Dismiss all clears the whole queue: a burst used to cost one tap each, with the
-            next appearing the instant you cleared the last. Each link has its own Dismiss below. */}
-        <button onClick={() => void dismiss(several)} style={{ flexShrink: 0, ...tapBtn(ghost) }}>
-          {dismissLabel}
-        </button>
+    <div data-testid="auth-banner" role="region" aria-label={label}
+      style={{ ...frame, ...surface, display: 'flex', flexDirection: 'column', overflowX: 'hidden',
+        // Leave the tab bar and some thread visible: the body scrolls, the header row does not.
+        maxHeight: isMobile ? 'calc(100dvh - 50px - env(safe-area-inset-top) - 150px)' : undefined }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, gap: oneRow ? 8 : 0, minHeight: oneRow ? 56 : 52, padding: isMobile ? '4px 4px 0 14px' : oneRow ? '0 8px 0 16px' : '8px 8px 0 16px' }}>
+        {step === 'start'
+          ? <span style={{ ...lead, ...(oneRow ? { marginRight: 2 } : null), color: glyphColor }}><Glyph size={20} /></span>
+          : <IconButton key="back" label="Back" icon={<CaretLeft size={isMobile ? 20 : 17} weight="bold" />} onClick={() => goStep(req.id, back)}
+              style={{ ...(isMobile ? { width: 36, height: 44, margin: '0 6px 0 -10px' } : { width: 30, height: 32, margin: oneRow ? '0 0 0 -8px' : '0 6px 0 -8px' }), color: 'var(--color-text-primary)' }} />}
+        {titleBlock}
+        {oneRow && acts}
+        <div style={{ display: 'flex', flexShrink: 0 }}>
+          <IconButton label="Minimize" icon={<Minus size={sz} weight="bold" />} onClick={() => setMinimizedIds(pending.map((r) => r.id))} style={iconBtn} />
+          {/* With several links this closes the one on screen; Dismiss all is in the row with the count. */}
+          <IconButton label={several ? 'Dismiss this link' : 'Dismiss'} icon={<X size={sz} weight="bold" />} onClick={() => void dismiss(false)} style={iconBtn} />
+        </div>
+      </div>
+      <div ref={bodyRef} data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain', padding: oneRow ? (alert ? '0 16px 12px' : 0) : '4px 12px 12px' }}>
+        {!oneRow && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{acts}</div>}
+        {alert && <div role="alert" style={{ marginTop: oneRow ? 0 : 8, padding: oneRow ? 0 : '0 2px', font: `400 ${fontVar(13)}/1.45 var(--font-sans)`, color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{alert}</div>}
       </div>
       {several && (
         // Outside the scrolling body, so the pager stays put on a phone.
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexShrink: 0 }}>
-          <button ref={prevRef} onClick={() => goTo(index - 1)} disabled={index === 0} aria-label="Previous link" title="Previous link" style={navBtn(index === 0)}>‹</button>
-          <span aria-live="polite" style={{ font: `500 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-tertiary)' }}>{index + 1} of {pending.length}</span>
-          <button ref={nextRef} onClick={() => goTo(index + 1)} disabled={index === pending.length - 1} aria-label="Next link" title="Next link" style={navBtn(index === pending.length - 1)}>›</button>
+        <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, borderTop: '1px solid var(--color-border)', padding: isMobile ? '0 4px' : '2px 8px' }}>
+          <IconButton ref={prevRef} label="Previous link" icon={<CaretLeft size={sz - 2} weight="bold" />} disabled={index === 0} onClick={() => goTo(index - 1)} style={iconBtn} />
+          <span aria-live="polite" style={{ font: `500 ${fontVar(12.5)} var(--font-sans)`, fontVariantNumeric: 'tabular-nums', color: 'var(--color-text-secondary)' }}>{index + 1} of {pending.length}</span>
+          <IconButton ref={nextRef} label="Next link" icon={<CaretRight size={sz - 2} weight="bold" />} disabled={index === pending.length - 1} onClick={() => goTo(index + 1)} style={iconBtn} />
+          <button type="button" onClick={() => void dismiss(true)} style={{ marginLeft: 'auto', minHeight: isMobile ? 44 : 32, padding: '0 10px', background: 'none', border: 'none', color: 'var(--color-text-secondary)', fontSize: fontVar(13), cursor: 'pointer' }}>Dismiss all</button>
         </div>
-      )}
-      {dismissErr && <div role="alert" style={{ marginTop: 6, fontSize: fontVar(11), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{dismissErr}</div>}
-      {/* Not keyed by link: the per-link Dismiss stays the same element when the next link
-          slides in, so keyboard focus survives a dismissal. The paste field is per link. */}
-      <RequestBody
-        req={req} signIn={signIn} isMobile={isMobile} tap={tap} tapBtn={tapBtn} form={form} openRef={openRef} bodyRef={bodyRef}
-        onCb={(cb) => patchForm(req.id, { cb })}
-        onSubmit={(raw) => void submit(req.id, raw)}
-        onDismiss={several ? () => void dismiss(false) : undefined}
-      />
-    </div>
-  );
-}
-
-function RequestBody({ req, signIn, isMobile, tap, tapBtn, form, openRef, bodyRef, onCb, onSubmit, onDismiss }: {
-  req: AuthRequest;
-  signIn: boolean;
-  isMobile: boolean;
-  tap: number | undefined;
-  tapBtn: (b: React.CSSProperties) => React.CSSProperties;
-  form: Form;
-  openRef: React.RefObject<HTMLAnchorElement>;
-  bodyRef: React.RefObject<HTMLDivElement>;
-  onCb: (cb: string) => void;
-  onSubmit: (raw: string) => void;
-  /** Set only when several links are queued; a lone link has the header's Dismiss. */
-  onDismiss?: () => void;
-}) {
-  const { cb, busy, err } = form;
-  return (
-    <div ref={bodyRef} data-testid="auth-banner-body" style={{ minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
-      <div data-testid="auth-banner-url" style={{ font: `400 ${fontVar(11)} var(--font-mono)`, color: 'var(--color-text-secondary)', margin: '8px 0', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{req.url}</div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        {/* A real anchor (not window.open) so a PWA opens the SYSTEM browser — Safari
-            on iOS, the default browser on Mac — instead of an in-app browser. On the
-            daemon's own device the localhost OAuth callback then returns automatically. */}
-        <a
-          ref={openRef}
-          href={req.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => { void api.markAuthOpened(req.id).catch(() => {}); }}
-          style={{ ...primary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none', lineHeight: '30px', ...(tap ? { height: 'auto', minHeight: tap } : null) }}
-        >
-          Open in browser ↗
-        </a>
-        {onDismiss && (
-          <button onClick={onDismiss} aria-label="Dismiss this link" style={tapBtn(ghost)}>Dismiss</button>
-        )}
-        {req.status === 'opened' && <span style={{ fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>Opened</span>}
-      </div>
-      {signIn && (
-        <>
-          <div style={{ marginTop: 10, fontSize: fontVar(11), color: 'var(--color-text-tertiary)' }}>{usesPlainWording()
-            ? 'After you sign in, your browser shows a page that may not load. Copy the address of that page and paste it here:'
-            : <>On this Mac it returns automatically. From another device (e.g. iPhone), copy the <code>localhost</code> URL Safari lands on and paste it here:</>}</div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-            {/* Pasting IS the action: a phone user's only step is paste, so forward on paste
-                rather than making them find and tap Forward as well. */}
-            {/* Keyed by link: when the sign-in on screen leaves while this field has focus, the
-                next one must not inherit the focus, or a paste meant for the old one would be
-                forwarded under the new one's id. */}
-            <input
-              key={req.id}
-              value={cb}
-              onChange={(e) => onCb(e.target.value)}
-              onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); onCb(t.trim()); onSubmit(t); } }}
-              onKeyDown={(e) => { if (e.key === 'Enter') onSubmit(cb); }}
-              placeholder={usesPlainWording() ? 'Paste the address here' : 'http://localhost:…/callback?code=…'}
-              autoCapitalize="off" autoCorrect="off" spellCheck={false} inputMode="url"
-              // 16px on a phone: anything smaller makes iOS zoom the page on focus.
-              style={{ flex: 1, minWidth: 0, height: tap ?? 30, padding: '0 10px', background: 'var(--color-elevated)', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-mono)', fontWeight: 400, fontSize: isMobile ? fontVarInput(16) : fontVar(11) }}
-            />
-            <button onClick={() => onSubmit(cb)} disabled={busy} style={{ flexShrink: 0, ...tapBtn(ghost) }}>{busy ? 'Forwarding…' : 'Forward'}</button>
-          </div>
-          {err && <div role="alert" style={{ marginTop: 6, fontSize: fontVar(11), color: 'var(--color-status-red)', overflowWrap: 'anywhere' }}>{err}</div>}
-        </>
       )}
     </div>
   );
