@@ -85,17 +85,19 @@ const surface: CSSProperties = {
 const lead: CSSProperties = { width: 22, marginRight: 10, flexShrink: 0, display: 'flex', justifyContent: 'center' };
 const oneLine: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
 
-/** Two lines: a name, and a quiet line under it. `thread` names the thread when it is not the one on screen. */
-function Title({ main, sub, thread, host, width }: { main: string; sub?: string; thread?: string; host?: string; width?: number }) {
+/** Two lines: a name, and a quiet line under it. `thread` names the thread when it is not the one on screen.
+ *  `wrap` is for a step's own words: they must stay readable whole at the largest text size. */
+function Title({ main, sub, thread, host, width, wrap }: { main: string; sub?: string; thread?: string; host?: string; width?: number; wrap?: boolean }) {
+  const line = wrap ? null : oneLine;
   return (
     <div style={{ minWidth: 0, ...(width ? { flex: 'none', width } : { flex: 1 }) }}>
-      <div style={{ ...oneLine, font: `600 ${fontVar(15)}/1.3 var(--font-sans)`, color: 'var(--color-text-primary)' }}>
+      <div style={{ ...line, font: `600 ${fontVar(15)}/1.3 var(--font-sans)`, color: 'var(--color-text-primary)' }}>
         {main}{thread && <span style={{ fontWeight: 400, color: 'var(--color-text-secondary)' }}> · {thread}</span>}
       </div>
       {host
         // Cut at the START when it is too long: the end of a host says whose page it is.
         ? <div data-testid="auth-banner-host" style={{ ...oneLine, direction: 'rtl', textAlign: 'left', font: `400 ${fontVar(11.5)}/1.45 var(--font-mono)`, color: 'var(--color-text-secondary)' }}><bdi dir="ltr">{host}</bdi></div>
-        : <div style={{ ...oneLine, font: `400 ${fontVar(12.5)}/1.35 var(--font-sans)`, color: 'var(--color-text-secondary)' }}>{sub}</div>}
+        : <div style={{ ...line, font: `400 ${fontVar(12.5)}/1.35 var(--font-sans)`, color: 'var(--color-text-secondary)' }}>{sub}</div>}
     </div>
   );
 }
@@ -462,8 +464,8 @@ export function AuthBanner() {
   const titleBlock = step === 'start'
     ? <Title main={title} thread={thread} host={hostOf(req.url)} />
     : step === 'finish'
-      ? <Title main="Finish in your browser" sub={pageOnThisMachine() ? 'The sign-in returns to the thread automatically' : 'If the last page does not load, paste its address'} />
-      : <Title main="Paste the page address" sub={manual && isMobile ? 'Hold the field, then tap Paste' : 'From the page that does not load'} width={oneRow ? 200 : undefined} />;
+      ? <Title main="Finish in your browser" sub={pageOnThisMachine() ? 'The sign-in returns to the thread automatically' : 'If the last page does not load, paste its address'} wrap={!oneRow} />
+      : <Title main="Paste the page address" sub={manual && isMobile ? 'Hold the field, then tap Paste' : 'From the page that does not load'} width={oneRow ? 200 : undefined} wrap={!oneRow} />;
   const back = step === 'paste' && !alwaysPaste ? 'finish' : 'start';
   const alert = dismissErr ?? err;
 
